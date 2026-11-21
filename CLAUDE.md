@@ -1,0 +1,101 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+tech-comper is a node-based VFX compositor (in the style of Nuke) for technical artists. Two priorities drive every design choice:
+1. **Speed**: interactive response on large multi-channel plates.
+2. **Pixel access**: any pixel of any node's output, at any frame, can be read on demand and processed with user-written math.
+
+Status: early stage. The sections below record the decisions already made. Follow them unless the user says otherwise. If the code and this file disagree, ask, then update this file.
+
+## Stack
+- C++20, CMake (≥3.22, presets v3), vcpkg manifest mode (`vcpkg.json`). vcpkg is used automatically when `VCPKG_ROOT` is set. Without it, tests fetch Catch2 v3.7.1 via FetchContent, so the core builds with only a compiler and CMake.
+- Heavy dependencies are opt-in vcpkg features (`io`, `color`, `threads`, `jit`, `app`) behind CMake options. Wired up so far: `io` (`TC_ENABLE_IO`, default ON) and `app` (`TC_BUILD_APP`). Without vcpkg on Ubuntu, `io` needs `libopenimageio-dev` and `libopenexr-dev`. Without them, configure with `-DTC_ENABLE_IO=OFF`. Wire the others the same way (option → `VCPKG_MANIFEST_FEATURES` in the root `CMakeLists.txt`) when the code needs them.
+- GCC 11 must keep working (the current dev machine). That means no `std::format`, `std::expected` or other C++23 library features.
+- Platforms: Linux (GCC/Clang), macOS Apple Silicon (Clang, NEON), Windows (MSVC). Keep code portable: no compiler-specific intrinsics outside the SIMD abstraction.
+- Libraries: OpenImageIO (I/O), OpenEXR/Imath, OpenColorIO (color), oneTBB (task scheduling), LLVM (ORC JIT for the DSL), Qt 6 (UI), Catch2 v3 (tests and benchmarks). SIMD goes through one abstraction layer (e.g. Highway or xsimd, to be chosen in the first core PR). Kernels never call raw intrinsics directly.
+- Later: nanobind Python bindings for pipeline scripting, batch rendering and graph building. Keep the graph API free of Qt so it can be bound.
+
+## Commands
+- Configure + build: `cmake --preset dev && cmake --build --preset dev -j` (Debug + ASan/UBSan on GCC/Clang)
+- Release build: `cmake --preset release && cmake --build --preset release -j`
+- With the Qt app: preset `dev-app` (needs Qt 6 via vcpkg or the system)
+- All tests: `ctest --preset dev`
+- One test case: `./build/dev/tests/tc_tests "<test name>"`, or by tag, e.g. `"[cache]"`
+- Poke the engine by hand: `./build/dev/bin/tc-sample --gain 2 --translate 300,40 400 100`, or `--read plate.####.exr --frame 1001 960 540` (see `--help`). It builds Constant-or-Read → Multiply → Translate from flags and prints pixel values or region stats, with cold vs cached timings. Use `build/release/bin/` for meaningful timings. Its smoke tests run under ctest.
+- Benchmarks (hidden from ctest): `./build/release/tests/tc_tests "[!benchmark]"`. Run in Release only, never Debug.
+- No generator is pinned, so Linux uses Makefiles. On Windows/MSVC the default generator is multi-config, so binaries land under `build/<preset>/tests/<Config>/`.
+
+## Architecture
+Modules are layered. Lower layers must never depend on higher ones.
+
+```
+core      Types, math, SIMD abstraction, memory pools, hashing, logging
+image     Planar float32 image buffers, channel sets, tiles, ROI/bbox, format conversion (OIIO)
+graph     Node / Knob (param) model, DAG, serialisation, undo
+render    Pull evaluator, tile scheduler (TBB), tile cache
+expr      Expression DSL: lexer → parser → AST → typed IR → LLVM ORC JIT kernels
+nodes     Built-in dependency-free nodes (Merge, Grade, Transform, Expression, …)
+io        Nodes that touch files: Read (OIIO), later Write. OIIO stays private to this module
+app       Qt 6 UI: node graph, viewer, property panels, pixel inspector
+python    (later) nanobind bindings over graph/render
+```
+
+Code lives in `src/tc/<module>/`. Each directory becomes the static library `tc_<module>` (alias `tc::<module>`), created with `tc_add_module()` from `cmake/TcCompileOptions.cmake`. The include root is `src/`, so headers are included as `"tc/<module>/file.h"`. A module with no sources becomes an INTERFACE library (`expr` currently). Tests are a single Catch2 binary, `tests/tc_tests`.
+
+Current state: `core`, `image`, `graph`, `render`, `nodes` (Constant, Multiply, Translate) and `io` (Read) work end to end. The evaluator is single-threaded and synchronous. There is no knob/param system yet (nodes use plain setters), no Write node, the DSL is a stub, and the app is an empty window.
+
+### Coordinates (Nuke convention, project-wide)
+- The origin is the **bottom-left of the format** (the display window), and **y points up**. `(x, y)` means the same thing in `sample`, the DSL and the viewer.
+- Files are y-down (EXR/OIIO). Only `io::Read` (and later Write) converts: `file x = x + full_x` and `file y = (full_y + full_height) - 1 - y`. The RoD is the data window converted the same way, and `Read::Header::format` is the display window. Values match `oiiotool` with the rows flipped.
+- File channel names are renamed Nuke style in `io::tcChannelName`: `R/G/B/A` → `rgba.red…`, `Z` → `depth.Z`, `layer.R` → `layer.red`, and unlayered unknowns → `other.<name>`.
+
+### io::Read
+- Reads pixels through a process-wide OIIO `ImageCache` (thread-safe, autotile 256) from `renderTile`. Headers come from `ImageInput` and are memoised per resolved path.
+- The path can contain `####` or `%04d`, which is replaced by the rounded frame number.
+- The cache key includes the resolved path plus the file's mtime and size, so a re-rendered file invalidates both our tile cache and the OIIO cache.
+- Pixels are currently cached twice (OIIO cache + `TileCache`). Accepted for now.
+- Only subimage 0 and mip 0 are read. Multi-part EXR and deep data aren't supported yet.
+
+Adding a node: subclass `tc::graph::Node`, then implement `typeName`, `getRegionOfDefinition`, `hashParams` and `renderTile`. Override `getChannels`, `getRegionsOfInterest` and `isIdentity` when the defaults don't fit. `hashParams` must include **every** parameter, or the cache will serve stale pixels. Add the source file to `src/tc/nodes/CMakeLists.txt`, and add a test that samples pixels across a tile boundary.
+
+### Evaluation model: pull, ROI-driven, tiled (as in Natron and Nuke)
+- The viewer, a Write node or an API call asks a node for `(frame, ROI, channels, mip level)`.
+- Each node implements `getRegionOfDefinition`, `getRegionsOfInterest(outputROI) → per-input ROI`, `isIdentity` (pass the request straight through), and `renderTile`.
+- The evaluator walks upstream, works out the tiles needed on each input, schedules missing tiles as TBB tasks, and renders only those.
+- Tiles are a fixed size (`image::kTileSize` = 256), on a grid anchored at pixel (0, 0). Negative coordinates are valid. `renderTile` gets `out` with bounds = tile ∩ RoD, plus one assembled input buffer per input that covers exactly that input's ROI.
+- Known costs to fix as the engine matures: `readRegion` allocates, zeroes and copies tiles into a new buffer (a warm full 2K RGBA read takes about 15 ms in Release). `nodeHash` is recomputed recursively on every request.
+
+### Tile cache
+- Key = hash(node type + knob values at frame + input keys, recursively + frame + channel + mip + tile coords). A key changes whenever anything upstream changes, so invalidation happens automatically.
+- An in-memory LRU with a configurable byte budget. A disk tier comes later. Entries are refcounted so a tile being read is never evicted.
+- Look-ahead and playback caching (OpenRV/xStudio style): a background prefetch fills the frames around the playhead, at lower priority than interactive requests.
+
+### Pixel access
+- `sample(node, frame, x, y, channel)` and `readRegion(...)` go through the same pull path, so a lookup is always valid and cached. There is no separate "debug" code path.
+- The DSL can read any input at any coordinate and any frame (e.g. `A(x+1, y, frame-1).r`). The DSL compiler must work out a conservative ROI for each input from the expression, and fall back to the full RoD when it can't prove a bound.
+
+### Expression DSL (JIT)
+- Pipeline: source → AST → typed SSA IR (owned by the project) → LLVM IR → ORC JIT → native function `void kernel(TileCtx*)`.
+- Keep the IR independent of LLVM so an interpreter backend (for debugging and fallback) stays possible.
+- Vectorise across pixels (SPMD style, as OSL/ISPC do). Planar float32 layout makes loads contiguous.
+- Cache compiled kernels by hash of the source + input channel layout.
+- Error messages report source line and column. Artists will read them.
+
+### Images
+- Internal format: float32, planar, one buffer per named channel (`rgba.red`, `depth.Z`, `motion.u`, AOVs …), following EXR layer naming.
+- Convert to and from file formats only in Read/Write (OIIO). Color management goes through OCIO in Read, Write and the viewer.
+
+## Conventions
+- Performance is a feature. Any change to the hot paths (kernels, evaluator, cache) needs a Catch2 `BENCHMARK` and a before/after Release number in the PR.
+- No heap allocation and no virtual calls inside per-pixel loops. Use per-tile dispatch.
+- Nodes are deterministic and side-effect free given (knobs, inputs, frame). The cache depends on this.
+- The graph, render and expr modules must not include Qt headers.
+- Namespace `tc::<module>`. Files `snake_case.{h,cpp}`. Types `PascalCase`, functions `camelCase`.
+- Image comparison tests use per-channel tolerances. Store small reference EXRs under `tests/data/`.
+
+## Reference projects (study, don't copy code; check licences)
+- **Natron** (GPL): OpenFX-style node API, RoD/RoI/isIdentity, tiled rendering, hash-keyed image cache with memory + disk tiers.
+- **OpenRV** (Apache-2.0): IPCore node graph that evaluates into an image tree, look-ahead frame caching for playback, OCIO in the viewer.
+- **xStudio** (Apache-2.0): actor-based (CAF) concurrency, separate reader/cache/playhead actors, background media prefetch.

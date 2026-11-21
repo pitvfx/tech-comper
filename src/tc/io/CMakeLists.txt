@@ -1,0 +1,7 @@
+# File I/O through OpenImageIO (found in the root CMakeLists). OIIO is a private dependency:
+# no OIIO types in tc/io headers.
+
+tc_add_module(io
+  SOURCES channel_names.cpp read.cpp
+  DEPS tc::graph)
+target_link_libraries(tc_io PRIVATE OpenImageIO::OpenImageIO)
