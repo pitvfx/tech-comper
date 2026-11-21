@@ -1,0 +1,25 @@
+#pragma once
+
+#include "tc/graph/node.h"
+
+namespace tc::nodes {
+
+// Multiplies every channel of input 0 by a scalar gain.
+class Multiply final : public graph::Node {
+public:
+    explicit Multiply(float gain = 1.0f) : Node(1), gain_(gain) {}
+
+    void setGain(float gain) { gain_ = gain; }
+
+    std::string_view typeName() const override { return "Multiply"; }
+    core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;
+    std::optional<int> isIdentity(const graph::RenderContext&) const override;
+    void hashParams(core::Hasher& h, const graph::RenderContext&) const override { h.add(gain_); }
+    void renderTile(const graph::RenderContext&, std::span<const image::ImageBuffer> inputs,
+                    image::ImageBuffer& out) const override;
+
+private:
+    float gain_;
+};
+
+}  // namespace tc::nodes

@@ -1,0 +1,29 @@
+find_package(Catch2 3 QUIET)
+if(NOT Catch2_FOUND)
+  message(STATUS "Catch2 not found (no vcpkg?); fetching v3.7.1")
+  include(FetchContent)
+  FetchContent_Declare(Catch2
+    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+    GIT_TAG v3.7.1
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(Catch2)
+  list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+endif()
+include(Catch)
+
+add_executable(tc_tests
+  test_box.cpp
+  test_image_buffer.cpp
+  test_tile_cache.cpp
+  test_evaluator.cpp
+  bench_render.cpp)
+target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr)
+tc_target_warnings(tc_tests)
+
+if(TC_ENABLE_IO)
+  target_sources(tc_tests PRIVATE test_read.cpp)
+  # Tests write their own fixture images with OIIO.
+  target_link_libraries(tc_tests PRIVATE tc::io OpenImageIO::OpenImageIO)
+endif()
+
+catch_discover_tests(tc_tests)

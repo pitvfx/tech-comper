@@ -1,0 +1,16 @@
+add_executable(tc-sample tc_sample.cpp)
+target_link_libraries(tc-sample PRIVATE tc::nodes tc::render)
+set_target_properties(tc-sample PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+tc_target_warnings(tc-sample)
+if(TC_ENABLE_IO)
+  target_link_libraries(tc-sample PRIVATE tc::io)
+  target_compile_definitions(tc-sample PRIVATE TC_HAVE_IO=1)
+endif()
+
+if(TC_BUILD_TESTS)
+  # 0.18 * 2 = 0.36, read through Multiply and a tile-crossing Translate.
+  add_test(NAME tc-sample.point COMMAND tc-sample --gain 2 --translate 300,40 400 100 rgba.red)
+  set_tests_properties(tc-sample.point PROPERTIES PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.36\n")
+  add_test(NAME tc-sample.bad-args COMMAND tc-sample 1)
+  set_tests_properties(tc-sample.bad-args PROPERTIES WILL_FAIL TRUE)
+endif()

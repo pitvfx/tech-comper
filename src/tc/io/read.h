@@ -1,0 +1,57 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "tc/graph/node.h"
+
+namespace tc::io {
+
+// Reads an image file through OpenImageIO (subimage 0, mip 0).
+//
+// Coordinates follow Nuke: origin at the bottom-left of the format (display window), y up.
+// File rows are flipped on load. The RoD is the file's data window in those coordinates.
+//
+// The path may contain a frame pattern: "plate.####.exr" or "plate.%04d.exr".
+// A missing or unreadable file gives an empty RoD and no channels (header()->error says why).
+// Changing the file on disk (mtime/size) changes the cache key and re-reads it.
+class Read final : public graph::Node {
+public:
+    struct Header {
+        std::string path;   // resolved for the frame
+        std::string error;  // empty when the file was read
+        core::Box2i format;      // display window, always starts at (0, 0)
+        core::Box2i dataWindow;  // pixels present in the file
+        image::ChannelSet channels;
+        std::vector<int> fileChannels;  // file channel index for each entry of `channels`
+        std::filesystem::file_time_type mtime{};
+        std::uintmax_t size = 0;
+        int fileX0 = 0;    // file x = x + fileX0
+        int fileFlip = 0;  // file y = fileFlip - 1 - y
+    };
+
+    explicit Read(std::string path) : Node(0), path_(std::move(path)) {}
+
+    const std::string& path() const { return path_; }
+    std::string resolvePath(double frame) const;
+    std::shared_ptr<const Header> header(double frame) const;
+
+    std::string_view typeName() const override { return "Read"; }
+    core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;
+    image::ChannelSet getChannels(const graph::RenderContext& ctx) const override;
+    void hashParams(core::Hasher& h, const graph::RenderContext& ctx) const override;
+    void renderTile(const graph::RenderContext& ctx, std::span<const image::ImageBuffer>,
+                    image::ImageBuffer& out) const override;
+
+private:
+    std::string path_;
+    mutable std::mutex mutex_;
+    mutable std::unordered_map<std::string, std::shared_ptr<const Header>> headers_;
+};
+
+}  // namespace tc::io

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "tech-comper",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "catch2"
+  ],
+  "features": {
+    "io": {
+      "description": "Image file I/O (OpenImageIO, OpenEXR)",
+      "dependencies": ["openimageio"]
+    },
+    "color": {
+      "description": "Color management (OpenColorIO)",
+      "dependencies": ["opencolorio"]
+    },
+    "threads": {
+      "description": "oneTBB tile scheduler",
+      "dependencies": ["tbb"]
+    },
+    "jit": {
+      "description": "LLVM ORC JIT for the expression DSL",
+      "dependencies": ["llvm"]
+    },
+    "app": {
+      "description": "Qt 6 user interface",
+      "dependencies": ["qtbase"]
+    }
+  }
+}
