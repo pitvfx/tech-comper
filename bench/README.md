@@ -66,3 +66,9 @@ bei 1 Thread: C++ vorberechnet 0,85 s, Numba Matrix 0,78 s, LuaJIT Matrix 0,84 s
 Alle Ausgaben sind bitgleich mit der C++-Referenz (max. Differenz 0,0). Gegenüber der Ground
 Truth (Originalframe, statische Szene) beträgt der mittlere Fehler 0,004; Abweichungen gibt es
 nur an Texturkanten (bilineare Interpolation). Abdeckung 99,95 %.
+
+## Port in die Engine
+`tests/bench_reproject.cpp` + `tests/reproject_scene.h`: Szene (Port von `gen/generate.py`) als
+Source-Node, Cleanup als natives C++ über `TileView`. Ausgabe bitgleich mit `out/cpp_native_hoisted.f32`
+(Zeilen gespiegelt, Engine ist y-oben). Release, Ryzen 5 5500U: vorberechnet 0,94 s (1 Thread) /
+0,17 s (12 Threads), wörtlich 1,72 s / 0,33 s. Lauf: `build/release/tests/tc_tests "Reprojection cleanup 1280*"`.

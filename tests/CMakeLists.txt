@@ -16,8 +16,10 @@ add_executable(tc_tests
   test_image_buffer.cpp
   test_tile_cache.cpp
   test_evaluator.cpp
-  bench_render.cpp)
-target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr)
+  bench_render.cpp
+  bench_reproject.cpp)
+find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
+target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr Threads::Threads)
 tc_target_warnings(tc_tests)
 
 if(TC_ENABLE_IO)
