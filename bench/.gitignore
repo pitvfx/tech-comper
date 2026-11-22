@@ -1,0 +1,11 @@
+# Erzeugt von run_all.sh / gen/generate.py / common/prep.py
+data/
+out/
+build/
+# Per git clone geholt (siehe README)
+third_party/
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/

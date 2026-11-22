@@ -1,0 +1,61 @@
+// Nutzer-Expression (ExprTk-Syntax): Reprojektions-Cleanup, Variante mit Kameramatrix
+//            cam(f, 9..17) = Rotationsmatrix Kamera->Welt (row-major), vom Host berechnet
+// Eingaben:  x, y, width, height, frame, offset
+//            pix(f, c, ix, iy)  c: 0=R 1=G 2=B 3=depth (cm, Kamera-Z)
+//            cam(f, k)          k: 0 focal, 1 sensor_w, 2 sensor_h, 3-5 pos, 6-8 rot (Grad, xzy)
+// Ausgaben:  r, g, b, a   (a = Anteil gueltiger Samples)
+
+r := 0; g := 0; b := 0; a := 0;
+var d := pix(frame, 3, x, y);
+
+if (d > 0 and d < 1e30)
+{
+  var fc := cam(frame, 0);
+  // Pixel -> Kamera-Raum (Kamera schaut entlang -Z, Tiefe = Kamera-Z)
+  var vx := ((x + 0.5) / width - 0.5) * cam(frame, 1) / fc * d;
+  var vy := (0.5 - (y + 0.5) / height) * cam(frame, 2) / fc * d;
+  var vz := -d;
+  // Kamera -> Welt mit vom Host bereitgestellter Matrix cam(frame, 9..17)
+  var wx := cam(frame, 9)  * vx + cam(frame, 10) * vy + cam(frame, 11) * vz + cam(frame, 3);
+  var wy := cam(frame, 12) * vx + cam(frame, 13) * vy + cam(frame, 14) * vz + cam(frame, 4);
+  var wz := cam(frame, 15) * vx + cam(frame, 16) * vy + cam(frame, 17) * vz + cam(frame, 5);
+
+  var sr := 0; var sg := 0; var sb := 0; var n := 0;
+
+  for (var f := frame - offset; f <= frame + offset; f += 1)
+  {
+    if (f == frame) continue;
+    // Welt -> Kamera des Offset-Frames:  R^T = Rx^T * Rz^T * Ry^T
+    var qx := wx - cam(f, 3); var qy := wy - cam(f, 4); var qz := wz - cam(f, 5);
+    var ax := cam(f, 9)  * qx + cam(f, 12) * qy + cam(f, 15) * qz;
+    var ay := cam(f, 10) * qx + cam(f, 13) * qy + cam(f, 16) * qz;
+    qz := cam(f, 11) * qx + cam(f, 14) * qy + cam(f, 17) * qz;
+    qx := ax; qy := ay;
+    if (qz >= 0) continue;
+    var z := -qz;
+    var ff := cam(f, 0);
+    // Projektion -> Pixelkoordinaten (Pixelmitte bei +0.5)
+    var px := ((qx * ff / z) / cam(f, 1) + 0.5) * width - 0.5;
+    var py := (0.5 - (qy * ff / z) / cam(f, 2)) * height - 0.5;
+    if (px < 0 or py < 0 or px > width - 1 or py > height - 1) continue;
+    // Verdeckungstest mit naechstem Tiefenwert
+    var dn := pix(f, 3, floor(px + 0.5), floor(py + 0.5));
+    if (abs(dn - z) > 0.01 * z) continue;
+    // Bilinear sampeln
+    var x0 := floor(px); var y0 := floor(py);
+    var x1 := min(x0 + 1, width - 1); var y1 := min(y0 + 1, height - 1);
+    var fx := px - x0; var fy := py - y0;
+    var w00 := (1 - fx) * (1 - fy); var w10 := fx * (1 - fy);
+    var w01 := (1 - fx) * fy;       var w11 := fx * fy;
+    sr += w00 * pix(f, 0, x0, y0) + w10 * pix(f, 0, x1, y0) + w01 * pix(f, 0, x0, y1) + w11 * pix(f, 0, x1, y1);
+    sg += w00 * pix(f, 1, x0, y0) + w10 * pix(f, 1, x1, y0) + w01 * pix(f, 1, x0, y1) + w11 * pix(f, 1, x1, y1);
+    sb += w00 * pix(f, 2, x0, y0) + w10 * pix(f, 2, x1, y0) + w01 * pix(f, 2, x0, y1) + w11 * pix(f, 2, x1, y1);
+    n += 1;
+  };
+
+  if (n > 0)
+  {
+    r := sr / n; g := sg / n; b := sb / n;
+  };
+  a := n / (2 * offset);
+};

@@ -1,0 +1,17 @@
+{"variant":"native","engine":"cpp_native_literal","threads":1,"compile_ms":0,"run_ms":1543.01}
+{"variant":"native","engine":"cpp_native_hoisted","threads":1,"compile_ms":0,"run_ms":652.29}
+{"variant":"trig","engine":"cpp_exprtk","threads":1,"compile_ms":1.10,"run_ms":20745.12}
+{"variant":"trig","engine": "luajit", "threads": 1, "compile_ms": 0.26, "run_ms": 1632.12}
+{"variant":"trig","engine": "python_numba", "threads": 1, "compile_ms": 8864.5, "run_ms": 1308.81, "extrapolated": false}
+{"variant":"trig→matrix","engine":"cpp_exprtk","threads":1,"compile_ms":1.00,"run_ms":19303.54}
+{"variant":"trig→matrix","engine": "luajit", "threads": 1, "compile_ms": 0.24, "run_ms": 837.73}
+{"variant":"trig→matrix","engine": "python_numba", "threads": 1, "compile_ms": 9337.16, "run_ms": 504.67, "extrapolated": false}
+{"variant":"native","engine":"cpp_native_literal","threads":12,"compile_ms":0,"run_ms":243.37}
+{"variant":"native","engine":"cpp_native_hoisted","threads":12,"compile_ms":0,"run_ms":107.25}
+{"variant":"trig","engine":"cpp_exprtk","threads":12,"compile_ms":1.15,"run_ms":4799.09}
+{"variant":"trig","engine": "luajit", "threads": 12, "compile_ms": 0.17, "run_ms": 262.16}
+{"variant":"trig","engine": "python_numba", "threads": 12, "compile_ms": 8705.43, "run_ms": 216.64, "extrapolated": false}
+{"variant":"trig→matrix","engine":"cpp_exprtk","threads":12,"compile_ms":1.07,"run_ms":4617.83}
+{"variant":"trig→matrix","engine": "luajit", "threads": 12, "compile_ms": 0.16, "run_ms": 123.68}
+{"variant":"trig→matrix","engine": "python_numba", "threads": 12, "compile_ms": 9832.41, "run_ms": 86.89, "extrapolated": false}
+{"variant":"trig","engine": "python_cpython", "threads": 1, "compile_ms": 0.0, "run_ms": 314798.03, "extrapolated": true}
