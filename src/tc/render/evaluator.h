@@ -7,6 +7,7 @@
 #include "tc/graph/node.h"
 #include "tc/image/tile.h"
 #include "tc/render/tile_cache.h"
+#include "tc/render/tile_view.h"
 
 namespace tc::render {
 
@@ -19,6 +20,10 @@ public:
     image::ImageBuffer readRegion(const graph::Node* node, const graph::RenderContext& ctx,
                                   const core::Box2i& roi);
 
+    // Zero-copy access to `node` over roi: renders missing tiles, then pins the cached tiles
+    // instead of copying them. A null node yields an empty view with no channels.
+    TileView view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
+
     // One pixel through the same cached path. Returns 0 outside the RoD or for unknown channels.
     float sample(const graph::Node& node, const graph::RenderContext& ctx, int x, int y,
                  std::string_view channel);
@@ -27,6 +32,9 @@ public:
     core::Hash nodeHash(const graph::Node& node, const graph::RenderContext& ctx) const;
 
 private:
+    // Follows isIdentity() upstream to the node that actually renders (may return null).
+    static const graph::Node* resolveIdentity(const graph::Node* node, const graph::RenderContext& ctx);
+
     TilePtr getTile(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey,
                     image::TileCoord tile);
 
