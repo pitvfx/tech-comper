@@ -108,3 +108,73 @@ TEST_CASE("Changing a parameter changes the cache key; identity skips the node",
     CHECK(ramp.renders == 1);  // upstream tile reused
     CHECK(ev.nodeHash(mult, RenderContext{1.0}) != ev.nodeHash(mult, ctx));  // frame is part of the key
 }
+
+TEST_CASE("TileView reads the same pixels as readRegion, across tile boundaries", "[render][view]") {
+    tc::graph::Graph g;
+    auto& ramp = g.create<Ramp>(Box2i{0, 0, 1000, 1000});
+    auto& move = g.create<tc::nodes::Translate>(-300, -50);  // RoD straddles negative tiles
+    move.setInput(0, &ramp);
+
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+    const RenderContext ctx;
+
+    const Box2i roi{-400, -100, 500, 600};
+    const auto view = ev.view(&move, ctx, roi);
+    const auto copy = ev.readRegion(&move, ctx, roi);
+    const int c = view.channelIndex("v");
+    REQUIRE(c == 0);
+    CHECK(view.bounds() == roi.intersect(Box2i{-300, -50, 700, 950}));
+    CHECK(view.tileCount() == 4 * 4);  // x -300..499 -> tiles -2..1, y -50..599 -> tiles -1..2
+    for (int y = -100; y < 600; y += 13)
+        for (int x = -400; x < 500; x += 17) CHECK(view.at(c, x, y) == copy.at(0, x, y));
+    // Exactly on tile seams.
+    for (int x : {-257, -256, -255, -1, 0, 1, 255, 256})
+        for (int y : {-50, -1, 0, 255, 256}) CHECK(view.at(c, x, y) == copy.at(0, x, y));
+
+    CHECK(view.at(c, -301, 0) == 0.0f);  // outside RoD
+    CHECK(view.atClamped(c, -1000, -1000) == view.at(c, -300, -50));
+    CHECK(view.atClamped(c, 5000, 5000) == view.at(c, 499, 599));
+}
+
+TEST_CASE("TileView pins its tiles against eviction and follows identity", "[render][view][cache]") {
+    tc::graph::Graph g;
+    auto& ramp = g.create<Ramp>(Box2i{0, 0, 1024, 1024});
+    auto& mult = g.create<tc::nodes::Multiply>(1.0f);  // identity
+    mult.setInput(0, &ramp);
+
+    const std::size_t tileBytes = 256 * 256 * sizeof(float);
+    tc::render::TileCache cache(2 * tileBytes);  // room for two tiles
+    tc::render::Evaluator ev(cache);
+    const RenderContext ctx;
+
+    const auto view = ev.view(&mult, ctx, Box2i{0, 0, 1024, 256});  // 4 tiles, over budget
+    CHECK(view.tileCount() == 4);
+    CHECK(cache.size() == 4);  // pinned tiles are not evicted
+    (void)ev.readRegion(&ramp, ctx, Box2i{0, 512, 1024, 768});  // pressure from 4 other tiles
+    CHECK(view.at(0, 1000, 100) == float(1000 + 10000 * 100));
+
+    CHECK(ev.view(nullptr, ctx, Box2i{0, 0, 10, 10}).channels().empty());
+    const auto outside = ev.view(&ramp, ctx, Box2i{2000, 2000, 2100, 2100});
+    CHECK(outside.bounds().empty());
+    CHECK(outside.tileCount() == 0);
+    CHECK(outside.atClamped(0, 2050, 2050) == 0.0f);
+}
+
+TEST_CASE("TileView::pixel reads all channels of one location; copies stay valid", "[render][view]") {
+    tc::graph::Graph g;
+    auto& constant = g.create<tc::nodes::Constant>(Box2i{0, 0, 600, 300}, std::array{0.1f, 0.2f, 0.3f, 1.0f});
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+
+    tc::render::TileView copy;
+    {
+        const auto view = ev.view(&constant, RenderContext{}, Box2i{0, 0, 600, 300});
+        copy = view;  // the original goes away; the copy must not point into it
+    }
+    const auto px = copy.pixel(511, 257);  // tile (1, 1), an edge tile narrower than 256
+    CHECK(px[0] == 0.1f);
+    CHECK(px[2] == 0.3f);
+    CHECK(px[3] == 1.0f);
+    CHECK(copy.pixel(600, 0)[0] == 0.0f);  // outside
+}

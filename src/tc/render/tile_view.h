@@ -1,0 +1,86 @@
+#pragma once
+
+#include <cstddef>
+#include <string_view>
+#include <vector>
+
+#include "tc/core/box.h"
+#include "tc/image/channel.h"
+#include "tc/image/tile.h"
+#include "tc/render/tile_cache.h"
+
+namespace tc::render {
+
+// Read-only, zero-copy random access to a node's output over a region, built by Evaluator::view().
+//
+// Holds references to the cached tiles covering bounds(), so they cannot be evicted while the view
+// lives, and looks pixels up directly in them: no allocation, no copy, O(1) per sample. Immutable
+// after construction, so it can be shared across threads. Coordinates are y-up, as everywhere.
+//
+// This is the access path for gather-heavy kernels (reprojection, warps, DSL lookups at
+// data-dependent coordinates) where assembling a copied ImageBuffer per input would dominate.
+class TileView {
+public:
+    TileView() = default;
+
+    // roi ∩ RoD of the viewed node. Pixels outside it read as 0 (at) or as the nearest edge pixel (atClamped).
+    const core::Box2i& bounds() const { return bounds_; }
+    const image::ChannelSet& channels() const { return channels_; }
+    int channelIndex(std::string_view name) const { return channels_.indexOf(name); }
+
+    // c must be a valid index from channelIndex().
+    float at(int c, int x, int y) const {
+        if (!bounds_.contains(x, y)) return 0.0f;
+        return lookup(c, x, y);
+    }
+
+    // Edge mode "clamp": coordinates are clamped to bounds(). Returns 0 if bounds() is empty.
+    float atClamped(int c, int x, int y) const {
+        if (bounds_.empty()) return 0.0f;
+        x = x < bounds_.x1 ? bounds_.x1 : (x >= bounds_.x2 ? bounds_.x2 - 1 : x);
+        y = y < bounds_.y1 ? bounds_.y1 : (y >= bounds_.y2 ? bounds_.y2 - 1 : y);
+        return lookup(c, x, y);
+    }
+
+    // Resolve the tile once, then read any number of channels of that pixel: px[c].
+    // Cheaper than at() per channel when a kernel needs several channels at one coordinate.
+    struct Pixel {
+        const float* const* planes = nullptr;  // null outside bounds(): reads 0
+        std::ptrdiff_t offset = 0;
+        float operator[](int c) const { return planes ? planes[c][offset] : 0.0f; }
+    };
+    Pixel pixel(int x, int y) const {
+        if (!bounds_.contains(x, y)) return {};
+        return locate(x, y);
+    }
+
+    // Number of cached tiles this view keeps alive.
+    std::size_t tileCount() const { return tiles_.size(); }
+
+private:
+    friend class Evaluator;
+
+    // Geometry of one tile buffer (bounds = tile ∩ RoD, so edge tiles are smaller).
+    struct Slot {
+        int x1 = 0, y1 = 0, stride = 0;
+        std::size_t planes = 0;  // index of this tile's first channel in planes_ (index, not pointer: copyable)
+    };
+
+    Pixel locate(int x, int y) const {
+        const Slot& s = slots_[static_cast<std::size_t>((floorTile(y) - ty1_) * tilesX_ + (floorTile(x) - tx1_))];
+        return {planes_.data() + s.planes, static_cast<std::ptrdiff_t>(y - s.y1) * s.stride + (x - s.x1)};
+    }
+    float lookup(int c, int x, int y) const { return locate(x, y)[c]; }
+
+    // Arithmetic shift == floor division for negative coordinates too (guaranteed since C++20).
+    static int floorTile(int v) { return v >> image::kTileShift; }
+
+    core::Box2i bounds_;
+    image::ChannelSet channels_;
+    int tx1_ = 0, ty1_ = 0, tilesX_ = 0;
+    std::vector<TilePtr> tiles_;        // keeps the cached buffers alive (pinned against eviction)
+    std::vector<Slot> slots_;           // [tile], row-major over the tile grid of bounds_
+    std::vector<const float*> planes_;  // [tile * channelCount + c]
+};
+
+}  // namespace tc::render

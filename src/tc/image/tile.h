@@ -6,6 +6,8 @@ namespace tc::image {
 
 // Tile grid is anchored at pixel (0, 0); negative coordinates are valid.
 inline constexpr int kTileSize = 256;
+inline constexpr int kTileShift = 8;  // kTileSize == 1 << kTileShift
+static_assert(kTileSize == (1 << kTileShift));
 
 struct TileCoord {
     int tx = 0, ty = 0;

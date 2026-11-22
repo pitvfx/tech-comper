@@ -73,10 +73,10 @@ Adding a node: subclass `tc::graph::Node`, then implement `typeName`, `getRegion
 - Look-ahead and playback caching (OpenRV/xStudio style): a background prefetch fills the frames around the playhead, at lower priority than interactive requests.
 
 ### Pixel access
-- `sample(node, frame, x, y, channel)` and `readRegion(...)` go through the same pull path, so a lookup is always valid and cached. There is no separate "debug" code path.
+- `sample(node, frame, x, y, channel)`, `readRegion(...)` and `view(...)` go through the same pull path, so a lookup is always valid and cached. There is no separate "debug" code path.
 - The DSL can read any input at any coordinate and any frame (e.g. `A(x+1, y, frame-1).r`). The DSL compiler must work out a conservative ROI for each input from the expression, and fall back to the full RoD when it can't prove a bound.
 - The full-RoD fallback is the common case for data-dependent lookups (reprojection, warps through motion or depth). One frame reprojected from ±10 neighbours needs ~300 MB at 720p RGBA+Z, and GBs at 4K multichannel. The cache budget and prefetch must handle that.
-- Copying input tiles is too slow for these kernels: a warm 2K `readRegion` takes ~15 ms, so 20 frames take ~300 ms, more than the kernel itself (~90 ms). Kernels need zero-copy random access: look up tile pointers in the cache (per tile or per sample), not copies into assembled buffers. Build and benchmark this before the DSL.
+- Copying input tiles is too slow for these kernels: a warm 2K `readRegion` takes ~15 ms, so 20 frames take ~285 ms, more than the kernel itself (~90 ms). `Evaluator::view(node, ctx, roi)` returns a `render::TileView` instead: it pins the cached tiles (no eviction while alive) and reads them in place. Getting 20 2K frames takes ~0.1 ms. Reads cost ~1.4× a flat `ImageBuffer::at` (finding the tile on every read; `pixel(x, y)` finds it once for all channels). Net, it beats copy-then-read even for coherent full-frame gathers. Numbers: `tc_tests "Multi-frame gather*"`. Not wired into `Node::renderTile` yet: nodes still receive assembled buffers. The Expression node will be the first to take views.
 - Out-of-range reads (coordinates or frames) are safe by construction, with a defined edge mode (black or clamp). Check bounds per tile where possible, not per sample.
 
 ### Expression DSL (JIT)
