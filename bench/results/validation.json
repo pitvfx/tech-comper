@@ -1,0 +1,56 @@
+{
+ "cpp_exprtk": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.95,
+  "mean_err_vs_gt": 0.0039235991425812244,
+  "p99_err_vs_gt": 0.10624711215496063
+ },
+ "cpp_exprtk_matrix": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.95,
+  "mean_err_vs_gt": 0.0039235991425812244,
+  "p99_err_vs_gt": 0.10624711215496063
+ },
+ "cpp_native_hoisted": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.95,
+  "mean_err_vs_gt": 0.0039235991425812244,
+  "p99_err_vs_gt": 0.10624711215496063
+ },
+ "cpp_native_literal": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.95,
+  "mean_err_vs_gt": 0.0039235991425812244,
+  "p99_err_vs_gt": 0.10624711215496063
+ },
+ "luajit": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.95,
+  "mean_err_vs_gt": 0.0039235991425812244,
+  "p99_err_vs_gt": 0.10624711215496063
+ },
+ "luajit_matrix": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.95,
+  "mean_err_vs_gt": 0.0039235991425812244,
+  "p99_err_vs_gt": 0.10624711215496063
+ },
+ "python_cpython": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.96,
+  "mean_err_vs_gt": 0.011250966228544712,
+  "p99_err_vs_gt": 0.1395687758922577
+ },
+ "python_numba": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.95,
+  "mean_err_vs_gt": 0.0039235991425812244,
+  "p99_err_vs_gt": 0.10624711215496063
+ },
+ "python_numba_matrix": {
+  "max_diff_vs_ref": 0.0,
+  "coverage_pct": 99.95,
+  "mean_err_vs_gt": 0.0039235991425812244,
+  "p99_err_vs_gt": 0.10624711215496063
+ }
+}
