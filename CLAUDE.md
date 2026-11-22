@@ -66,6 +66,7 @@ Adding a node: subclass `tc::graph::Node`, then implement `typeName`, `getRegion
 - Each node implements `getRegionOfDefinition`, `getRegionsOfInterest(outputROI) → per-input ROI`, `isIdentity` (pass the request straight through), and `renderTile`.
 - The evaluator walks upstream, works out the tiles needed on each input, schedules missing tiles as TBB tasks, and renders only those.
 - Tiles are a fixed size (`image::kTileSize` = 256), on a grid anchored at pixel (0, 0). Negative coordinates are valid. `renderTile` gets `out` with bounds = tile ∩ RoD, plus one assembled input buffer per input that covers exactly that input's ROI.
+- Work items for threads are finer than cache tiles. Whole 256² tiles are too coarse for heavy kernels: 720p is only 15 tiles, so 12 threads idle at the end. The reprojection benchmark hands out 16-row strips within each tile (171 → 142 ms on 12 threads). The TBB scheduler should do the same: cache and key by tile, schedule by strip.
 - Known costs to fix as the engine matures: `readRegion` allocates, zeroes and copies tiles into a new buffer (a warm full 2K RGBA read takes about 15 ms in Release; this blocks multi-frame DSL kernels, see Pixel access). `nodeHash` is recomputed recursively on every request.
 
 ### Tile cache

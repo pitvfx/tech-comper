@@ -256,16 +256,22 @@ void reprojectBox(const Inputs& in, int W, int H, const Box2i& box, tc::image::I
     }
 }
 
-// Whole frame, split into engine tiles handed out dynamically to `threads` workers
-// (stand-in for the TBB tile scheduler, which doesn't exist yet).
+// Rows per work item. Whole 256x256 tiles are too coarse for heavy kernels: 1280x720 is only 15
+// tiles, so 12 threads sit idle at the end (hoisted, 12 threads: 171 ms with tiles, 142 ms with strips).
+inline constexpr int kStripRows = 16;
+
+// Whole frame, split into engine tiles and each tile into kStripRows-row strips, handed out
+// dynamically to `threads` workers (stand-in for the TBB tile scheduler, which doesn't exist yet).
 template <bool HOIST>
 void reprojectCleanup(const Inputs& in, int W, int H, int threads, tc::image::ImageBuffer& out) {
-    std::vector<tc::image::TileCoord> tiles;
-    tc::image::forEachTile(Box2i{0, 0, W, H}, [&](tc::image::TileCoord t) { tiles.push_back(t); });
+    std::vector<Box2i> strips;
+    tc::image::forEachTile(Box2i{0, 0, W, H}, [&](tc::image::TileCoord t) {
+        const Box2i b = tc::image::tileBox(t).intersect({0, 0, W, H});
+        for (int y = b.y1; y < b.y2; y += kStripRows) strips.push_back({b.x1, y, b.x2, std::min(y + kStripRows, b.y2)});
+    });
     std::atomic<std::size_t> next{0};
     auto work = [&] {
-        for (std::size_t i; (i = next.fetch_add(1)) < tiles.size();)
-            reprojectBox<HOIST>(in, W, H, tc::image::tileBox(tiles[i]).intersect({0, 0, W, H}), out);
+        for (std::size_t i; (i = next.fetch_add(1)) < strips.size();) reprojectBox<HOIST>(in, W, H, strips[i], out);
     };
     if (threads <= 1) return work();
     std::vector<std::thread> pool;
