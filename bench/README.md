@@ -70,5 +70,20 @@ nur an Texturkanten (bilineare Interpolation). Abdeckung 99,95 %.
 ## Port in die Engine
 `tests/bench_reproject.cpp` + `tests/reproject_scene.h`: Szene (Port von `gen/generate.py`) als
 Source-Node, Cleanup als natives C++ über `TileView`. Ausgabe bitgleich mit `out/cpp_native_hoisted.f32`
-(Zeilen gespiegelt, Engine ist y-oben). Release, Ryzen 5 5500U: vorberechnet 0,94 s (1 Thread) /
-0,14 s (12 Threads), wörtlich 1,72 s / 0,28 s (Threads bekommen 16-Zeilen-Streifen statt ganzer Tiles). Lauf: `build/release/tests/tc_tests "Reprojection cleanup 1280*"`.
+(Zeilen gespiegelt, Engine ist y-oben). Threads bekommen 16-Zeilen-Streifen statt ganzer Tiles.
+
+Ryzen 5 5500U, GCC 11.4, Preset `release-native` (`-O3 -march=native`), Mittelwert aus 20 Läufen:
+
+| Variante | 1 Thread | 12 Threads | zum Vergleich: C++ nativ oben |
+|---|---|---|---|
+| vorberechnet (Matrix pro Frame) | 0,75 s | 0,113 s | 0,65 s / 0,107 s |
+| wörtlich (sin/cos pro Pixel) | 1,51 s | 0,239 s | 1,54 s / 0,243 s |
+
+21 Frames als Views bereitstellen: 31 µs. Der Rest zum nativen C++ (ca. 15 % bei 1 Thread) kommt
+von planaren Kanälen und der Tile-Suche pro Zugriff. Mit dem Preset `release` (ohne `-march=native`)
+waren es 0,94 s / 0,142 s bzw. 1,72 s / 0,281 s.
+
+```
+cmake --preset release-native && cmake --build --preset release-native -j
+./build/release-native/tests/tc_tests "Reprojection cleanup 1280*"
+```
