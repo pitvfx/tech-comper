@@ -65,7 +65,7 @@ Adding a node: subclass `tc::graph::Node`, then implement `typeName`, `getRegion
 - Each node implements `getRegionOfDefinition`, `getRegionsOfInterest(outputROI) → per-input ROI`, `isIdentity` (pass the request straight through), and `renderTile`.
 - The evaluator walks upstream, works out the tiles needed on each input, schedules missing tiles as TBB tasks, and renders only those.
 - Tiles are a fixed size (`image::kTileSize` = 256), on a grid anchored at pixel (0, 0). Negative coordinates are valid. `renderTile` gets `out` with bounds = tile ∩ RoD, plus one assembled input buffer per input that covers exactly that input's ROI.
-- Known costs to fix as the engine matures: `readRegion` allocates, zeroes and copies tiles into a new buffer (a warm full 2K RGBA read takes about 15 ms in Release). `nodeHash` is recomputed recursively on every request.
+- Known costs to fix as the engine matures: `readRegion` allocates, zeroes and copies tiles into a new buffer (a warm full 2K RGBA read takes about 15 ms in Release; this blocks multi-frame DSL kernels, see Pixel access). `nodeHash` is recomputed recursively on every request.
 
 ### Tile cache
 - Key = hash(node type + knob values at frame + input keys, recursively + frame + channel + mip + tile coords). A key changes whenever anything upstream changes, so invalidation happens automatically.
@@ -75,6 +75,9 @@ Adding a node: subclass `tc::graph::Node`, then implement `typeName`, `getRegion
 ### Pixel access
 - `sample(node, frame, x, y, channel)` and `readRegion(...)` go through the same pull path, so a lookup is always valid and cached. There is no separate "debug" code path.
 - The DSL can read any input at any coordinate and any frame (e.g. `A(x+1, y, frame-1).r`). The DSL compiler must work out a conservative ROI for each input from the expression, and fall back to the full RoD when it can't prove a bound.
+- The full-RoD fallback is the common case for data-dependent lookups (reprojection, warps through motion or depth). One frame reprojected from ±10 neighbours needs ~300 MB at 720p RGBA+Z, and GBs at 4K multichannel. The cache budget and prefetch must handle that.
+- Copying input tiles is too slow for these kernels: a warm 2K `readRegion` takes ~15 ms, so 20 frames take ~300 ms, more than the kernel itself (~90 ms). Kernels need zero-copy random access: look up tile pointers in the cache (per tile or per sample), not copies into assembled buffers. Build and benchmark this before the DSL.
+- Out-of-range reads (coordinates or frames) are safe by construction, with a defined edge mode (black or clamp). Check bounds per tile where possible, not per sample.
 
 ### Expression DSL (JIT)
 - Pipeline: source → AST → typed SSA IR (owned by the project) → LLVM IR → ORC JIT → native function `void kernel(TileCtx*)`.
@@ -82,6 +85,14 @@ Adding a node: subclass `tc::graph::Node`, then implement `typeName`, `getRegion
 - Vectorise across pixels (SPMD style, as OSL/ISPC do). Planar float32 layout makes loads contiguous.
 - Cache compiled kernels by hash of the source + input channel layout.
 - Error messages report source line and column. Artists will read them.
+- The findings below come from `bench/` (reprojection cleanup, 1280×720, 20 samples/pixel, Ryzen 5 5500U; see `bench/README.md`):
+  - **JIT is mandatory.** An AST interpreter (ExprTk) was ~30× slower than native code, and CPython ~500×. The interpreter backend is for debugging and as a reference only, never the path artists rely on. Python never runs per-pixel code.
+  - **Compile latency is a first-class budget.** Target tens of ms per kernel. Numba ran fast but took ~9 s to compile, which no interactive tool can accept. LuaJIT compiled in <1 ms and ran within 1.3× of native. Use a lean pass pipeline, the kernel cache, and optionally run the interpreter while the JIT compiles in the background.
+  - **Uniform/varying analysis (OSL style).** Compute values that depend only on frame, knobs, camera or constants once per tile/frame, outside the pixel loop. This gave 1.9–2.6×. Ship `mat3`/`mat4`, camera access and `project`/`unproject` builtins so artists don't hand-write trig.
+  - LLVM output can beat our hand-written C++ (Numba 0.50 s vs GCC 11 native 0.65 s). An Expression node can match built-in nodes.
+  - Scaling was ~6× on 6 cores / 12 threads. Plan for physical cores, not SMT.
+  - Storage stays float32. Math defaults to float, but the DSL must allow `double` (at least for uniforms such as camera matrices): world-space positions in cm combined with tight depth tests may need it.
+  - SPMD gains for branchy, gather-heavy kernels are unmeasured (the bench ran scalar code). Measure them before relying on them.
 
 ### Images
 - Internal format: float32, planar, one buffer per named channel (`rgba.red`, `depth.Z`, `motion.u`, AOVs …), following EXR layer naming.
