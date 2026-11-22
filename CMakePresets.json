@@ -28,6 +28,14 @@
       }
     },
     {
+      "name": "release-native",
+      "inherits": "release",
+      "displayName": "Release tuned for this CPU (-march=native, local benchmarks only)",
+      "cacheVariables": {
+        "TC_NATIVE_ARCH": "ON"
+      }
+    },
+    {
       "name": "dev-app",
       "inherits": "dev",
       "displayName": "Debug + sanitizers + Qt app",
@@ -39,6 +47,7 @@
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
     { "name": "release", "configurePreset": "release" },
+    { "name": "release-native", "configurePreset": "release-native" },
     { "name": "dev-app", "configurePreset": "dev-app" }
   ],
   "testPresets": [

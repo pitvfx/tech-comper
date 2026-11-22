@@ -6,6 +6,7 @@ option(TC_BUILD_TOOLS "Build command-line tools (tc-sample)" ON)
 option(TC_ENABLE_IO "Build the io module (OpenImageIO Read node; vcpkg feature: io)" ON)
 option(TC_BUILD_APP "Build the Qt 6 application (vcpkg feature: app)" OFF)
 option(TC_SANITIZE "Enable ASan + UBSan (GCC/Clang only)" OFF)
+option(TC_NATIVE_ARCH "Optimise for the build machine's CPU (-march=native); binaries may not run on other CPUs" OFF)
 
 # Use vcpkg automatically when VCPKG_ROOT is set and no toolchain was given.
 if(NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})

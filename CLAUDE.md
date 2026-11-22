@@ -20,6 +20,7 @@ Status: early stage. The sections below record the decisions already made. Follo
 ## Commands
 - Configure + build: `cmake --preset dev && cmake --build --preset dev -j` (Debug + ASan/UBSan on GCC/Clang)
 - Release build: `cmake --preset release && cmake --build --preset release -j`
+- CPU-tuned Release for local benchmarks: preset `release-native` (`TC_NATIVE_ARCH=ON` adds `-march=native`, or `-mcpu=native` where needed; ignored on MSVC). Its binaries only run on the build CPU, so it stays off by default. Before/after numbers in PRs compare like with like: both `release` or both `release-native`. Reprojection benchmark, hoisted, 1 / 12 threads: 0.94 / 0.142 s in `release`, 0.76 / 0.121 s in `release-native`.
 - With the Qt app: preset `dev-app` (needs Qt 6 via vcpkg or the system)
 - All tests: `ctest --preset dev`
 - One test case: `./build/dev/tests/tc_tests "<test name>"`, or by tag, e.g. `"[cache]"`

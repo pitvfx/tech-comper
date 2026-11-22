@@ -5,6 +5,28 @@ if(TC_SANITIZE AND NOT MSVC)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+# Opt-in: tune for the build machine's CPU. Off by default because the binaries then need that CPU
+# (or a newer one). Meant for local benchmarking; distributed builds keep the portable baseline.
+if(TC_NATIVE_ARCH)
+  if(MSVC)
+    message(WARNING "TC_NATIVE_ARCH: MSVC has no -march=native equivalent; ignored. "
+                    "Set e.g. /arch:AVX2 in CMAKE_CXX_FLAGS instead.")
+  else()
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag(-march=native TC_HAS_MARCH_NATIVE)
+    if(TC_HAS_MARCH_NATIVE)
+      add_compile_options(-march=native)
+    else()
+      check_cxx_compiler_flag(-mcpu=native TC_HAS_MCPU_NATIVE)  # some AArch64 Clangs
+      if(TC_HAS_MCPU_NATIVE)
+        add_compile_options(-mcpu=native)
+      else()
+        message(WARNING "TC_NATIVE_ARCH: compiler accepts neither -march=native nor -mcpu=native; ignored.")
+      endif()
+    endif()
+  endif()
+endif()
+
 # Apply project warning flags to a target.
 function(tc_target_warnings target)
   if(MSVC)
