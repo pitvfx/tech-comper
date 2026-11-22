@@ -24,7 +24,8 @@ Status: early stage. The sections below record the decisions already made. Follo
 - All tests: `ctest --preset dev`
 - One test case: `./build/dev/tests/tc_tests "<test name>"`, or by tag, e.g. `"[cache]"`
 - Poke the engine by hand: `./build/dev/bin/tc-sample --gain 2 --translate 300,40 400 100`, or `--read plate.####.exr --frame 1001 960 540` (see `--help`). It builds Constant-or-Read → Multiply → Translate from flags and prints pixel values or region stats, with cold vs cached timings. Use `build/release/bin/` for meaningful timings. Its smoke tests run under ctest.
-- Benchmarks (hidden from ctest): `./build/release/tests/tc_tests "[!benchmark]"`. Run in Release only, never Debug.
+- Benchmarks (hidden from ctest): `./build/release/tests/tc_tests "[!benchmark]"`. Run in Release only, never Debug. A tag filter such as `"[view]"` also selects hidden benchmarks, so exclude them with `"[view]~[!benchmark]"` in Debug.
+- `bench/` reprojection cleanup, ported into the engine: `tc_tests "Reprojection cleanup 1280*"` (scene node + native kernel reading through `TileView`, in `tests/reproject_scene.h`). Its output is bit-identical to `bench/out/cpp_native_hoisted.f32` with the rows flipped. This is the target the Expression node must reach.
 - No generator is pinned, so Linux uses Makefiles. On Windows/MSVC the default generator is multi-config, so binaries land under `build/<preset>/tests/<Config>/`.
 
 ## Architecture
