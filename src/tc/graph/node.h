@@ -9,12 +9,22 @@
 #include "tc/core/hash.h"
 #include "tc/image/channel.h"
 #include "tc/image/image_buffer.h"
+#include "tc/image/tile_view.h"
 
 namespace tc::graph {
 
 struct RenderContext {
     double frame = 0.0;
 };
+
+// How the evaluator hands a node its inputs in renderTile.
+enum class InputAccess {
+    Buffers,  // Node::renderTile: one assembled (copied) ImageBuffer per input and frame, exactly the ROI
+    Views,    // ViewNode::renderTileViews: one zero-copy TileView per input and frame, random access
+};
+
+// Frames needed from each input: frames[i] lists the frames of input i, in the order they are passed.
+using FramesNeeded = std::vector<std::vector<double>>;
 
 // Base class for every image-processing node. Nodes are evaluated by tc::render::Evaluator:
 // all methods must be const, deterministic given (params, inputs, frame), and thread-safe.
@@ -25,6 +35,8 @@ public:
     Node& operator=(const Node&) = delete;
 
     virtual std::string_view typeName() const = 0;
+
+    InputAccess inputAccess() const { return access_; }
 
     int inputCount() const { return static_cast<int>(inputs_.size()); }
     const Node* input(int i) const { return inputs_.at(static_cast<std::size_t>(i)); }
@@ -40,6 +52,12 @@ public:
     virtual std::vector<core::Box2i> getRegionsOfInterest(const RenderContext& ctx,
                                                           const core::Box2i& outRoi) const;
 
+    // Frames needed from each input to render ctx.frame: one list per input. std::nullopt (the
+    // default, and allocation-free) means {ctx.frame} for every input. Must not depend on the ROI.
+    // Every listed frame is part of the cache key, so a node that reads other frames (time
+    // offsets, frame blends, reprojection) must list them all here.
+    virtual std::optional<FramesNeeded> getFramesNeeded(const RenderContext&) const { return std::nullopt; }
+
     // If the output is exactly one input, return its index; the evaluator then skips this node.
     virtual std::optional<int> isIdentity(const RenderContext&) const { return std::nullopt; }
 
@@ -47,16 +65,40 @@ public:
     // hashed by the evaluator. Missing a parameter here means stale cached pixels.
     virtual void hashParams(core::Hasher& h, const RenderContext& ctx) const = 0;
 
-    // Fill out (bounds = tile ∩ RoD, channels = getChannels()). inputs[i] covers exactly
+    // Fill out (bounds = tile ∩ RoD, channels = getChannels()). inputs holds one buffer per input
+    // and needed frame, flattened in getFramesNeeded() order: input 0's frames, then input 1's, ...
+    // With the default (one frame per input), inputs[i] is input i. Each buffer covers exactly
     // getRegionsOfInterest(...)[i]; it has no channels if input i is unconnected.
     virtual void renderTile(const RenderContext& ctx, std::span<const image::ImageBuffer> inputs,
                             image::ImageBuffer& out) const = 0;
 
 protected:
-    explicit Node(int numInputs) : inputs_(static_cast<std::size_t>(numInputs), nullptr) {}
+    explicit Node(int numInputs, InputAccess access = InputAccess::Buffers)
+        : access_(access), inputs_(static_cast<std::size_t>(numInputs), nullptr) {}
 
 private:
+    InputAccess access_;
     std::vector<const Node*> inputs_;
+};
+
+// Base for nodes that read their inputs with random access instead of from assembled buffers:
+// the Expression node, warps, reprojection. Each input frame arrives as a TileView over
+// roi ∩ input RoD, where roi comes from getRegionsOfInterest(). Return the input's full RoD (or
+// anything larger) there when the reads can't be bounded; nothing is copied, so that is cheap.
+class ViewNode : public Node {
+public:
+    // Fill out (bounds = tile ∩ RoD, channels = getChannels()). inputs holds one view per input and
+    // needed frame, flattened in getFramesNeeded() order. A view is empty (no channels) if its input
+    // is unconnected. Views stay valid for the duration of the call; read pixels, don't keep them.
+    virtual void renderTileViews(const RenderContext& ctx, std::span<const image::TileView> inputs,
+                                 image::ImageBuffer& out) const = 0;
+
+protected:
+    explicit ViewNode(int numInputs) : Node(numInputs, InputAccess::Views) {}
+
+private:
+    // The evaluator calls renderTileViews() for InputAccess::Views; this is never called.
+    void renderTile(const RenderContext&, std::span<const image::ImageBuffer>, image::ImageBuffer&) const final;
 };
 
 }  // namespace tc::graph

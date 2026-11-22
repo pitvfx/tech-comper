@@ -1,17 +1,22 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <string_view>
 #include <vector>
 
 #include "tc/core/box.h"
 #include "tc/image/channel.h"
+#include "tc/image/image_buffer.h"
 #include "tc/image/tile.h"
-#include "tc/render/tile_cache.h"
 
-namespace tc::render {
+namespace tc::image {
 
-// Read-only, zero-copy random access to a node's output over a region, built by Evaluator::view().
+// A rendered tile, shared between the tile cache and its readers.
+using TilePtr = std::shared_ptr<const ImageBuffer>;
+
+// Read-only, zero-copy random access to a node's output over a region. Built by
+// render::Evaluator::view(), and handed to graph::ViewNode::renderTileViews().
 //
 // Holds references to the cached tiles covering bounds(), so they cannot be evicted while the view
 // lives, and looks pixels up directly in them: no allocation, no copy, O(1) per sample. Immutable
@@ -23,9 +28,13 @@ class TileView {
 public:
     TileView() = default;
 
-    // roi ∩ RoD of the viewed node. Pixels outside it read as 0 (at) or as the nearest edge pixel (atClamped).
+    // tiles: one per grid tile overlapping bounds, in forEachTile order (row-major), each with
+    // bounds = tile ∩ (a region containing `bounds`) and exactly `channels`. Empty bounds -> empty view.
+    TileView(core::Box2i bounds, ChannelSet channels, std::vector<TilePtr> tiles);
+
+    // Pixels outside bounds() read as 0 (at) or as the nearest edge pixel (atClamped).
     const core::Box2i& bounds() const { return bounds_; }
-    const image::ChannelSet& channels() const { return channels_; }
+    const ChannelSet& channels() const { return channels_; }
     int channelIndex(std::string_view name) const { return channels_.indexOf(name); }
 
     // c must be a valid index from channelIndex().
@@ -58,8 +67,6 @@ public:
     std::size_t tileCount() const { return tiles_.size(); }
 
 private:
-    friend class Evaluator;
-
     // Geometry of one tile buffer (bounds = tile ∩ RoD, so edge tiles are smaller).
     struct Slot {
         int x1 = 0, y1 = 0, stride = 0;
@@ -73,14 +80,14 @@ private:
     float lookup(int c, int x, int y) const { return locate(x, y)[c]; }
 
     // Arithmetic shift == floor division for negative coordinates too (guaranteed since C++20).
-    static int floorTile(int v) { return v >> image::kTileShift; }
+    static int floorTile(int v) { return v >> kTileShift; }
 
     core::Box2i bounds_;
-    image::ChannelSet channels_;
+    ChannelSet channels_;
     int tx1_ = 0, ty1_ = 0, tilesX_ = 0;
     std::vector<TilePtr> tiles_;        // keeps the cached buffers alive (pinned against eviction)
     std::vector<Slot> slots_;           // [tile], row-major over the tile grid of bounds_
     std::vector<const float*> planes_;  // [tile * channelCount + c]
 };
 
-}  // namespace tc::render
+}  // namespace tc::image

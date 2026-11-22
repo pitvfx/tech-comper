@@ -47,7 +47,8 @@ TEST_CASE("Reprojection cleanup matches ground truth and both variants agree", "
     tc::render::TileCache cache(512ull << 20);
     tc::render::Evaluator ev(cache);
 
-    const rp::Inputs in = rp::acquire(ev, scene, kFrame, kOffset, kFrame);
+    const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOffset, kFrame);
+    const rp::Inputs& in = fr.in;
     REQUIRE(in.views.size() == 2 * kOffset + 1);
 
     const tc::image::ChannelSet rgba = tc::image::rgbaChannels();
@@ -67,6 +68,34 @@ TEST_CASE("Reprojection cleanup matches ground truth and both variants agree", "
     CHECK(s.meanErr < 0.02);   // bench/ at 1280x720: 0.0039 (edges weigh more at low resolution)
 }
 
+TEST_CASE("ReprojectCleanup as a ViewNode matches the direct kernel", "[render][reproject][view]") {
+    constexpr int W = 320, H = 180;
+    tc::graph::Graph g;
+    auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
+    auto& cleanup = g.create<rp::ReprojectCleanup>(kOffset, kFrame);
+    cleanup.setInput(0, &scene);
+    tc::render::TileCache cache(512ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{double(kFrame)};
+
+    // Through the evaluator: one output tile per renderTileViews call, 21 views of the scene each.
+    const auto viaNode = ev.readRegion(&cleanup, ctx, Box2i{0, 0, W, H});
+    REQUIRE(viaNode.channels() == tc::image::rgbaChannels());
+
+    const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOffset, kFrame);
+    tc::image::ImageBuffer direct(Box2i{0, 0, W, H}, tc::image::rgbaChannels());
+    rp::reprojectCleanup<true>(fr.in, W, H, 1, direct);
+
+    for (int c = 0; c < 4; ++c)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) REQUIRE(viaNode.at(c, x, y) == direct.at(c, x, y));
+
+    // The node reads frames 200..220, so all of them are in its key.
+    const auto key = ev.nodeHash(cleanup, ctx);
+    CHECK(ev.nodeHash(cleanup, tc::graph::RenderContext{kFrame + 1.0}) != key);
+    CHECK(cache.size() == 21 * 2 + 2);  // 320x180 = 2 tiles per scene frame, + 2 output tiles
+}
+
 TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][render][reproject]") {
     constexpr int W = 1280, H = 720;
     tc::graph::Graph g;
@@ -74,7 +103,8 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
     tc::render::TileCache cache(1ull << 30);  // 21 frames x 4 channels x 3.7 MB = 310 MB
     tc::render::Evaluator ev(cache);
 
-    const rp::Inputs in = rp::acquire(ev, scene, kFrame, kOffset, kFrame);  // renders the scene once
+    const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOffset, kFrame);  // renders the scene once
+    const rp::Inputs& in = fr.in;
     const int threads = int(std::max(1u, std::thread::hardware_concurrency()));
     tc::image::ImageBuffer out(Box2i{0, 0, W, H}, tc::image::rgbaChannels());
 
@@ -82,6 +112,14 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
     const Stats s = compare(out, in.view(kFrame));
     CHECK(s.coverage > 0.999);
     CHECK(s.meanErr < 0.006);
+
+    auto& cleanup = g.create<rp::ReprojectCleanup>(kOffset, kFrame);
+    cleanup.setInput(0, &scene);
+    const tc::graph::RenderContext ctx{double(kFrame)};
+    BENCHMARK("ReprojectCleanup node via Evaluator::readRegion (output re-rendered, scene cached), 1 thread") {
+        cleanup.bumpGeneration();
+        return ev.readRegion(&cleanup, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+    };
 
     BENCHMARK("acquire 21 frames as views (warm)") {
         return rp::acquire(ev, scene, kFrame, kOffset, kFrame).views.size();
