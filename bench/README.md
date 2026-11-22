@@ -38,20 +38,30 @@ git clone --depth 1 https://github.com/ArashPartow/exprtk.git third_party/exprtk
 Für echtes Footage: `data/exr/plate.####.exr` (Kanäle RGBA + depth.Z) und `data/camera.json`
 im Format von `gen/generate.py` ablegen, dann `common/prep.py` und die Engines starten.
 
-## Ergebnisse (1280×720, Frame 210, Offset 10 → 20 Samples/Pixel, 2 vCPU Cloud-VM, keine GPU)
-Laufzeit ohne Datei-I/O, bestes von 3 Läufen. Messrauschen der VM ca. ±20 %.
+## Ergebnisse (1280×720, Frame 210, Offset 10 → 20 Samples/Pixel, Ryzen 5 5500U 6 Kerne/12 Threads, GCC 11.4, keine GPU)
+Laufzeit ohne Datei-I/O, bestes von 3 Läufen, je Konfiguration ein Durchlauf von `run_all.sh`.
+12 Threads = alle logischen Kerne (inkl. SMT).
 
-| Engine | Ausführung | 1 Thread | 2 Threads | Kompilieren |
+| Engine | Ausführung | 1 Thread | 12 Threads | Kompilieren |
 |---|---|---|---|---|
-| C++ nativ, Rotationen vorberechnet | Referenz, keine Expression | 0,85 s | 0,39 s | – |
-| C++ nativ, wörtlich wie Expression | Referenz, keine Expression | 1,38 s | 0,70–0,93 s | – |
-| **Numba (Python-Syntax)** | LLVM-JIT | 1,42 s | 0,71 s | ~6–7 s |
-| **Numba, Matrix-Variante** | LLVM-JIT | 0,78 s | **0,38 s** | ~6–7 s |
-| **LuaJIT** | Tracing-JIT | 1,84 s | 0,80 s | < 1 ms |
-| **LuaJIT, Matrix-Variante** | Tracing-JIT | 0,84 s | 0,60 s | < 1 ms |
-| ExprTk (C++) | AST-Interpreter | 17,1 s | 11,3 s | ~1,5 ms |
-| ExprTk, Matrix-Variante | AST-Interpreter | 18,5 s | 9,6 s | ~1,5 ms |
-| CPython | Interpreter | ~179 s (hochgerechnet) | – | – |
+| C++ nativ, Rotationen vorberechnet | Referenz, keine Expression | 0,65 s | 0,107 s | – |
+| C++ nativ, wörtlich wie Expression | Referenz, keine Expression | 1,54 s | 0,243 s | – |
+| **Numba (Python-Syntax)** | LLVM-JIT | 1,31 s | 0,217 s | ~9 s |
+| **Numba, Matrix-Variante** | LLVM-JIT | **0,50 s** | **0,087 s** | ~9,5 s |
+| **LuaJIT** | Tracing-JIT | 1,63 s | 0,262 s | < 1 ms |
+| **LuaJIT, Matrix-Variante** | Tracing-JIT | 0,84 s | 0,124 s | < 1 ms |
+| ExprTk (C++) | AST-Interpreter | 20,7 s | 4,80 s | ~1 ms |
+| ExprTk, Matrix-Variante | AST-Interpreter | 19,3 s | 4,62 s | ~1 ms |
+| CPython | Interpreter | ~315 s (hochgerechnet) | – | – |
+
+Die JITs und C++ skalieren mit 12 Threads etwa 6×, ExprTk nur etwa 4,3×. Numba (Matrix) ist
+schneller als die native C++-Referenz; die Referenz ist also keine Obergrenze (vermutlich
+optimiert LLVM die Zugriffe besser als GCC 11). Die Matrix-Variante (Rotationen pro Frame statt
+pro Pixel) bringt bei C++ und den JITs 1,9–2,6×, bei ExprTk kaum etwas (der Interpreter-Overhead
+überwiegt).
+
+Ein früherer Lauf auf einer 2-vCPU-Cloud-VM (Messrauschen ca. ±20 %) zeigte ähnliche Verhältnisse
+bei 1 Thread: C++ vorberechnet 0,85 s, Numba Matrix 0,78 s, LuaJIT Matrix 0,84 s, ExprTk 17,1 s.
 
 Alle Ausgaben sind bitgleich mit der C++-Referenz (max. Differenz 0,0). Gegenüber der Ground
 Truth (Originalframe, statische Szene) beträgt der mittlere Fehler 0,004; Abweichungen gibt es
