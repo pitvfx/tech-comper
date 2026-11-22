@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <cmath>
+#include <map>
 
 #include "tc/graph/graph.h"
 #include "tc/nodes/constant.h"
@@ -32,6 +34,74 @@ public:
 
 private:
     Box2i format_;
+};
+
+// Test node: "v" = x + 1000 * y + 1e6 * frame (exact in float for small images and frames).
+// `version[frame]` stands in for per-frame inputs such as a file's mtime: it is hashed per frame.
+class FrameSource final : public tc::graph::Node {
+public:
+    explicit FrameSource(Box2i format) : Node(0), format_(format) {}
+    std::string_view typeName() const override { return "FrameSource"; }
+    Box2i getRegionOfDefinition(const RenderContext&) const override { return format_; }
+    tc::image::ChannelSet getChannels(const RenderContext&) const override { return {"v"}; }
+    void hashParams(tc::core::Hasher& h, const RenderContext& ctx) const override {
+        h.add(format_);
+        auto it = version.find(static_cast<int>(std::lround(ctx.frame)));
+        h.add(it == version.end() ? 0 : it->second);
+    }
+    void renderTile(const RenderContext& ctx, std::span<const tc::image::ImageBuffer>,
+                    tc::image::ImageBuffer& out) const override {
+        const Box2i& b = out.bounds();
+        for (int y = b.y1; y < b.y2; ++y)
+            for (int x = b.x1; x < b.x2; ++x) out.at(0, x, y) = float(x + 1000 * y + 1e6 * ctx.frame);
+    }
+    std::map<int, int> version;
+
+private:
+    Box2i format_;
+};
+
+// Buffers path with other frames: out = in(frame - 1) + in(frame + 1).
+class FrameSum final : public tc::graph::Node {
+public:
+    FrameSum() : Node(1) {}
+    std::string_view typeName() const override { return "FrameSum"; }
+    Box2i getRegionOfDefinition(const RenderContext& ctx) const override { return input(0)->getRegionOfDefinition(ctx); }
+    void hashParams(tc::core::Hasher&, const RenderContext&) const override {}
+    std::optional<tc::graph::FramesNeeded> getFramesNeeded(const RenderContext& ctx) const override {
+        return tc::graph::FramesNeeded{{ctx.frame - 1, ctx.frame + 1}};
+    }
+    void renderTile(const RenderContext&, std::span<const tc::image::ImageBuffer> inputs,
+                    tc::image::ImageBuffer& out) const override {
+        REQUIRE(inputs.size() == 2);
+        const Box2i& b = out.bounds();
+        for (int y = b.y1; y < b.y2; ++y)
+            for (int x = b.x1; x < b.x2; ++x) out.at(0, x, y) = inputs[0].at(0, x, y) + inputs[1].at(0, x, y);
+    }
+};
+
+// Views path: out(x, y) = in(x + 300, y - 1, frame - 1), reading across tile seams; 0 outside.
+class ShiftBack final : public tc::graph::ViewNode {
+public:
+    ShiftBack() : ViewNode(1) {}
+    std::string_view typeName() const override { return "ShiftBack"; }
+    Box2i getRegionOfDefinition(const RenderContext& ctx) const override { return input(0)->getRegionOfDefinition(ctx); }
+    void hashParams(tc::core::Hasher&, const RenderContext&) const override {}
+    std::optional<tc::graph::FramesNeeded> getFramesNeeded(const RenderContext& ctx) const override { return tc::graph::FramesNeeded{{ctx.frame - 1}}; }
+    std::vector<Box2i> getRegionsOfInterest(const RenderContext&, const Box2i& outRoi) const override {
+        return {outRoi.translated(300, -1)};  // exact bound: views need not be the whole input
+    }
+    void renderTileViews(const RenderContext&, std::span<const tc::image::TileView> inputs,
+                         tc::image::ImageBuffer& out) const override {
+        REQUIRE(inputs.size() == 1);
+        ++renders;
+        const auto& in = inputs[0];
+        const int c = in.channelIndex("v");
+        const Box2i& b = out.bounds();
+        for (int y = b.y1; y < b.y2; ++y)
+            for (int x = b.x1; x < b.x2; ++x) out.at(0, x, y) = in.at(c, x + 300, y - 1);
+    }
+    mutable std::atomic<int> renders{0};
 };
 
 }  // namespace
@@ -177,4 +247,58 @@ TEST_CASE("TileView::pixel reads all channels of one location; copies stay valid
     CHECK(px[2] == 0.3f);
     CHECK(px[3] == 1.0f);
     CHECK(copy.pixel(600, 0)[0] == 0.0f);  // outside
+}
+
+TEST_CASE("Buffer nodes can read other frames", "[render][frames]") {
+    tc::graph::Graph g;
+    auto& src = g.create<FrameSource>(Box2i{0, 0, 600, 600});
+    auto& sum = g.create<FrameSum>();
+    sum.setInput(0, &src);
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+
+    const RenderContext ctx{5.0};
+    for (int x : {0, 255, 256, 599})
+        CHECK(ev.sample(sum, ctx, x, 300, "v") == float(2 * (x + 1000 * 300) + 1e6 * (4 + 6)));
+}
+
+TEST_CASE("View nodes read other frames across tile seams", "[render][frames][view]") {
+    tc::graph::Graph g;
+    auto& src = g.create<FrameSource>(Box2i{0, 0, 700, 600});
+    auto& shift = g.create<ShiftBack>();
+    shift.setInput(0, &src);
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+    const RenderContext ctx{3.0};
+
+    const auto out = ev.readRegion(&shift, ctx, Box2i{0, 0, 700, 600});
+    for (int y : {1, 255, 256, 257, 599})
+        for (int x : {0, 211, 212, 255, 256, 399})  // x + 300 crosses the 512 seam
+            CHECK(out.at(0, x, y) == float((x + 300) + 1000 * (y - 1) + 1e6 * 2));
+    CHECK(out.at(0, 400, 10) == 0.0f);  // x + 300 = 700: outside the input
+    CHECK(out.at(0, 10, 0) == 0.0f);    // y - 1 = -1: outside the input
+    CHECK(shift.renders == 3 * 3);
+}
+
+TEST_CASE("Cache keys cover every frame a node reads", "[render][frames][cache]") {
+    tc::graph::Graph g;
+    auto& src = g.create<FrameSource>(Box2i{0, 0, 256, 256});
+    auto& shift = g.create<ShiftBack>();  // reads frame - 1
+    shift.setInput(0, &src);
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+    const RenderContext ctx{10.0};
+
+    const float before = ev.sample(shift, ctx, 0, 1, "v");
+    const auto key = ev.nodeHash(shift, ctx);
+
+    src.version[11] = 1;  // a frame shift doesn't read: same key, cached tile reused
+    CHECK(ev.nodeHash(shift, ctx) == key);
+    CHECK(ev.sample(shift, ctx, 0, 1, "v") == before);
+    CHECK(shift.renders == 1);
+
+    src.version[9] = 1;  // the frame it reads (e.g. the file was re-rendered): new key, re-render
+    CHECK(ev.nodeHash(shift, ctx) != key);
+    (void)ev.sample(shift, ctx, 0, 1, "v");
+    CHECK(shift.renders == 2);
 }

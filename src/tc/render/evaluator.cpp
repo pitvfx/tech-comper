@@ -2,9 +2,40 @@
 
 #include <cassert>
 #include <memory>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace tc::render {
+
+namespace {
+
+graph::RenderContext atFrame(const graph::RenderContext& ctx, double frame) {
+    graph::RenderContext c = ctx;
+    c.frame = frame;
+    return c;
+}
+
+// Resolved getFramesNeeded(): frames(i) is the list for input i. Without an override (the common
+// case) every input reads ctx.frame and nothing is allocated.
+class InputFrames {
+public:
+    InputFrames(const graph::Node& node, const graph::RenderContext& ctx)
+        : custom_(node.getFramesNeeded(ctx)), self_(ctx.frame) {
+        assert(!custom_ || custom_->size() == static_cast<std::size_t>(node.inputCount()));
+    }
+    bool custom() const { return custom_.has_value(); }
+    std::span<const double> operator()(int i) const {
+        if (custom_ && static_cast<std::size_t>(i) < custom_->size()) return (*custom_)[static_cast<std::size_t>(i)];
+        return {&self_, 1};
+    }
+
+private:
+    std::optional<graph::FramesNeeded> custom_;
+    double self_;
+};
+
+}  // namespace
 
 image::ImageBuffer Evaluator::readRegion(const graph::Node* node, const graph::RenderContext& ctx,
                                          const core::Box2i& roi) {
@@ -28,35 +59,15 @@ image::ImageBuffer Evaluator::readRegion(const graph::Node* node, const graph::R
 
 TileView Evaluator::view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi) {
     node = resolveIdentity(node, ctx);
-    TileView v;
-    if (!node) return v;
-    v.channels_ = node->getChannels(ctx);
-    v.bounds_ = roi.intersect(node->getRegionOfDefinition(ctx));
-    if (v.bounds_.empty()) {
-        v.bounds_ = {};
-        return v;
-    }
+    if (!node) return {};
+    const core::Box2i bounds = roi.intersect(node->getRegionOfDefinition(ctx));
+    image::ChannelSet channels = node->getChannels(ctx);
+    if (bounds.empty()) return TileView({}, std::move(channels), {});
 
-    v.tx1_ = image::floorDiv(v.bounds_.x1, image::kTileSize);
-    v.ty1_ = image::floorDiv(v.bounds_.y1, image::kTileSize);
-    v.tilesX_ = image::floorDiv(v.bounds_.x2 - 1, image::kTileSize) - v.tx1_ + 1;
-    const int tilesY = image::floorDiv(v.bounds_.y2 - 1, image::kTileSize) - v.ty1_ + 1;
-    const auto count = static_cast<std::size_t>(v.tilesX_) * static_cast<std::size_t>(tilesY);
-    const std::size_t nch = v.channels_.size();
-    v.tiles_.reserve(count);
-    v.slots_.reserve(count);
-    v.planes_.reserve(count * nch);
-
+    std::vector<TilePtr> tiles;
     const core::Hash key = nodeHash(*node, ctx);
-    image::forEachTile(v.bounds_, [&](image::TileCoord t) {  // row-major, matches the slot index
-        TilePtr tile = getTile(*node, ctx, key, t);
-        assert(tile->channels() == v.channels_);
-        const core::Box2i& b = tile->bounds();
-        v.slots_.push_back({b.x1, b.y1, b.width(), v.planes_.size()});
-        for (std::size_t c = 0; c < nch; ++c) v.planes_.push_back(tile->row(static_cast<int>(c), b.y1));
-        v.tiles_.push_back(std::move(tile));
-    });
-    return v;
+    image::forEachTile(bounds, [&](image::TileCoord t) { tiles.push_back(getTile(*node, ctx, key, t)); });
+    return TileView(bounds, std::move(channels), std::move(tiles));
 }
 
 float Evaluator::sample(const graph::Node& node, const graph::RenderContext& ctx, int x, int y,
@@ -81,14 +92,22 @@ const graph::Node* Evaluator::resolveIdentity(const graph::Node* node, const gra
 }
 
 core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderContext& ctx) const {
-    // TODO: memoise per request; diamond-shaped graphs rehash shared upstream nodes.
+    // TODO: memoise per request; diamond-shaped graphs and multi-frame nodes rehash shared upstream
+    // nodes (a node reading 21 frames hashes its upstream chain 21 times).
     core::Hasher h;
     h.add(node.typeName());
     h.add(ctx.frame);
     node.hashParams(h, ctx);
+    const InputFrames frames(node, ctx);
     h.add(node.inputCount());
-    for (int i = 0; i < node.inputCount(); ++i)
-        h.add(node.input(i) ? nodeHash(*node.input(i), ctx) : core::Hash{0});
+    for (int i = 0; i < node.inputCount(); ++i) {
+        const graph::Node* in = node.input(i);
+        const std::span<const double> fs = frames(i);
+        if (frames.custom()) h.add(fs.size());  // default: one frame per input, nothing to delimit
+        // Upstream at every frame read: a change at frame-1 must change this key. The upstream
+        // hash already includes its frame, so the frame value itself isn't hashed again.
+        for (double f : fs) h.add(in ? nodeHash(*in, atFrame(ctx, f)) : core::Hash{0});
+    }
     return h.value();
 }
 
@@ -99,16 +118,25 @@ TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& 
 
     const core::Box2i box = image::tileBox(t).intersect(node.getRegionOfDefinition(ctx));
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
+    const InputFrames frames(node, ctx);
+    auto roiOf = [&](int i) { return static_cast<std::size_t>(i) < rois.size() ? rois[static_cast<std::size_t>(i)] : core::Box2i{}; };
 
-    std::vector<image::ImageBuffer> inputs;
-    inputs.reserve(static_cast<std::size_t>(node.inputCount()));
-    for (int i = 0; i < node.inputCount(); ++i) {
-        const core::Box2i roi = static_cast<std::size_t>(i) < rois.size() ? rois[i] : core::Box2i{};
-        inputs.push_back(readRegion(node.input(i), ctx, roi));
+    // Inputs first, then the output buffer: allocating in this order lets the allocator reuse the
+    // previous tile's (already faulted-in) input memory; the reverse order made cold renders ~1.6x slower.
+    std::shared_ptr<image::ImageBuffer> out;
+    if (node.inputAccess() == graph::InputAccess::Views) {
+        std::vector<TileView> views;
+        for (int i = 0; i < node.inputCount(); ++i)
+            for (double f : frames(i)) views.push_back(view(node.input(i), atFrame(ctx, f), roiOf(i)));
+        out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
+        static_cast<const graph::ViewNode&>(node).renderTileViews(ctx, views, *out);
+    } else {
+        std::vector<image::ImageBuffer> inputs;
+        for (int i = 0; i < node.inputCount(); ++i)
+            for (double f : frames(i)) inputs.push_back(readRegion(node.input(i), atFrame(ctx, f), roiOf(i)));
+        out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
+        node.renderTile(ctx, inputs, *out);
     }
-
-    auto out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
-    node.renderTile(ctx, inputs, *out);
     TilePtr tile = std::move(out);
     cache_.insert(tileKey, tile);
     return tile;

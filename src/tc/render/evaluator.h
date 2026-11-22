@@ -6,10 +6,12 @@
 #include "tc/core/hash.h"
 #include "tc/graph/node.h"
 #include "tc/image/tile.h"
+#include "tc/image/tile_view.h"
 #include "tc/render/tile_cache.h"
-#include "tc/render/tile_view.h"
 
 namespace tc::render {
+
+using image::TileView;
 
 // Pull-based, ROI-driven, tiled evaluator. Single-threaded for now; tiles become TBB tasks later.
 class Evaluator {

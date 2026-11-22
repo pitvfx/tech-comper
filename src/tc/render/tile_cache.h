@@ -8,10 +8,11 @@
 
 #include "tc/core/hash.h"
 #include "tc/image/image_buffer.h"
+#include "tc/image/tile_view.h"
 
 namespace tc::render {
 
-using TilePtr = std::shared_ptr<const image::ImageBuffer>;
+using image::TilePtr;
 
 // Thread-safe in-memory LRU of rendered tiles with a byte budget.
 // Tiles still referenced outside the cache are never evicted.

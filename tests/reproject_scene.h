@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -154,26 +155,46 @@ private:
     int w_, h_, center_;
 };
 
-// One view per frame in [frame - offset, frame + offset], plus the per-frame cameras.
+// The kernel's inputs: one view per frame in [frame - offset, frame + offset], plus the cameras.
+// Borrows the views (from Frames below, or from ViewNode::renderTileViews).
 struct Inputs {
     int frame = 0, offset = 0, first = 0;
-    std::vector<tc::render::TileView> views;  // index f - first
+    std::span<const tc::image::TileView> views;  // index f - first
     std::vector<Camera> cams;
-    const tc::render::TileView& view(int f) const { return views[std::size_t(f - first)]; }
+    const tc::image::TileView& view(int f) const { return views[std::size_t(f - first)]; }
     const Camera& cam(int f) const { return cams[std::size_t(f - first)]; }
 };
 
-inline Inputs acquire(tc::render::Evaluator& ev, const SceneRender& scene, int frame, int offset, int center) {
+inline Inputs makeInputs(std::span<const tc::image::TileView> views, int frame, int offset, int center) {
     Inputs in;
     in.frame = frame;
     in.offset = offset;
     in.first = frame - offset;
+    in.views = views;
+    for (int f = frame - offset; f <= frame + offset; ++f) in.cams.push_back(cameraForFrame(f, center));
+    return in;
+}
+
+// Views acquired by hand from the evaluator (the benchmark's direct-kernel path).
+// Move-only: in.views points into views (a moved vector keeps its buffer, a copy would not).
+struct Frames {
+    std::vector<tc::image::TileView> views;
+    Inputs in;
+    Frames() = default;
+    Frames(Frames&&) = default;
+    Frames& operator=(Frames&&) = default;
+    Frames(const Frames&) = delete;
+    Frames& operator=(const Frames&) = delete;
+};
+
+inline Frames acquire(tc::render::Evaluator& ev, const SceneRender& scene, int frame, int offset, int center) {
+    Frames fr;
     for (int f = frame - offset; f <= frame + offset; ++f) {
         const RenderContext ctx{double(f)};
-        in.views.push_back(ev.view(&scene, ctx, scene.getRegionOfDefinition(ctx)));
-        in.cams.push_back(cameraForFrame(f, center));
+        fr.views.push_back(ev.view(&scene, ctx, scene.getRegionOfDefinition(ctx)));
     }
-    return in;
+    fr.in = makeInputs(fr.views, frame, offset, center);
+    return fr;
 }
 
 // Port of bench/cpp/native.cpp run<HOIST>() for the pixels of `box`, writing RGBA into out.
@@ -278,5 +299,44 @@ void reprojectCleanup(const Inputs& in, int W, int H, int threads, tc::image::Im
     for (int i = 0; i < threads; ++i) pool.emplace_back(work);
     for (auto& t : pool) t.join();
 }
+
+// The cleanup as a graph node: a ViewNode reading input 0 at 2 * offset + 1 frames. This is the
+// shape the Expression node will have (the DSL compiles the kernel; the plumbing is the same).
+class ReprojectCleanup final : public tc::graph::ViewNode {
+public:
+    ReprojectCleanup(int offset, int centerFrame) : ViewNode(1), offset_(offset), center_(centerFrame) {}
+
+    std::string_view typeName() const override { return "test.ReprojectCleanup"; }
+    Box2i getRegionOfDefinition(const RenderContext& ctx) const override {
+        return input(0) ? input(0)->getRegionOfDefinition(ctx) : Box2i{};
+    }
+    tc::image::ChannelSet getChannels(const RenderContext&) const override { return tc::image::rgbaChannels(); }
+    void hashParams(tc::core::Hasher& h, const RenderContext&) const override { h.add(offset_).add(center_).add(generation_); }
+
+    std::optional<tc::graph::FramesNeeded> getFramesNeeded(const RenderContext& ctx) const override {
+        std::vector<double> frames;
+        for (int f = -offset_; f <= offset_; ++f) frames.push_back(ctx.frame + f);
+        return tc::graph::FramesNeeded{frames};
+    }
+    // Reads land wherever the cameras project them: no bound, so ask for the whole input.
+    std::vector<Box2i> getRegionsOfInterest(const RenderContext& ctx, const Box2i&) const override {
+        return {getRegionOfDefinition(ctx)};
+    }
+
+    void renderTileViews(const RenderContext& ctx, std::span<const tc::image::TileView> inputs,
+                         tc::image::ImageBuffer& out) const override {
+        const Box2i rod = getRegionOfDefinition(ctx);
+        const Inputs in = makeInputs(inputs, static_cast<int>(std::lround(ctx.frame)), offset_, center_);
+        reprojectBox<true>(in, rod.width(), rod.height(), out.bounds(), out);
+    }
+
+    // Benchmark helper: a new key without changing the result, so output tiles re-render while
+    // the (expensive) scene tiles stay cached.
+    void bumpGeneration() { ++generation_; }
+
+private:
+    int offset_, center_;
+    int generation_ = 0;
+};
 
 }  // namespace tc_test::reproject
