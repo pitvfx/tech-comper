@@ -71,4 +71,4 @@ nur an Texturkanten (bilineare Interpolation). Abdeckung 99,95 %.
 `tests/bench_reproject.cpp` + `tests/reproject_scene.h`: Szene (Port von `gen/generate.py`) als
 Source-Node, Cleanup als natives C++ über `TileView`. Ausgabe bitgleich mit `out/cpp_native_hoisted.f32`
 (Zeilen gespiegelt, Engine ist y-oben). Release, Ryzen 5 5500U: vorberechnet 0,94 s (1 Thread) /
-0,17 s (12 Threads), wörtlich 1,72 s / 0,33 s. Lauf: `build/release/tests/tc_tests "Reprojection cleanup 1280*"`.
+0,14 s (12 Threads), wörtlich 1,72 s / 0,28 s (Threads bekommen 16-Zeilen-Streifen statt ganzer Tiles). Lauf: `build/release/tests/tc_tests "Reprojection cleanup 1280*"`.
