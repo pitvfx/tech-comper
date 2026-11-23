@@ -1,0 +1,235 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "tc/expr/compile.h"
+#include "tc/graph/graph.h"
+#include "tc/render/evaluator.h"
+
+using namespace tc::expr;
+using tc::core::Box2i;
+using tc::graph::RenderContext;
+
+namespace {
+
+// r = x + 0.25, g = y, b = frame, a = 0.5, depth.Z = 100 + x.
+class Ramp final : public tc::graph::Node {
+public:
+    explicit Ramp(Box2i rod) : Node(0), rod_(rod) {}
+    std::string_view typeName() const override { return "test.Ramp"; }
+    Box2i getRegionOfDefinition(const RenderContext&) const override { return rod_; }
+    tc::image::ChannelSet getChannels(const RenderContext&) const override {
+        return {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"};
+    }
+    void hashParams(tc::core::Hasher& h, const RenderContext&) const override { h.add(rod_); }
+    void renderTile(const RenderContext& ctx, std::span<const tc::image::ImageBuffer>,
+                    tc::image::ImageBuffer& out) const override {
+        const Box2i& b = out.bounds();
+        for (int y = b.y1; y < b.y2; ++y)
+            for (int x = b.x1; x < b.x2; ++x) {
+                out.at(0, x, y) = float(x) + 0.25f;
+                out.at(1, x, y) = float(y);
+                out.at(2, x, y) = float(ctx.frame);
+                out.at(3, x, y) = 0.5f;
+                out.at(4, x, y) = 100.0f + float(x);
+            }
+    }
+
+private:
+    Box2i rod_;
+};
+
+struct Fixture {
+    tc::graph::Graph g;
+    Ramp& ramp = g.create<Ramp>(Box2i{0, 0, 300, 200});
+    tc::render::TileCache cache{256ull << 20};
+    tc::render::Evaluator ev{cache};
+
+    // Compile `src` (must succeed) and run it over `box` at `frame`, with input A = the ramp at
+    // the given frames.
+    tc::image::ImageBuffer run(const std::string& src, Box2i box, int frame = 10, std::vector<int> frames = {10},
+                               HostInterface host = {}, const UniformValues& uniforms = {}) {
+        const CompileResult r = compile(src, host);
+        INFO(formatDiagnostics(src, r.diagnostics));
+        REQUIRE(r.ok());
+        std::vector<tc::image::TileView> views;
+        for (int f : frames) views.push_back(ev.view(&ramp, RenderContext{double(f)}, ramp.getRegionOfDefinition({})));
+        const InputFrames in{views, frames};
+        ExecContext ctx;
+        ctx.frame = frame;
+        ctx.width = 300;
+        ctx.height = 200;
+        ctx.inputs = std::span<const InputFrames>(&in, 1);
+        ctx.uniforms = &uniforms;
+        tc::image::ImageBuffer out(box, tc::image::rgbaChannels());
+        interpret(r.program->interp, ctx, box, out);
+        return out;
+    }
+
+    // Value of channel c at one pixel for a kernel.
+    float at(const std::string& src, int x = 5, int y = 7, int c = 0) {
+        return run(src, Box2i{x, y, x + 1, y + 1}).at(c, x, y);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Interpreter: arithmetic and built-ins match C++", "[expr][interp]") {
+    Fixture fx;
+    const auto out = fx.run(
+        "float fx = float(x) * 0.5 + float(y);\n"
+        "double dx = double(x) / 3.0 - double(y) * 1.5;\n"
+        "int k = (x * 7 + y) % 5 - x / 3;\n"
+        "return vec4(fx, float(dx), float(k), sqrt(fx + 1.0));\n",
+        Box2i{0, 0, 40, 30});
+    for (int y = 0; y < 30; ++y)
+        for (int x = 0; x < 40; ++x) {
+            const float fv = float(x) * 0.5f + float(y);
+            const double dv = double(x) / 3.0 - double(y) * 1.5;
+            const int k = (x * 7 + y) % 5 - x / 3;
+            REQUIRE(out.at(0, x, y) == fv);
+            REQUIRE(out.at(1, x, y) == float(dv));
+            REQUIRE(out.at(2, x, y) == float(k));
+            REQUIRE(out.at(3, x, y) == std::sqrt(fv + 1.0f));
+        }
+
+    CHECK(fx.at("return vec4(floor(-2.5), ceil(-2.5), abs(-3.0), float(abs(-4)));", 0, 0, 0) == -3.0f);
+    CHECK(fx.at("return vec4(floor(-2.5), ceil(-2.5), abs(-3.0), float(abs(-4)));", 0, 0, 1) == -2.0f);
+    CHECK(fx.at("return vec4(float(abs(-4)));") == 4.0f);
+    CHECK(fx.at("return vec4(min(2.0, 3.0) + max(2.0, 3.0) * 10.0);") == 32.0f);
+    CHECK(fx.at("return vec4(float(min(-2, 3) * max(5, 1)));") == -10.0f);
+    CHECK(fx.at("return vec4(clamp(7.5, 0.0, 1.0) + clamp(-1.0, 0.0, 1.0));") == 1.0f);
+    CHECK(fx.at("return vec4(pow(2.0, 10.0));") == 1024.0f);
+    CHECK(fx.at("return vec4(float(atan2(1.0, 1.0) * 4.0));") == float(std::atan2(1.0f, 1.0f) * 4.0f));
+    CHECK(fx.at("return vec4(dot(vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0)));") == 32.0f);
+    CHECK(fx.at("return vec4(length(vec2(3.0, 4.0)));") == 5.0f);
+    CHECK(fx.at("return vec4(normalize(vec3(0.0, 3.0, 4.0)).z);") == 0.8f);
+    CHECK(fx.at("return vec4(cross(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)).z);") == 1.0f);
+    CHECK(fx.at("return vec4(sin(0.5) + cos(0.5) + tan(0.5) + exp(0.5) + log(0.5));") ==
+          std::sin(0.5f) + std::cos(0.5f) + std::tan(0.5f) + std::exp(0.5f) + std::log(0.5f));
+    CHECK(fx.at("bool b = x > 3 ? true : false; return vec4(b ? 1.0 : 2.0);") == 1.0f);
+}
+
+TEST_CASE("Interpreter: vectors, swizzles and row-major matrices", "[expr][interp]") {
+    Fixture fx;
+    const std::string m = "mat3 m = mat3(1.0, 2.0, 3.0,  4.0, 5.0, 6.0,  7.0, 8.0, 9.0);\nvec3 v = vec3(1.0, 10.0, 100.0);\n";
+    CHECK(fx.at(m + "return vec4(m * v, 0.0);", 0, 0, 0) == 321.0f);  // row 0 . v
+    CHECK(fx.at(m + "return vec4(m * v, 0.0);", 0, 0, 2) == 987.0f);
+    CHECK(fx.at(m + "return vec4(v * m, 0.0);", 0, 0, 0) == 741.0f);  // v . column 0
+    CHECK(fx.at(m + "return vec4(transpose(m) * v, 0.0);", 0, 0, 0) == 741.0f);
+    CHECK(fx.at(m + "return vec4((m * m) * v, 0.0);", 0, 0, 0) == float(1 * 321 + 2 * 654 + 3 * 987));
+    CHECK(fx.at(m + "return vec4(v.zyx, 1.0);", 0, 0, 0) == 100.0f);
+    CHECK(fx.at(m + "v.y = 7.0; return vec4(v, 1.0);", 0, 0, 1) == 7.0f);
+    CHECK(fx.at(m + "return vec4(v.xy, v.zz);", 0, 0, 3) == 100.0f);
+    CHECK(fx.at("vec4 c = vec4(1.0, 2.0, 3.0, 4.0); return c.abgr;", 0, 0, 0) == 4.0f);
+}
+
+TEST_CASE("Interpreter: float math stays float, double stays double", "[expr][interp]") {
+    Fixture fx;
+    // 2^24 + 1 is not representable in float.
+    CHECK(fx.at("float a = 16777216.0; a = a + 1.0; return vec4(a - 16777216.0);") == 0.0f);
+    CHECK(fx.at("double a = 16777216.0; a = a + 1.0; return vec4(float(a - 16777216.0));") == 1.0f);
+    // A float variable holds float(0.1); widening it keeps that error, visible in double.
+    CHECK(fx.at("float f = 0.1; double d = f; return vec4(float(d - 0.1));") == float(double(0.1f) - 0.1));
+}
+
+TEST_CASE("Interpreter: defined results where C++ has undefined behaviour", "[expr][interp]") {
+    Fixture fx;
+    constexpr float kIntMax = 2147483648.0f;  // float(INT_MAX)
+    CHECK(fx.at("return vec4(float(int(1e30)));") == kIntMax);
+    CHECK(fx.at("return vec4(float(int(-1e30)));") == -kIntMax);
+    CHECK(fx.at("return vec4(float(int(sqrt(-1.0))));") == 0.0f);  // NaN -> 0
+    CHECK(fx.at("return vec4(float(int(-2.7)));") == -2.0f);        // truncates toward zero
+    CHECK(fx.at("int z = x - x; return vec4(float(7 / z), float(7 % z), 0.0, 0.0);", 5, 7, 0) == 0.0f);
+    CHECK(fx.at("int z = x - x; return vec4(float(7 / z), float(7 % z), 0.0, 0.0);", 5, 7, 1) == 0.0f);
+    CHECK(fx.at("int m = -2147483647 - 1; return vec4(float(m / -1), float(m % -1), float(m * 2), 0.0);", 0, 0, 0) == -kIntMax);
+    CHECK(fx.at("int m = -2147483647 - 1; return vec4(float(m / -1), float(m % -1), float(m * 2), 0.0);", 0, 0, 1) == 0.0f);
+    CHECK(fx.at("int m = -2147483647 - 1; return vec4(float(m / -1), float(m % -1), float(m * 2), 0.0);", 0, 0, 2) == 0.0f);
+    CHECK(std::isinf(fx.at("float z = float(x - x); return vec4(1.0 / z);")));
+}
+
+TEST_CASE("Interpreter: input samples, edges, frames and channels", "[expr][interp]") {
+    Fixture fx;
+    CHECK(fx.at("return A(x, y).rgba;", 12, 34, 0) == 12.25f);
+    CHECK(fx.at("return A(x, y).rgba;", 12, 34, 1) == 34.0f);
+    CHECK(fx.at("return A(x, y).rgba;", 12, 34, 2) == 10.0f);  // frame
+    CHECK(fx.at("return A(x, y).rgba;", 12, 34, 3) == 0.5f);
+    CHECK(fx.at("return vec4(A(x + 3, y - 1).depth.Z);", 12, 34) == 115.0f);
+    CHECK(fx.at("return vec4(A(x, y).b, A(x, y).g, A(x, y).r, A(x, y).a);", 12, 34, 2) == 12.25f);
+    // Clamp edge mode: outside the input reads its nearest edge pixel.
+    CHECK(fx.at("return vec4(A(x - 1000, y + 1000).rg, 0.0, 0.0);", 12, 34, 0) == 0.25f);
+    CHECK(fx.at("return vec4(A(x - 1000, y + 1000).rg, 0.0, 0.0);", 12, 34, 1) == 199.0f);
+    // Other frames: only the ones the node requested; anything else reads 0.
+    auto frames = [&](const std::string& src) {
+        return fx.run(src, Box2i{3, 3, 4, 4}, 10, {9, 10, 12}).at(0, 3, 3);
+    };
+    CHECK(frames("return vec4(A(x, y, frame - 1).b);") == 9.0f);
+    CHECK(frames("return vec4(A(x, y, frame + 2).b);") == 12.0f);
+    CHECK(frames("return vec4(A(x, y, frame + 1).b);") == 0.0f);   // 11 wasn't requested
+    CHECK(frames("return vec4(A(x, y, frame - 50).b);") == 0.0f);
+    // Missing channel reads 0.
+    CHECK(fx.at("return vec4(A(x, y).motion.u + 1.0);") == 1.0f);
+}
+
+TEST_CASE("Interpreter: uniforms and array indices clamp", "[expr][interp]") {
+    Fixture fx;
+    HostInterface h;
+    h.uniforms = {{"gain", Type::floatType(), 0}, {"k", Type::doubleType(), 3}, {"R", Type::mat3(Scalar::Double), 1}};
+    const UniformValues u{{2.5}, {10.0, 20.0, 30.0}, {0, 1, 0, 1, 0, 0, 0, 0, 1}};
+    auto at = [&](const std::string& src) { return fx.run(src, Box2i{0, 0, 1, 1}, 10, {10}, h, u).at(0, 0, 0); };
+    CHECK(at("return vec4(gain);") == 2.5f);
+    CHECK(at("return vec4(float(k[1]));") == 20.0f);
+    CHECK(at("return vec4(float(k[-5]));") == 10.0f);
+    CHECK(at("return vec4(float(k[99]));") == 30.0f);
+    CHECK(at("return vec4(vec3(R[0] * dvec3(1.0, 2.0, 3.0)), 1.0);") == 2.0f);  // rows swap x and y
+}
+
+TEST_CASE("Interpreter: loops, phis and short-circuit evaluation", "[expr][interp]") {
+    Fixture fx;
+    // Swapping through loop phis needs parallel copies.
+    CHECK(fx.at("float a = 1.0; float b = 2.0;\nfor (int i = 0; i < 3; i++) { float t = a; a = b; b = t; }\nreturn vec4(a, b, 0.0, 0.0);", 0, 0, 0) == 2.0f);
+    CHECK(fx.at("float a = 1.0; float b = 2.0;\nfor (int i = 0; i < 3; i++) { float t = a; a = b; b = t; }\nreturn vec4(a, b, 0.0, 0.0);", 0, 0, 1) == 1.0f);
+    const auto out = fx.run(
+        "int s = 0;\n"
+        "int i = 0;\n"
+        "while (true) {\n"
+        "    i++;\n"
+        "    if (i % 2 == 0) continue;\n"
+        "    if (i > x) break;\n"
+        "    s += i;\n"
+        "}\n"
+        "return vec4(float(s), float(i), 0.0, 0.0);\n",
+        Box2i{0, 0, 20, 1});
+    for (int x = 0; x < 20; ++x) {
+        int s = 0, i = 0;
+        for (;;) {
+            ++i;
+            if (i % 2 == 0) continue;
+            if (i > x) break;
+            s += i;
+        }
+        REQUIRE(out.at(0, x, 0) == float(s));
+        REQUIRE(out.at(1, x, 0) == float(i));
+    }
+    // && doesn't evaluate its right side when the left is false: no division by zero, which
+    // would give inf here.
+    CHECK(fx.at("float z = float(x - x); bool ok = z != 0.0 && 1.0 / z > 1.0; return vec4(ok ? 1.0 : 0.0);") == 0.0f);
+}
+
+TEST_CASE("Interpreter: uniform entry code runs once per call", "[expr][interp]") {
+    const CompileResult r = compile("float g = sqrt(2.0) * float(frame);\nreturn vec4(A(x, y).r * g);", HostInterface{});
+    REQUIRE(r.ok());
+    const InterpCode& c = r.program->interp;
+    CHECK(c.prologueCount >= 4);  // the constant, frame, the conversion, sqrt, the multiply
+    for (std::uint32_t i = 0; i < c.prologueCount; ++i) CHECK(c.instrs[i].op != ir::Op::Sample);
+}
+
+TEST_CASE("compile() reports syntax errors before type errors", "[expr][interp]") {
+    const CompileResult r = compile("float a = ofset\nreturn vec4(a);", HostInterface{});
+    CHECK_FALSE(r.ok());
+    REQUIRE(r.diagnostics.errorCount() == 1);
+    CHECK(r.diagnostics[0].message == "expected ';', found 'return'");
+}

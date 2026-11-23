@@ -1,0 +1,555 @@
+#include "tc/expr/interpreter.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+
+#include "tc/expr/host.h"
+
+namespace tc::expr {
+
+using ir::Op;
+
+namespace {
+
+// One component of a value. Floats stay floats (float math is done in float, never promoted).
+union Slot {
+    std::int32_t i;
+    float f;
+    double d;
+};
+
+template <class T> T get(const Slot& s);
+template <> inline std::int32_t get(const Slot& s) { return s.i; }
+template <> inline float get(const Slot& s) { return s.f; }
+template <> inline double get(const Slot& s) { return s.d; }
+inline void put(Slot& s, std::int32_t v) { s.i = v; }
+inline void put(Slot& s, float v) { s.f = v; }
+inline void put(Slot& s, double v) { s.d = v; }
+
+// Saturating real -> int (C++ leaves out-of-range conversion undefined).
+template <class R>
+std::int32_t toInt(R v) {
+    if (!(v == v)) return 0;  // NaN
+    if (v >= static_cast<R>(2147483647.0)) return std::numeric_limits<std::int32_t>::max();
+    if (v <= static_cast<R>(-2147483648.0)) return std::numeric_limits<std::int32_t>::min();
+    return static_cast<std::int32_t>(v);
+}
+
+Slot convertComponent(Slot s, Scalar from, Scalar to) {
+    Slot r{};
+    double v = 0;
+    switch (from) {
+    case Scalar::Bool:
+    case Scalar::Int: v = s.i; break;
+    case Scalar::Float: v = s.f; break;
+    case Scalar::Double: v = s.d; break;
+    default: break;
+    }
+    switch (to) {
+    case Scalar::Bool: r.i = v != 0; break;
+    case Scalar::Int:
+        if (from == Scalar::Float) r.i = toInt(s.f);
+        else if (from == Scalar::Double) r.i = toInt(s.d);
+        else r.i = s.i;
+        break;
+    case Scalar::Float: r.f = from == Scalar::Float ? s.f : static_cast<float>(v); break;
+    case Scalar::Double: r.d = v; break;  // exact from int, float and double
+    default: break;
+    }
+    return r;
+}
+
+// Integer arithmetic wraps (two's complement) instead of being undefined on overflow.
+inline std::int32_t wrapAdd(std::int32_t a, std::int32_t b) { return static_cast<std::int32_t>(static_cast<std::uint32_t>(a) + static_cast<std::uint32_t>(b)); }
+inline std::int32_t wrapSub(std::int32_t a, std::int32_t b) { return static_cast<std::int32_t>(static_cast<std::uint32_t>(a) - static_cast<std::uint32_t>(b)); }
+inline std::int32_t wrapMul(std::int32_t a, std::int32_t b) { return static_cast<std::int32_t>(static_cast<std::uint32_t>(a) * static_cast<std::uint32_t>(b)); }
+inline std::int32_t safeDiv(std::int32_t a, std::int32_t b) {
+    if (b == 0) return 0;
+    if (b == -1) return wrapSub(0, a);  // INT_MIN / -1
+    return a / b;
+}
+inline std::int32_t safeMod(std::int32_t a, std::int32_t b) { return (b == 0 || b == -1) ? 0 : a % b; }
+
+template <class T>
+void arith(Op op, Slot* d, const Slot* a, const Slot* b, int n) {
+    for (int i = 0; i < n; ++i) {
+        const T x = get<T>(a[i]), y = get<T>(b[i]);
+        T r{};
+        if constexpr (std::is_same_v<T, std::int32_t>) {
+            switch (op) {
+            case Op::Add: r = wrapAdd(x, y); break;
+            case Op::Sub: r = wrapSub(x, y); break;
+            case Op::Mul: r = wrapMul(x, y); break;
+            case Op::Div: r = safeDiv(x, y); break;
+            case Op::Mod: r = safeMod(x, y); break;
+            default: break;
+            }
+        } else {
+            switch (op) {
+            case Op::Add: r = x + y; break;
+            case Op::Sub: r = x - y; break;
+            case Op::Mul: r = x * y; break;
+            case Op::Div: r = x / y; break;
+            default: break;
+            }
+        }
+        put(d[i], r);
+    }
+}
+
+template <class T>
+bool compare(Op op, const Slot& a, const Slot& b) {
+    const T x = get<T>(a), y = get<T>(b);
+    switch (op) {
+    case Op::Eq: return x == y;
+    case Op::Ne: return x != y;
+    case Op::Lt: return x < y;
+    case Op::Le: return x <= y;
+    case Op::Gt: return x > y;
+    case Op::Ge: return x >= y;
+    default: return false;
+    }
+}
+
+// Row-major 3x3 products, summed left to right: ((a0*b0 + a1*b1) + a2*b2).
+template <class T>
+void matvec(Slot* d, const Slot* m, const Slot* v) {
+    for (int r = 0; r < 3; ++r)
+        put(d[r], get<T>(m[r * 3]) * get<T>(v[0]) + get<T>(m[r * 3 + 1]) * get<T>(v[1]) + get<T>(m[r * 3 + 2]) * get<T>(v[2]));
+}
+template <class T>
+void vecmat(Slot* d, const Slot* v, const Slot* m) {
+    for (int c = 0; c < 3; ++c)
+        put(d[c], get<T>(v[0]) * get<T>(m[c]) + get<T>(v[1]) * get<T>(m[3 + c]) + get<T>(v[2]) * get<T>(m[6 + c]));
+}
+template <class T>
+void matmat(Slot* d, const Slot* a, const Slot* b) {
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            put(d[r * 3 + c], get<T>(a[r * 3]) * get<T>(b[c]) + get<T>(a[r * 3 + 1]) * get<T>(b[3 + c]) +
+                                  get<T>(a[r * 3 + 2]) * get<T>(b[6 + c]));
+}
+
+template <class T>
+T dotN(const Slot* a, const Slot* b, int n) {
+    T s = get<T>(a[0]) * get<T>(b[0]);
+    for (int i = 1; i < n; ++i) s = s + get<T>(a[i]) * get<T>(b[i]);
+    return s;
+}
+
+template <class T>
+void call(BuiltinFn fn, Slot* d, const Slot* a, const Slot* b, const Slot* c, int n, int argComps) {
+    using std::sqrt;
+    switch (fn) {
+    case BuiltinFn::Dot: put(d[0], dotN<T>(a, b, argComps)); return;
+    case BuiltinFn::Length: put(d[0], static_cast<T>(sqrt(dotN<T>(a, a, argComps)))); return;
+    case BuiltinFn::Normalize: {
+        const T len = static_cast<T>(sqrt(dotN<T>(a, a, argComps)));
+        for (int i = 0; i < n; ++i) put(d[i], get<T>(a[i]) / len);
+        return;
+    }
+    case BuiltinFn::Cross: {
+        const T a0 = get<T>(a[0]), a1 = get<T>(a[1]), a2 = get<T>(a[2]);
+        const T b0 = get<T>(b[0]), b1 = get<T>(b[1]), b2 = get<T>(b[2]);
+        put(d[0], a1 * b2 - a2 * b1);
+        put(d[1], a2 * b0 - a0 * b2);
+        put(d[2], a0 * b1 - a1 * b0);
+        return;
+    }
+    case BuiltinFn::Transpose:
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) d[r * 3 + k] = a[k * 3 + r];
+        return;
+    default: break;
+    }
+    for (int i = 0; i < n; ++i) {
+        const T x = get<T>(a[i]);
+        T r{};
+        if constexpr (std::is_same_v<T, std::int32_t>) {
+            switch (fn) {
+            case BuiltinFn::Abs: r = x < 0 ? wrapSub(0, x) : x; break;
+            case BuiltinFn::Min: r = std::min(x, get<T>(b[i])); break;
+            case BuiltinFn::Max: r = std::max(x, get<T>(b[i])); break;
+            case BuiltinFn::Clamp: r = std::min(std::max(x, get<T>(b[i])), get<T>(c[i])); break;
+            default: break;
+            }
+        } else {
+            switch (fn) {
+            case BuiltinFn::Sin: r = std::sin(x); break;
+            case BuiltinFn::Cos: r = std::cos(x); break;
+            case BuiltinFn::Tan: r = std::tan(x); break;
+            case BuiltinFn::Sqrt: r = std::sqrt(x); break;
+            case BuiltinFn::Exp: r = std::exp(x); break;
+            case BuiltinFn::Log: r = std::log(x); break;
+            case BuiltinFn::Floor: r = std::floor(x); break;
+            case BuiltinFn::Ceil: r = std::ceil(x); break;
+            case BuiltinFn::Abs: r = std::fabs(x); break;
+            case BuiltinFn::Atan2: r = std::atan2(x, get<T>(b[i])); break;
+            case BuiltinFn::Pow: r = std::pow(x, get<T>(b[i])); break;
+            // GLSL semantics: min(x, y) = y < x ? y : x, clamp = min(max(x, lo), hi).
+            case BuiltinFn::Min: r = get<T>(b[i]) < x ? get<T>(b[i]) : x; break;
+            case BuiltinFn::Max: r = x < get<T>(b[i]) ? get<T>(b[i]) : x; break;
+            case BuiltinFn::Clamp: {
+                const T lo = x < get<T>(b[i]) ? get<T>(b[i]) : x;
+                r = get<T>(c[i]) < lo ? get<T>(c[i]) : lo;
+                break;
+            }
+            default: break;
+            }
+        }
+        put(d[i], r);
+    }
+}
+
+// Dispatch on the component kind.
+template <class F>
+void byKind(Scalar k, F&& f) {
+    switch (k) {
+    case Scalar::Bool:
+    case Scalar::Int: f(std::int32_t{}); break;
+    case Scalar::Float: f(float{}); break;
+    case Scalar::Double: f(double{}); break;
+    default: break;
+    }
+}
+
+}  // namespace
+
+InterpCode prepareInterpreter(const ir::Function& f) {
+    InterpCode c;
+    c.samples = f.samples;
+    c.constants = f.constants;
+
+    // Register slots: one per component of every value.
+    std::vector<std::uint32_t> slot(f.insts.size(), 0);
+    for (ir::ValueId v = 0; v < f.insts.size(); ++v) {
+        slot[v] = c.numSlots;
+        if (!f[v].type.isVoid()) c.numSlots += static_cast<std::uint32_t>(f[v].type.components());
+    }
+
+    auto addInstr = [&](ir::ValueId v) {
+        const ir::Inst& I = f[v];
+        InterpCode::Instr in{};
+        in.op = I.op;
+        in.kind = I.type.scalar;
+        in.comps = static_cast<std::uint8_t>(I.type.isVoid() ? 0 : I.type.components());
+        in.imm = I.imm;
+        in.dst = slot[v];
+        in.firstOperand = static_cast<std::uint32_t>(c.operands.size());
+        in.numOperands = static_cast<std::uint32_t>(I.operands.size());
+        in.edge[0] = in.edge[1] = ir::kNone;
+        for (ir::ValueId o : I.operands)
+            c.operands.push_back({slot[o], static_cast<std::uint8_t>(f[o].type.components()), f[o].type.scalar});
+        c.instrs.push_back(in);
+        return c.instrs.size() - 1;
+    };
+
+    // Prologue: the entry block's uniform, non-phi, non-terminator instructions.
+    std::vector<bool> inPrologue(f.insts.size(), false);
+    if (!f.blocks.empty())
+        for (ir::ValueId v : f.blocks[0].insts) {
+            const ir::Inst& I = f[v];
+            if (I.uniform && !ir::isTerminator(I.op) && I.op != Op::Phi) {
+                inPrologue[v] = true;
+                addInstr(v);
+            }
+        }
+    c.prologueCount = static_cast<std::uint32_t>(c.instrs.size());
+
+    // Blocks: per-pixel instructions; terminators get their edges (with phi copies) below.
+    std::vector<std::size_t> terminatorOf(f.blocks.size());
+    for (ir::BlockId b = 0; b < f.blocks.size(); ++b) {
+        InterpCode::BlockCode bc{static_cast<std::uint32_t>(c.instrs.size()), 0};
+        for (ir::ValueId v : f.blocks[b].insts) {
+            if (inPrologue[v] || f[v].op == Op::Phi) continue;
+            const std::size_t i = addInstr(v);
+            if (ir::isTerminator(f[v].op)) terminatorOf[b] = i;
+        }
+        bc.count = static_cast<std::uint32_t>(c.instrs.size()) - bc.first;
+        c.blocks.push_back(bc);
+    }
+    for (ir::BlockId b = 0; b < f.blocks.size(); ++b) {
+        const ir::Inst& T = f.terminator(b);
+        for (int k = 0; k < 2; ++k) {
+            const ir::BlockId to = T.target[k];
+            if (to == ir::kNone) continue;
+            const auto& preds = f.blocks[to].preds;
+            const std::size_t predIndex = static_cast<std::size_t>(std::find(preds.begin(), preds.end(), b) - preds.begin());
+            InterpCode::Edge e{to, static_cast<std::uint32_t>(c.copies.size()), 0};
+            std::uint32_t comps = 0;
+            for (ir::ValueId v : f.blocks[to].insts) {
+                if (f[v].op != Op::Phi) continue;
+                const ir::ValueId src = f[v].operands[predIndex];
+                const auto n = static_cast<std::uint32_t>(f[v].type.components());
+                c.copies.push_back({slot[v], slot[src], n});
+                comps += n;
+            }
+            e.numCopies = static_cast<std::uint32_t>(c.copies.size()) - e.firstCopy;
+            c.maxCopyComps = std::max(c.maxCopyComps, comps);
+            c.instrs[terminatorOf[b]].edge[k] = static_cast<std::uint32_t>(c.edges.size());
+            c.edges.push_back(e);
+        }
+    }
+    return c;
+}
+
+namespace {
+
+// Per-call state: registers, typed uniform data, and lookups resolved once per call.
+class Machine {
+public:
+    Machine(const InterpCode& code, const ExecContext& ctx) : c_(code), ctx_(ctx), regs_(code.numSlots), tmp_(code.maxCopyComps) {
+        // Frame -> view index tables, and per sample site and view the channel indices.
+        frameBase_.resize(ctx.inputs.size());
+        frameTable_.resize(ctx.inputs.size());
+        for (std::size_t i = 0; i < ctx.inputs.size(); ++i) {
+            const auto& fr = ctx.inputs[i].frames;
+            if (fr.empty()) continue;
+            const auto [lo, hi] = std::minmax_element(fr.begin(), fr.end());
+            frameBase_[i] = *lo;
+            frameTable_[i].assign(static_cast<std::size_t>(*hi - *lo + 1), -1);
+            for (std::size_t k = 0; k < fr.size(); ++k) frameTable_[i][static_cast<std::size_t>(fr[k] - *lo)] = static_cast<int>(k);
+        }
+        channelBase_.resize(code.samples.size());
+        for (std::size_t s = 0; s < code.samples.size(); ++s) {
+            const ir::SampleRef& ref = code.samples[s];
+            channelBase_[s] = channels_.size();
+            if (static_cast<std::size_t>(ref.input) >= ctx.inputs.size()) continue;
+            for (const image::TileView& view : ctx.inputs[static_cast<std::size_t>(ref.input)].views)
+                for (const std::string& ch : ref.channels) channels_.push_back(view.channelIndex(ch));
+        }
+    }
+
+    void run(const core::Box2i& box, image::ImageBuffer& out) {
+        x_ = box.x1;
+        y_ = box.y1;
+        for (std::uint32_t i = 0; i < c_.prologueCount; ++i) exec(c_.instrs[i]);
+        for (int y = box.y1; y < box.y2; ++y)
+            for (int x = box.x1; x < box.x2; ++x) {
+                x_ = x;
+                y_ = y;
+                const Slot* rgba = pixel();
+                for (int ch = 0; ch < 4; ++ch) out.at(ch, x, y) = rgba[ch].f;
+            }
+    }
+
+private:
+    // Runs the kernel for the current pixel; returns the slots of the returned vec4.
+    const Slot* pixel() {
+        std::uint32_t b = 0;
+        for (;;) {
+            const InterpCode::BlockCode& bc = c_.blocks[b];
+            const InterpCode::Instr* in = &c_.instrs[bc.first];
+            const InterpCode::Instr* end = in + bc.count - 1;  // the terminator
+            for (; in != end; ++in) exec(*in);
+            const InterpCode::Instr& t = *end;
+            if (t.op == Op::Ret) return &regs_[op(t, 0).slot];
+            const std::uint32_t k = (t.op == Op::CondBr && regs_[op(t, 0).slot].i == 0) ? 1 : 0;
+            b = follow(c_.edges[t.edge[k]]);
+        }
+    }
+
+    // Phi copies of an edge, as a parallel copy (a phi may read another phi of the same block).
+    std::uint32_t follow(const InterpCode::Edge& e) {
+        Slot* t = tmp_.data();
+        for (std::uint32_t i = 0; i < e.numCopies; ++i) {
+            const auto& cp = c_.copies[e.firstCopy + i];
+            std::memcpy(t, &regs_[cp.src], cp.comps * sizeof(Slot));
+            t += cp.comps;
+        }
+        t = tmp_.data();
+        for (std::uint32_t i = 0; i < e.numCopies; ++i) {
+            const auto& cp = c_.copies[e.firstCopy + i];
+            std::memcpy(&regs_[cp.dst], t, cp.comps * sizeof(Slot));
+            t += cp.comps;
+        }
+        return e.block;
+    }
+
+    const InterpCode::Operand& op(const InterpCode::Instr& in, std::uint32_t i) const { return c_.operands[in.firstOperand + i]; }
+    Slot* reg(const InterpCode::Operand& o) { return &regs_[o.slot]; }
+
+    void loadNumbers(Slot* d, const double* src, int n, Scalar k) {
+        for (int i = 0; i < n; ++i) {
+            switch (k) {
+            case Scalar::Bool:
+            case Scalar::Int: d[i].i = static_cast<std::int32_t>(src[i]); break;
+            case Scalar::Float: d[i].f = static_cast<float>(src[i]); break;
+            case Scalar::Double: d[i].d = src[i]; break;
+            default: break;
+            }
+        }
+    }
+
+    void exec(const InterpCode::Instr& in) {
+        Slot* d = &regs_[in.dst];
+        const int n = in.comps;
+        switch (in.op) {
+        case Op::Const: loadNumbers(d, &c_.constants[static_cast<std::size_t>(in.imm)], n, in.kind); return;
+        case Op::Builtin:
+            switch (static_cast<BuiltinVar>(in.imm)) {
+            case BuiltinVar::X: d->i = x_; return;
+            case BuiltinVar::Y: d->i = y_; return;
+            case BuiltinVar::Frame: d->i = ctx_.frame; return;
+            case BuiltinVar::Width: d->i = ctx_.width; return;
+            case BuiltinVar::Height: d->i = ctx_.height; return;
+            }
+            return;
+        case Op::Uniform: {
+            // Missing or short values read as 0 (the node checks sizes; this keeps reads safe).
+            const std::size_t u = static_cast<std::size_t>(in.imm), comps = static_cast<std::size_t>(n);
+            if (!ctx_.uniforms || u >= ctx_.uniforms->size() || (*ctx_.uniforms)[u].size() < comps) {
+                const double zeros[9] = {};
+                loadNumbers(d, zeros, n, in.kind);
+                return;
+            }
+            const std::vector<double>& values = (*ctx_.uniforms)[u];
+            std::size_t index = 0;
+            if (in.numOperands == 1) {
+                const std::int32_t i = reg(op(in, 0))->i;
+                const std::size_t len = values.size() / comps;
+                index = i < 0 ? 0 : std::min(static_cast<std::size_t>(i), len - 1);
+            }
+            loadNumbers(d, values.data() + index * comps, n, in.kind);
+            return;
+        }
+        case Op::Sample: sample(in, d); return;
+        case Op::Neg:
+            byKind(in.kind, [&](auto t) {
+                using T = decltype(t);
+                for (int i = 0; i < n; ++i) {
+                    if constexpr (std::is_same_v<T, std::int32_t>) put(d[i], wrapSub(0, get<T>(reg(op(in, 0))[i])));
+                    else put(d[i], static_cast<T>(-get<T>(reg(op(in, 0))[i])));
+                }
+            });
+            return;
+        case Op::Not: d->i = reg(op(in, 0))->i == 0; return;
+        case Op::Add:
+        case Op::Sub:
+        case Op::Mul:
+        case Op::Div:
+        case Op::Mod:
+            byKind(in.kind, [&](auto t) { arith<decltype(t)>(in.op, d, reg(op(in, 0)), reg(op(in, 1)), n); });
+            return;
+        case Op::Eq:
+        case Op::Ne:
+        case Op::Lt:
+        case Op::Le:
+        case Op::Gt:
+        case Op::Ge: {
+            const auto& a = op(in, 0);
+            byKind(a.kind, [&](auto t) { d->i = compare<decltype(t)>(in.op, *reg(a), *reg(op(in, 1))); });
+            return;
+        }
+        case Op::Select: {
+            const Slot* src = reg(op(in, reg(op(in, 0))->i ? 1 : 2));
+            std::memmove(d, src, static_cast<std::size_t>(n) * sizeof(Slot));
+            return;
+        }
+        case Op::Convert: {
+            const auto& a = op(in, 0);
+            const Slot* s = reg(a);
+            if (a.comps == 1 && n > 1) {  // splat
+                const Slot v = convertComponent(*s, a.kind, in.kind);
+                for (int i = 0; i < n; ++i) d[i] = v;
+            } else {
+                for (int i = 0; i < n; ++i) d[i] = convertComponent(s[i], a.kind, in.kind);
+            }
+            return;
+        }
+        case Op::Construct: {
+            Slot* p = d;
+            for (std::uint32_t i = 0; i < in.numOperands; ++i) {
+                const auto& a = op(in, i);
+                std::memmove(p, reg(a), a.comps * sizeof(Slot));
+                p += a.comps;
+            }
+            return;
+        }
+        case Op::Extract: {
+            const Slot* s = reg(op(in, 0));
+            Slot tmp[4];
+            for (int i = 0; i < ir::swizzleCount(in.imm); ++i) tmp[i] = s[ir::swizzleIndex(in.imm, i)];
+            std::memcpy(d, tmp, static_cast<std::size_t>(n) * sizeof(Slot));
+            return;
+        }
+        case Op::Insert: {
+            const Slot v = *reg(op(in, 1));
+            std::memmove(d, reg(op(in, 0)), static_cast<std::size_t>(n) * sizeof(Slot));
+            d[in.imm] = v;
+            return;
+        }
+        case Op::MatVec:
+        case Op::VecMat:
+        case Op::MatMat: {
+            Slot tmp[9];  // the destination never aliases operands in SSA, but stay safe
+            byKind(in.kind, [&](auto t) {
+                using T = decltype(t);
+                if (in.op == Op::MatVec) matvec<T>(tmp, reg(op(in, 0)), reg(op(in, 1)));
+                else if (in.op == Op::VecMat) vecmat<T>(tmp, reg(op(in, 0)), reg(op(in, 1)));
+                else matmat<T>(tmp, reg(op(in, 0)), reg(op(in, 1)));
+            });
+            std::memcpy(d, tmp, static_cast<std::size_t>(n) * sizeof(Slot));
+            return;
+        }
+        case Op::Call: {
+            const Slot* a = reg(op(in, 0));
+            const Slot* b = in.numOperands > 1 ? reg(op(in, 1)) : nullptr;
+            const Slot* cc = in.numOperands > 2 ? reg(op(in, 2)) : nullptr;
+            const int argComps = op(in, 0).comps;
+            Slot tmp[9];
+            byKind(op(in, 0).kind, [&](auto t) { call<decltype(t)>(static_cast<BuiltinFn>(in.imm), tmp, a, b, cc, n, argComps); });
+            std::memcpy(d, tmp, static_cast<std::size_t>(n) * sizeof(Slot));
+            return;
+        }
+        case Op::Phi:
+        case Op::Br:
+        case Op::CondBr:
+        case Op::Ret: return;  // handled by the block loop
+        }
+    }
+
+    void sample(const InterpCode::Instr& in, Slot* d) {
+        const int n = in.comps;
+        const std::size_t s = static_cast<std::size_t>(in.imm);
+        const ir::SampleRef& ref = c_.samples[s];
+        const std::size_t input = static_cast<std::size_t>(ref.input);
+        const int frame = in.numOperands > 2 ? reg(op(in, 2))->i : ctx_.frame;
+        for (int i = 0; i < n; ++i) d[i].f = 0.0f;
+        if (input >= ctx_.inputs.size()) return;
+        const auto& table = frameTable_[input];
+        const std::int64_t rel = static_cast<std::int64_t>(frame) - frameBase_[input];
+        if (rel < 0 || rel >= static_cast<std::int64_t>(table.size())) return;
+        const int k = table[static_cast<std::size_t>(rel)];
+        if (k < 0) return;
+        const image::TileView& view = ctx_.inputs[input].views[static_cast<std::size_t>(k)];
+        const core::Box2i& b = view.bounds();
+        if (b.empty()) return;
+        const int x = std::clamp(reg(op(in, 0))->i, b.x1, b.x2 - 1);
+        const int y = std::clamp(reg(op(in, 1))->i, b.y1, b.y2 - 1);
+        const image::TileView::Pixel px = view.pixel(x, y);
+        const int* ch = &channels_[channelBase_[s] + static_cast<std::size_t>(k) * ref.channels.size()];
+        for (int i = 0; i < n; ++i)
+            if (ch[i] >= 0) d[i].f = px[ch[i]];
+    }
+
+    const InterpCode& c_;
+    const ExecContext& ctx_;
+    std::vector<Slot> regs_, tmp_;
+    std::vector<int> frameBase_;
+    std::vector<std::vector<int>> frameTable_;
+    std::vector<std::size_t> channelBase_;
+    std::vector<int> channels_;
+    int x_ = 0, y_ = 0;
+};
+
+}  // namespace
+
+void interpret(const InterpCode& code, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out) {
+    if (box.empty()) return;
+    Machine(code, ctx).run(box, out);
+}
+
+}  // namespace tc::expr

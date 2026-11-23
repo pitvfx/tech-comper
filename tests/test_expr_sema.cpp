@@ -147,11 +147,12 @@ TEST_CASE("Sema: input samples resolve channels", "[expr][sema]") {
     CHECK(typedExpr("A(x + 1, y, frame - 1).rgb") ==
           "(sample A rgba.red,rgba.green,rgba.blue:vec3 (+:int x:int 1:int) y:int (-:int frame:int 1:int))");
     CHECK(typedExpr("B(i, i).a") == "(sample B rgba.alpha:float i:int i:int)");
+    CHECK(typedExpr("A(x, y).bgr") == "(sample A rgba.blue,rgba.green,rgba.red:vec3 x:int y:int)");
     CHECK(typedExpr("A(x, y).rgba.w") == "(.:float (sample A rgba.red,rgba.green,rgba.blue,rgba.alpha:vec4 x:int y:int) w)");
     CHECK(typedExpr("A(x, y).motion.u * 2.0") == "(*:float (sample A motion.u:float x:int y:int) 2.0:float)");
 
     CHECK(firstError("float a = A(x, y);") == "'A'(...) needs a channel after it, e.g. A(x, y).rgb");
-    CHECK(firstError("float a = A(x, y).depth;") == "'.depth' isn't a channel; use .r .g .b .a .rgb .rgba, or layer and channel like .depth.Z");
+    CHECK(firstError("float a = A(x, y).depth;") == "'.depth' isn't a channel; use r, g, b, a (e.g. .rgb), or layer and channel like .depth.Z");
     CHECK(firstError("float a = A(x).r;") == "'A' takes a position and optionally a frame: A(x, y) or A(x, y, frame)");
     CHECK(firstError("float a = A(x + 0.5, y).r;") ==
           "pixel positions and frames must be ints, found float; use int(...) or int(floor(...))");

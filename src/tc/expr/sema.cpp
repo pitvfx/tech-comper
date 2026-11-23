@@ -21,17 +21,20 @@ std::string withArticle(Type t) {
     return (n[0] == 'i' ? "an " : "a ") + n;
 }
 
-// Channel shortcuts on an input sample.
-const std::vector<std::string>* shortcutChannels(std::string_view m) {
-    static const std::vector<std::string> r{"rgba.red"}, g{"rgba.green"}, b{"rgba.blue"}, a{"rgba.alpha"},
-        rgb{"rgba.red", "rgba.green", "rgba.blue"}, rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
-    if (m == "r") return &r;
-    if (m == "g") return &g;
-    if (m == "b") return &b;
-    if (m == "a") return &a;
-    if (m == "rgb") return &rgb;
-    if (m == "rgba") return &rgba;
-    return nullptr;
+// Channel shortcuts on an input sample: 1-4 of r, g, b, a in any order (.r, .rgb, .bgr, .ra).
+std::optional<std::vector<std::string>> shortcutChannels(std::string_view m) {
+    if (m.empty() || m.size() > 4) return std::nullopt;
+    std::vector<std::string> out;
+    for (char c : m) {
+        switch (c) {
+        case 'r': out.emplace_back("rgba.red"); break;
+        case 'g': out.emplace_back("rgba.green"); break;
+        case 'b': out.emplace_back("rgba.blue"); break;
+        case 'a': out.emplace_back("rgba.alpha"); break;
+        default: return std::nullopt;
+        }
+    }
+    return out;
 }
 
 // Swizzle letters: one of the sets xyzw / rgba, not mixed. Empty on failure.
@@ -646,11 +649,11 @@ private:
         }
         // A(x, y).rgb / .r / ... ; A(x, y).depth alone is a layer without a channel
         if (isInputCall(obj)) {
-            if (const auto* ch = shortcutChannels(e->name)) {
-                sample(e, obj, *ch);
+            if (auto ch = shortcutChannels(e->name)) {
+                sample(e, obj, std::move(*ch));
                 return;
             }
-            fail(e, e->loc, "'." + std::string(e->name) + "' isn't a channel; use .r .g .b .a .rgb .rgba, or layer and channel like ." +
+            fail(e, e->loc, "'." + std::string(e->name) + "' isn't a channel; use r, g, b, a (e.g. .rgb), or layer and channel like ." +
                                 std::string(e->name) + ".Z");
             return;
         }
