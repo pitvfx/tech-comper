@@ -270,6 +270,58 @@ TEST_CASE("TileView::Desc gives the same lookup as the view", "[render][view]") 
     CHECK(lookup(649, 599) == view.at(0, 649, 599));
 }
 
+namespace {
+
+// out(x, y) = in(x1 + x2 - 1 - x, y): every output tile needs input from the other side. Renders the
+// whole image at once and counts how often it does.
+class Mirror final : public tc::graph::Node {
+public:
+    Mirror() : Node(1) {}
+    std::string_view typeName() const override { return "test.Mirror"; }
+    bool rendersWholeImage() const override { return true; }
+    Box2i getRegionOfDefinition(const RenderContext& ctx) const override {
+        return input(0) ? input(0)->getRegionOfDefinition(ctx) : Box2i{};
+    }
+    void hashParams(tc::core::Hasher&, const RenderContext&) const override {}
+    void renderTile(const RenderContext& ctx, std::span<const tc::image::ImageBuffer> inputs,
+                    tc::image::ImageBuffer& out) const override {
+        ++renders;
+        lastBox = out.bounds();
+        const Box2i rod = getRegionOfDefinition(ctx);
+        REQUIRE(out.bounds() == rod);
+        REQUIRE(inputs[0].bounds() == rod);
+        for (int y = rod.y1; y < rod.y2; ++y)
+            for (int x = rod.x1; x < rod.x2; ++x) out.at(0, x, y) = inputs[0].at(0, rod.x1 + rod.x2 - 1 - x, y);
+    }
+    mutable int renders = 0;
+    mutable Box2i lastBox;
+};
+
+}  // namespace
+
+TEST_CASE("Whole-image nodes render once and cache every tile", "[render][cache]") {
+    tc::graph::Graph g;
+    auto& ramp = g.create<Ramp>(Box2i{-30, 0, 600, 300});  // 4 x 2 tiles, one partial column
+    auto& mirror = g.create<Mirror>();
+    mirror.setInput(0, &ramp);
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+    const RenderContext ctx;
+
+    CHECK(ev.sample(mirror, ctx, 10, 5, "v") == float(559 + 10000 * 5));  // source x = -30 + 600 - 1 - 10
+    CHECK(mirror.renders == 1);
+    CHECK(mirror.lastBox == Box2i{-30, 0, 600, 300});
+    // Every other tile is now a cache hit.
+    const auto all = ev.readRegion(&mirror, ctx, Box2i{-30, 0, 600, 300});
+    CHECK(mirror.renders == 1);
+    for (int y = 0; y < 300; y += 7)
+        for (int x = -30; x < 600; x += 11) REQUIRE(all.at(0, x, y) == float((569 - x) + 10000 * y));
+    // After eviction the next request renders the whole image again.
+    cache.clear();
+    CHECK(ev.sample(mirror, ctx, 599, 299, "v") == float(-30 + 10000 * 299));
+    CHECK(mirror.renders == 2);
+}
+
 TEST_CASE("Buffer nodes can read other frames", "[render][frames]") {
     tc::graph::Graph g;
     auto& src = g.create<FrameSource>(Box2i{0, 0, 600, 600});

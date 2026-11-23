@@ -113,10 +113,31 @@ core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderConte
 
 TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey,
                            image::TileCoord t) {
-    const core::Hash tileKey = core::Hasher().add(nodeKey).add(t.tx).add(t.ty).value();
-    if (TilePtr hit = cache_.find(tileKey)) return hit;
+    auto keyOf = [&](image::TileCoord c) { return core::Hasher().add(nodeKey).add(c.tx).add(c.ty).value(); };
+    if (TilePtr hit = cache_.find(keyOf(t))) return hit;
+    const core::Box2i rod = node.getRegionOfDefinition(ctx);
 
-    const core::Box2i box = image::tileBox(t).intersect(node.getRegionOfDefinition(ctx));
+    if (node.rendersWholeImage()) {
+        // One render of the whole RoD, cut into tiles; all of them go into the cache.
+        const std::shared_ptr<image::ImageBuffer> whole = render(node, ctx, rod);
+        TilePtr requested;
+        image::forEachTile(rod, [&](image::TileCoord c) {
+            const core::Box2i box = image::tileBox(c).intersect(rod);
+            auto tile = std::make_shared<image::ImageBuffer>(box, whole->channels());
+            tile->copyFrom(*whole, box);
+            if (c.tx == t.tx && c.ty == t.ty) requested = tile;
+            cache_.insert(keyOf(c), std::move(tile));
+        });
+        return requested;
+    }
+
+    TilePtr tile = render(node, ctx, image::tileBox(t).intersect(rod));
+    cache_.insert(keyOf(t), tile);
+    return tile;
+}
+
+std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, const graph::RenderContext& ctx,
+                                                      const core::Box2i& box) {
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
     const InputFrames frames(node, ctx);
     auto roiOf = [&](int i) { return static_cast<std::size_t>(i) < rois.size() ? rois[static_cast<std::size_t>(i)] : core::Box2i{}; };
@@ -137,9 +158,7 @@ TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& 
         out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
         node.renderTile(ctx, inputs, *out);
     }
-    TilePtr tile = std::move(out);
-    cache_.insert(tileKey, tile);
-    return tile;
+    return out;
 }
 
 }  // namespace tc::render

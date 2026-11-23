@@ -58,6 +58,12 @@ public:
     // offsets, frame blends, reprojection) must list them all here.
     virtual std::optional<FramesNeeded> getFramesNeeded(const RenderContext&) const { return std::nullopt; }
 
+    // True for nodes whose tiles can't be rendered independently, e.g. scatter (Splat): any output
+    // pixel may depend on any input pixel. The evaluator then renders the whole RoD in one call
+    // (renderTile / renderTileViews with out covering the RoD and getRegionsOfInterest(ctx, RoD))
+    // and caches every tile of the result.
+    virtual bool rendersWholeImage() const { return false; }
+
     // If the output is exactly one input, return its index; the evaluator then skips this node.
     virtual std::optional<int> isIdentity(const RenderContext&) const { return std::nullopt; }
 
