@@ -249,6 +249,27 @@ TEST_CASE("TileView::pixel reads all channels of one location; copies stay valid
     CHECK(copy.pixel(600, 0)[0] == 0.0f);  // outside
 }
 
+TEST_CASE("TileView::Desc gives the same lookup as the view", "[render][view]") {
+    tc::graph::Graph g;
+    auto& ramp = g.create<Ramp>(Box2i{0, 0, 1000, 1000});
+    auto& move = g.create<tc::nodes::Translate>(-300, -100);  // negative coordinates, partial tiles
+    move.setInput(0, &ramp);
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+    const auto view = ev.view(&move, RenderContext{}, Box2i{-290, -90, 650, 600});
+    const auto d = view.desc();
+    CHECK(d.bounds == view.bounds());
+    // The lookup the expression JIT generates, written out.
+    auto lookup = [&](int x, int y) {
+        const auto& slot = d.slots[((y >> tc::image::kTileShift) - d.ty1) * d.tilesX + ((x >> tc::image::kTileShift) - d.tx1)];
+        return d.planes[slot.planes + 0][std::ptrdiff_t(y - slot.y1) * slot.stride + (x - slot.x1)];
+    };
+    for (int y = d.bounds.y1; y < d.bounds.y2; y += 7)
+        for (int x = d.bounds.x1; x < d.bounds.x2; x += 5) REQUIRE(lookup(x, y) == view.at(0, x, y));
+    CHECK(lookup(-1, -1) == float(299 + 10000 * 99));
+    CHECK(lookup(649, 599) == view.at(0, 649, 599));
+}
+
 TEST_CASE("Buffer nodes can read other frames", "[render][frames]") {
     tc::graph::Graph g;
     auto& src = g.create<FrameSource>(Box2i{0, 0, 600, 600});

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -66,15 +67,27 @@ public:
     // Number of cached tiles this view keeps alive.
     std::size_t tileCount() const { return tiles_.size(); }
 
-private:
     // Geometry of one tile buffer (bounds = tile ∩ RoD, so edge tiles are smaller).
-    struct Slot {
-        int x1 = 0, y1 = 0, stride = 0;
-        std::size_t planes = 0;  // index of this tile's first channel in planes_ (index, not pointer: copyable)
+    struct SlotDesc {
+        std::int32_t x1 = 0, y1 = 0, stride = 0, pad = 0;
+        std::int64_t planes = 0;  // index of this tile's first channel in Desc::planes (index: copyable)
     };
+    // The view's lookup tables as plain data, for code that does the lookup itself (the
+    // expression JIT generates it inline). The layout is fixed (see the static_asserts below):
+    //   slot   = slots[((y >> kTileShift) - ty1) * tilesX + ((x >> kTileShift) - tx1)]
+    //   value  = planes[slot.planes + c][(y - slot.y1) * slot.stride + (x - slot.x1)]
+    // for (x, y) inside bounds. Valid while the view lives.
+    struct Desc {
+        core::Box2i bounds;
+        std::int32_t tx1 = 0, ty1 = 0, tilesX = 0, pad = 0;
+        const SlotDesc* slots = nullptr;
+        const float* const* planes = nullptr;
+    };
+    Desc desc() const { return {bounds_, tx1_, ty1_, tilesX_, 0, slots_.data(), planes_.data()}; }
 
+private:
     Pixel locate(int x, int y) const {
-        const Slot& s = slots_[static_cast<std::size_t>((floorTile(y) - ty1_) * tilesX_ + (floorTile(x) - tx1_))];
+        const SlotDesc& s = slots_[static_cast<std::size_t>((floorTile(y) - ty1_) * tilesX_ + (floorTile(x) - tx1_))];
         return {planes_.data() + s.planes, static_cast<std::ptrdiff_t>(y - s.y1) * s.stride + (x - s.x1)};
     }
     float lookup(int c, int x, int y) const { return locate(x, y)[c]; }
@@ -86,8 +99,14 @@ private:
     ChannelSet channels_;
     int tx1_ = 0, ty1_ = 0, tilesX_ = 0;
     std::vector<TilePtr> tiles_;        // keeps the cached buffers alive (pinned against eviction)
-    std::vector<Slot> slots_;           // [tile], row-major over the tile grid of bounds_
+    std::vector<SlotDesc> slots_;       // [tile], row-major over the tile grid of bounds_
     std::vector<const float*> planes_;  // [tile * channelCount + c]
 };
+
+// Generated code (expr JIT) depends on this layout.
+static_assert(sizeof(TileView::SlotDesc) == 24 && offsetof(TileView::SlotDesc, stride) == 8 &&
+              offsetof(TileView::SlotDesc, planes) == 16);
+static_assert(sizeof(core::Box2i) == 16 && offsetof(TileView::Desc, tx1) == 16 && offsetof(TileView::Desc, tilesX) == 24 &&
+              offsetof(TileView::Desc, slots) == 32 && offsetof(TileView::Desc, planes) == 40 && sizeof(TileView::Desc) == 48);
 
 }  // namespace tc::image
