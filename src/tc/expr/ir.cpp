@@ -1,0 +1,145 @@
+#include "tc/expr/ir.h"
+
+#include <cstdio>
+
+#include "tc/expr/host.h"
+
+namespace tc::expr::ir {
+
+const char* opName(Op op) {
+    switch (op) {
+    case Op::Const: return "const";
+    case Op::Builtin: return "builtin";
+    case Op::Uniform: return "uniform";
+    case Op::Sample: return "sample";
+    case Op::Neg: return "neg";
+    case Op::Not: return "not";
+    case Op::Add: return "add";
+    case Op::Sub: return "sub";
+    case Op::Mul: return "mul";
+    case Op::Div: return "div";
+    case Op::Mod: return "mod";
+    case Op::Eq: return "eq";
+    case Op::Ne: return "ne";
+    case Op::Lt: return "lt";
+    case Op::Le: return "le";
+    case Op::Gt: return "gt";
+    case Op::Ge: return "ge";
+    case Op::Select: return "select";
+    case Op::Convert: return "convert";
+    case Op::Construct: return "construct";
+    case Op::Extract: return "extract";
+    case Op::Insert: return "insert";
+    case Op::MatVec: return "matvec";
+    case Op::VecMat: return "vecmat";
+    case Op::MatMat: return "matmat";
+    case Op::Call: return "call";
+    case Op::Phi: return "phi";
+    case Op::Br: return "br";
+    case Op::CondBr: return "condbr";
+    case Op::Ret: return "ret";
+    }
+    return "?";
+}
+
+std::vector<BlockId> Function::successors(BlockId b) const {
+    if (blocks[b].insts.empty()) return {};
+    const Inst& t = terminator(b);
+    if (t.op == Op::Br) return {t.target[0]};
+    if (t.op == Op::CondBr) return {t.target[0], t.target[1]};
+    return {};
+}
+
+namespace {
+
+std::string num(double v, Scalar s) {
+    char buf[32];
+    if (s == Scalar::Int) std::snprintf(buf, sizeof buf, "%d", static_cast<int>(v));
+    else if (s == Scalar::Bool) return v != 0 ? "true" : "false";
+    else std::snprintf(buf, sizeof buf, "%.9g", v);
+    return buf;
+}
+
+std::string val(ValueId v) { return "%" + std::to_string(v); }
+std::string blk(BlockId b) { return "b" + std::to_string(b); }
+
+std::string swizzleText(std::int32_t packed) {
+    static constexpr char letters[] = "xyzw";
+    std::string s = ".";
+    for (int i = 0; i < swizzleCount(packed); ++i) s += letters[swizzleIndex(packed, i)];
+    return s;
+}
+
+}  // namespace
+
+std::string print(const Function& f) {
+    std::string out;
+    for (BlockId b = 0; b < f.blocks.size(); ++b) {
+        const Block& B = f.blocks[b];
+        out += blk(b) + ":";
+        if (!B.preds.empty()) {
+            out += "  ; preds";
+            for (BlockId p : B.preds) out += " " + blk(p);
+        }
+        out += "\n";
+        for (ValueId v : B.insts) {
+            const Inst& I = f[v];
+            std::string line = "  ";
+            if (!isTerminator(I.op)) line += val(v) + ":" + typeName(I.type) + " = ";
+            line += opName(I.op);
+            std::string args;
+            auto arg = [&](const std::string& a) { args += (args.empty() ? " " : ", ") + a; };
+            switch (I.op) {
+            case Op::Const: {
+                const int n = I.type.components();
+                std::string c;
+                for (int i = 0; i < n; ++i)
+                    c += (i ? ", " : "") + num(f.constants[static_cast<std::size_t>(I.imm + i)], I.type.scalar);
+                arg(n > 1 ? "(" + c + ")" : c);
+                break;
+            }
+            case Op::Builtin: arg(std::string(kBuiltinVarNames[I.imm])); break;
+            case Op::Uniform: {
+                std::string u = static_cast<std::size_t>(I.imm) < f.uniformNames.size() ? f.uniformNames[static_cast<std::size_t>(I.imm)]
+                                                                                       : "u" + std::to_string(I.imm);
+                if (!I.operands.empty()) u += "[" + val(I.operands[0]) + "]";
+                arg(u);
+                break;
+            }
+            case Op::Sample: {
+                const SampleRef& s = f.samples[static_cast<std::size_t>(I.imm)];
+                std::string ch;
+                for (std::size_t i = 0; i < s.channels.size(); ++i) ch += (i ? "," : "") + s.channels[i];
+                arg(inputName(s.input) + "[" + ch + "]");
+                for (ValueId o : I.operands) arg(val(o));
+                break;
+            }
+            case Op::Extract: arg(val(I.operands[0]) + swizzleText(I.imm)); break;
+            case Op::Insert: arg(val(I.operands[0]) + swizzleText(packSwizzle({I.imm}))); arg(val(I.operands[1])); break;
+            case Op::Call:
+                arg(std::string(kBuiltinFnNames[I.imm]));
+                for (ValueId o : I.operands) arg(val(o));
+                break;
+            case Op::Phi:
+                for (std::size_t i = 0; i < I.operands.size(); ++i)
+                    arg("[" + val(I.operands[i]) + ", " + blk(i < B.preds.size() ? B.preds[i] : kNone) + "]");
+                break;
+            case Op::Br: arg(blk(I.target[0])); break;
+            case Op::CondBr:
+                arg(val(I.operands[0]));
+                arg(blk(I.target[0]));
+                arg(blk(I.target[1]));
+                break;
+            default:
+                for (ValueId o : I.operands) arg(val(o));
+                break;
+            }
+            line += args;
+            if (!isTerminator(I.op) && I.op != Op::Const && !I.uniform) line += "   ; varying";
+            out += line + "\n";
+        }
+    }
+    return out;
+}
+
+}  // namespace tc::expr::ir
