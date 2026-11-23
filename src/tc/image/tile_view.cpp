@@ -21,7 +21,7 @@ TileView::TileView(core::Box2i bounds, ChannelSet channels, std::vector<TilePtr>
     for (const TilePtr& tile : tiles) {
         assert(tile && tile->channels() == channels_);
         const core::Box2i& b = tile->bounds();
-        slots_.push_back({b.x1, b.y1, b.width(), planes_.size()});
+        slots_.push_back({b.x1, b.y1, b.width(), 0, static_cast<std::int64_t>(planes_.size())});
         for (std::size_t c = 0; c < nch; ++c) planes_.push_back(tile->row(static_cast<int>(c), b.y1));
     }
     tiles_ = std::move(tiles);
