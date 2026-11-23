@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 #include <string>
 
 #include "tc/graph/graph.h"
@@ -54,7 +56,8 @@ struct Scene {
 TEST_CASE("Splat: each pixel onto its own centre reproduces the input", "[splat][node]") {
     Scene s;
     REQUIRE(s.splat.setSource("splat(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);").empty());
-    CHECK(s.splat.getChannels(s.ctx) == tc::image::ChannelSet{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "splat.weight"});
+    CHECK(s.splat.getChannels(s.ctx) ==
+          tc::image::ChannelSet{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "splat.weight", "splat.depth"});
     const auto out = s.all();
     for (int y = -10; y < 300; ++y)
         for (int x = -20; x < 600; ++x) {
@@ -119,10 +122,34 @@ TEST_CASE("Splat: renders its whole image once; cache keys follow source and uni
     CHECK_THROWS_AS(s.splat.declareUniform("splat", tc::expr::Type::floatType()), std::invalid_argument);
 }
 
+TEST_CASE("Splat: depth-tested splats hide what is behind; the tolerance is a parameter", "[splat][node]") {
+    Scene s;
+    // Every pixel is also splatted 4 pixels to the right with a far depth: the near copy wins
+    // wherever both land.
+    REQUIRE(s.splat.setSource("splat(float(x) + 0.5, float(y) + 0.5, 10.0, A(x, y).rgba);\n"
+                              "splat(float(x) + 4.5, float(y) + 0.5, 20.0, vec4(-1.0));")
+                .empty());
+    auto out = s.all();
+    CHECK(out.at(0, 100, 50) == 100.5f);  // the near layer, unblended
+    CHECK(out.at(4, 100, 50) == 1.0f);
+    CHECK(out.at(5, 100, 50) == 10.0f);   // splat.depth
+    const auto key = s.ev.nodeHash(s.splat, s.ctx);
+    s.splat.setDepthTolerance(1.5);       // 20 <= 10 + 1.5 * 10: now the far layer counts too
+    CHECK(s.ev.nodeHash(s.splat, s.ctx) != key);
+    out = s.all();
+    CHECK(out.at(4, 100, 50) == 2.0f);
+    CHECK(out.at(0, 100, 50) == (100.5f - 1.0f) / 2.0f);
+    CHECK_THROWS_AS(s.splat.setDepthTolerance(-0.1), std::invalid_argument);
+    // Without depth-tested splats, splat.depth stays +inf.
+    REQUIRE(s.splat.setSource("splat(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);").empty());
+    CHECK(s.ev.sample(s.splat, s.ctx, 7, 7, "splat.depth") == std::numeric_limits<float>::infinity());
+}
+
 TEST_CASE("Splat: interpreter and JIT give the same image", "[splat][node]") {
     Scene s;
     REQUIRE(s.splat.setSource("splat(float(x) * 0.93 + 7.25, float(y) * 1.11 - 3.6, A(x, y).rgba, 0.75, parzen);\n"
-                              "if (x % 3 == 0) splat(float(y), float(x) * 0.5, vec4(1.0, 0.0, 0.0, 1.0), 2.0, impulse);")
+                              "if (x % 3 == 0) splat(float(y), float(x) * 0.5, vec4(1.0, 0.0, 0.0, 1.0), 2.0, impulse);\n"
+                              "splat(float(x) * 0.5 + 3.0, float(y) + 0.25, 50.0 + float((x + y) % 7), A(x, y).rgba);")
                 .empty());
     s.splat.setBackend(tc::expr::Backend::Interpreter);
     const auto interp = s.all();
@@ -130,7 +157,7 @@ TEST_CASE("Splat: interpreter and JIT give the same image", "[splat][node]") {
     s.splat.setBackend(tc::expr::Backend::Jit);
     s.cache.clear();  // the backend isn't part of the key
     const auto jit = s.all();
-    for (int c = 0; c < 5; ++c)
+    for (int c = 0; c < 6; ++c)
         for (int y = -10; y < 300; ++y)
             for (int x = -20; x < 600; ++x) {
                 const float a = interp.at(c, x, y), b = jit.at(c, x, y);

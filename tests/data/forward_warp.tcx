@@ -1,6 +1,6 @@
 // Forward warp (Splat node): moves each pixel of this frame to where it appears in the next frame
-// of a static scene seen by a moving camera, using its depth. No depth test yet: where several
-// pixels land on one, they blend.
+// of a static scene seen by a moving camera, using its depth. No depth test: where several pixels
+// land on one, they blend (forward_warp_depth.tcx is the depth-tested version).
 //
 // Input A: rgba + depth.Z (camera-space depth in cm). Uniforms, index 0 = this frame, 1 = next:
 //   double camFocal[2], camSensorW[2], camSensorH[2]   (mm)
