@@ -1,0 +1,24 @@
+// Forward warp (Splat node): moves each pixel of this frame to where it appears in the next frame
+// of a static scene seen by a moving camera, using its depth. No depth test yet: where several
+// pixels land on one, they blend.
+//
+// Input A: rgba + depth.Z (camera-space depth in cm). Uniforms, index 0 = this frame, 1 = next:
+//   double camFocal[2], camSensorW[2], camSensorH[2]   (mm)
+//   dvec3  camPos[2]                                    (cm)
+//   dmat3  camR[2]                                      camera -> world rotation, row-major
+
+double d = A(x, y).depth.Z;
+if (!(d > 0.0 && d < 1e30)) return;  // sky: nothing to move
+
+// Pixel -> camera space -> world, with this frame's camera.
+double vx = ((double(x) + 0.5) / width - 0.5) * camSensorW[0] / camFocal[0] * d;
+double vy = ((double(y) + 0.5) / height - 0.5) * camSensorH[0] / camFocal[0] * d;
+dvec3 w = camR[0] * dvec3(vx, vy, -d) + camPos[0];
+
+// World -> the next frame's camera -> pixel position (centres at i + 0.5).
+dvec3 q = transpose(camR[1]) * (w - camPos[1]);
+if (q.z >= 0.0) return;  // behind the camera
+double z = -q.z;
+double px = ((q.x * camFocal[1] / z) / camSensorW[1] + 0.5) * width;
+double py = ((q.y * camFocal[1] / z) / camSensorH[1] + 0.5) * height;
+splat(px, py, A(x, y).rgba);

@@ -1,0 +1,48 @@
+#include "tc/nodes/splat.h"
+
+#include <vector>
+
+namespace tc::nodes {
+
+image::ChannelSet Splat::getChannels(const graph::RenderContext&) const {
+    return {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "splat.weight"};
+}
+
+void Splat::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
+    KernelNode::hashParams(h, ctx);
+    h.add(mode_);
+}
+
+void Splat::renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+                            image::ImageBuffer& out) const {
+    if (!program_) return;  // compile error: black, weight 0
+    const core::Box2i& box = out.bounds();  // the whole RoD (rendersWholeImage)
+    if (box.empty()) return;
+
+    // Accumulators: r, g, b, a, weight in double over the output.
+    const std::size_t n = static_cast<std::size_t>(box.area());
+    std::vector<std::vector<double>> acc(5, std::vector<double>(n, 0.0));
+    expr::SplatTarget target;
+    target.box = box;
+    target.stride = box.width();
+    for (int c = 0; c < 5; ++c) target.planes[c] = acc[static_cast<std::size_t>(c)].data();
+
+    const CallSetup call(*this, ctx, inputs);
+    const core::Box2i source = input(0) ? input(0)->getRegionOfDefinition(ctx) : core::Box2i{};
+    expr::executeSplat(*program_, call.exec, source, target, backend_);
+
+    // Resolve.
+    for (int y = box.y1; y < box.y2; ++y)
+        for (int x = box.x1; x < box.x2; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y - box.y1) * static_cast<std::size_t>(box.width()) +
+                                  static_cast<std::size_t>(x - box.x1);
+            const double w = acc[4][i];
+            for (int c = 0; c < 4; ++c) {
+                const double v = acc[static_cast<std::size_t>(c)][i];
+                out.at(c, x, y) = mode_ == Mode::Additive ? float(v) : (w != 0.0 ? float(v / w) : 0.0f);
+            }
+            out.at(4, x, y) = float(w);
+        }
+}
+
+}  // namespace tc::nodes
