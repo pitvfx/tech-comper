@@ -45,7 +45,8 @@ Stats compare(const tc::image::ImageBuffer& out, const tc::render::TileView& src
 
 // The cleanup as an artist would build it: an Expression node running tests/data/reproject.tcx,
 // with the cameras of frames frame - offset .. frame + offset passed as uniform arrays.
-tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset) {
+tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset,
+                                      const char* kernel = "reproject.tcx") {
     using tc::expr::Scalar;
     using tc::expr::Type;
     auto& e = g.create<tc::nodes::Expression>(1);
@@ -74,7 +75,7 @@ tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender
     e.setUniform("camPos", pos);
     e.setUniform("camR", rot);
     e.setFrameWindow(-offset, offset);
-    std::ifstream file(TC_TEST_DATA_DIR "/reproject.tcx");
+    std::ifstream file(std::string(TC_TEST_DATA_DIR) + "/" + kernel);
     std::stringstream src;
     src << file.rdbuf();
     const auto& d = e.setSource(src.str());
@@ -181,6 +182,30 @@ TEST_CASE("Reprojection cleanup written in the DSL matches the hand-written kern
     CHECK(st.coverage > 0.95);
 }
 
+TEST_CASE("Reprojection cleanup with the built-in bilinear read matches the hand-written kernel", "[render][reproject][expr]") {
+    constexpr int W = 160, H = 90, kOff = 3;
+    tc::graph::Graph g;
+    auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
+    auto& dsl = makeDslCleanup(g, scene, kOff, "reproject_sample.tcx");
+    const auto backend = tc::expr::kJitAvailable ? GENERATE(tc::expr::Backend::Interpreter, tc::expr::Backend::Jit)
+                                                 : tc::expr::Backend::Interpreter;
+    dsl.setBackend(backend);
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{double(kFrame)};
+    const auto viaDsl = ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H});
+    const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOff, kFrame);
+    tc::image::ImageBuffer direct(Box2i{0, 0, W, H}, tc::image::rgbaChannels());
+    rp::reprojectCleanup<true>(fr.in, W, H, 1, direct);
+    float maxDiff = 0;
+    for (int c = 0; c < 4; ++c)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) maxDiff = std::max(maxDiff, std::abs(viaDsl.at(c, x, y) - direct.at(c, x, y)));
+    INFO((backend == tc::expr::Backend::Jit ? "JIT" : "interpreter") << ", max difference " << maxDiff);
+    // Same pixels and weights; the separable sum rounds differently from w00*p00 + ...
+    CHECK(maxDiff < 1e-5f);
+}
+
 TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark][render][reproject][expr]") {
     constexpr int W = 320, H = 180;
     tc::graph::Graph g;
@@ -203,6 +228,12 @@ TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark]
         BENCHMARK("Expression node (JIT) via Evaluator::readRegion, 1 thread") {
             dsl.setUniform("generation", {double(++generation)});
             return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 160, 90);
+        };
+        auto& builtin = makeDslCleanup(g, scene, kOffset, "reproject_sample.tcx");
+        builtin.setBackend(tc::expr::Backend::Jit);
+        BENCHMARK("Expression node (JIT), built-in bilinear read, 1 thread") {
+            builtin.setUniform("generation", {double(++generation)});
+            return ev.readRegion(&builtin, ctx, Box2i{0, 0, W, H}).at(0, 160, 90);
         };
     }
     BENCHMARK("hand-written kernel (hoisted), 1 thread") {
@@ -243,6 +274,11 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
         BENCHMARK("Expression node (JIT, tests/data/reproject.tcx) via Evaluator::readRegion, 1 thread") {
             dsl.setUniform("generation", {double(++generation)});
             return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+        };
+        auto& builtin = makeDslCleanup(g, scene, kOffset, "reproject_sample.tcx");
+        BENCHMARK("Expression node (JIT, built-in bilinear read: reproject_sample.tcx), 1 thread") {
+            builtin.setUniform("generation", {double(++generation)});
+            return ev.readRegion(&builtin, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
         };
     }
 
