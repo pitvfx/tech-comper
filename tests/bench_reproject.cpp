@@ -86,7 +86,8 @@ tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender
 }
 
 // Forward warp of frame kFrame into kFrame + 1 (tests/data/forward_warp.tcx) as a Splat node.
-tc::nodes::Splat& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& scene) {
+tc::nodes::Splat& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& scene,
+                                  const char* kernel = "forward_warp.tcx", int step = 1) {
     using tc::expr::Scalar;
     using tc::expr::Type;
     auto& s = g.create<tc::nodes::Splat>(1);
@@ -98,7 +99,7 @@ tc::nodes::Splat& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& sc
     s.declareUniform("camR", Type::mat3(Scalar::Double), 2);
     s.declareUniform("generation", Type::intType());
     std::vector<double> focal, sw, sh, pos, rot;
-    for (int f = kFrame; f <= kFrame + 1; ++f) {
+    for (int f : {kFrame, kFrame + step}) {
         const rp::Camera c = rp::cameraForFrame(f, kFrame);
         focal.push_back(c.focal);
         sw.push_back(c.sensorW);
@@ -111,7 +112,7 @@ tc::nodes::Splat& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& sc
     s.setUniform("camSensorH", sh);
     s.setUniform("camPos", pos);
     s.setUniform("camR", rot);
-    std::ifstream file(std::string(TC_TEST_DATA_DIR) + "/forward_warp.tcx");
+    std::ifstream file(std::string(TC_TEST_DATA_DIR) + "/" + kernel);
     std::stringstream src;
     src << file.rdbuf();
     const auto& d = s.setSource(src.str());
@@ -122,23 +123,27 @@ tc::nodes::Splat& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& sc
 
 // Forward-warped frame vs the scene rendered at kFrame + 1, where the warp put enough weight.
 struct WarpStats {
-    double covered = 0, meanErr = 0;
+    double covered = 0, meanErr = 0, wrong = 0;  // wrong: fraction of covered pixels off by > 0.1 (mean over rgb)
 };
-WarpStats compareWarp(const tc::image::ImageBuffer& warped, const tc::image::ImageBuffer& truth) {
+WarpStats compareWarp(const tc::image::ImageBuffer& warped, const tc::image::ImageBuffer& truth, float minWeight = 0.5f) {
     WarpStats s;
-    long n = 0, valid = 0;
+    long n = 0, valid = 0, wrong = 0;
     double err = 0;
     const Box2i& b = warped.bounds();
     for (int y = b.y1; y < b.y2; ++y)
         for (int x = b.x1; x < b.x2; ++x) {
             if (!(truth.at(3, x, y) < 1e30f)) continue;  // sky in the next frame: nothing should land
             ++n;
-            if (warped.at(4, x, y) < 0.5f) continue;
+            if (!(warped.at(4, x, y) >= minWeight)) continue;
             ++valid;
-            for (int c = 0; c < 3; ++c) err += std::abs(double(warped.at(c, x, y)) - truth.at(c, x, y));
+            double e = 0;
+            for (int c = 0; c < 3; ++c) e += std::abs(double(warped.at(c, x, y)) - truth.at(c, x, y));
+            err += e;
+            if (e / 3.0 > 0.1) ++wrong;
         }
     s.covered = n ? double(valid) / double(n) : 0;
     s.meanErr = valid ? err / (3.0 * double(valid)) : 0;
+    s.wrong = valid ? double(wrong) / double(valid) : 0;
     return s;
 }
 
@@ -148,15 +153,28 @@ TEST_CASE("Forward warp with a Splat node lands on the next frame", "[render][re
     constexpr int W = 320, H = 180;
     tc::graph::Graph g;
     auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
-    auto& warp = makeForwardWarp(g, scene);
-    tc::render::TileCache cache(256ull << 20);
+    tc::render::TileCache cache(512ull << 20);
     tc::render::Evaluator ev(cache);
-    const auto warped = ev.readRegion(&warp, tc::graph::RenderContext{double(kFrame)}, Box2i{0, 0, W, H});
-    const auto truth = ev.readRegion(&scene, tc::graph::RenderContext{double(kFrame + 1)}, Box2i{0, 0, W, H});
-    const WarpStats st = compareWarp(warped, truth);
-    INFO("covered " << st.covered << ", mean error " << st.meanErr);
-    CHECK(st.covered > 0.95);   // measured 0.970 (holes where the next frame sees what this one doesn't)
-    CHECK(st.meanErr < 0.03);   // measured 0.017; no depth test, so overlapping surfaces blend
+    const tc::graph::RenderContext ctx{double(kFrame)};
+    for (int step : {1, 5}) {
+        auto& plain = makeForwardWarp(g, scene, "forward_warp.tcx", step);
+        auto& depth = makeForwardWarp(g, scene, "forward_warp_depth.tcx", step);  // default tolerance 1%
+        const auto truth = ev.readRegion(&scene, tc::graph::RenderContext{double(kFrame + step)}, Box2i{0, 0, W, H});
+        const auto a = ev.readRegion(&plain, ctx, Box2i{0, 0, W, H});
+        const auto b = ev.readRegion(&depth, ctx, Box2i{0, 0, W, H});
+        const WarpStats sa = compareWarp(a, truth, 1e-6f), sb = compareWarp(b, truth, 1e-6f);
+        INFO(step << " frame(s) ahead. no depth test: covered " << sa.covered << ", mean error " << sa.meanErr << ", wrong "
+                  << sa.wrong << "; depth test: covered " << sb.covered << ", mean error " << sb.meanErr << ", wrong " << sb.wrong);
+        // The nearest splat at a pixel always passes its own test: the same pixels get something.
+        CHECK(sb.covered == sa.covered);
+        // Fewer clearly wrong pixels (measured 1 frame: 6.9% -> 5.5%, 5 frames: 6.7% -> 5.5%).
+        CHECK(sb.wrong < sa.wrong * 0.9);
+        if (step == 1) {
+            const WarpStats st = compareWarp(a, truth);  // pixels with weight >= 0.5, as before
+            CHECK(st.covered > 0.95);  // measured 0.970 (holes where the next frame sees what this one doesn't)
+            CHECK(st.meanErr < 0.03);  // measured 0.017
+        }
+    }
 }
 
 TEST_CASE("Forward warp 1280x720 with a Splat node", "[!benchmark][render][reproject][splat]") {
@@ -173,12 +191,21 @@ TEST_CASE("Forward warp 1280x720 with a Splat node", "[!benchmark][render][repro
         warp.setUniform("generation", {double(++generation)});
         return ev.readRegion(&warp, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
     };
+    auto& depth = makeForwardWarp(g, scene, "forward_warp_depth.tcx");
+    auto runDepth = [&] {
+        depth.setUniform("generation", {double(++generation)});
+        return ev.readRegion(&depth, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+    };
     if (tc::expr::kJitAvailable) {
         warp.setBackend(tc::expr::Backend::Jit);
+        depth.setBackend(tc::expr::Backend::Jit);
         BENCHMARK("Splat node, JIT, bilinear, 1 thread") { return run(); };
+        BENCHMARK("Splat node, JIT, bilinear, depth-tested (2 passes), 1 thread") { return runDepth(); };
     }
     warp.setBackend(tc::expr::Backend::Interpreter);
+    depth.setBackend(tc::expr::Backend::Interpreter);
     BENCHMARK("Splat node, interpreter, bilinear, 1 thread") { return run(); };
+    BENCHMARK("Splat node, interpreter, bilinear, depth-tested (2 passes), 1 thread") { return runDepth(); };
 }
 
 TEST_CASE("Reprojection cleanup matches ground truth and both variants agree", "[render][reproject]") {
