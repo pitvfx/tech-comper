@@ -21,7 +21,8 @@ namespace tc::nodes {
 // frames read 0.
 //
 // `frame` in the kernel is the rendered frame rounded to an int; `width`/`height` are input A's
-// RoD size. Execution uses the reference interpreter for now (the LLVM JIT comes next).
+// RoD size. Kernels run as machine code when the JIT is built in (TC_ENABLE_JIT), else on the
+// interpreter; both give identical pixels.
 class Expression final : public graph::ViewNode {
 public:
     explicit Expression(int numInputs = 1);
@@ -41,6 +42,9 @@ public:
     // Frames, relative to the current one, that reads with a computed frame may need
     // (e.g. -10, 10 for a loop over frame - 10 .. frame + 10).
     void setFrameWindow(int first, int last);
+    // Which backend runs the kernel (default Auto: the JIT when available). Not part of the cache
+    // key: both backends produce identical pixels. For tests and benchmarks.
+    void setBackend(expr::Backend backend) { backend_ = backend; }
 
     const std::string& source() const { return source_; }
     const expr::Diagnostics& diagnostics() const { return diags_; }
@@ -66,6 +70,7 @@ private:
     expr::UniformValues uniforms_;
     bool windowSet_ = false;
     int windowFirst_ = 0, windowLast_ = 0;
+    expr::Backend backend_ = expr::Backend::Auto;
     std::shared_ptr<const expr::Program> program_;
     expr::Diagnostics diags_;
 };

@@ -8,6 +8,7 @@
 
 namespace tc::expr {
 
+#if defined(TC_HAS_JIT)
 namespace {
 
 // Exact identity of a compiled kernel: the IR is a pure function of the source and the host
@@ -22,6 +23,7 @@ std::string kernelKey(std::string_view source, const HostInterface& host) {
 }
 
 }  // namespace
+#endif
 
 CompileResult compile(std::string_view source, const HostInterface& host, const CompileOptions& options) {
     CompileResult r;

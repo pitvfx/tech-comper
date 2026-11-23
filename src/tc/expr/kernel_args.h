@@ -59,6 +59,9 @@ struct KernelArgs {
     // channels, at channels[channelBase[s] + k * channelCount(s) + i].
     const std::int64_t* channelBase = nullptr;
     const std::int32_t* channels = nullptr;
+    // kTileSize^2 zeros: the plane a missing channel reads from, so generated code can select a
+    // plane pointer instead of branching (any in-tile offset is in range).
+    const float* zeroPlane = nullptr;
 };
 
 // Builds the KernelArgs of one call and owns the tables they point into.
@@ -110,7 +113,8 @@ inline void sampleInput(const KernelArgs& a, std::int32_t site, std::int32_t inp
 static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, out) == 32 && offsetof(KernelArgs, outStride) == 64 &&
               offsetof(KernelArgs, outX1) == 72 && offsetof(KernelArgs, inputs) == 80 && offsetof(KernelArgs, numInputs) == 88 &&
               offsetof(KernelArgs, uniforms) == 96 && offsetof(KernelArgs, uniformLength) == 104 &&
-              offsetof(KernelArgs, channelBase) == 112 && offsetof(KernelArgs, channels) == 120 && sizeof(KernelArgs) == 128);
+              offsetof(KernelArgs, channelBase) == 112 && offsetof(KernelArgs, channels) == 120 &&
+              offsetof(KernelArgs, zeroPlane) == 128 && sizeof(KernelArgs) == 136);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr
