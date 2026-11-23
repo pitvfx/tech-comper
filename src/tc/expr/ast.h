@@ -11,7 +11,17 @@
 
 namespace tc::expr {
 
-enum class ExprKind { IntLit, RealLit, BoolLit, Name, Unary, Binary, Ternary, Call, Member, Index };
+// The last three kinds are created by sema: Convert (implicit or explicit conversion, including
+// scalar -> vector splats), Construct (vecN/matN from components) and Sample (an input read with
+// its channels resolved, replacing the A(...).channel member chain).
+enum class ExprKind { IntLit, RealLit, BoolLit, Name, Unary, Binary, Ternary, Call, Member, Index,
+                      Convert, Construct, Sample };
+
+// What a Name refers to, resolved by sema.
+enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input };
+
+// How sema typed a '*': componentwise (both operands the same type) or a matrix product.
+enum class MulKind : std::uint8_t { Componentwise, MatVec, VecMat, MatMat };
 enum class UnaryOp { Neg, Plus, Not };
 enum class BinaryOp { Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, And, Or };
 
@@ -37,11 +47,20 @@ struct Expr {
     BinaryOp binaryOp = BinaryOp::Add;
 
     // Unary: [operand]. Binary: [lhs, rhs]. Ternary: [cond, then, else]. Call: arguments.
-    // Member: [object]. Index: [base, index].
+    // Member: [object]. Index: [base, index]. Convert: [value]. Construct: components in order.
+    // Sample: [x, y] or [x, y, frame].
     std::vector<Expr*> operands;
 
-    // Filled in by sema.
-    Type type;
+    // ---- filled in by sema ----
+    Type type;  // Scalar::Void after an error, so follow-up errors are suppressed
+    // Name: what it is, and its local variable id / BuiltinVar / uniform index / input index.
+    // Index: the uniform. Sample: the input.
+    NameRef ref = NameRef::None;
+    int refIndex = -1;
+    MulKind mulKind = MulKind::Componentwise;  // Binary '*'
+    std::vector<int> components;               // Member: swizzle component indices
+    int builtin = -1;                          // Call: BuiltinFn
+    std::vector<std::string> channels;         // Sample: channel names, e.g. {"rgba.red", ...}
 };
 
 enum class StmtKind { Block, VarDecl, Assign, IncDec, ExprStmt, If, For, While, Break, Continue, Return };
@@ -90,6 +109,9 @@ struct Ast {
     std::deque<Stmt> stmts;
     Stmt* root = nullptr;
 
+    // Filled in by sema: type of each local variable, by id.
+    std::vector<Type> varTypes;
+
     Expr* newExpr(ExprKind kind, SourceLoc loc) {
         Expr& e = exprs.emplace_back();
         e.kind = kind;
@@ -104,8 +126,9 @@ struct Ast {
     }
 };
 
-// S-expression dump for tests and debugging: "(+ a (* b c))".
-std::string dump(const Expr& e);
-std::string dump(const Stmt& s);
+// S-expression dump for tests and debugging: "(+ a (* b c))". With types (after sema), every
+// node gets its type: "(+:double a:double 0.5:double)".
+std::string dump(const Expr& e, bool types = false);
+std::string dump(const Stmt& s, bool types = false);
 
 }  // namespace tc::expr

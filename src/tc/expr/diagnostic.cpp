@@ -54,21 +54,26 @@ std::string formatDiagnostics(std::string_view source, const Diagnostics& list) 
 }
 
 std::string closestMatch(std::string_view name, const std::vector<std::string>& candidates) {
-    // Levenshtein distance; names are short, so the O(n*m) table is fine.
+    // Edit distance with adjacent transpositions ("sni" -> "sin" is one edit), i.e. optimal
+    // string alignment. Names are short, so the O(n*m) table is fine.
     auto distance = [](std::string_view a, std::string_view b) {
-        std::vector<std::size_t> prev(b.size() + 1), cur(b.size() + 1);
-        for (std::size_t j = 0; j <= b.size(); ++j) prev[j] = j;
-        for (std::size_t i = 1; i <= a.size(); ++i) {
-            cur[0] = i;
-            for (std::size_t j = 1; j <= b.size(); ++j)
-                cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] != b[j - 1] ? 1u : 0u)});
-            std::swap(prev, cur);
-        }
-        return prev[b.size()];
+        const std::size_t n = a.size(), m = b.size();
+        std::vector<std::vector<std::size_t>> d(n + 1, std::vector<std::size_t>(m + 1));
+        for (std::size_t i = 0; i <= n; ++i) d[i][0] = i;
+        for (std::size_t j = 0; j <= m; ++j) d[0][j] = j;
+        for (std::size_t i = 1; i <= n; ++i)
+            for (std::size_t j = 1; j <= m; ++j) {
+                d[i][j] = std::min({d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] != b[j - 1] ? 1u : 0u)});
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
+                    d[i][j] = std::min(d[i][j], d[i - 2][j - 2] + 1);
+            }
+        return d[n][m];
     };
     std::string best;
     std::size_t bestDist = 0;
-    // Allow roughly one typo per three characters, at least one.
+    // Roughly one typo per three characters. Very short names get no suggestion: every one- or
+    // two-letter name is "close" to x or y.
+    if (name.size() < 3) return {};
     const std::size_t limit = std::max<std::size_t>(1, name.size() / 3);
     for (const std::string& c : candidates) {
         const std::size_t dist = distance(name, c);

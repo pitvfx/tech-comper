@@ -1,0 +1,45 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "tc/expr/types.h"
+
+namespace tc::expr {
+
+// A read-only value the host (the Expression node) passes to every pixel: a knob, a camera
+// parameter. arrayLength 0 = a single value; N > 0 = an array indexed as name[i] (the index
+// clamps to [0, N-1]).
+struct UniformDecl {
+    std::string name;
+    Type type;
+    int arrayLength = 0;
+};
+
+// What the program can see besides its own variables and the built-ins.
+struct HostInterface {
+    int numInputs = 1;  // inputs are named A, B, C, ... by index
+    std::vector<UniformDecl> uniforms;
+};
+
+// "A" for 0, "B" for 1, ...
+inline std::string inputName(int index) { return std::string(1, static_cast<char>('A' + index)); }
+
+// Read-only int values every pixel sees.
+enum class BuiltinVar { X, Y, Frame, Width, Height };
+inline constexpr std::string_view kBuiltinVarNames[] = {"x", "y", "frame", "width", "height"};
+
+enum class BuiltinFn {
+    Sin, Cos, Tan, Sqrt, Exp, Log, Floor, Ceil, Abs,  // componentwise, one argument
+    Atan2, Pow, Min, Max,                             // componentwise, two arguments
+    Clamp,                                            // componentwise, three arguments
+    Dot, Cross, Length, Normalize, Transpose,
+};
+inline constexpr std::string_view kBuiltinFnNames[] = {
+    "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs",
+    "atan2", "pow", "min", "max", "clamp",
+    "dot", "cross", "length", "normalize", "transpose",
+};
+
+}  // namespace tc::expr

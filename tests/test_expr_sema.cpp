@@ -1,0 +1,255 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#include "tc/expr/parser.h"
+#include "tc/expr/sema.h"
+
+using namespace tc::expr;
+
+namespace {
+
+HostInterface host() {
+    HostInterface h;
+    h.numInputs = 2;
+    h.uniforms = {{"offset", Type::intType(), 0},
+                  {"gain", Type::floatType(), 0},
+                  {"camR", Type::mat3(Scalar::Double), 5},
+                  {"camPos", Type::vec(Scalar::Double, 3), 5}};
+    return h;
+}
+
+struct Checked {
+    std::string src;
+    Ast ast;
+    Diagnostics diags;
+};
+
+Checked run(std::string src) {
+    Checked c;
+    c.src = std::move(src);
+    c.ast = parse(c.src, c.diags);
+    check(c.ast, host(), c.diags);
+    return c;
+}
+
+// Typed dump of statement i of a program that must check cleanly. The program gets a final
+// `return vec4(0.0);` so it always returns.
+std::string typed(const std::string& body, std::size_t i) {
+    Checked c = run(body + "\nreturn vec4(0.0);");
+    INFO(formatDiagnostics(c.src, c.diags));
+    REQUIRE_FALSE(c.diags.hasErrors());
+    return dump(*c.ast.root->body.at(i), true);
+}
+
+// Typed dump of `e`, checked as the initialiser of `let v = <e>;` after some declarations.
+std::string typedExpr(const std::string& e) {
+    const std::string decls = "int i = 1; float f = 1.0; double d = 1.0; vec3 v3 = vec3(0.0); dvec3 dv = dvec3(0.0);";
+    const std::string s = typed(decls + " let v = " + e + ";", 5);
+    return s.substr(7, s.size() - 8);  // strip "(let v " and ")"
+}
+
+// First error message for a program (with the final return added).
+std::string firstError(const std::string& body) {
+    Checked c = run(body + "\nreturn vec4(0.0);");
+    for (const Diagnostic& d : c.diags)
+        if (d.severity == Diagnostic::Severity::Error) return d.message;
+    return "<no error>";
+}
+
+}  // namespace
+
+TEST_CASE("Sema: real literals take the type of the other operand", "[expr][sema]") {
+    CHECK(typedExpr("d > 0.0") == "(>:bool d:double 0.0:double)");
+    CHECK(typedExpr("f > 0.0") == "(>:bool f:float 0.0:float)");
+    CHECK(typedExpr("0.5") == "0.5:float");                     // alone: float
+    CHECK(typedExpr("-0.5 * 2.0 + d") == "(+:double (*:double (-:double 0.5:double) 2.0:double) d:double)");
+    CHECK(typedExpr("i + 0.5") == "(+:float (conv:float i:int) 0.5:float)");  // int + real -> float
+    CHECK(typedExpr("double(i) + 0.5") == "(+:double (conv:double i:int) 0.5:double)");
+    CHECK(typedExpr("d < 1e30") == "(<:bool d:double 1e+30:double)");
+}
+
+TEST_CASE("Sema: implicit widening, explicit narrowing", "[expr][sema]") {
+    CHECK(typedExpr("i * d") == "(*:double (conv:double i:int) d:double)");
+    CHECK(typedExpr("f + d") == "(+:double (conv:double f:float) d:double)");
+    CHECK(typedExpr("v3 + dv") == "(+:dvec3 (conv:dvec3 v3:vec3) dv:dvec3)");
+    CHECK(typedExpr("dv / d") == "(/:dvec3 dv:dvec3 (conv:dvec3 d:double))");          // scalar splat
+    CHECK(typedExpr("d * v3") == "(*:dvec3 (conv:dvec3 d:double) (conv:dvec3 v3:vec3))");
+    CHECK(typedExpr("float(d)") == "(conv:float d:double)");
+    CHECK(typedExpr("int(floor(d + 0.5))") ==
+          "(conv:int (call floor:double (+:double d:double 0.5:double)))");
+    CHECK(typed("int k = 1; double x2 = 1; float y2 = k;", 2) == "(decl float y2 (conv:float k:int))");
+    CHECK(firstError("float a = 1.0; float b = 2.0; a = d;").find("unknown name 'd'") == 0);  // d isn't declared here
+    CHECK(firstError("double d = 1.0; float a = d;") ==
+          "the initial value of 'a' needs a float, found a double; convert it with float(...)");
+    CHECK(firstError("double d = 1.0; int k = 0; k = d;") ==
+          "assigning to 'k' needs an int, found a double; convert it with int(...)");
+    CHECK(firstError("int k = 0.5;") == "the initial value of 'k' needs an int, found a float; convert it with int(...)");
+    CHECK(firstError("vec3 a = 1.0;") == "the initial value of 'a' needs a vec3, found a float");
+}
+
+TEST_CASE("Sema: compound assignment and ++ keep C evaluation order", "[expr][sema]") {
+    CHECK(typed("dvec3 s = dvec3(0.0); double w = 0.5; s += w * vec3(1.0) + w * vec3(2.0);", 2) ==
+          "(= s:dvec3 (+:dvec3 s:dvec3 (+:dvec3 (*:dvec3 (conv:dvec3 w:double) (conv:dvec3 (conv:vec3 1.0:float))) "
+          "(*:dvec3 (conv:dvec3 w:double) (conv:dvec3 (conv:vec3 2.0:float))))))");
+    CHECK(typed("int n = 0; n++;", 1) == "(= n:int (+:int n:int 1:int))");
+    CHECK(typed("float a = 1.0; a--;", 1) == "(= a:float (-:float a:float (conv:float 1:int)))");
+    CHECK(typed("vec3 p = vec3(0.0); p.y += 2.0;", 1) == "(= (.:float p:vec3 y) (+:float (.:float p:vec3 y) 2.0:float))");
+    CHECK(firstError("int n = 0; n += 0.5;") == "assigning to 'n' needs an int, found a float; convert it with int(...)");
+    CHECK(firstError("vec3 p = vec3(0.0); p++;") == "'++' needs a number, found vec3");
+}
+
+TEST_CASE("Sema: constructors, swizzles, matrices", "[expr][sema]") {
+    CHECK(typedExpr("vec4(v3, d)") == "(make:vec4 v3:vec3 (conv:float d:double))");
+    CHECK(typedExpr("vec4(dv / d, 1.0)") ==
+          "(make:vec4 (conv:vec3 (/:dvec3 dv:dvec3 (conv:dvec3 d:double))) 1.0:float)");
+    CHECK(typedExpr("dvec3(f)") == "(conv:dvec3 (conv:double f:float))");
+    CHECK(typedExpr("vec2(1, 2)") == "(make:vec2 (conv:float 1:int) (conv:float 2:int))");
+    CHECK(typedExpr("v3.zx") == "(.:vec2 v3:vec3 zx)");
+    CHECK(typedExpr("dv.b") == "(.:double dv:dvec3 b)");
+    CHECK(typedExpr("camR[i] * dv + camPos[i]") ==
+          "(+:dvec3 (*:dvec3 (index:dmat3 camR:dmat3 i:int) dv:dvec3) (index:dvec3 camPos:dvec3 i:int))");
+    CHECK(typedExpr("transpose(camR[0]) * v3") ==
+          "(*:dvec3 (call transpose:dmat3 (index:dmat3 camR:dmat3 0:int)) (conv:dvec3 v3:vec3))");
+    CHECK(typedExpr("dv * camR[1]") == "(*:dvec3 dv:dvec3 (index:dmat3 camR:dmat3 1:int))");
+    CHECK(typedExpr("camR[0] * 2.0") == "(*:dmat3 (index:dmat3 camR:dmat3 0:int) (conv:dmat3 2.0:double))");
+    CHECK(typedExpr("mat3(v3, v3, v3)") == "(make:mat3 v3:vec3 v3:vec3 v3:vec3)");
+
+    CHECK(firstError("vec3 a = vec3(1.0, 2.0);") == "vec3 needs 3 components, got 2");
+    CHECK(firstError("float a = float(1.0, 2.0);") == "float(...) takes one value, got 2");
+    CHECK(firstError("vec3 a = vec3(0.0); float b = a.q;") == "vec3 has no component '.q' (use x, y, z or r, g, b)");
+    CHECK(firstError("vec3 a = vec3(0.0); vec2 b = a.xg;") == "vec3 has no component '.xg' (use x, y, z or r, g, b)");
+    CHECK(firstError("float a = 1.0; float b = a.x;") == "'.x' needs a vector, found float");
+    CHECK(firstError("mat3 m = mat3(1.0);") == "mat3 needs 9 numbers or 3 rows (vec3)");
+    CHECK(firstError("vec3 a = vec3(0.0); vec3 b = a * vec2(1.0);") == "can't use '*' on vec3 and vec2");
+}
+
+TEST_CASE("Sema: built-in functions", "[expr][sema]") {
+    CHECK(typedExpr("sin(i)") == "(call sin:float (conv:float i:int))");
+    CHECK(typedExpr("abs(i)") == "(call abs:int i:int)");
+    CHECK(typedExpr("min(i + 1, 3)") == "(call min:int (+:int i:int 1:int) 3:int)");
+    CHECK(typedExpr("max(d, 0.0)") == "(call max:double d:double 0.0:double)");
+    CHECK(typedExpr("clamp(v3, 0.0, 1.0)") ==
+          "(call clamp:vec3 v3:vec3 (conv:vec3 0.0:float) (conv:vec3 1.0:float))");
+    CHECK(typedExpr("dot(dv, v3)") == "(call dot:double dv:dvec3 (conv:dvec3 v3:vec3))");
+    CHECK(typedExpr("length(v3)") == "(call length:float v3:vec3)");
+    CHECK(typedExpr("cross(v3, v3)") == "(call cross:vec3 v3:vec3 v3:vec3)");
+    CHECK(firstError("float a = sni(1.0);") == "unknown function 'sni'; did you mean 'sin'?");
+    CHECK(firstError("float a = atan2(1.0);") == "'atan2' takes 2 arguments, got 1");
+    CHECK(firstError("float a = dot(1.0, 2.0);") == "'dot' needs a vector, found float");
+    CHECK(firstError("vec3 a = vec3(0.0); vec3 b = cross(a, vec2(1.0));") == "'cross' needs two vec3");
+}
+
+TEST_CASE("Sema: input samples resolve channels", "[expr][sema]") {
+    CHECK(typedExpr("A(x, y).depth.Z") == "(sample A depth.Z:float x:int y:int)");
+    CHECK(typedExpr("A(x + 1, y, frame - 1).rgb") ==
+          "(sample A rgba.red,rgba.green,rgba.blue:vec3 (+:int x:int 1:int) y:int (-:int frame:int 1:int))");
+    CHECK(typedExpr("B(i, i).a") == "(sample B rgba.alpha:float i:int i:int)");
+    CHECK(typedExpr("A(x, y).rgba.w") == "(.:float (sample A rgba.red,rgba.green,rgba.blue,rgba.alpha:vec4 x:int y:int) w)");
+    CHECK(typedExpr("A(x, y).motion.u * 2.0") == "(*:float (sample A motion.u:float x:int y:int) 2.0:float)");
+
+    CHECK(firstError("float a = A(x, y);") == "'A'(...) needs a channel after it, e.g. A(x, y).rgb");
+    CHECK(firstError("float a = A(x, y).depth;") == "'.depth' isn't a channel; use .r .g .b .a .rgb .rgba, or layer and channel like .depth.Z");
+    CHECK(firstError("float a = A(x).r;") == "'A' takes a position and optionally a frame: A(x, y) or A(x, y, frame)");
+    CHECK(firstError("float a = A(x + 0.5, y).r;") ==
+          "pixel positions and frames must be ints, found float; use int(...) or int(floor(...))");
+    CHECK(firstError("float a = C(x, y).r;") == "unknown function 'C'");
+    CHECK(firstError("float a = A;") == "input 'A' is read with a position and channel, e.g. A(x, y).rgb");
+}
+
+TEST_CASE("Sema: names, uniforms and scopes", "[expr][sema]") {
+    CHECK(typedExpr("offset * 2") == "(*:int offset:int 2:int)");
+    CHECK(typedExpr("gain * d") == "(*:double (conv:double gain:float) d:double)");
+    CHECK(typed("for (int f = frame - offset; f <= frame + offset; f++) { int k = f; }", 0) ==
+          "(for (decl int f (-:int frame:int offset:int)) (<=:bool f:int (+:int frame:int offset:int)) "
+          "(= f:int (+:int f:int 1:int)) (block (decl int k f:int)))");
+    CHECK(firstError("int n = ofset;") == "unknown name 'ofset'; did you mean 'offset'?");
+    CHECK(firstError("dmat3 m = camR;") == "'camR' is an array; pick an element like camR[i]");
+    CHECK(firstError("double g = gain[0];") == "only uniform arrays can be indexed with [...]");
+    CHECK(firstError("dvec3 p = camPos[0.5];") == "an array index must be an int, found float; use int(...)");
+    CHECK(firstError("x = 1;") == "can't assign to 'x': it's a built-in value");
+    CHECK(firstError("offset = 1;") == "can't assign to 'offset': it's a uniform (read-only)");
+    CHECK(firstError("float frame = 1.0;") == "'frame' is a built-in value; pick another name");
+    CHECK(firstError("float sin = 1.0;") == "'sin' is a function; pick another name");
+    CHECK(firstError("float a = 1.0; float a = 2.0;") == "'a' is already declared here");
+    CHECK(firstError("if (true) { float t = 1.0; } t = 2.0;") == "unknown name 't'");
+    CHECK(firstError("for (int f = 0; f < 3; f++) {} f = 1;") == "unknown name 'f'");
+    CHECK(firstError("float a = vec3;") == "'vec3' is a type; make a value with vec3(...)");
+    CHECK(firstError("vec3 a = vec3(0.0); a.xy = vec2(1.0);") == "assign one component at a time, e.g. 'v.x = ...;'");
+    // Shadowing in an inner scope is allowed.
+    CHECK(firstError("float a = 1.0; { float a = 2.0; }") == "<no error>");
+}
+
+TEST_CASE("Sema: conditions, operators and statements", "[expr][sema]") {
+    CHECK(firstError("float d = 1.0; if (d) d = 2.0;") ==
+          "the 'if' condition must be true/false, found float; compare it, e.g. 'v > 0.0'");
+    CHECK(firstError("int n = 1; while (n) n = 0;") ==
+          "the 'while' condition must be true/false, found int; compare it, e.g. 'v > 0.0'");
+    CHECK(firstError("bool b = !1.0;") == "'!' needs true/false, found float");
+    CHECK(firstError("bool b = 1 && true;") == "can't use '&&' on int and bool");
+    CHECK(firstError("float a = 5.0 % 2.0;") == "'%' needs two ints, found float and float");
+    CHECK(firstError("vec3 a = vec3(0.0); bool b = a == a;") ==
+          "'==' compares single numbers, not vec3 and vec3; compare components, e.g. 'a.x == b.x'");
+    CHECK(firstError("float a = true ? 1.0 : vec3(0.0).x; vec3 b = true ? vec3(0.0) : 1.0;") ==
+          "the two sides of '?:' have different types: vec3 and float");
+    CHECK(firstError("float a = 1.0; a + 1.0;") == "this expression does nothing; assign it to a variable or return it");
+    CHECK(firstError("break;") == "'break' is only allowed inside a loop");
+    CHECK(firstError("if (true) continue;") == "'continue' is only allowed inside a loop");
+    CHECK(typedExpr("true ? d : 1.0") == "(?:double true:bool d:double 1.0:double)");
+    CHECK(typedExpr("d > 0.0 && d < 1e30 || i == 3") ==
+          "(||:bool (&&:bool (>:bool d:double 0.0:double) (<:bool d:double 1e+30:double)) "
+          "(==:bool i:int 3:int))");
+}
+
+TEST_CASE("Sema: return checks", "[expr][sema]") {
+    auto errorsOf = [](const std::string& src) {
+        Checked c = run(src);
+        std::string out;
+        for (const Diagnostic& d : c.diags) out += d.message + "\n";
+        return out;
+    };
+    CHECK(errorsOf("return vec4(1.0);").empty());
+    CHECK(errorsOf("if (x > 2) return vec4(1.0); else return vec4(0.0);").empty());
+    CHECK(errorsOf("float a = 1.0;") ==
+          "not every path returns a value; end the code with 'return vec4(...);'\n");
+    CHECK(errorsOf("if (x > 2) return vec4(1.0);") ==
+          "not every path returns a value; end the code with 'return vec4(...);'\n");
+    CHECK(errorsOf("for (;;) return vec4(1.0);") ==  // loops don't count: they may run zero times
+          "not every path returns a value; end the code with 'return vec4(...);'\n");
+    CHECK(errorsOf("return 1.0;") == "return needs a vec4 (r, g, b, a), found float\n");
+    CHECK(errorsOf("return vec3(1.0);") == "return needs a vec4 (r, g, b, a), found vec3\n");
+    CHECK(errorsOf("return dvec4(1.0);") == "'return' needs a vec4, found a dvec4; convert it with vec4(...)\n");
+    CHECK(errorsOf("return;") == "return needs the output colour, e.g. 'return vec4(r, g, b, a);'\n");
+    CHECK(errorsOf("return vec4(1.0); float a = 2.0;") == "this code is never reached\n");  // a warning
+}
+
+TEST_CASE("Sema: one mistake gives one error, not a cascade", "[expr][sema]") {
+    Checked c = run("float a = ofset * 2.0;\nfloat b = a + 1.0;\nvec3 v = vec3(a, b, a);\nreturn vec4(v, a);");
+    REQUIRE(c.diags.size() == 1);
+    CHECK(c.diags[0].line == 1);
+    CHECK(c.diags[0].column == 11);
+    CHECK(formatDiagnostics(c.src, c.diags) ==
+          "1:11: error: unknown name 'ofset'; did you mean 'offset'?\n"
+          "    float a = ofset * 2.0;\n"
+          "              ^\n");
+}
+
+TEST_CASE("Sema: the reprojection kernel checks cleanly", "[expr][sema]") {
+    std::ifstream in(TC_TEST_DATA_DIR "/reproject.tcx");
+    REQUIRE(in);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string src = ss.str();
+    HostInterface h;
+    const Type dbl = Type::doubleType();
+    h.uniforms = {{"offset", Type::intType(), 0},          {"camFocal", dbl, 21},
+                  {"camSensorW", dbl, 21},                 {"camSensorH", dbl, 21},
+                  {"camPos", Type::vec(Scalar::Double, 3), 21}, {"camR", Type::mat3(Scalar::Double), 21}};
+    Diagnostics d;
+    Ast ast = parse(src, d);
+    check(ast, h, d);
+    INFO(formatDiagnostics(src, d));
+    CHECK(d.empty());
+}

@@ -53,54 +53,66 @@ std::string realText(double v) {
     return s;
 }
 
-std::string list(std::string head, const std::vector<Expr*>& items) {
-    for (const Expr* e : items) head += " " + dump(*e);
-    return "(" + head + ")";
-}
-
-std::string opt(const Stmt* s) { return s ? dump(*s) : "_"; }
-std::string opt(const Expr* e) { return e ? dump(*e) : "_"; }
-
 }  // namespace
 
-std::string dump(const Expr& e) {
+std::string dump(const Expr& e, bool types) {
+    auto sub = [&](const Expr* o) { return dump(*o, types); };
+    auto list = [&](std::string head, const std::vector<Expr*>& items) {
+        if (types) head += ":" + typeName(e.type);
+        for (const Expr* o : items) head += " " + sub(o);
+        return "(" + head + ")";
+    };
+    auto leaf = [&](std::string text) { return types ? text + ":" + typeName(e.type) : text; };
     switch (e.kind) {
-    case ExprKind::IntLit: return std::to_string(e.intValue);
-    case ExprKind::RealLit: return realText(e.realValue);
-    case ExprKind::BoolLit: return e.boolValue ? "true" : "false";
-    case ExprKind::Name: return std::string(e.name);
+    case ExprKind::IntLit: return leaf(std::to_string(e.intValue));
+    case ExprKind::RealLit: return leaf(realText(e.realValue));
+    case ExprKind::BoolLit: return leaf(e.boolValue ? "true" : "false");
+    case ExprKind::Name: return leaf(std::string(e.name));
     case ExprKind::Unary: return list(std::string(opSpelling(e.unaryOp)), e.operands);
     case ExprKind::Binary: return list(std::string(opSpelling(e.binaryOp)), e.operands);
     case ExprKind::Ternary: return list("?", e.operands);
     case ExprKind::Call: return list("call " + std::string(e.name), e.operands);
-    case ExprKind::Member: return "(. " + dump(*e.operands[0]) + " " + std::string(e.name) + ")";
+    case ExprKind::Member: {
+        std::string head = ".";
+        if (types) head += ":" + typeName(e.type);
+        return "(" + head + " " + sub(e.operands[0]) + " " + std::string(e.name) + ")";
+    }
     case ExprKind::Index: return list("index", e.operands);
+    case ExprKind::Convert: return list("conv", e.operands);
+    case ExprKind::Construct: return list("make", e.operands);
+    case ExprKind::Sample: {
+        std::string head = "sample " + std::string(1, static_cast<char>('A' + e.refIndex));
+        for (std::size_t i = 0; i < e.channels.size(); ++i) head += (i ? "," : " ") + e.channels[i];
+        return list(head, e.operands);
+    }
     }
     return "?";
 }
 
-std::string dump(const Stmt& s) {
+std::string dump(const Stmt& s, bool types) {
+    auto ex = [&](const Expr* e) { return e ? dump(*e, types) : std::string("_"); };
+    auto st = [&](const Stmt* c) { return c ? dump(*c, types) : std::string("_"); };
     switch (s.kind) {
     case StmtKind::Block: {
         std::string out = "(block";
-        for (const Stmt* c : s.body) out += " " + dump(*c);
+        for (const Stmt* c : s.body) out += " " + st(c);
         return out + ")";
     }
     case StmtKind::VarDecl:
-        if (s.isLet) return "(let " + std::string(s.name) + " " + dump(*s.init) + ")";
-        return "(decl " + typeName(s.declType) + " " + std::string(s.name) + " " + dump(*s.init) + ")";
+        if (s.isLet) return "(let " + std::string(s.name) + " " + ex(s.init) + ")";
+        return "(decl " + typeName(s.declType) + " " + std::string(s.name) + " " + ex(s.init) + ")";
     case StmtKind::Assign:
-        return "(" + std::string(opSpelling(s.assignOp)) + " " + dump(*s.target) + " " + dump(*s.value) + ")";
-    case StmtKind::IncDec: return std::string(s.delta > 0 ? "(++ " : "(-- ") + dump(*s.target) + ")";
-    case StmtKind::ExprStmt: return "(expr " + dump(*s.value) + ")";
+        return "(" + std::string(opSpelling(s.assignOp)) + " " + ex(s.target) + " " + ex(s.value) + ")";
+    case StmtKind::IncDec: return std::string(s.delta > 0 ? "(++ " : "(-- ") + ex(s.target) + ")";
+    case StmtKind::ExprStmt: return "(expr " + ex(s.value) + ")";
     case StmtKind::If:
-        return "(if " + dump(*s.cond) + " " + dump(*s.thenStmt) + (s.elseStmt ? " " + dump(*s.elseStmt) : "") + ")";
+        return "(if " + ex(s.cond) + " " + st(s.thenStmt) + (s.elseStmt ? " " + st(s.elseStmt) : "") + ")";
     case StmtKind::For:
-        return "(for " + opt(s.initStmt) + " " + opt(s.cond) + " " + opt(s.stepStmt) + " " + dump(*s.loopBody) + ")";
-    case StmtKind::While: return "(while " + dump(*s.cond) + " " + dump(*s.loopBody) + ")";
+        return "(for " + st(s.initStmt) + " " + ex(s.cond) + " " + st(s.stepStmt) + " " + st(s.loopBody) + ")";
+    case StmtKind::While: return "(while " + ex(s.cond) + " " + st(s.loopBody) + ")";
     case StmtKind::Break: return "(break)";
     case StmtKind::Continue: return "(continue)";
-    case StmtKind::Return: return "(return " + opt(s.value) + ")";
+    case StmtKind::Return: return "(return " + ex(s.value) + ")";
     }
     return "?";
 }

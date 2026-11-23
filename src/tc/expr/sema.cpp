@@ -1,0 +1,890 @@
+#include "tc/expr/sema.h"
+
+#include <algorithm>
+#include <optional>
+#include <string>
+#include <unordered_map>
+
+namespace tc::expr {
+
+namespace {
+
+constexpr Type kError = Type::voidType();
+
+bool isError(Type t) { return t.isVoid(); }
+
+std::string quoted(std::string_view s) { return "'" + std::string(s) + "'"; }
+
+// "a float", "an int".
+std::string withArticle(Type t) {
+    const std::string n = typeName(t);
+    return (n[0] == 'i' ? "an " : "a ") + n;
+}
+
+// Channel shortcuts on an input sample.
+const std::vector<std::string>* shortcutChannels(std::string_view m) {
+    static const std::vector<std::string> r{"rgba.red"}, g{"rgba.green"}, b{"rgba.blue"}, a{"rgba.alpha"},
+        rgb{"rgba.red", "rgba.green", "rgba.blue"}, rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+    if (m == "r") return &r;
+    if (m == "g") return &g;
+    if (m == "b") return &b;
+    if (m == "a") return &a;
+    if (m == "rgb") return &rgb;
+    if (m == "rgba") return &rgba;
+    return nullptr;
+}
+
+// Swizzle letters: one of the sets xyzw / rgba, not mixed. Empty on failure.
+std::vector<int> swizzle(std::string_view m, int size) {
+    static constexpr std::string_view sets[] = {"xyzw", "rgba"};
+    for (std::string_view set : sets) {
+        std::vector<int> out;
+        for (char c : m) {
+            const std::size_t i = set.find(c);
+            if (i == std::string_view::npos || static_cast<int>(i) >= size) {
+                out.clear();
+                break;
+            }
+            out.push_back(static_cast<int>(i));
+        }
+        if (!out.empty() && out.size() <= 4) return out;
+    }
+    return {};
+}
+
+std::optional<BuiltinFn> builtinFn(std::string_view name) {
+    for (std::size_t i = 0; i < std::size(kBuiltinFnNames); ++i)
+        if (kBuiltinFnNames[i] == name) return static_cast<BuiltinFn>(i);
+    return std::nullopt;
+}
+
+std::optional<BuiltinVar> builtinVar(std::string_view name) {
+    for (std::size_t i = 0; i < std::size(kBuiltinVarNames); ++i)
+        if (kBuiltinVarNames[i] == name) return static_cast<BuiltinVar>(i);
+    return std::nullopt;
+}
+
+// Common component kind of two numeric types, std::nullopt if either isn't numeric.
+std::optional<Scalar> commonKind(Type a, Type b) {
+    if (!a.isNumeric() || !b.isNumeric()) return std::nullopt;
+    const bool ua = a.scalar == Scalar::UntypedReal, ub = b.scalar == Scalar::UntypedReal;
+    if (ua && ub) return Scalar::UntypedReal;
+    if (ua) return b.scalar == Scalar::Int ? Scalar::Float : b.scalar;
+    if (ub) return a.scalar == Scalar::Int ? Scalar::Float : a.scalar;
+    return std::max(a.scalar, b.scalar);  // Int < Float < Double
+}
+
+// Implicit (widening) conversion allowed?
+bool implicitOk(Type from, Type to) {
+    if (from == to) return true;
+    if (from.rows != to.rows || from.cols != to.cols) return false;
+    switch (from.scalar) {
+    case Scalar::Int: return to.scalar == Scalar::Float || to.scalar == Scalar::Double;
+    case Scalar::Float: return to.scalar == Scalar::Double;
+    case Scalar::UntypedReal: return to.scalar == Scalar::Float || to.scalar == Scalar::Double;
+    default: return false;
+    }
+}
+
+class Sema {
+public:
+    Sema(Ast& ast, const HostInterface& host, Diagnostics& diags) : ast_(ast), host_(host), d_(diags) {}
+
+    void run() {
+        ast_.varTypes.clear();
+        block(ast_.root, false);
+        if (!terminates(ast_.root) && !d_.hasErrors()) {
+            SourceLoc end{1, 1};
+            if (!ast_.root->body.empty()) end = ast_.root->body.back()->loc;
+            d_.error(end, "not every path returns a value; end the code with 'return vec4(...);'");
+        }
+    }
+
+private:
+    // ---- helpers -------------------------------------------------------------------------
+
+    Type fail(Expr* e, SourceLoc loc, std::string msg) {
+        d_.error(loc, std::move(msg));
+        e->type = kError;
+        return kError;
+    }
+
+    // Give an untyped real expression (literals and arithmetic on them) a concrete kind.
+    static void settle(Expr* e, Scalar k) {
+        if (e->type.scalar != Scalar::UntypedReal) return;
+        e->type = e->type.withScalar(k);
+        for (Expr* o : e->operands) settle(o, k);
+    }
+
+    // Make slot's expression exactly type `to` (assumes the conversion is allowed), inserting a
+    // Convert node if needed. Also splats a scalar to a vector or matrix.
+    void coerce(Expr*& slot, Type to) {
+        Expr* e = slot;
+        if (isError(e->type) || isError(to)) return;
+        if (e->type.scalar == Scalar::UntypedReal) settle(e, to.isReal() && to.scalar != Scalar::UntypedReal ? to.scalar : Scalar::Float);
+        if (e->type == to) return;
+        Expr* c = ast_.newExpr(ExprKind::Convert, e->loc);
+        c->operands = {e};
+        c->type = to;
+        slot = c;
+    }
+
+    // An untyped expression that ends up on its own (`let k = 0.5;`) is float.
+    static void finish(Expr* e) { settle(e, Scalar::Float); }
+
+    // Implicit conversion for assignment, initialisation, return. `what` starts the message:
+    // "return needs a vec4, found a dvec4; convert it with vec4(...)".
+    bool assignable(Expr*& slot, Type to, SourceLoc loc, std::string_view what) {
+        const Type from = slot->type;
+        if (isError(from) || isError(to)) return false;
+        if (!implicitOk(from, to)) {
+            std::string msg = std::string(what) + " needs " + withArticle(to) + ", found " + withArticle(from);
+            if (from.isNumeric() && to.isNumeric() && from.rows == to.rows && from.cols == to.cols)
+                msg += "; convert it with " + typeName(to) + "(...)";
+            d_.error(loc, msg);
+            return false;
+        }
+        coerce(slot, to);
+        return true;
+    }
+
+    std::vector<std::string> visibleNames() const {
+        std::vector<std::string> names;
+        for (const auto& scope : scopes_)
+            for (const auto& [n, id] : scope) names.emplace_back(n);
+        for (std::string_view n : kBuiltinVarNames) names.emplace_back(n);
+        for (const UniformDecl& u : host_.uniforms) names.push_back(u.name);
+        for (int i = 0; i < host_.numInputs; ++i) names.push_back(inputName(i));
+        return names;
+    }
+
+    std::string didYouMean(std::string_view name, const std::vector<std::string>& candidates) const {
+        const std::string m = closestMatch(name, candidates);
+        return m.empty() ? std::string() : "; did you mean " + quoted(m) + "?";
+    }
+
+    int findLocal(std::string_view name) const {
+        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+            const auto f = it->find(name);
+            if (f != it->end()) return f->second;
+        }
+        return -1;
+    }
+    int findUniform(std::string_view name) const {
+        for (std::size_t i = 0; i < host_.uniforms.size(); ++i)
+            if (host_.uniforms[i].name == name) return static_cast<int>(i);
+        return -1;
+    }
+    int findInput(std::string_view name) const {
+        for (int i = 0; i < host_.numInputs; ++i)
+            if (inputName(i) == name) return i;
+        return -1;
+    }
+
+    // ---- statements ----------------------------------------------------------------------
+
+    static bool terminates(const Stmt* s) {
+        if (!s) return false;
+        switch (s->kind) {
+        case StmtKind::Return: return true;
+        case StmtKind::Block: return std::any_of(s->body.begin(), s->body.end(), terminates);
+        case StmtKind::If: return terminates(s->thenStmt) && terminates(s->elseStmt);
+        default: return false;
+        }
+    }
+    static bool jumps(const Stmt* s) {
+        return terminates(s) || s->kind == StmtKind::Break || s->kind == StmtKind::Continue;
+    }
+
+    void block(Stmt* s, bool newScope = true) {
+        if (newScope) scopes_.emplace_back();
+        else if (scopes_.empty()) scopes_.emplace_back();
+        bool warned = false;
+        for (std::size_t i = 0; i < s->body.size(); ++i) {
+            if (!warned && i > 0 && jumps(s->body[i - 1])) {
+                d_.warning(s->body[i]->loc, "this code is never reached");
+                warned = true;
+            }
+            stmt(s->body[i]);
+        }
+        if (newScope) scopes_.pop_back();
+    }
+
+    void stmt(Stmt* s) {
+        switch (s->kind) {
+        case StmtKind::Block: block(s); return;
+        case StmtKind::VarDecl: declare(s); return;
+        case StmtKind::Assign: assign(s); return;
+        case StmtKind::IncDec: {
+            // a++ -> a = a + 1
+            Expr* one = ast_.newExpr(ExprKind::IntLit, s->loc);
+            one->intValue = 1;
+            s->kind = StmtKind::Assign;
+            s->assignOp = s->delta > 0 ? AssignOp::Add : AssignOp::Sub;
+            s->value = one;
+            if (!lvalue(s->target)) return;
+            if (!s->target->type.isScalar() || !s->target->type.isNumeric()) {
+                d_.error(s->loc, "'" + std::string(s->delta > 0 ? "++" : "--") + "' needs a number, found " +
+                                     typeName(s->target->type));
+                return;
+            }
+            assign(s, true);
+            return;
+        }
+        case StmtKind::ExprStmt:
+            expr(s->value);
+            if (!isError(s->value->type)) d_.error(s->loc, "this expression does nothing; assign it to a variable or return it");
+            return;
+        case StmtKind::If:
+            condition(s->cond, "if");
+            scoped(s->thenStmt);
+            if (s->elseStmt) scoped(s->elseStmt);
+            return;
+        case StmtKind::While:
+            condition(s->cond, "while");
+            ++loops_;
+            scoped(s->loopBody);
+            --loops_;
+            return;
+        case StmtKind::For:
+            scopes_.emplace_back();  // the loop variable lives in the loop
+            if (s->initStmt) stmt(s->initStmt);
+            if (s->cond) condition(s->cond, "for");
+            if (s->stepStmt) stmt(s->stepStmt);
+            ++loops_;
+            scoped(s->loopBody);
+            --loops_;
+            scopes_.pop_back();
+            return;
+        case StmtKind::Break:
+        case StmtKind::Continue:
+            if (loops_ == 0)
+                d_.error(s->loc, quoted(s->kind == StmtKind::Break ? "break" : "continue") + " is only allowed inside a loop");
+            return;
+        case StmtKind::Return:
+            if (!s->value) {
+                d_.error(s->loc, "return needs the output colour, e.g. 'return vec4(r, g, b, a);'");
+                return;
+            }
+            expr(s->value);
+            if (isError(s->value->type)) return;
+            if (!s->value->type.isVector() || s->value->type.rows != 4) {
+                finish(s->value);
+                d_.error(s->value->loc, "return needs a vec4 (r, g, b, a), found " + typeName(s->value->type));
+                return;
+            }
+            assignable(s->value, Type::vec(Scalar::Float, 4), s->value->loc, "'return'");
+            return;
+        }
+    }
+
+    // A statement in its own scope (if/loop bodies), so `if (c) float t = 1;` doesn't leak t.
+    void scoped(Stmt* s) {
+        scopes_.emplace_back();
+        stmt(s);
+        scopes_.pop_back();
+    }
+
+    void condition(Expr*& c, std::string_view what) {
+        expr(c);
+        if (isError(c->type)) return;
+        if (!c->type.isBool()) {
+            finish(c);
+            d_.error(c->loc, "the " + quoted(what) + " condition must be true/false, found " + typeName(c->type) +
+                                 "; compare it, e.g. 'v > 0.0'");
+        }
+    }
+
+    void declare(Stmt* s) {
+        expr(s->init);
+        Type t;
+        if (s->isLet) {
+            finish(s->init);
+            t = s->init->type;  // kError after an error: later uses stay quiet
+        } else {
+            t = s->declType;
+            assignable(s->init, t, s->init->loc, "the initial value of " + quoted(s->name));
+        }
+        // Names that would shadow something the artist can't get back.
+        std::string clash;
+        if (builtinVar(s->name)) clash = "a built-in value";
+        else if (findUniform(s->name) >= 0) clash = "a uniform";
+        else if (findInput(s->name) >= 0) clash = "an input";
+        else if (parseTypeName(s->name)) clash = "a type";
+        else if (builtinFn(s->name)) clash = "a function";
+        if (!clash.empty()) {
+            d_.error(s->nameLoc, quoted(s->name) + " is " + clash + "; pick another name");
+        } else if (scopes_.back().count(s->name)) {
+            d_.error(s->nameLoc, quoted(s->name) + " is already declared here");
+        }
+        s->varId = static_cast<int>(ast_.varTypes.size());
+        ast_.varTypes.push_back(t);
+        scopes_.back()[s->name] = s->varId;
+    }
+
+    // Checks that e is assignable (a local variable or one component of one) and types it.
+    bool lvalue(Expr* e) {
+        Expr* base = e->kind == ExprKind::Member ? e->operands[0] : e;
+        if (base->kind != ExprKind::Name) {
+            d_.error(e->loc, "can only assign to a variable or one component of it");
+            return false;
+        }
+        if (findLocal(base->name) < 0) {
+            expr(base);  // reports unknown names
+            if (isError(base->type)) return false;
+            std::string what = base->ref == NameRef::Builtin   ? "it's a built-in value"
+                               : base->ref == NameRef::Uniform ? "it's a uniform (read-only)"
+                                                               : "it's an input";
+            d_.error(base->loc, "can't assign to " + quoted(base->name) + ": " + what);
+            return false;
+        }
+        expr(e);
+        if (isError(e->type)) return false;
+        if (e->kind == ExprKind::Member && e->components.size() != 1) {
+            d_.error(e->loc, "assign one component at a time, e.g. 'v.x = ...;'");
+            return false;
+        }
+        return true;
+    }
+
+    // `t = v`, or `t op= v` rewritten to `t = t op v`. typedTarget: target already checked.
+    void assign(Stmt* s, bool typedTarget = false) {
+        if (!typedTarget && !lvalue(s->target)) {
+            expr(s->value);
+            return;
+        }
+        if (!typedTarget) expr(s->value);
+        if (s->assignOp != AssignOp::Set) {
+            static constexpr BinaryOp ops[] = {BinaryOp::Add, BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul, BinaryOp::Div};
+            Expr* bin = ast_.newExpr(ExprKind::Binary, s->loc);
+            bin->binaryOp = ops[static_cast<int>(s->assignOp)];
+            bin->operands = {cloneLValue(s->target), s->value};
+            if (typedTarget) expr(bin->operands[1]);
+            binaryTyped(bin);
+            s->value = bin;
+            s->assignOp = AssignOp::Set;
+        }
+        if (isError(s->value->type) || isError(s->target->type)) return;
+        const Expr* base = s->target->kind == ExprKind::Member ? s->target->operands[0] : s->target;
+        assignable(s->value, s->target->type, s->value->loc, "assigning to " + quoted(base->name));
+    }
+
+    Expr* cloneLValue(const Expr* t) {
+        Expr* c = ast_.newExpr(t->kind, t->loc);
+        *c = *t;
+        if (t->kind == ExprKind::Member) c->operands = {cloneLValue(t->operands[0])};
+        return c;
+    }
+
+    // ---- expressions ---------------------------------------------------------------------
+
+    void expr(Expr*& e) {
+        switch (e->kind) {
+        case ExprKind::IntLit: e->type = Type::intType(); return;
+        case ExprKind::RealLit: e->type = Type::untypedReal(); return;
+        case ExprKind::BoolLit: e->type = Type::boolType(); return;
+        case ExprKind::Name: name(e); return;
+        case ExprKind::Unary: unary(e); return;
+        case ExprKind::Binary:
+            expr(e->operands[0]);
+            expr(e->operands[1]);
+            binaryTyped(e);
+            return;
+        case ExprKind::Ternary: ternary(e); return;
+        case ExprKind::Call: call(e); return;
+        case ExprKind::Member: member(e); return;
+        case ExprKind::Index: index(e); return;
+        case ExprKind::Convert:
+        case ExprKind::Construct:
+        case ExprKind::Sample: return;  // created by sema, already typed
+        }
+    }
+
+    void name(Expr* e) {
+        if (const int id = findLocal(e->name); id >= 0) {
+            e->ref = NameRef::Local;
+            e->refIndex = id;
+            e->type = ast_.varTypes[static_cast<std::size_t>(id)];
+            return;
+        }
+        if (auto v = builtinVar(e->name)) {
+            e->ref = NameRef::Builtin;
+            e->refIndex = static_cast<int>(*v);
+            e->type = Type::intType();
+            return;
+        }
+        if (const int u = findUniform(e->name); u >= 0) {
+            e->ref = NameRef::Uniform;
+            e->refIndex = u;
+            const UniformDecl& d = host_.uniforms[static_cast<std::size_t>(u)];
+            if (d.arrayLength > 0) {
+                fail(e, e->loc, quoted(e->name) + " is an array; pick an element like " + std::string(e->name) + "[i]");
+                return;
+            }
+            e->type = d.type;
+            return;
+        }
+        if (const int in = findInput(e->name); in >= 0) {
+            e->ref = NameRef::Input;
+            e->refIndex = in;
+            fail(e, e->loc, "input " + quoted(e->name) + " is read with a position and channel, e.g. " +
+                                std::string(e->name) + "(x, y).rgb");
+            return;
+        }
+        if (parseTypeName(e->name)) {
+            fail(e, e->loc, quoted(e->name) + " is a type; make a value with " + std::string(e->name) + "(...)");
+            return;
+        }
+        if (builtinFn(e->name)) {
+            fail(e, e->loc, quoted(e->name) + " is a function; call it like " + std::string(e->name) + "(...)");
+            return;
+        }
+        fail(e, e->loc, "unknown name " + quoted(e->name) + didYouMean(e->name, visibleNames()));
+    }
+
+    void unary(Expr* e) {
+        expr(e->operands[0]);
+        const Type t = e->operands[0]->type;
+        if (isError(t)) {
+            e->type = kError;
+            return;
+        }
+        if (e->unaryOp == UnaryOp::Not) {
+            if (!t.isBool()) {
+                finish(e->operands[0]);
+                fail(e, e->loc, "'!' needs true/false, found " + typeName(e->operands[0]->type));
+                return;
+            }
+            e->type = t;
+            return;
+        }
+        if (!t.isNumeric()) {
+            fail(e, e->loc, quoted(opSpelling(e->unaryOp)) + " needs a number, found " + typeName(t));
+            return;
+        }
+        e->type = t;  // stays untyped for -0.5
+    }
+
+    // Types a Binary whose operands are already typed.
+    void binaryTyped(Expr* e) {
+        Expr*& L = e->operands[0];
+        Expr*& R = e->operands[1];
+        const Type a = L->type, b = R->type;
+        if (isError(a) || isError(b)) {
+            e->type = kError;
+            return;
+        }
+        const std::string op = quoted(opSpelling(e->binaryOp));
+        auto mismatch = [&] {
+            finish(L);
+            finish(R);
+            fail(e, e->loc, "can't use " + op + " on " + typeName(L->type) + " and " + typeName(R->type));
+        };
+
+        switch (e->binaryOp) {
+        case BinaryOp::And:
+        case BinaryOp::Or:
+            if (!a.isBool() || !b.isBool()) return mismatch();
+            e->type = Type::boolType();
+            return;
+        case BinaryOp::Eq:
+        case BinaryOp::Ne:
+        case BinaryOp::Lt:
+        case BinaryOp::Le:
+        case BinaryOp::Gt:
+        case BinaryOp::Ge: {
+            const bool eq = e->binaryOp == BinaryOp::Eq || e->binaryOp == BinaryOp::Ne;
+            if (eq && a.isBool() && b.isBool()) {
+                e->type = Type::boolType();
+                return;
+            }
+            if (!a.isScalar() || !b.isScalar()) {
+                if (a.isNumeric() && b.isNumeric()) {
+                    finish(L);
+                    finish(R);
+                    fail(e, e->loc, op + " compares single numbers, not " + typeName(L->type) + " and " +
+                                        typeName(R->type) + "; compare components, e.g. 'a.x " +
+                                        std::string(opSpelling(e->binaryOp)) + " b.x'");
+                    return;
+                }
+                return mismatch();
+            }
+            const auto k = commonKind(a, b);
+            if (!k) return mismatch();
+            const Scalar kind = *k == Scalar::UntypedReal ? Scalar::Float : *k;
+            coerce(L, Type{kind, 1, 1});
+            coerce(R, Type{kind, 1, 1});
+            e->type = Type::boolType();
+            return;
+        }
+        case BinaryOp::Mod: {
+            if (a != Type::intType() || b != Type::intType()) {
+                finish(L);
+                finish(R);
+                fail(e, e->loc, "'%' needs two ints, found " + typeName(L->type) + " and " + typeName(R->type));
+                return;
+            }
+            e->type = Type::intType();
+            return;
+        }
+        case BinaryOp::Add:
+        case BinaryOp::Sub:
+        case BinaryOp::Mul:
+        case BinaryOp::Div: break;
+        }
+
+        const auto k = commonKind(a, b);
+        if (!k) return mismatch();
+        if (e->binaryOp == BinaryOp::Mul && (a.isMatrix() || b.isMatrix()) && !a.isScalar() && !b.isScalar()) {
+            const Scalar kind = *k == Scalar::UntypedReal ? Scalar::Float : *k;
+            const Type m = Type::mat3(kind), v = Type::vec(kind, 3);
+            if (a.isMatrix() && b.isMatrix()) {
+                e->mulKind = MulKind::MatMat;
+                e->type = m;
+                coerce(L, m);
+                coerce(R, m);
+            } else if (a.isMatrix() && b.isVector() && b.rows == 3) {
+                e->mulKind = MulKind::MatVec;
+                e->type = v;
+                coerce(L, m);
+                coerce(R, v);
+            } else if (b.isMatrix() && a.isVector() && a.rows == 3) {
+                e->mulKind = MulKind::VecMat;
+                e->type = v;
+                coerce(L, v);
+                coerce(R, m);
+            } else {
+                return mismatch();
+            }
+            return;
+        }
+        // Componentwise: same shape, or one side a scalar that is splatted.
+        Type shape;
+        if (a.rows == b.rows && a.cols == b.cols) shape = a;
+        else if (a.isScalar()) shape = b;
+        else if (b.isScalar()) shape = a;
+        else return mismatch();
+        if (shape.isMatrix() && e->binaryOp == BinaryOp::Div && !b.isScalar()) return mismatch();
+        if (*k == Scalar::UntypedReal) {  // both untyped scalars: stays untyped until it meets a type
+            e->type = Type::untypedReal();
+            return;
+        }
+        e->type = shape.withScalar(*k);
+        coerce(L, e->type);
+        coerce(R, e->type);
+    }
+
+    void ternary(Expr* e) {
+        condition(e->operands[0], "?:");
+        expr(e->operands[1]);
+        expr(e->operands[2]);
+        Expr*& A = e->operands[1];
+        Expr*& B = e->operands[2];
+        if (isError(e->operands[0]->type) || isError(A->type) || isError(B->type)) {
+            e->type = kError;
+            return;
+        }
+        if (A->type.isBool() && B->type.isBool()) {
+            e->type = Type::boolType();
+            return;
+        }
+        const auto k = commonKind(A->type, B->type);
+        const bool sameShape = A->type.rows == B->type.rows && A->type.cols == B->type.cols;
+        if (!k || !sameShape) {
+            finish(A);
+            finish(B);
+            fail(e, e->loc, "the two sides of '?:' have different types: " + typeName(A->type) + " and " + typeName(B->type));
+            return;
+        }
+        if (*k == Scalar::UntypedReal) {
+            e->type = Type::untypedReal();
+            return;
+        }
+        e->type = A->type.withScalar(*k);
+        coerce(A, e->type);
+        coerce(B, e->type);
+    }
+
+    void index(Expr* e) {
+        Expr* base = e->operands[0];
+        expr(e->operands[1]);
+        const int u = base->kind == ExprKind::Name ? findUniform(base->name) : -1;
+        if (u < 0 || host_.uniforms[static_cast<std::size_t>(u)].arrayLength == 0 || findLocal(base->name) >= 0) {
+            if (base->kind == ExprKind::Name) expr(e->operands[0]);  // report unknown names first
+            if (!isError(e->operands[0]->type)) fail(e, e->loc, "only uniform arrays can be indexed with [...]");
+            else e->type = kError;
+            return;
+        }
+        base->ref = NameRef::Uniform;
+        base->refIndex = u;
+        base->type = host_.uniforms[static_cast<std::size_t>(u)].type;
+        e->ref = NameRef::Uniform;
+        e->refIndex = u;
+        const Type it = e->operands[1]->type;
+        if (isError(it)) {
+            e->type = kError;
+            return;
+        }
+        if (it != Type::intType()) {
+            finish(e->operands[1]);
+            fail(e, e->operands[1]->loc, "an array index must be an int, found " + typeName(e->operands[1]->type) + "; use int(...)");
+            return;
+        }
+        e->type = base->type;
+    }
+
+    // ---- member access: swizzles and input samples ---------------------------------------
+
+    bool isInputCall(const Expr* e) const { return e->kind == ExprKind::Call && findInput(e->name) >= 0 && findLocal(e->name) < 0; }
+
+    void member(Expr* e) {
+        Expr* obj = e->operands[0];
+        // A(x, y).layer.chan
+        if (obj->kind == ExprKind::Member && isInputCall(obj->operands[0]) && !shortcutChannels(obj->name)) {
+            sample(e, obj->operands[0], {std::string(obj->name) + "." + std::string(e->name)});
+            return;
+        }
+        // A(x, y).rgb / .r / ... ; A(x, y).depth alone is a layer without a channel
+        if (isInputCall(obj)) {
+            if (const auto* ch = shortcutChannels(e->name)) {
+                sample(e, obj, *ch);
+                return;
+            }
+            fail(e, e->loc, "'." + std::string(e->name) + "' isn't a channel; use .r .g .b .a .rgb .rgba, or layer and channel like ." +
+                                std::string(e->name) + ".Z");
+            return;
+        }
+        expr(e->operands[0]);
+        const Type t = e->operands[0]->type;
+        if (isError(t)) {
+            e->type = kError;
+            return;
+        }
+        if (!t.isVector()) {
+            fail(e, e->loc, "'." + std::string(e->name) + "' needs a vector, found " + typeName(t));
+            return;
+        }
+        e->components = swizzle(e->name, t.rows);
+        if (e->components.empty()) {
+            fail(e, e->loc, typeName(t) + " has no component '." + std::string(e->name) + "' (use x, y" +
+                                (t.rows > 2 ? ", z" : "") + (t.rows > 3 ? ", w" : "") + " or r, g" +
+                                (t.rows > 2 ? ", b" : "") + (t.rows > 3 ? ", a" : "") + ")");
+            return;
+        }
+        const int n = static_cast<int>(e->components.size());
+        e->type = n == 1 ? t.element() : Type::vec(t.scalar, n);
+    }
+
+    // Rewrite member node e into a Sample of input call `c` with the given channels.
+    void sample(Expr* e, Expr* c, std::vector<std::string> channels) {
+        const int in = findInput(c->name);
+        std::vector<Expr*> args = c->operands;
+        e->kind = ExprKind::Sample;
+        e->refIndex = in;
+        e->ref = NameRef::Input;
+        e->channels = std::move(channels);
+        e->operands = args;
+        const std::size_t n = e->channels.size();
+        e->type = n == 1 ? Type::floatType() : Type::vec(Scalar::Float, static_cast<int>(n));
+        if (args.size() < 2 || args.size() > 3) {
+            fail(e, c->loc, quoted(c->name) + " takes a position and optionally a frame: " + std::string(c->name) +
+                                "(x, y) or " + std::string(c->name) + "(x, y, frame)");
+            return;
+        }
+        bool ok = true;
+        for (Expr*& a : e->operands) {
+            expr(a);
+            if (isError(a->type)) {
+                ok = false;
+                continue;
+            }
+            if (a->type != Type::intType()) {
+                finish(a);
+                d_.error(a->loc, "pixel positions and frames must be ints, found " + typeName(a->type) +
+                                     "; use int(...) or int(floor(...))");
+                ok = false;
+            }
+        }
+        if (!ok) e->type = kError;
+    }
+
+    // ---- calls: constructors, built-ins, inputs ------------------------------------------
+
+    void call(Expr* e) {
+        if (isInputCall(e)) {
+            for (Expr*& a : e->operands) expr(a);
+            fail(e, e->loc, quoted(e->name) + "(...) needs a channel after it, e.g. " + std::string(e->name) + "(x, y).rgb");
+            return;
+        }
+        if (auto t = parseTypeName(e->name)) return construct(e, *t);
+        for (Expr*& a : e->operands) expr(a);
+        for (Expr* a : e->operands)
+            if (isError(a->type)) {
+                e->type = kError;
+                return;
+            }
+        if (auto fn = builtinFn(e->name)) return builtin(e, *fn);
+        std::vector<std::string> fns(std::begin(kBuiltinFnNames), std::end(kBuiltinFnNames));
+        fail(e, e->loc, "unknown function " + quoted(e->name) + didYouMean(e->name, fns));
+    }
+
+    void construct(Expr* e, Type t) {
+        for (Expr*& a : e->operands) expr(a);
+        for (Expr* a : e->operands)
+            if (isError(a->type)) {
+                e->type = kError;
+                return;
+            }
+        const std::string tn = typeName(t);
+        auto& args = e->operands;
+        // One argument of the same shape (or a scalar to splat): an explicit conversion.
+        if (args.size() == 1 && (args[0]->type.isScalar() || (args[0]->type.rows == t.rows && args[0]->type.cols == t.cols))) {
+            const Type at = args[0]->type;
+            if (t.isMatrix() && at.isScalar()) {
+                fail(e, e->loc, tn + " needs 9 numbers or 3 rows (vec3)");
+                return;
+            }
+            if (at.isBool() != t.isBool()) {
+                fail(e, e->loc, "can't convert " + typeName(at) + " to " + tn);
+                return;
+            }
+            Expr* arg = args[0];
+            e->kind = ExprKind::Convert;
+            e->type = t;
+            e->operands = {arg};
+            if (arg->type.scalar == Scalar::UntypedReal) settle(arg, t.isReal() ? t.scalar : Scalar::Float);
+            if (arg->type.isScalar() && !t.isScalar()) {  // splat: convert the component kind first
+                coerce(e->operands[0], arg->type.withScalar(t.scalar));
+            }
+            return;  // a same-type Convert (vec3(v)) is a no-op
+        }
+        if (t.isScalar()) {
+            fail(e, e->loc, tn + "(...) takes one value, got " + std::to_string(args.size()));
+            return;
+        }
+        // Components from scalars and vectors, in order. Matrices: 9 scalars or 3 vec3 rows.
+        int count = 0;
+        for (Expr*& a : args) {
+            if (!a->type.isNumeric() || a->type.isMatrix()) {
+                finish(a);
+                fail(e, a->loc, "can't build a " + tn + " from a " + typeName(a->type));
+                return;
+            }
+            count += a->type.components();
+            coerce(a, a->type.withScalar(t.scalar == Scalar::Bool ? Scalar::Float : t.scalar));
+        }
+        const bool matrixRows = t.isMatrix() && args.size() == 3 &&
+                                std::all_of(args.begin(), args.end(), [](const Expr* a) { return a->type.rows == 3 && a->type.isVector(); });
+        const bool matrixScalars = t.isMatrix() && args.size() == 9;
+        if (t.isMatrix() ? !(matrixRows || matrixScalars) : count != t.rows) {
+            fail(e, e->loc, t.isMatrix() ? tn + " needs 9 numbers or 3 rows (vec3)"
+                                         : tn + " needs " + std::to_string(t.rows) + " components, got " + std::to_string(count));
+            return;
+        }
+        e->kind = ExprKind::Construct;
+        e->type = t;
+    }
+
+    // Unify all arguments to one kind and shape (scalars splat). requireReal: ints become float.
+    std::optional<Type> unifyArgs(Expr* e, bool requireReal) {
+        auto& args = e->operands;
+        Type shape = args[0]->type;
+        std::optional<Scalar> k = shape.isNumeric() ? std::optional<Scalar>(shape.scalar) : std::nullopt;
+        for (const Expr* a : args) {
+            if (!a->type.isNumeric() || a->type.isMatrix()) {
+                fail(e, a->loc, quoted(e->name) + " needs numbers, found " + typeName(a->type));
+                return std::nullopt;
+            }
+            k = commonKind(Type{*k, 1, 1}, a->type);
+            if (shape.isScalar()) shape = a->type;
+            else if (!a->type.isScalar() && a->type.rows != shape.rows) {
+                fail(e, a->loc, quoted(e->name) + " got vectors of different sizes");
+                return std::nullopt;
+            }
+        }
+        Scalar kind = *k == Scalar::UntypedReal ? Scalar::Float : *k;
+        if (requireReal && kind == Scalar::Int) kind = Scalar::Float;
+        const Type t = shape.withScalar(kind);
+        for (Expr*& a : args) coerce(a, t);
+        return t;
+    }
+
+    void builtin(Expr* e, BuiltinFn fn) {
+        e->builtin = static_cast<int>(fn);
+        const std::size_t n = e->operands.size();
+        auto arity = [&](std::size_t want) {
+            if (n == want) return true;
+            fail(e, e->loc, quoted(e->name) + " takes " + std::to_string(want) + " argument" + (want == 1 ? "" : "s") +
+                                ", got " + std::to_string(n));
+            return false;
+        };
+        auto vectorArg = [&](Expr*& a) -> bool {
+            if (a->type.isVector() && a->type.isNumeric()) {
+                if (a->type.scalar == Scalar::Int) coerce(a, a->type.withScalar(Scalar::Float));
+                return true;
+            }
+            finish(a);
+            fail(e, a->loc, quoted(e->name) + " needs a vector, found " + typeName(a->type));
+            return false;
+        };
+        switch (fn) {
+        case BuiltinFn::Sin: case BuiltinFn::Cos: case BuiltinFn::Tan: case BuiltinFn::Sqrt:
+        case BuiltinFn::Exp: case BuiltinFn::Log: case BuiltinFn::Floor: case BuiltinFn::Ceil:
+            if (!arity(1)) return;
+            if (auto t = unifyArgs(e, true)) e->type = *t;
+            return;
+        case BuiltinFn::Abs:
+            if (!arity(1)) return;
+            if (auto t = unifyArgs(e, false)) e->type = *t;
+            return;
+        case BuiltinFn::Atan2: case BuiltinFn::Pow:
+            if (!arity(2)) return;
+            if (auto t = unifyArgs(e, true)) e->type = *t;
+            return;
+        case BuiltinFn::Min: case BuiltinFn::Max:
+            if (!arity(2)) return;
+            if (auto t = unifyArgs(e, false)) e->type = *t;
+            return;
+        case BuiltinFn::Clamp:
+            if (!arity(3)) return;
+            if (auto t = unifyArgs(e, false)) e->type = *t;
+            return;
+        case BuiltinFn::Length: case BuiltinFn::Normalize:
+            if (!arity(1) || !vectorArg(e->operands[0])) return;
+            e->type = fn == BuiltinFn::Length ? e->operands[0]->type.element() : e->operands[0]->type;
+            return;
+        case BuiltinFn::Dot: case BuiltinFn::Cross: {
+            if (!arity(2) || !vectorArg(e->operands[0]) || !vectorArg(e->operands[1])) return;
+            if (e->operands[0]->type.rows != e->operands[1]->type.rows ||
+                (fn == BuiltinFn::Cross && e->operands[0]->type.rows != 3)) {
+                fail(e, e->loc, fn == BuiltinFn::Cross ? "'cross' needs two vec3" : "'dot' needs two vectors of the same size");
+                return;
+            }
+            const auto t = unifyArgs(e, true);
+            if (t) e->type = fn == BuiltinFn::Dot ? t->element() : *t;
+            return;
+        }
+        case BuiltinFn::Transpose:
+            if (!arity(1)) return;
+            if (!e->operands[0]->type.isMatrix()) {
+                finish(e->operands[0]);
+                fail(e, e->operands[0]->loc, "'transpose' needs a mat3, found " + typeName(e->operands[0]->type));
+                return;
+            }
+            e->type = e->operands[0]->type;
+            return;
+        }
+    }
+
+    Ast& ast_;
+    const HostInterface& host_;
+    Diagnostics& d_;
+    std::vector<std::unordered_map<std::string_view, int>> scopes_;
+    int loops_ = 0;
+};
+
+}  // namespace
+
+void check(Ast& ast, const HostInterface& host, Diagnostics& diags) { Sema(ast, host, diags).run(); }
+
+}  // namespace tc::expr
