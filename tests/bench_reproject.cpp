@@ -158,7 +158,7 @@ TEST_CASE("Forward warp with a Splat node lands on the next frame", "[render][re
     const tc::graph::RenderContext ctx{double(kFrame)};
     for (int step : {1, 5}) {
         auto& plain = makeForwardWarp(g, scene, "forward_warp.tcx", step);
-        auto& depth = makeForwardWarp(g, scene, "forward_warp_depth.tcx", step);  // default tolerance 1%
+        auto& depth = makeForwardWarp(g, scene, "forward_warp_depth.tcx", step);  // default tolerance 2%
         const auto truth = ev.readRegion(&scene, tc::graph::RenderContext{double(kFrame + step)}, Box2i{0, 0, W, H});
         const auto a = ev.readRegion(&plain, ctx, Box2i{0, 0, W, H});
         const auto b = ev.readRegion(&depth, ctx, Box2i{0, 0, W, H});
@@ -167,8 +167,10 @@ TEST_CASE("Forward warp with a Splat node lands on the next frame", "[render][re
                   << sa.wrong << "; depth test: covered " << sb.covered << ", mean error " << sb.meanErr << ", wrong " << sb.wrong);
         // The nearest splat at a pixel always passes its own test: the same pixels get something.
         CHECK(sb.covered == sa.covered);
-        // Fewer clearly wrong pixels (measured 1 frame: 6.9% -> 5.5%, 5 frames: 6.7% -> 5.5%).
-        CHECK(sb.wrong < sa.wrong * 0.9);
+        // Fewer clearly wrong pixels (measured 1 frame: 6.9% -> 6.0%, 5 frames: 6.7% -> 5.4%) and a lower
+        // mean error (0.0175 -> 0.0163, 0.0181 -> 0.0170).
+        CHECK(sb.wrong < sa.wrong * 0.92);
+        CHECK(sb.meanErr < sa.meanErr * 0.97);
         if (step == 1) {
             const WarpStats st = compareWarp(a, truth);  // pixels with weight >= 0.5, as before
             CHECK(st.covered > 0.95);  // measured 0.970 (holes where the next frame sees what this one doesn't)

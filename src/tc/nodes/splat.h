@@ -10,7 +10,7 @@ namespace tc::nodes {
 //
 // Depth-tested splats (splat(px, py, z, value, ...), smaller z = nearer) use a soft z-buffer: a
 // depth pass finds the nearest z per output pixel over each splat's footprint, then only splats
-// within depthTolerance (relative, default 1%) of it accumulate. The kernel then runs twice.
+// within depthTolerance (relative, default 2%) of it accumulate. The kernel then runs twice.
 //
 // Output: input A's RoD, channels rgba + "splat.weight" (the summed weight per pixel, 0 where
 // nothing landed: holes). Mode Normalized gives sum(w * value) / sum(w) (0 where sum(w) == 0); Additive gives
@@ -41,7 +41,7 @@ public:
 
 private:
     Mode mode_ = Mode::Normalized;
-    double depthTolerance_ = 0.01;
+    double depthTolerance_ = 0.02;
 };
 
 }  // namespace tc::nodes
