@@ -161,6 +161,7 @@ constexpr int64_t out = 32, outStride = 64, outX1 = 72, outY1 = 76, inputs = 80,
 constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120, zeroPlane = 128;
 constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t accum = 152, accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
+constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
 constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
@@ -341,6 +342,7 @@ private:
         accY1_ = field(i32, args_, off::accY1);
         accX2_ = field(i32, args_, off::accX2);
         accY2_ = field(i32, args_, off::accY2);
+        splatPass_ = field(i32, args_, off::splatPass);
         llvm::Value* channelBase = field(bytePtr, args_, off::channelBase);
         channels_ = field(bytePtr, args_, off::channels);
         zeroPlaneField_ = at(args_, off::zeroPlane);  // the address: selected, then loaded
@@ -925,6 +927,10 @@ private:
     // per tap (j-major, then i; channels 0..3, then the weight); otherwise the reference call.
     // Accumulator loads are not invariant: the kernel writes them.
     void splat(const ir::Inst& I) {
+        if (I.operands.size() > 4) {  // depth-tested: through the reference for now
+            splatCall(I);
+            return;
+        }
         const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
         llvm::Type* t = dbl ? f64 : f32;
         const auto filter = static_cast<Filter>(I.imm);
@@ -933,6 +939,8 @@ private:
         llvm::Value* inf = llvm::ConstantFP::getInfinity(t);
         llvm::Value* finite = b.CreateAnd(b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, px), inf),
                                           b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, py), inf));
+        // No depth: nothing to do in the depth pass.
+        finite = b.CreateAnd(finite, b.CreateICmpNE(splatPass_, b.getInt32(0)));
         auto* body = llvm::BasicBlock::Create(C, "sp.body", fn_);
         auto* fast = llvm::BasicBlock::Create(C, "sp.fast", fn_);
         auto* slow = llvm::BasicBlock::Create(C, "sp.slow", fn_);
@@ -978,11 +986,13 @@ private:
     void splatCall(const ir::Inst& I) {
         const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
         llvm::Type* t = dbl ? f64 : f32;
-        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, t, t, ptrTo(f64), f64}, false);
+        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, t, t, ptrTo(f64), f64, i32, f64}, false);
         llvm::Value* fn = field(ptrTo(fnTy), args_, dbl ? off::splatD : off::splatF);
         llvm::Value* value = b.CreateBitCast(scratch(), ptrTo(f64));
         for (int c = 0; c < 4; ++c) b.CreateStore(operand(I, 2)[static_cast<std::size_t>(c)], b.CreateInBoundsGEP(f64, value, b.getInt64(c)));
-        b.CreateCall(fnTy, fn, {args_, b.getInt32(I.imm), operand(I, 0)[0], operand(I, 1)[0], value, operand(I, 3)[0]});
+        const bool depth = I.operands.size() > 4;
+        b.CreateCall(fnTy, fn, {args_, b.getInt32(I.imm), operand(I, 0)[0], operand(I, 1)[0], value, operand(I, 3)[0],
+                                b.getInt32(depth ? 1 : 0), depth ? operand(I, 4)[0] : llvm::ConstantFP::get(f64, 0.0)});
     }
 
     // The first sample site with the same input and channels: its channel table is identical.
@@ -1029,7 +1039,7 @@ private:
     llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *zeroPlaneField_;
     llvm::Value* out_[4];
     llvm::Value* accum_[5];
-    llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_;
+    llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_, *splatPass_;
     std::vector<Input> inputs_;
     std::vector<llvm::Value*> siteBase_, uPtr_, uLen_;
 };

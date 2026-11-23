@@ -2,6 +2,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -88,8 +89,9 @@ struct Fixture {
     // Run a splat kernel over `source` (input A = the ramp at frame 10), accumulating over `target`.
     // Runs the interpreter and, if built in, the JIT, and requires identical accumulators. Returns
     // the 5 planes (r, g, b, a, weight), row-major over `target`.
+    // Planes: r, g, b, a, weight, zNear (the last is +inf unless the kernel splats with depth).
     std::vector<std::vector<double>> splat(const std::string& src, Box2i source, Box2i target,
-                                           HostInterface host = {}, const UniformValues& uniforms = {}) {
+                                           HostInterface host = {}, const UniformValues& uniforms = {}, double tolerance = 0.01) {
         host.kind = KernelKind::Splat;
         const CompileResult r = compile(src, host);
         INFO(formatDiagnostics(src, r.diagnostics));
@@ -104,11 +106,14 @@ struct Fixture {
         ctx.inputs = std::span<const InputFrames>(&in, 1);
         ctx.uniforms = &uniforms;
         auto runOn = [&](Backend backend) {
-            std::vector<std::vector<double>> planes(5, std::vector<double>(static_cast<std::size_t>(target.area()), 0.0));
+            std::vector<std::vector<double>> planes(6, std::vector<double>(static_cast<std::size_t>(target.area()), 0.0));
+            std::fill(planes[5].begin(), planes[5].end(), std::numeric_limits<double>::infinity());
             SplatTarget t;
             t.box = target;
             t.stride = target.width();
             for (int c = 0; c < 5; ++c) t.planes[c] = planes[static_cast<std::size_t>(c)].data();
+            t.zNear = planes[5].data();
+            t.depthTolerance = tolerance;
             executeSplat(*r.program, ctx, source, t, backend);
             return planes;
         };
@@ -116,7 +121,7 @@ struct Fixture {
         if (kJitAvailable) {
             REQUIRE(r.program->jit);
             const auto jit = runOn(Backend::Jit);
-            for (std::size_t c = 0; c < 5; ++c)
+            for (std::size_t c = 0; c < 6; ++c)
                 for (std::size_t i = 0; i < interp[c].size(); ++i) {
                     INFO("plane " << c << " index " << i << ": interpreter " << interp[c][i] << ", JIT " << jit[c][i]);
                     REQUIRE(std::memcmp(&interp[c][i], &jit[c][i], sizeof(double)) == 0);
@@ -330,6 +335,48 @@ TEST_CASE("Splat kernels accumulate weighted values", "[expr][interp][splat]") {
     CHECK(sum == 1.0);
 }
 
+TEST_CASE("Depth-tested splats: the nearest surface wins, close ones blend", "[expr][interp][splat]") {
+    Fixture fx;
+    const Box2i t{0, 0, 8, 8};
+    auto at = [&](const std::vector<std::vector<double>>& p, int c, int x, int y) {
+        return p[static_cast<std::size_t>(c)][static_cast<std::size_t>(y * 8 + x)];
+    };
+    // Two source pixels land on pixel (3, 2): x = 0 is near (z 10, red), x = 1 is far (z 20, green).
+    const auto two = fx.splat("if (x == 0) splat(3.5, 2.5, 10.0, vec4(1.0, 0.0, 0.0, 1.0));\n"
+                              "else splat(3.5, 2.5, 20.0, vec4(0.0, 1.0, 0.0, 1.0));",
+                              Box2i{0, 0, 2, 1}, t);
+    CHECK(at(two, 5, 3, 2) == 10.0);  // zNear
+    CHECK(at(two, 0, 3, 2) == 1.0);   // only red accumulated
+    CHECK(at(two, 1, 3, 2) == 0.0);
+    CHECK(at(two, 4, 3, 2) == 1.0);
+    // Within the tolerance (1%: 10.05 <= 10 + 0.1) both count.
+    const auto close = fx.splat("splat(3.5, 2.5, x == 0 ? 10.0 : 10.05, vec4(float(x + 1)));", Box2i{0, 0, 2, 1}, t);
+    CHECK(at(close, 4, 3, 2) == 2.0);
+    CHECK(at(close, 0, 3, 2) == 3.0);  // 1 + 2
+    const auto tight = fx.splat("splat(3.5, 2.5, x == 0 ? 10.0 : 10.05, vec4(float(x + 1)));", Box2i{0, 0, 2, 1}, t, {}, {}, 0.001);
+    CHECK(at(tight, 4, 3, 2) == 1.0);
+    // Splats without depth always accumulate and claim nothing; mixed in one kernel.
+    const auto mixed = fx.splat("splat(3.5, 2.5, 10.0, vec4(1.0));\nsplat(3.5, 2.5, vec4(5.0));", Box2i{0, 0, 1, 1}, t);
+    CHECK(at(mixed, 4, 3, 2) == 2.0);
+    CHECK(at(mixed, 5, 3, 2) == 10.0);
+    // NaN / infinite depth: dropped. A tap with weight 0 claims no depth (bilinear at a centre).
+    const auto odd = fx.splat("splat(3.5, 2.5, sqrt(-1.0), vec4(1.0));\nsplat(3.5, 2.5, 1.0 / 0.0, vec4(1.0));\n"
+                              "splat(5.5, 5.5, 4.0, vec4(1.0));",
+                              Box2i{0, 0, 1, 1}, t);
+    CHECK(at(odd, 4, 3, 2) == 0.0);
+    CHECK(at(odd, 5, 3, 2) == std::numeric_limits<double>::infinity());
+    CHECK(at(odd, 5, 5, 5) == 4.0);
+    CHECK(at(odd, 5, 6, 5) == std::numeric_limits<double>::infinity());  // the zero-weight neighbour tap
+    // The whole footprint claims depth: a near splat half way between pixels 2 and 3 hides a far
+    // one landing on pixel 3's centre.
+    const auto leak = fx.splat("if (x == 0) splat(3.0, 2.5, 10.0, vec4(1.0, 0.0, 0.0, 1.0));\n"
+                               "else splat(3.5, 2.5, 50.0, vec4(0.0, 1.0, 0.0, 1.0));",
+                               Box2i{0, 0, 2, 1}, t);
+    CHECK(at(leak, 5, 3, 2) == 10.0);
+    CHECK(at(leak, 1, 3, 2) == 0.0);
+    CHECK(at(leak, 4, 3, 2) == 0.5);
+}
+
 TEST_CASE("Splats across odd positions (JIT == interpreter)", "[expr][interp][splat]") {
     Fixture fx;  // splat() compares the JIT's accumulators bit for bit
     for (std::string f : {"impulse", "bilinear", "parzen"}) {
@@ -340,6 +387,10 @@ TEST_CASE("Splats across odd positions (JIT == interpreter)", "[expr][interp][sp
                  Box2i{0, 0, 30, 10}, Box2i{0, 0, 32, 12});
         fx.splat("splat(1e30, -1e30, vec4(1.0), 1.0, " + f + "); splat(sqrt(-1.0), 2.5, vec4(1.0), 1.0, " + f + ");",
                  Box2i{0, 0, 2, 2}, Box2i{0, 0, 4, 4});
+        // Depth-tested, both passes; depths that collide within and outside the tolerance.
+        fx.splat("splat(float(x) * 0.731 - 3.0, float(y) * 0.5 - 1.0, 100.0 + float((x * 7 + y * 3) % 11) * 0.4, A(x, y).rgba, 0.7, " +
+                     f + ");\nif (x % 4 == 0) splat(float(y), 2.5, vec4(1.0), 2.0, " + f + ");",
+                 Box2i{0, 0, 60, 40}, Box2i{-2, -2, 50, 20});
     }
 }
 

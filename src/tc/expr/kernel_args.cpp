@@ -35,6 +35,8 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
         a.accY1 = splat->box.y1;
         a.accX2 = splat->box.x2;
         a.accY2 = splat->box.y2;
+        a.zNear = splat->zNear;
+        a.depthTolerance = splat->depthTolerance;
     }
     a.splatF = static_cast<decltype(a.splatF)>(&splatInto);
     a.splatD = static_cast<decltype(a.splatD)>(&splatInto);

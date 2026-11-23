@@ -509,8 +509,10 @@ private:
             double value[4];
             for (int i = 0; i < 4; ++i) value[i] = reg(op(in, 2))[i].d;
             const double weight = reg(op(in, 3))->d;
-            if (p.kind == Scalar::Double) splatInto(&a_, in.imm, reg(p)->d, reg(op(in, 1))->d, value, weight);
-            else splatInto(&a_, in.imm, reg(p)->f, reg(op(in, 1))->f, value, weight);
+            const std::int32_t hasDepth = in.numOperands > 4 ? 1 : 0;
+            const double z = hasDepth ? reg(op(in, 4))->d : 0.0;
+            if (p.kind == Scalar::Double) splatInto(&a_, in.imm, reg(p)->d, reg(op(in, 1))->d, value, weight, hasDepth, z);
+            else splatInto(&a_, in.imm, reg(p)->f, reg(op(in, 1))->f, value, weight, hasDepth, z);
             return;
         }
         case Op::Phi:

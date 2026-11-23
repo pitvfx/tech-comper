@@ -1,5 +1,7 @@
 #include "tc/expr/compile.h"
 
+#include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 #include "tc/expr/lower.h"
@@ -39,6 +41,8 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     analyzeUniformity(p->function);
     p->access = analyzeAccess(p->function, host.numInputs);
     p->interp = prepareInterpreter(p->function, host);
+    for (const ir::Inst& I : p->function.insts)
+        if (I.op == ir::Op::Splat && I.operands.size() > 4) p->splatUsesDepth = true;
 #if defined(TC_HAS_JIT)
     if (options.jit) {
         try {
@@ -72,9 +76,19 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
     for (double* p : target.planes)
         if (!p && !target.box.empty()) throw std::invalid_argument("executeSplat: the target needs 5 planes");
     if (backend == Backend::Jit && !program.jit) throw std::runtime_error("executeSplat: this program has no machine code");
-    const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, nullptr, &target);
-    if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
-    else interpret(program.interp, call.args());
+    KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, nullptr, &target);
+    auto run = [&] {
+        if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
+        else interpret(program.interp, call.args());
+    };
+    if (program.splatUsesDepth) {
+        if (!target.zNear) throw std::invalid_argument("executeSplat: depth-tested splats need a zNear plane");
+        std::fill(target.zNear, target.zNear + target.box.area(), std::numeric_limits<double>::infinity());
+        call.setSplatPass(0);
+        run();
+    }
+    call.setSplatPass(1);
+    run();
 }
 
 }  // namespace tc::expr

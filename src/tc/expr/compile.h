@@ -21,6 +21,7 @@ struct Program {
     std::vector<InputAccess> access;  // per input
     InterpCode interp;
     std::shared_ptr<const JitKernel> jit;  // null without the JIT (or if it failed: then a warning says so)
+    bool splatUsesDepth = false;           // a splat kernel with depth-tested splats: runs in two passes
 };
 
 struct CompileOptions {
@@ -49,7 +50,9 @@ void execute(const Program& program, const ExecContext& ctx, const core::Box2i& 
              Backend backend = Backend::Auto);
 
 // Runs a splat kernel (HostInterface::kind == Splat) for each source pixel of `box`, in row-major
-// order, accumulating into `target`. Both backends give identical accumulators.
+// order, accumulating into `target`. Kernels with depth-tested splats run twice: a depth pass
+// filling target.zNear (which must then be given; it is reset to +inf here), then the accumulate
+// pass. Both backends give identical accumulators.
 void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
                   Backend backend = Backend::Auto);
 

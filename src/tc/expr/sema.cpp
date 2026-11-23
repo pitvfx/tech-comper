@@ -780,8 +780,10 @@ private:
         return true;
     }
 
-    // splat(px, py, value[, weight][, filter]) in a Splat kernel. Rewritten to a Splat statement
-    // whose call has exactly [px, py, value as dvec4, weight as double] and builtin = the filter.
+    // splat(px, py[, z], value[, weight][, filter]) in a Splat kernel: a number in the third
+    // position is depth (depth-tested), a vec4 is the value (no depth). Rewritten to a Splat
+    // statement whose call has exactly [px, py, value as dvec4, weight as double] plus z (double)
+    // for the depth form, and builtin = the filter.
     void splatStmt(Stmt* s) {
         Expr* c = s->value;
         const SourceLoc loc = c->loc;
@@ -795,17 +797,25 @@ private:
         if (!trailingFilter(c, args, 4, filter)) return;
         if (filter == Filter::None) filter = Filter::Bilinear;
         const auto usage = [&] {
-            d_.error(loc, "splat takes a position, a vec4 value, optionally a weight and a filter: "
-                          "splat(px, py, value), splat(px, py, value, weight, parzen)");
+            d_.error(loc, "splat takes a position, optionally a depth, a vec4 value, optionally a weight and a filter: "
+                          "splat(px, py, value), splat(px, py, z, value), splat(px, py, z, value, weight, parzen)");
         };
-        if (args.size() < 3 || args.size() > 4) return usage();
-        c->operands = args;
+        if (args.size() < 3 || args.size() > 5) return usage();
         bool ok = true;
-        for (Expr*& a : c->operands) {
+        for (Expr*& a : args) {
             expr(a);
             ok = ok && !isError(a->type);
         }
         if (!ok) return;
+        // Depth form if the third argument is a number (the value is always a vec4).
+        const bool depth = args[2]->type.isScalar() && args[2]->type.isNumeric();
+        if (depth ? args.size() < 4 : args.size() > 4) return usage();
+        Expr* z = nullptr;
+        if (depth) {
+            z = args[2];
+            args.erase(args.begin() + 2);
+        }
+        c->operands = args;
         if (!splatFootprint(filter)) {
             d_.error(loc, "'" + std::string(filterName(filter)) +
                               "' can't splat (negative weights or no footprint); use impulse, bilinear or parzen");
@@ -830,7 +840,8 @@ private:
         Expr*& value = c->operands[2];
         if (!value->type.isVector() || value->type.rows != 4 || !value->type.isReal()) {
             finish(value);
-            d_.error(value->loc, "splat writes a vec4 (r, g, b, a), found " + typeName(value->type));
+            d_.error(value->loc, "splat writes a vec4 (r, g, b, a), found " + typeName(value->type) +
+                                     (depth ? "" : "; for a depth-tested splat, the depth goes before it: splat(px, py, z, value)"));
             return;
         }
         coerce(value, Type::vec(Scalar::Double, 4));
@@ -847,6 +858,10 @@ private:
                 return;
             }
             coerce(w, Type::doubleType());
+        }
+        if (z) {
+            c->operands.push_back(z);
+            coerce(c->operands.back(), Type::doubleType());
         }
         c->builtin = static_cast<int>(filter);
         c->type = Type::voidType();
