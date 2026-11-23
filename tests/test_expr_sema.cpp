@@ -309,9 +309,20 @@ TEST_CASE("Sema: splat kernels", "[expr][sema][splat]") {
           "splat positions are pixel coordinates (centres at i + 0.5); use float(x) + 0.5\n");
     CHECK(splatErrors("splat(1.5, 1.5, vec4(1.0), 1.0, keys);") ==
           "'keys' can't splat (negative weights or no footprint); use impulse, bilinear or parzen\n");
-    CHECK(splatErrors("splat(1.5, 1.5, vec3(1.0));") == "splat writes a vec4 (r, g, b, a), found vec3\n");
-    CHECK(splatErrors("splat(1.5, 1.5);") ==
-          "splat takes a position, a vec4 value, optionally a weight and a filter: splat(px, py, value), splat(px, py, value, weight, parzen)\n");
+    CHECK(splatErrors("splat(1.5, 1.5, vec3(1.0));") ==
+          "splat writes a vec4 (r, g, b, a), found vec3; for a depth-tested splat, the depth goes before it: splat(px, py, z, value)\n");
+    const std::string usage =
+        "splat takes a position, optionally a depth, a vec4 value, optionally a weight and a filter: "
+        "splat(px, py, value), splat(px, py, z, value), splat(px, py, z, value, weight, parzen)\n";
+    CHECK(splatErrors("splat(1.5, 1.5);") == usage);
+    CHECK(splatErrors("splat(1.5, 1.5, 2.0);") == usage);                                 // depth, no value
+    CHECK(splatErrors("splat(1.5, 1.5, 2.0, vec4(1.0), 1.0, 1.0);") == usage);            // too many
+    CHECK(splatErrors("splat(1.5, 1.5, vec4(1.0), 1.0, 2.0);") == usage);                 // no-depth form: 4 at most
+    CHECK(splatErrors("splat(1.5, 1.5, 2.0, 3.0);") == "splat writes a vec4 (r, g, b, a), found float\n");
+    // The depth form, typed: z moves to the end.
+    Checked d = runSplat("splat(1.5, 2.5, 3, vec4(1.0), 0.5, parzen);");
+    REQUIRE(d.diags.empty());
+    CHECK(dump(*d.ast.root->body[0]) == "(splat parzen 1.5 2.5 (conv (conv 1.0)) 0.5 (conv 3))");
     CHECK(splatErrors("splat(1.5, 1.5, vec4(1.0), vec2(1.0));") == "a splat weight must be a number, found vec2\n");
     CHECK(splatErrors("float w = splat(1.5, 1.5, vec4(1.0));") ==
           "splat(...) is a statement: write it on its own, not inside an expression\n");

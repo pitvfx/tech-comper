@@ -73,9 +73,15 @@ struct KernelArgs {
     double* accum[5] = {};
     std::int64_t accStride = 0;
     std::int32_t accX1 = 0, accY1 = 0, accX2 = 0, accY2 = 0;
-    // The reference splat (filters.h), for JIT code.
-    void (*splatF)(const KernelArgs*, std::int32_t, float, float, const double*, double) = nullptr;
-    void (*splatD)(const KernelArgs*, std::int32_t, double, double, const double*, double) = nullptr;
+    // The reference splat (filters.h), for JIT code: (args, filter, px, py, value, weight, hasDepth, z).
+    void (*splatF)(const KernelArgs*, std::int32_t, float, float, const double*, double, std::int32_t, double) = nullptr;
+    void (*splatD)(const KernelArgs*, std::int32_t, double, double, const double*, double, std::int32_t, double) = nullptr;
+    // Depth-tested splats: nearest depth per accumulator pixel (+inf = none), the relative
+    // tolerance, and the pass: 0 = depth pass (find zNear), 1 = accumulate.
+    double* zNear = nullptr;
+    double depthTolerance = 0.0;
+    std::int32_t splatPass = 1;
+    std::int32_t pad2 = 0;
 };
 
 // Where a splat kernel accumulates: 5 double planes (r, g, b, a, weight) over `box`.
@@ -83,6 +89,8 @@ struct SplatTarget {
     core::Box2i box;
     double* planes[5] = {};
     std::int64_t stride = 0;
+    double* zNear = nullptr;  // for kernels with depth-tested splats: a plane like the others
+    double depthTolerance = 0.01;
 };
 
 // Builds the KernelArgs of one call and owns the tables they point into.
@@ -95,6 +103,7 @@ public:
     KernelCall& operator=(const KernelCall&) = delete;
 
     const KernelArgs& args() const { return args_; }
+    void setSplatPass(std::int32_t pass) { args_.splatPass = pass; }
 
 private:
     KernelArgs args_;
@@ -139,7 +148,8 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, out) == 
               offsetof(KernelArgs, zeroPlane) == 128 && offsetof(KernelArgs, sampleFilteredF) == 136 &&
               offsetof(KernelArgs, sampleFilteredD) == 144 && offsetof(KernelArgs, accum) == 152 &&
               offsetof(KernelArgs, accStride) == 192 && offsetof(KernelArgs, accX1) == 200 && offsetof(KernelArgs, accY2) == 212 &&
-              offsetof(KernelArgs, splatF) == 216 && offsetof(KernelArgs, splatD) == 224 && sizeof(KernelArgs) == 232);
+              offsetof(KernelArgs, splatF) == 216 && offsetof(KernelArgs, splatD) == 224 && offsetof(KernelArgs, zNear) == 232 &&
+              offsetof(KernelArgs, depthTolerance) == 240 && offsetof(KernelArgs, splatPass) == 248 && sizeof(KernelArgs) == 256);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr

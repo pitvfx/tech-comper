@@ -123,7 +123,14 @@ void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, 
 //   accum[c] += wd * value[c] for c = 0..3,  accum[4] += wd
 // taps j-major, then i. A splat at a NaN or infinite position is dropped. The interpreter calls
 // these; JIT code calls them off its fast path.
-void splatInto(const KernelArgs* a, std::int32_t filter, float px, float py, const double* value, double weight);
-void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, const double* value, double weight);
+//
+// Depth-tested splats (hasDepth, smaller z = nearer; NaN/infinite z: dropped) run in two passes
+// (KernelArgs::splatPass). Pass 0: every tap inside with w > 0 sets zNear = min(zNear, z); nothing
+// accumulates. Pass 1: a tap accumulates only if z <= zNear + depthTolerance * |zNear|.
+// Splats without depth do nothing in pass 0 and always accumulate in pass 1.
+void splatInto(const KernelArgs* a, std::int32_t filter, float px, float py, const double* value, double weight,
+               std::int32_t hasDepth, double z);
+void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, const double* value, double weight,
+               std::int32_t hasDepth, double z);
 
 }  // namespace tc::expr
