@@ -1,0 +1,116 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "tc/core/box.h"
+#include "tc/expr/host.h"
+#include "tc/expr/ir.h"
+#include "tc/image/image_buffer.h"
+#include "tc/image/tile_view.h"
+
+// Everything one kernel call needs, as plain data. Both backends read it: the interpreter through
+// these structs, JIT-compiled kernels as `void kernel(const KernelArgs*)` at the fixed offsets
+// asserted at the bottom. Built once per call (per tile) by KernelCall, never per pixel.
+namespace tc::expr {
+
+// Uniform values in HostInterface::uniforms order: for each, components * max(arrayLength, 1)
+// numbers (row-major for matrices). Ints and floats are stored exactly as doubles.
+using UniformValues = std::vector<std::vector<double>>;
+
+// One input's views, at the frames listed (frames[i] is the frame of views[i]).
+struct InputFrames {
+    std::span<const image::TileView> views;
+    std::span<const int> frames;
+};
+
+struct ExecContext {
+    int frame = 0;  // the frame being rendered (the `frame` built-in)
+    int width = 0;  // `width`, `height` built-ins
+    int height = 0;
+    std::span<const InputFrames> inputs;  // one per input
+    const UniformValues* uniforms = nullptr;
+};
+
+// Frame -> view lookup for one input: view index frameToView[f - frameBase] for
+// 0 <= f - frameBase < frameCount; -1 (or out of range) = frame not loaded, reads 0.
+struct KernelInput {
+    std::int32_t frameBase = 0, frameCount = 0;
+    const std::int32_t* frameToView = nullptr;
+    const image::TileView::Desc* views = nullptr;
+};
+
+struct KernelArgs {
+    std::int32_t x1 = 0, y1 = 0, x2 = 0, y2 = 0;  // pixels to run
+    std::int32_t frame = 0, width = 0, height = 0, pad0 = 0;
+    // Output planes (rgba): pixel (x, y) is out[c][(y - outY1) * outStride + (x - outX1)].
+    float* out[4] = {};
+    std::int64_t outStride = 0;
+    std::int32_t outX1 = 0, outY1 = 0;
+    const KernelInput* inputs = nullptr;  // [numInputs]
+    std::int32_t numInputs = 0, pad1 = 0;
+    // Per uniform: its values in the component type (int32 / float / double), and how many
+    // elements there are (1 for a plain value, N for an array, 0 if the host gave none: reads 0).
+    const void* const* uniforms = nullptr;
+    const std::int32_t* uniformLength = nullptr;
+    // Per sample site s and view k of its input: channel index (or -1) of each of the site's
+    // channels, at channels[channelBase[s] + k * channelCount(s) + i].
+    const std::int64_t* channelBase = nullptr;
+    const std::int32_t* channels = nullptr;
+};
+
+// Builds the KernelArgs of one call and owns the tables they point into.
+class KernelCall {
+public:
+    KernelCall(std::span<const ir::SampleRef> samples, std::span<const UniformDecl> uniforms, const ExecContext& ctx,
+               const core::Box2i& box, image::ImageBuffer& out);
+    KernelCall(const KernelCall&) = delete;
+    KernelCall& operator=(const KernelCall&) = delete;
+
+    const KernelArgs& args() const { return args_; }
+
+private:
+    KernelArgs args_;
+    std::vector<KernelInput> inputs_;
+    std::vector<std::vector<std::int32_t>> frameToView_;
+    std::vector<std::vector<image::TileView::Desc>> views_;
+    std::vector<std::vector<double>> uniformStorage_;  // doubles: 8-byte aligned for any component type
+    std::vector<const void*> uniformPtrs_;
+    std::vector<std::int32_t> uniformLength_;
+    std::vector<std::int64_t> channelBase_;
+    std::vector<std::int32_t> channels_;
+};
+
+// The sample lookup, exactly as the JIT generates it. Writes `n` values to `dst` (0 where the
+// frame isn't loaded, the view is empty or the channel is missing); positions clamp to the view.
+inline void sampleInput(const KernelArgs& a, std::int32_t site, std::int32_t input, std::int32_t n, std::int32_t x,
+                        std::int32_t y, std::int32_t frame, float* dst) {
+    for (std::int32_t i = 0; i < n; ++i) dst[i] = 0.0f;
+    if (input >= a.numInputs) return;
+    const KernelInput& in = a.inputs[input];
+    const std::int64_t rel = std::int64_t(frame) - in.frameBase;
+    if (rel < 0 || rel >= in.frameCount) return;
+    const std::int32_t k = in.frameToView[rel];
+    if (k < 0) return;
+    const image::TileView::Desc& d = in.views[k];
+    if (d.bounds.x2 <= d.bounds.x1 || d.bounds.y2 <= d.bounds.y1) return;
+    x = x < d.bounds.x1 ? d.bounds.x1 : (x > d.bounds.x2 - 1 ? d.bounds.x2 - 1 : x);
+    y = y < d.bounds.y1 ? d.bounds.y1 : (y > d.bounds.y2 - 1 ? d.bounds.y2 - 1 : y);
+    const image::TileView::SlotDesc& slot =
+        d.slots[((y >> image::kTileShift) - d.ty1) * d.tilesX + ((x >> image::kTileShift) - d.tx1)];
+    const std::int64_t offset = std::int64_t(y - slot.y1) * slot.stride + (x - slot.x1);
+    const std::int32_t* ch = a.channels + a.channelBase[site] + std::int64_t(k) * n;
+    for (std::int32_t i = 0; i < n; ++i)
+        if (ch[i] >= 0) dst[i] = d.planes[slot.planes + ch[i]][offset];
+}
+
+// Generated code depends on this layout.
+static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, out) == 32 && offsetof(KernelArgs, outStride) == 64 &&
+              offsetof(KernelArgs, outX1) == 72 && offsetof(KernelArgs, inputs) == 80 && offsetof(KernelArgs, numInputs) == 88 &&
+              offsetof(KernelArgs, uniforms) == 96 && offsetof(KernelArgs, uniformLength) == 104 &&
+              offsetof(KernelArgs, channelBase) == 112 && offsetof(KernelArgs, channels) == 120 && sizeof(KernelArgs) == 128);
+static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
+
+}  // namespace tc::expr

@@ -19,7 +19,7 @@ CompileResult compile(std::string_view source, const HostInterface& host) {
     p->function = lower(ast, host);
     analyzeUniformity(p->function);
     p->access = analyzeAccess(p->function, host.numInputs);
-    p->interp = prepareInterpreter(p->function);
+    p->interp = prepareInterpreter(p->function, host);
     r.program = std::move(p);
     return r;
 }

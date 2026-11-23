@@ -217,9 +217,10 @@ void byKind(Scalar k, F&& f) {
 
 }  // namespace
 
-InterpCode prepareInterpreter(const ir::Function& f) {
+InterpCode prepareInterpreter(const ir::Function& f, const HostInterface& host) {
     InterpCode c;
     c.samples = f.samples;
+    c.uniforms = host.uniforms;
     c.constants = f.constants;
 
     // Register slots: one per component of every value.
@@ -297,41 +298,23 @@ InterpCode prepareInterpreter(const ir::Function& f) {
 
 namespace {
 
-// Per-call state: registers, typed uniform data, and lookups resolved once per call.
+// Per-call state: registers, and the call's KernelArgs (shared with the JIT).
 class Machine {
 public:
-    Machine(const InterpCode& code, const ExecContext& ctx) : c_(code), ctx_(ctx), regs_(code.numSlots), tmp_(code.maxCopyComps) {
-        // Frame -> view index tables, and per sample site and view the channel indices.
-        frameBase_.resize(ctx.inputs.size());
-        frameTable_.resize(ctx.inputs.size());
-        for (std::size_t i = 0; i < ctx.inputs.size(); ++i) {
-            const auto& fr = ctx.inputs[i].frames;
-            if (fr.empty()) continue;
-            const auto [lo, hi] = std::minmax_element(fr.begin(), fr.end());
-            frameBase_[i] = *lo;
-            frameTable_[i].assign(static_cast<std::size_t>(*hi - *lo + 1), -1);
-            for (std::size_t k = 0; k < fr.size(); ++k) frameTable_[i][static_cast<std::size_t>(fr[k] - *lo)] = static_cast<int>(k);
-        }
-        channelBase_.resize(code.samples.size());
-        for (std::size_t s = 0; s < code.samples.size(); ++s) {
-            const ir::SampleRef& ref = code.samples[s];
-            channelBase_[s] = channels_.size();
-            if (static_cast<std::size_t>(ref.input) >= ctx.inputs.size()) continue;
-            for (const image::TileView& view : ctx.inputs[static_cast<std::size_t>(ref.input)].views)
-                for (const std::string& ch : ref.channels) channels_.push_back(view.channelIndex(ch));
-        }
-    }
+    Machine(const InterpCode& code, const KernelArgs& args) : c_(code), a_(args), regs_(code.numSlots), tmp_(code.maxCopyComps) {}
 
-    void run(const core::Box2i& box, image::ImageBuffer& out) {
-        x_ = box.x1;
-        y_ = box.y1;
+    void run() {
+        x_ = a_.x1;
+        y_ = a_.y1;
         for (std::uint32_t i = 0; i < c_.prologueCount; ++i) exec(c_.instrs[i]);
-        for (int y = box.y1; y < box.y2; ++y)
-            for (int x = box.x1; x < box.x2; ++x) {
+        for (int y = a_.y1; y < a_.y2; ++y)
+            for (int x = a_.x1; x < a_.x2; ++x) {
                 x_ = x;
                 y_ = y;
                 const Slot* rgba = pixel();
-                for (int ch = 0; ch < 4; ++ch) out.at(ch, x, y) = rgba[ch].f;
+                const std::int64_t o = std::int64_t(y - a_.outY1) * a_.outStride + (x - a_.outX1);
+                for (int ch = 0; ch < 4; ++ch)
+                    if (a_.out[ch]) a_.out[ch][o] = rgba[ch].f;
             }
     }
 
@@ -392,27 +375,43 @@ private:
             switch (static_cast<BuiltinVar>(in.imm)) {
             case BuiltinVar::X: d->i = x_; return;
             case BuiltinVar::Y: d->i = y_; return;
-            case BuiltinVar::Frame: d->i = ctx_.frame; return;
-            case BuiltinVar::Width: d->i = ctx_.width; return;
-            case BuiltinVar::Height: d->i = ctx_.height; return;
+            case BuiltinVar::Frame: d->i = a_.frame; return;
+            case BuiltinVar::Width: d->i = a_.width; return;
+            case BuiltinVar::Height: d->i = a_.height; return;
             }
             return;
         case Op::Uniform: {
-            // Missing or short values read as 0 (the node checks sizes; this keeps reads safe).
-            const std::size_t u = static_cast<std::size_t>(in.imm), comps = static_cast<std::size_t>(n);
-            if (!ctx_.uniforms || u >= ctx_.uniforms->size() || (*ctx_.uniforms)[u].size() < comps) {
-                const double zeros[9] = {};
-                loadNumbers(d, zeros, n, in.kind);
+            // Typed values from the call; no values (length 0) read 0, indices clamp.
+            const std::size_t u = static_cast<std::size_t>(in.imm);
+            const std::int32_t len = a_.uniformLength[u];
+            if (len <= 0) {
+                for (int i = 0; i < n; ++i) d[i].d = 0.0;  // zero bits: 0 as int, float and double
                 return;
             }
-            const std::vector<double>& values = (*ctx_.uniforms)[u];
-            std::size_t index = 0;
+            std::int32_t index = 0;
             if (in.numOperands == 1) {
                 const std::int32_t i = reg(op(in, 0))->i;
-                const std::size_t len = values.size() / comps;
-                index = i < 0 ? 0 : std::min(static_cast<std::size_t>(i), len - 1);
+                index = i < 0 ? 0 : (i >= len ? len - 1 : i);
             }
-            loadNumbers(d, values.data() + index * comps, n, in.kind);
+            const std::size_t first = static_cast<std::size_t>(index) * static_cast<std::size_t>(n);
+            switch (in.kind) {
+            case Scalar::Bool:
+            case Scalar::Int: {
+                const auto* p = static_cast<const std::int32_t*>(a_.uniforms[u]) + first;
+                for (int i = 0; i < n; ++i) d[i].i = p[i];
+                break;
+            }
+            case Scalar::Float: {
+                const auto* p = static_cast<const float*>(a_.uniforms[u]) + first;
+                for (int i = 0; i < n; ++i) d[i].f = p[i];
+                break;
+            }
+            default: {
+                const auto* p = static_cast<const double*>(a_.uniforms[u]) + first;
+                for (int i = 0; i < n; ++i) d[i].d = p[i];
+                break;
+            }
+            }
             return;
         }
         case Op::Sample: sample(in, d); return;
@@ -512,44 +511,27 @@ private:
     }
 
     void sample(const InterpCode::Instr& in, Slot* d) {
-        const int n = in.comps;
-        const std::size_t s = static_cast<std::size_t>(in.imm);
-        const ir::SampleRef& ref = c_.samples[s];
-        const std::size_t input = static_cast<std::size_t>(ref.input);
-        const int frame = in.numOperands > 2 ? reg(op(in, 2))->i : ctx_.frame;
-        for (int i = 0; i < n; ++i) d[i].f = 0.0f;
-        if (input >= ctx_.inputs.size()) return;
-        const auto& table = frameTable_[input];
-        const std::int64_t rel = static_cast<std::int64_t>(frame) - frameBase_[input];
-        if (rel < 0 || rel >= static_cast<std::int64_t>(table.size())) return;
-        const int k = table[static_cast<std::size_t>(rel)];
-        if (k < 0) return;
-        const image::TileView& view = ctx_.inputs[input].views[static_cast<std::size_t>(k)];
-        const core::Box2i& b = view.bounds();
-        if (b.empty()) return;
-        const int x = std::clamp(reg(op(in, 0))->i, b.x1, b.x2 - 1);
-        const int y = std::clamp(reg(op(in, 1))->i, b.y1, b.y2 - 1);
-        const image::TileView::Pixel px = view.pixel(x, y);
-        const int* ch = &channels_[channelBase_[s] + static_cast<std::size_t>(k) * ref.channels.size()];
-        for (int i = 0; i < n; ++i)
-            if (ch[i] >= 0) d[i].f = px[ch[i]];
+        const ir::SampleRef& ref = c_.samples[static_cast<std::size_t>(in.imm)];
+        const std::int32_t frame = in.numOperands > 2 ? reg(op(in, 2))->i : a_.frame;
+        float v[4];
+        sampleInput(a_, in.imm, ref.input, in.comps, reg(op(in, 0))->i, reg(op(in, 1))->i, frame, v);
+        for (int i = 0; i < in.comps; ++i) d[i].f = v[i];
     }
 
     const InterpCode& c_;
-    const ExecContext& ctx_;
+    const KernelArgs& a_;
     std::vector<Slot> regs_, tmp_;
-    std::vector<int> frameBase_;
-    std::vector<std::vector<int>> frameTable_;
-    std::vector<std::size_t> channelBase_;
-    std::vector<int> channels_;
     int x_ = 0, y_ = 0;
 };
 
 }  // namespace
 
+void interpret(const InterpCode& code, const KernelArgs& args) { Machine(code, args).run(); }
+
 void interpret(const InterpCode& code, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out) {
     if (box.empty()) return;
-    Machine(code, ctx).run(box, out);
+    const KernelCall call(code.samples, code.uniforms, ctx, box, out);
+    interpret(code, call.args());
 }
 
 }  // namespace tc::expr
