@@ -39,6 +39,9 @@ private:
 
     TilePtr getTile(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey,
                     image::TileCoord tile);
+    // Renders `box` of `node` (inputs gathered per its ROIs and frames) into a new buffer.
+    std::shared_ptr<image::ImageBuffer> render(const graph::Node& node, const graph::RenderContext& ctx,
+                                               const core::Box2i& box);
 
     TileCache& cache_;
 };
