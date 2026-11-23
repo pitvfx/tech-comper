@@ -1,17 +1,18 @@
 # Expression DSL: lexer -> parser -> AST -> sema -> typed SSA IR -> interpreter / LLVM ORC JIT.
 set(_expr_sources
   diagnostic.cpp types.cpp lexer.cpp ast.cpp parser.cpp sema.cpp ir.cpp lower.cpp analysis.cpp
-  kernel_args.cpp interpreter.cpp compile.cpp)
+  kernel_args.cpp filters.cpp interpreter.cpp compile.cpp)
 if(TC_ENABLE_JIT)
   list(APPEND _expr_sources jit.cpp)
 endif()
 
 tc_add_module(expr SOURCES ${_expr_sources} DEPS tc::image)
 
-# The interpreter defines the DSL's arithmetic: a*b + c must stay two roundings, as in the JIT's
-# code, so compilers must not contract it into an FMA (-march=native enables FMA).
+# The interpreter and the filter weights define the DSL's arithmetic: a*b + c must stay two
+# roundings, as in the JIT's code, so compilers must not contract it into an FMA (-march=native
+# enables FMA). MSVC doesn't contract without /fp:fast.
 if(NOT MSVC)
-  set_source_files_properties(interpreter.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+  target_compile_options(tc_expr PRIVATE -ffp-contract=off)
 endif()
 
 if(TC_ENABLE_JIT)
