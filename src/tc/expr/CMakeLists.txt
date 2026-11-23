@@ -1,4 +1,24 @@
-# Expression DSL: lexer -> parser -> AST -> sema -> typed SSA IR -> interpreter (LLVM ORC JIT later).
-tc_add_module(expr
-  SOURCES diagnostic.cpp types.cpp lexer.cpp ast.cpp parser.cpp sema.cpp ir.cpp lower.cpp analysis.cpp interpreter.cpp compile.cpp
-  DEPS tc::image)
+# Expression DSL: lexer -> parser -> AST -> sema -> typed SSA IR -> interpreter / LLVM ORC JIT.
+set(_expr_sources
+  diagnostic.cpp types.cpp lexer.cpp ast.cpp parser.cpp sema.cpp ir.cpp lower.cpp analysis.cpp
+  interpreter.cpp compile.cpp)
+if(TC_ENABLE_JIT)
+  list(APPEND _expr_sources jit.cpp)
+endif()
+
+tc_add_module(expr SOURCES ${_expr_sources} DEPS tc::image)
+
+if(TC_ENABLE_JIT)
+  # LLVM is private to tc_expr: no LLVM types in tc/expr headers. SYSTEM: LLVM's headers don't
+  # build cleanly with our warning flags.
+  target_include_directories(tc_expr SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+  separate_arguments(_llvm_defs NATIVE_COMMAND "${LLVM_DEFINITIONS}")
+  target_compile_definitions(tc_expr PRIVATE ${_llvm_defs})
+  if(LLVM_LINK_LLVM_DYLIB AND TARGET LLVM)
+    target_link_libraries(tc_expr PRIVATE LLVM)  # the shared libLLVM: much faster links
+  else()
+    llvm_map_components_to_libnames(_llvm_libs core orcjit native passes)
+    target_link_libraries(tc_expr PRIVATE ${_llvm_libs})
+  endif()
+  target_compile_definitions(tc_expr PUBLIC TC_HAS_JIT=1)
+endif()
