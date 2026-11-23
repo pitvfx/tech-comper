@@ -5,29 +5,13 @@
 #include <vector>
 
 #include "tc/core/box.h"
+#include "tc/expr/host.h"
 #include "tc/expr/ir.h"
+#include "tc/expr/kernel_args.h"
 #include "tc/image/image_buffer.h"
 #include "tc/image/tile_view.h"
 
 namespace tc::expr {
-
-// Uniform values in HostInterface::uniforms order: for each, components * max(arrayLength, 1)
-// numbers (row-major for matrices). Ints and floats are stored exactly as doubles.
-using UniformValues = std::vector<std::vector<double>>;
-
-// One input's views, at the frames listed (frames[i] is the frame of views[i]).
-struct InputFrames {
-    std::span<const image::TileView> views;
-    std::span<const int> frames;
-};
-
-struct ExecContext {
-    int frame = 0;  // the frame being rendered (the `frame` built-in)
-    int width = 0;  // `width`, `height` built-ins
-    int height = 0;
-    std::span<const InputFrames> inputs;  // one per input
-    const UniformValues* uniforms = nullptr;
-};
 
 // The interpreter's flattened form of a Function: every value gets fixed register slots (one per
 // component), instructions refer to slots, and each control-flow edge carries its phi copies.
@@ -70,15 +54,18 @@ struct InterpCode {
     std::uint32_t numSlots = 0;
     std::uint32_t maxCopyComps = 0;
     std::vector<ir::SampleRef> samples;
+    std::vector<UniformDecl> uniforms;
     std::vector<double> constants;
 };
 
-InterpCode prepareInterpreter(const ir::Function& f);
+InterpCode prepareInterpreter(const ir::Function& f, const HostInterface& host);
 
 // Runs the kernel for each pixel of `box`, writing channels 0-3 of `out` (rgba). `out` must
 // cover `box`. Defined behaviour everywhere: int division by zero gives 0, float -> int
 // conversion saturates (NaN -> 0), positions outside an input clamp to its edge, frames the
 // node didn't request and channels an input lacks read 0, array indices clamp.
 void interpret(const InterpCode& code, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out);
+// Same, with the call's arguments already built (what the JIT kernel receives).
+void interpret(const InterpCode& code, const KernelArgs& args);
 
 }  // namespace tc::expr
