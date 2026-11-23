@@ -1,0 +1,433 @@
+#include "tc/expr/parser.h"
+
+#include <charconv>
+#include <string>
+#include <system_error>
+
+#include "tc/expr/lexer.h"
+
+namespace tc::expr {
+
+namespace {
+
+// Thrown after a syntax error has been reported; caught at statement level to resynchronise.
+struct ParseError {};
+
+class Parser {
+public:
+    Parser(std::string_view src, Diagnostics& diags) : diags_(diags), toks_(lex(src, diags)) {}
+
+    Ast run() {
+        Stmt* root = ast_.newStmt(StmtKind::Block, {1, 1});
+        while (!at(Tok::End) && !diags_.full()) {
+            if (at(Tok::RBrace)) {
+                diags_.error(cur().loc, "unmatched '}'");
+                ++pos_;
+                continue;
+            }
+            if (Stmt* s = statementOrRecover()) root->body.push_back(s);
+        }
+        ast_.root = root;
+        return std::move(ast_);
+    }
+
+private:
+    static constexpr int kMaxDepth = 200;  // nesting limit, so absurd input can't overflow the stack
+
+    const Token& cur() const { return toks_[pos_]; }
+    const Token& peekTok(std::size_t ahead) const {
+        return toks_[std::min(pos_ + ahead, toks_.size() - 1)];
+    }
+    bool at(Tok k) const { return cur().kind == k; }
+    bool accept(Tok k) {
+        if (!at(k)) return false;
+        ++pos_;
+        return true;
+    }
+
+    [[noreturn]] void error(SourceLoc loc, std::string msg) {
+        diags_.error(loc, std::move(msg));
+        throw ParseError{};
+    }
+
+    // Keyword or `type name` that can only begin a statement.
+    bool startsStatement() const {
+        switch (cur().kind) {
+        case Tok::If: case Tok::For: case Tok::While: case Tok::Return:
+        case Tok::Break: case Tok::Continue: case Tok::Let: return true;
+        case Tok::Ident: return parseTypeName(cur().text) && peekTok(1).kind == Tok::Ident;
+        default: return false;
+        }
+    }
+
+    std::string found() const {
+        const Token& t = cur();
+        if (t.kind == Tok::End) return "end of input";
+        return "'" + std::string(t.text) + "'";
+    }
+
+    const Token& expect(Tok k, std::string_view context = {}) {
+        if (at(k)) return toks_[pos_++];
+        if (cur().kind == Tok::Error) throw ParseError{};  // already reported by the lexer
+        std::string msg = "expected " + std::string(tokName(k));
+        if (!context.empty()) msg += " " + std::string(context);
+        msg += ", found " + found();
+        if (at(Tok::Assign) && k != Tok::Assign) msg += " ('=' assigns; use '==' to compare)";
+        // A missing ';' is reported where it belongs: at the end of the previous token.
+        if (k == Tok::Semi && pos_ > 0) {
+            const Token& prev = toks_[pos_ - 1];
+            const SourceLoc after{prev.loc.line, prev.loc.column + static_cast<int>(prev.text.size())};
+            // The commonest typo: if a statement clearly starts here, act as if the ';' was there,
+            // instead of skipping (and hiding errors in) the next statement.
+            if (startsStatement()) {
+                diags_.error(after, msg);
+                return prev;
+            }
+            error(after, msg);
+        }
+        error(cur().loc, msg);
+    }
+
+    // Skip to just after the next ';' at this nesting level, or to before a '}' that closes it.
+    void synchronize() {
+        int depth = 0;
+        while (!at(Tok::End)) {
+            if (at(Tok::LBrace)) ++depth;
+            if (at(Tok::RBrace)) {
+                if (depth == 0) return;
+                --depth;
+            }
+            if (at(Tok::Semi) && depth == 0) {
+                ++pos_;
+                return;
+            }
+            ++pos_;
+        }
+    }
+
+    Stmt* statementOrRecover() {
+        const std::size_t start = pos_;
+        try {
+            return statement();
+        } catch (const ParseError&) {
+            if (pos_ == start && !at(Tok::End) && !at(Tok::RBrace)) ++pos_;  // always make progress
+            synchronize();
+            return nullptr;
+        }
+    }
+
+    struct DepthGuard {
+        Parser& p;
+        explicit DepthGuard(Parser& parser) : p(parser) {
+            if (++p.depth_ > kMaxDepth) {
+                --p.depth_;  // the destructor won't run when the constructor throws
+                p.error(p.cur().loc, "code is nested too deeply");
+            }
+        }
+        ~DepthGuard() { --p.depth_; }
+        DepthGuard(const DepthGuard&) = delete;
+        DepthGuard& operator=(const DepthGuard&) = delete;
+    };
+
+    // ---- statements ----------------------------------------------------------------------
+
+    Stmt* statement() {
+        DepthGuard guard(*this);
+        const SourceLoc loc = cur().loc;
+        switch (cur().kind) {
+        case Tok::LBrace: return block();
+        case Tok::If: {
+            ++pos_;
+            Stmt* s = ast_.newStmt(StmtKind::If, loc);
+            expect(Tok::LParen, "after 'if'");
+            s->cond = expression();
+            expect(Tok::RParen, "to close the 'if' condition");
+            s->thenStmt = statement();
+            if (accept(Tok::Else)) s->elseStmt = statement();
+            return s;
+        }
+        case Tok::While: {
+            ++pos_;
+            Stmt* s = ast_.newStmt(StmtKind::While, loc);
+            expect(Tok::LParen, "after 'while'");
+            s->cond = expression();
+            expect(Tok::RParen, "to close the 'while' condition");
+            s->loopBody = statement();
+            return s;
+        }
+        case Tok::For: {
+            ++pos_;
+            Stmt* s = ast_.newStmt(StmtKind::For, loc);
+            expect(Tok::LParen, "after 'for'");
+            if (!at(Tok::Semi)) s->initStmt = simpleStatement();
+            expect(Tok::Semi, "after the 'for' initialiser");
+            if (!at(Tok::Semi)) s->cond = expression();
+            expect(Tok::Semi, "after the 'for' condition");
+            if (!at(Tok::RParen)) s->stepStmt = simpleStatement();
+            expect(Tok::RParen, "to close the 'for' header");
+            s->loopBody = statement();
+            return s;
+        }
+        case Tok::Break:
+        case Tok::Continue: {
+            const StmtKind k = at(Tok::Break) ? StmtKind::Break : StmtKind::Continue;
+            ++pos_;
+            Stmt* s = ast_.newStmt(k, loc);
+            expect(Tok::Semi);
+            return s;
+        }
+        case Tok::Return: {
+            ++pos_;
+            Stmt* s = ast_.newStmt(StmtKind::Return, loc);
+            if (!at(Tok::Semi)) s->value = expression();
+            expect(Tok::Semi);
+            return s;
+        }
+        case Tok::Semi:  // empty statement
+            ++pos_;
+            return ast_.newStmt(StmtKind::Block, loc);
+        case Tok::Else: error(loc, "'else' without a matching 'if'");
+        default: {
+            Stmt* s = simpleStatement();
+            expect(Tok::Semi);
+            return s;
+        }
+        }
+    }
+
+    Stmt* block() {
+        Stmt* s = ast_.newStmt(StmtKind::Block, cur().loc);
+        expect(Tok::LBrace);
+        while (!at(Tok::RBrace) && !at(Tok::End) && !diags_.full()) {
+            if (Stmt* c = statementOrRecover()) s->body.push_back(c);
+        }
+        expect(Tok::RBrace, "to close the block");
+        return s;
+    }
+
+    // Declaration, assignment, ++/--, or a bare expression (rejected later by sema).
+    Stmt* simpleStatement() {
+        const SourceLoc loc = cur().loc;
+        if (accept(Tok::Let)) return declaration(loc, true, {});
+        if (at(Tok::Ident) && peekTok(1).kind == Tok::Ident) {
+            if (auto t = parseTypeName(cur().text)) {
+                ++pos_;
+                return declaration(loc, false, *t);
+            }
+            error(loc, "unknown type '" + std::string(cur().text) + "'");
+        }
+        if (at(Tok::Ident) && parseTypeName(cur().text) && peekTok(1).kind != Tok::LParen) {
+            const std::string type(cur().text);
+            ++pos_;
+            error(cur().loc, "expected a variable name after '" + type + "', found " + found());
+        }
+        if (at(Tok::PlusPlus) || at(Tok::MinusMinus)) {
+            Stmt* s = ast_.newStmt(StmtKind::IncDec, loc);
+            s->delta = at(Tok::PlusPlus) ? 1 : -1;
+            ++pos_;
+            s->target = expression();
+            return s;
+        }
+        Expr* e = expression();
+        if (at(Tok::PlusPlus) || at(Tok::MinusMinus)) {
+            Stmt* s = ast_.newStmt(StmtKind::IncDec, loc);
+            s->delta = at(Tok::PlusPlus) ? 1 : -1;
+            ++pos_;
+            s->target = e;
+            return s;
+        }
+        AssignOp op;
+        switch (cur().kind) {
+        case Tok::Assign: op = AssignOp::Set; break;
+        case Tok::PlusAssign: op = AssignOp::Add; break;
+        case Tok::MinusAssign: op = AssignOp::Sub; break;
+        case Tok::StarAssign: op = AssignOp::Mul; break;
+        case Tok::SlashAssign: op = AssignOp::Div; break;
+        default: {
+            Stmt* s = ast_.newStmt(StmtKind::ExprStmt, loc);
+            s->value = e;
+            return s;
+        }
+        }
+        ++pos_;
+        Stmt* s = ast_.newStmt(StmtKind::Assign, loc);
+        s->target = e;
+        s->assignOp = op;
+        s->value = expression();
+        return s;
+    }
+
+    Stmt* declaration(SourceLoc loc, bool isLet, Type type) {
+        Stmt* s = ast_.newStmt(StmtKind::VarDecl, loc);
+        s->isLet = isLet;
+        s->declType = type;
+        if (!at(Tok::Ident)) {
+            if (cur().kind == Tok::Error) throw ParseError{};
+            error(cur().loc, "expected a variable name, found " + found());
+        }
+        s->name = cur().text;
+        s->nameLoc = cur().loc;
+        ++pos_;
+        if (!at(Tok::Assign)) {
+            const std::string example = isLet ? "let " + std::string(s->name) + " = ...;"
+                                              : typeName(type) + " " + std::string(s->name) + " = ...;";
+            error(cur().loc, "variable '" + std::string(s->name) + "' needs an initial value: '" + example + "'");
+        }
+        ++pos_;
+        s->init = expression();
+        return s;
+    }
+
+    // ---- expressions ----------------------------------------------------------------------
+
+    Expr* expression() {
+        DepthGuard guard(*this);
+        Expr* c = binary(1);
+        if (!at(Tok::Question)) return c;
+        const SourceLoc loc = cur().loc;
+        ++pos_;
+        Expr* e = ast_.newExpr(ExprKind::Ternary, loc);
+        Expr* a = expression();
+        expect(Tok::Colon, "in '?:'");
+        Expr* b = expression();  // right-associative: a ? b : c ? d : e
+        e->operands = {c, a, b};
+        return e;
+    }
+
+    static int precedence(Tok t, BinaryOp& op) {
+        switch (t) {
+        case Tok::OrOr: op = BinaryOp::Or; return 1;
+        case Tok::AndAnd: op = BinaryOp::And; return 2;
+        case Tok::Eq: op = BinaryOp::Eq; return 3;
+        case Tok::Ne: op = BinaryOp::Ne; return 3;
+        case Tok::Lt: op = BinaryOp::Lt; return 4;
+        case Tok::Le: op = BinaryOp::Le; return 4;
+        case Tok::Gt: op = BinaryOp::Gt; return 4;
+        case Tok::Ge: op = BinaryOp::Ge; return 4;
+        case Tok::Plus: op = BinaryOp::Add; return 5;
+        case Tok::Minus: op = BinaryOp::Sub; return 5;
+        case Tok::Star: op = BinaryOp::Mul; return 6;
+        case Tok::Slash: op = BinaryOp::Div; return 6;
+        case Tok::Percent: op = BinaryOp::Mod; return 6;
+        default: return 0;
+        }
+    }
+
+    // Precedence climbing; all binary operators are left-associative.
+    Expr* binary(int minPrec) {
+        Expr* lhs = unary();
+        for (;;) {
+            BinaryOp op{};
+            const int prec = precedence(cur().kind, op);
+            if (prec == 0 || prec < minPrec) return lhs;
+            Expr* e = ast_.newExpr(ExprKind::Binary, cur().loc);
+            ++pos_;
+            e->binaryOp = op;
+            e->operands = {lhs, binary(prec + 1)};
+            lhs = e;
+        }
+    }
+
+    Expr* unary() {
+        DepthGuard guard(*this);
+        UnaryOp op;
+        switch (cur().kind) {
+        case Tok::Minus: op = UnaryOp::Neg; break;
+        case Tok::Plus: op = UnaryOp::Plus; break;
+        case Tok::Not: op = UnaryOp::Not; break;
+        default: return postfix();
+        }
+        Expr* e = ast_.newExpr(ExprKind::Unary, cur().loc);
+        ++pos_;
+        e->unaryOp = op;
+        e->operands = {unary()};
+        return e;
+    }
+
+    Expr* postfix() {
+        Expr* e = primary();
+        for (;;) {
+            const SourceLoc loc = cur().loc;
+            if (at(Tok::LParen)) {
+                if (e->kind != ExprKind::Name) error(loc, "only functions, types and inputs can be called");
+                ++pos_;
+                e->kind = ExprKind::Call;  // keeps name and loc of the callee
+                if (!at(Tok::RParen)) {
+                    do e->operands.push_back(expression());
+                    while (accept(Tok::Comma));
+                }
+                expect(Tok::RParen, "to close the argument list");
+            } else if (at(Tok::Dot)) {
+                ++pos_;
+                if (!at(Tok::Ident)) error(cur().loc, "expected a member name after '.', found " + found());
+                Expr* m = ast_.newExpr(ExprKind::Member, cur().loc);
+                m->name = cur().text;
+                m->operands = {e};
+                ++pos_;
+                e = m;
+            } else if (at(Tok::LBracket)) {
+                ++pos_;
+                Expr* ix = ast_.newExpr(ExprKind::Index, loc);
+                ix->operands = {e, expression()};
+                expect(Tok::RBracket, "to close the index");
+                e = ix;
+            } else {
+                return e;
+            }
+        }
+    }
+
+    Expr* primary() {
+        const Token& t = cur();
+        switch (t.kind) {
+        case Tok::IntLit: {
+            Expr* e = ast_.newExpr(ExprKind::IntLit, t.loc);
+            const auto r = std::from_chars(t.text.data(), t.text.data() + t.text.size(), e->intValue);
+            if (r.ec != std::errc() || e->intValue > 2147483647)
+                error(t.loc, "integer " + std::string(t.text) + " is too large (the maximum is 2147483647)");
+            ++pos_;
+            return e;
+        }
+        case Tok::RealLit: {
+            Expr* e = ast_.newExpr(ExprKind::RealLit, t.loc);
+            const auto r = std::from_chars(t.text.data(), t.text.data() + t.text.size(), e->realValue);
+            if (r.ec == std::errc::result_out_of_range) error(t.loc, "number " + std::string(t.text) + " is out of range");
+            ++pos_;
+            return e;
+        }
+        case Tok::True:
+        case Tok::False: {
+            Expr* e = ast_.newExpr(ExprKind::BoolLit, t.loc);
+            e->boolValue = t.kind == Tok::True;
+            ++pos_;
+            return e;
+        }
+        case Tok::Ident: {
+            Expr* e = ast_.newExpr(ExprKind::Name, t.loc);
+            e->name = t.text;
+            ++pos_;
+            return e;
+        }
+        case Tok::LParen: {
+            ++pos_;
+            Expr* e = expression();
+            expect(Tok::RParen);
+            return e;
+        }
+        case Tok::Error: throw ParseError{};  // reported by the lexer
+        default: error(t.loc, "expected an expression, found " + found());
+        }
+    }
+
+    Diagnostics& diags_;
+    std::vector<Token> toks_;
+    std::size_t pos_ = 0;
+    int depth_ = 0;
+    Ast ast_;
+};
+
+}  // namespace
+
+Ast parse(std::string_view source, Diagnostics& diags) { return Parser(source, diags).run(); }
+
+}  // namespace tc::expr

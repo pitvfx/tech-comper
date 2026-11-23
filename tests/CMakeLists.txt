@@ -16,6 +16,7 @@ add_executable(tc_tests
   test_image_buffer.cpp
   test_tile_cache.cpp
   test_evaluator.cpp
+  test_expr_parse.cpp
   bench_render.cpp
   bench_reproject.cpp)
 find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
