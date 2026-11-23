@@ -1,0 +1,47 @@
+// Reprojection cleanup (bench/README.md) as an Expression node kernel, using the built-in
+// bilinear read A(px, py, f) instead of hand-written weights (compare tests/data/reproject.tcx).
+// Averages the colour of this pixel's world point as seen in the 2 * offset neighbouring frames,
+// skipping frames where it is occluded. Alpha = fraction of frames that saw it.
+//
+// Input A: rgba + depth.Z (camera-space depth in cm). Frame window: [-offset, +offset].
+// Uniforms, one entry per frame from frame - offset to frame + offset:
+//   int    offset
+//   double camFocal[], camSensorW[], camSensorH[]   (mm)
+//   dvec3  camPos[]                                  (cm)
+//   dmat3  camR[]                                    camera -> world rotation, row-major
+
+double d = A(x, y).depth.Z;
+if (!(d > 0.0 && d < 1e30)) return vec4(0.0);
+
+// Pixel -> camera space (camera looks down -Z) -> world.
+int c = offset;
+double vx = ((double(x) + 0.5) / width - 0.5) * camSensorW[c] / camFocal[c] * d;
+double vy = ((double(y) + 0.5) / height - 0.5) * camSensorH[c] / camFocal[c] * d;
+dvec3 w = camR[c] * dvec3(vx, vy, -d) + camPos[c];
+
+dvec3 sum = dvec3(0.0);
+int n = 0;
+for (int f = frame - offset; f <= frame + offset; f++) {
+    if (f == frame) continue;
+    int i = f - frame + offset;
+
+    // World -> camera space of frame f, then project.
+    dvec3 q = transpose(camR[i]) * (w - camPos[i]);
+    if (q.z >= 0.0) continue;  // behind the camera
+    double z = -q.z;
+    double px = ((q.x * camFocal[i] / z) / camSensorW[i] + 0.5) * width - 0.5;
+    double py = ((q.y * camFocal[i] / z) / camSensorH[i] + 0.5) * height - 0.5;
+    if (px < 0.0 || py < 0.0 || px > width - 1 || py > height - 1) continue;
+
+    // Occlusion: the nearest depth sample must be within 1 % of the projected depth.
+    double dn = A(int(floor(px + 0.5)), int(floor(py + 0.5)), f).depth.Z;
+    if (abs(dn - z) > 0.01 * z) continue;
+
+    // Bilinear colour. Positions here have pixel centres at integers; A() wants them at i + 0.5.
+    sum += A(px + 0.5, py + 0.5, f).rgb;
+    n++;
+}
+
+double alpha = double(n) / (2 * offset);
+if (n > 0) return vec4(sum / double(n), alpha);
+return vec4(0.0, 0.0, 0.0, alpha);
