@@ -48,4 +48,9 @@ enum class Backend {
 void execute(const Program& program, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out,
              Backend backend = Backend::Auto);
 
+// Runs a splat kernel (HostInterface::kind == Splat) for each source pixel of `box`, in row-major
+// order, accumulating into `target`. Both backends give identical accumulators.
+void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
+                  Backend backend = Backend::Auto);
+
 }  // namespace tc::expr

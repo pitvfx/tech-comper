@@ -12,7 +12,7 @@ const float kZeroPlane[image::kTileSize * image::kTileSize] = {};
 }  // namespace
 
 KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const UniformDecl> uniforms,
-                       const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out) {
+                       const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer* out, const SplatTarget* splat) {
     KernelArgs& a = args_;
     a.x1 = box.x1;
     a.y1 = box.y1;
@@ -21,11 +21,23 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.frame = ctx.frame;
     a.width = ctx.width;
     a.height = ctx.height;
-    const core::Box2i& ob = out.bounds();
-    for (int c = 0; c < 4 && c < out.channelCount(); ++c) a.out[c] = out.row(c, ob.y1);
-    a.outStride = ob.width();
-    a.outX1 = ob.x1;
-    a.outY1 = ob.y1;
+    if (out) {
+        const core::Box2i& ob = out->bounds();
+        for (int c = 0; c < 4 && c < out->channelCount(); ++c) a.out[c] = out->row(c, ob.y1);
+        a.outStride = ob.width();
+        a.outX1 = ob.x1;
+        a.outY1 = ob.y1;
+    }
+    if (splat) {
+        for (int c = 0; c < 5; ++c) a.accum[c] = splat->planes[c];
+        a.accStride = splat->stride;
+        a.accX1 = splat->box.x1;
+        a.accY1 = splat->box.y1;
+        a.accX2 = splat->box.x2;
+        a.accY2 = splat->box.y2;
+    }
+    a.splatF = static_cast<decltype(a.splatF)>(&splatInto);
+    a.splatD = static_cast<decltype(a.splatD)>(&splatInto);
 
     // Inputs: frame -> view tables and view descriptors.
     const std::size_t numInputs = ctx.inputs.size();

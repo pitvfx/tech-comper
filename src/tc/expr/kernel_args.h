@@ -68,13 +68,29 @@ struct KernelArgs {
                             std::int32_t, float*) = nullptr;
     void (*sampleFilteredD)(const KernelArgs*, std::int32_t, std::int32_t, std::int32_t, double, double, std::int32_t,
                             std::int32_t, double*) = nullptr;
+    // Splat kernels: accumulators r, g, b, a, weight over [accX1, accX2) x [accY1, accY2); pixel
+    // (x, y) is accum[c][(y - accY1) * accStride + (x - accX1)]. The kernel writes these.
+    double* accum[5] = {};
+    std::int64_t accStride = 0;
+    std::int32_t accX1 = 0, accY1 = 0, accX2 = 0, accY2 = 0;
+    // The reference splat (filters.h), for JIT code.
+    void (*splatF)(const KernelArgs*, std::int32_t, float, float, const double*, double) = nullptr;
+    void (*splatD)(const KernelArgs*, std::int32_t, double, double, const double*, double) = nullptr;
+};
+
+// Where a splat kernel accumulates: 5 double planes (r, g, b, a, weight) over `box`.
+struct SplatTarget {
+    core::Box2i box;
+    double* planes[5] = {};
+    std::int64_t stride = 0;
 };
 
 // Builds the KernelArgs of one call and owns the tables they point into.
 class KernelCall {
 public:
+    // Gather kernels write rgba into `out` (channels 0-3); splat kernels accumulate into `splat`.
     KernelCall(std::span<const ir::SampleRef> samples, std::span<const UniformDecl> uniforms, const ExecContext& ctx,
-               const core::Box2i& box, image::ImageBuffer& out);
+               const core::Box2i& box, image::ImageBuffer* out, const SplatTarget* splat = nullptr);
     KernelCall(const KernelCall&) = delete;
     KernelCall& operator=(const KernelCall&) = delete;
 
@@ -121,7 +137,9 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, out) == 
               offsetof(KernelArgs, uniforms) == 96 && offsetof(KernelArgs, uniformLength) == 104 &&
               offsetof(KernelArgs, channelBase) == 112 && offsetof(KernelArgs, channels) == 120 &&
               offsetof(KernelArgs, zeroPlane) == 128 && offsetof(KernelArgs, sampleFilteredF) == 136 &&
-              offsetof(KernelArgs, sampleFilteredD) == 144 && sizeof(KernelArgs) == 152);
+              offsetof(KernelArgs, sampleFilteredD) == 144 && offsetof(KernelArgs, accum) == 152 &&
+              offsetof(KernelArgs, accStride) == 192 && offsetof(KernelArgs, accX1) == 200 && offsetof(KernelArgs, accY2) == 212 &&
+              offsetof(KernelArgs, splatF) == 216 && offsetof(KernelArgs, splatD) == 224 && sizeof(KernelArgs) == 232);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr

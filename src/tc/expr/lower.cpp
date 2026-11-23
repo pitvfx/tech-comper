@@ -13,7 +13,7 @@ namespace {
 
 class Lowering {
 public:
-    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast) {
+    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast), kind_(host.kind) {
         for (const UniformDecl& u : host.uniforms) f_.uniformNames.push_back(u.name);
     }
 
@@ -24,7 +24,8 @@ public:
         stmt(ast_.root);
         // Sema guarantees every path returned, so this block is unreachable; it still needs a
         // terminator until it is dropped.
-        emitRet(constZero(Type::vec(Scalar::Float, 4)), {});
+        if (kind_ == KernelKind::Splat) emit(Op::Ret, Type::voidType(), {}, {});
+        else emitRet(constZero(Type::vec(Scalar::Float, 4)), {});
         removeUnreachable();
         return compact();
     }
@@ -284,9 +285,16 @@ private:
             startUnreachable();
             return;
         case StmtKind::Return:
-            emitRet(expr(s->value), s->loc);
+            if (s->value) emitRet(expr(s->value), s->loc);
+            else emit(Op::Ret, Type::voidType(), {}, s->loc);
             startUnreachable();
             return;
+        case StmtKind::Splat: {
+            std::vector<ValueId> args;
+            for (const Expr* a : s->value->operands) args.push_back(expr(a));
+            emit(Op::Splat, Type::voidType(), std::move(args), s->loc, s->value->builtin);
+            return;
+        }
         case StmtKind::IncDec:    // rewritten to Assign by sema
         case StmtKind::ExprStmt:  // rejected by sema
             assert(false && "unexpected statement after sema");
@@ -493,7 +501,7 @@ private:
         std::vector<ValueId> work;
         for (BlockId b : order)
             for (ValueId v : f_.blocks[b].insts)
-                if (isTerminator(f_[v].op)) {
+                if (isTerminator(f_[v].op) || f_[v].op == Op::Splat) {  // effects are roots
                     live[v] = true;
                     work.push_back(v);
                 }
@@ -540,6 +548,7 @@ private:
     }
 
     const Ast& ast_;
+    KernelKind kind_;
     Function f_;
     BlockId entry_ = 0, cur_ = 0;
     std::vector<std::unordered_map<int, ValueId>> defs_;  // per block: variable -> current value

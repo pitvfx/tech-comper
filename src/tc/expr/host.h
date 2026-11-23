@@ -17,8 +17,13 @@ struct UniformDecl {
     int arrayLength = 0;
 };
 
+// Gather: the kernel runs per output pixel and returns its rgba (Expression node).
+// Splat: the kernel runs per source pixel (input A's RoD) and writes with splat() (Splat node).
+enum class KernelKind { Gather, Splat };
+
 // What the program can see besides its own variables and the built-ins.
 struct HostInterface {
+    KernelKind kind = KernelKind::Gather;
     int numInputs = 1;  // inputs are named A, B, C, ... by index
     std::vector<UniformDecl> uniforms;
 };

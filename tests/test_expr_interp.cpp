@@ -85,6 +85,46 @@ struct Fixture {
         return out;
     }
 
+    // Run a splat kernel over `source` (input A = the ramp at frame 10), accumulating over `target`.
+    // Runs the interpreter and, if built in, the JIT, and requires identical accumulators. Returns
+    // the 5 planes (r, g, b, a, weight), row-major over `target`.
+    std::vector<std::vector<double>> splat(const std::string& src, Box2i source, Box2i target,
+                                           HostInterface host = {}, const UniformValues& uniforms = {}) {
+        host.kind = KernelKind::Splat;
+        const CompileResult r = compile(src, host);
+        INFO(formatDiagnostics(src, r.diagnostics));
+        REQUIRE(r.ok());
+        const std::vector<int> frames{10};
+        std::vector<tc::image::TileView> views{ev.view(&ramp, RenderContext{10.0}, ramp.getRegionOfDefinition({}))};
+        const InputFrames in{views, frames};
+        ExecContext ctx;
+        ctx.frame = 10;
+        ctx.width = 300;
+        ctx.height = 200;
+        ctx.inputs = std::span<const InputFrames>(&in, 1);
+        ctx.uniforms = &uniforms;
+        auto runOn = [&](Backend backend) {
+            std::vector<std::vector<double>> planes(5, std::vector<double>(static_cast<std::size_t>(target.area()), 0.0));
+            SplatTarget t;
+            t.box = target;
+            t.stride = target.width();
+            for (int c = 0; c < 5; ++c) t.planes[c] = planes[static_cast<std::size_t>(c)].data();
+            executeSplat(*r.program, ctx, source, t, backend);
+            return planes;
+        };
+        const auto interp = runOn(Backend::Interpreter);
+        if (kJitAvailable) {
+            REQUIRE(r.program->jit);
+            const auto jit = runOn(Backend::Jit);
+            for (std::size_t c = 0; c < 5; ++c)
+                for (std::size_t i = 0; i < interp[c].size(); ++i) {
+                    INFO("plane " << c << " index " << i << ": interpreter " << interp[c][i] << ", JIT " << jit[c][i]);
+                    REQUIRE(std::memcmp(&interp[c][i], &jit[c][i], sizeof(double)) == 0);
+                }
+        }
+        return interp;
+    }
+
     // Value of channel c at one pixel for a kernel.
     float at(const std::string& src, int x = 5, int y = 7, int c = 0) {
         return run(src, Box2i{x, y, x + 1, y + 1}).at(c, x, y);
@@ -243,6 +283,63 @@ TEST_CASE("Filtered reads across tile seams, edges and odd positions (JIT == int
         fx.run("return vec4(A(sqrt(-1.0), 5.0, frame, " + f + ").r, A(1e30, -1e30, frame, " + f + ").g, "
                "A(float(x), 3.0, frame, " + f + ").motion.u, 1.0);",
                Box2i{0, 0, 4, 1});
+    }
+}
+
+TEST_CASE("Splat kernels accumulate weighted values", "[expr][interp][splat]") {
+    Fixture fx;
+    const Box2i box{0, 0, 40, 30};
+    auto at = [&](const std::vector<std::vector<double>>& p, int c, int x, int y, Box2i t = Box2i{0, 0, 40, 30}) {
+        return p[static_cast<std::size_t>(c)][static_cast<std::size_t>((y - t.y1) * t.width() + (x - t.x1))];
+    };
+    // Identity: each pixel lands on its own centre: weight 1, the pixel's value.
+    const auto id = fx.splat("splat(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);", box, box);
+    for (int y = 0; y < 30; ++y)
+        for (int x = 0; x < 40; ++x) {
+            REQUIRE(at(id, 0, x, y) == double(float(x) + 0.25f));
+            REQUIRE(at(id, 1, x, y) == double(y));
+            REQUIRE(at(id, 4, x, y) == 1.0);
+        }
+    // Half a pixel to the right: each output gets half of itself and half of its left neighbour.
+    const auto half = fx.splat("splat(float(x) + 1.0, float(y) + 0.5, A(x, y).rgba);", box, box);
+    CHECK(at(half, 4, 0, 5) == 0.5);  // nothing from the left at the edge
+    CHECK(at(half, 4, 10, 5) == 1.0);
+    CHECK(at(half, 0, 10, 5) == 0.5 * 9.25 + 0.5 * 10.25);
+    // Weight, several splats per pixel, impulse.
+    const auto w = fx.splat("splat(3.7, 2.2, vec4(1.0, 2.0, 3.0, 4.0), 0.5, impulse);\n"
+                            "if (x == 0 && y == 0) splat(3.1, 2.9, vec4(10.0), 2.0, impulse);",
+                            Box2i{0, 0, 4, 2}, Box2i{0, 0, 8, 8}, HostInterface{});
+    CHECK(at(w, 4, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 + 2.0);  // 8 source pixels at 0.5, plus one at 2
+    CHECK(at(w, 0, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 * 1.0 + 2.0 * 10.0);
+    CHECK(at(w, 3, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 * 4.0 + 2.0 * 10.0);
+    // Parzen spreads over 4x4 taps; inside the target the weights sum to 1 per splat.
+    const auto pz = fx.splat("splat(float(x) * 0.37 + 10.2, float(y) * 0.61 + 8.9, vec4(1.0), 1.0, parzen);", Box2i{0, 0, 20, 10}, box);
+    double total = 0;
+    for (double v : pz[4]) total += v;
+    CHECK(total == Catch::Approx(200.0).epsilon(1e-6));  // float positions: weights in float
+    // Taps outside the target are dropped; NaN and infinite positions too; early return.
+    const auto off = fx.splat("if (x == 1) return;\n"
+                              "splat(-0.5 + float(x), 1.5, vec4(1.0));\n"
+                              "splat(sqrt(-1.0), 1.5, vec4(1.0));\n"
+                              "splat(1.0 / 0.0, 1.5, vec4(1.0));",
+                              Box2i{0, 0, 3, 1}, Box2i{0, 0, 4, 4});
+    CHECK(at(off, 4, 0, 1, Box2i{0, 0, 4, 4}) == 0.0);  // x=0 splats at -0.5: pixel -1 only, dropped
+    CHECK(at(off, 4, 1, 1, Box2i{0, 0, 4, 4}) == 1.0);  // x=2 splats at 1.5: the centre of pixel 1
+    double sum = 0;
+    for (double v : off[4]) sum += v;
+    CHECK(sum == 1.0);
+}
+
+TEST_CASE("Splats across odd positions (JIT == interpreter)", "[expr][interp][splat]") {
+    Fixture fx;  // splat() compares the JIT's accumulators bit for bit
+    for (std::string f : {"impulse", "bilinear", "parzen"}) {
+        INFO(f);
+        fx.splat("splat(float(x) * 1.731 - 3.0, float(y) * 0.37 - 1.0, A(x, y).rgba, 0.7, " + f + ");",
+                 Box2i{0, 0, 60, 40}, Box2i{-2, -2, 50, 20});
+        fx.splat("double u = double(x) * 0.5 + 0.25; splat(u, double(y) + 0.75, dvec4(A(u, 3.5).rgba), 1.0, " + f + ");",
+                 Box2i{0, 0, 30, 10}, Box2i{0, 0, 32, 12});
+        fx.splat("splat(1e30, -1e30, vec4(1.0), 1.0, " + f + "); splat(sqrt(-1.0), 2.5, vec4(1.0), 1.0, " + f + ");",
+                 Box2i{0, 0, 2, 2}, Box2i{0, 0, 4, 4});
     }
 }
 

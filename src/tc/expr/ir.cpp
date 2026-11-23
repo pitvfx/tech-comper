@@ -34,6 +34,7 @@ const char* opName(Op op) {
     case Op::VecMat: return "vecmat";
     case Op::MatMat: return "matmat";
     case Op::Call: return "call";
+    case Op::Splat: return "splat";
     case Op::Phi: return "phi";
     case Op::Br: return "br";
     case Op::CondBr: return "condbr";
@@ -85,7 +86,7 @@ std::string print(const Function& f) {
         for (ValueId v : B.insts) {
             const Inst& I = f[v];
             std::string line = "  ";
-            if (!isTerminator(I.op)) line += val(v) + ":" + typeName(I.type) + " = ";
+            if (!isTerminator(I.op) && I.op != Op::Splat) line += val(v) + ":" + typeName(I.type) + " = ";
             line += opName(I.op);
             std::string args;
             auto arg = [&](const std::string& a) { args += (args.empty() ? " " : ", ") + a; };
@@ -116,6 +117,10 @@ std::string print(const Function& f) {
             }
             case Op::Extract: arg(val(I.operands[0]) + swizzleText(I.imm)); break;
             case Op::Insert: arg(val(I.operands[0]) + swizzleText(packSwizzle({I.imm}))); arg(val(I.operands[1])); break;
+            case Op::Splat:
+                arg(std::string(filterName(static_cast<Filter>(I.imm))));
+                for (ValueId o : I.operands) arg(val(o));
+                break;
             case Op::Call:
                 arg(std::string(kBuiltinFnNames[I.imm]));
                 for (ValueId o : I.operands) arg(val(o));
@@ -135,7 +140,7 @@ std::string print(const Function& f) {
                 break;
             }
             line += args;
-            if (!isTerminator(I.op) && I.op != Op::Const && !I.uniform) line += "   ; varying";
+            if (!isTerminator(I.op) && I.op != Op::Const && I.op != Op::Splat && !I.uniform) line += "   ; varying";
             out += line + "\n";
         }
     }

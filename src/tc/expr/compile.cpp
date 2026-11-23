@@ -14,7 +14,7 @@ namespace {
 // Exact identity of a compiled kernel: the IR is a pure function of the source and the host
 // interface. A string, not a hash: a collision would silently run the wrong kernel.
 std::string kernelKey(std::string_view source, const HostInterface& host) {
-    std::string key = "v1|inputs=" + std::to_string(host.numInputs);
+    std::string key = std::string(host.kind == KernelKind::Splat ? "v1|splat" : "v1|gather") + "|inputs=" + std::to_string(host.numInputs);
     for (const UniformDecl& u : host.uniforms)
         key += "|" + u.name + ":" + typeName(u.type) + "[" + std::to_string(u.arrayLength) + "]";
     key += "|";
@@ -57,9 +57,22 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
 void execute(const Program& program, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out,
              Backend backend) {
     if (box.empty()) return;
+    if (program.host.kind != KernelKind::Gather) throw std::invalid_argument("execute: a splat kernel needs executeSplat()");
     if (out.channelCount() < 4) throw std::invalid_argument("execute: the output needs 4 channels (rgba)");
     if (backend == Backend::Jit && !program.jit) throw std::runtime_error("execute: this program has no machine code");
-    const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, out);
+    const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, &out);
+    if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
+    else interpret(program.interp, call.args());
+}
+
+void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
+                  Backend backend) {
+    if (box.empty()) return;
+    if (program.host.kind != KernelKind::Splat) throw std::invalid_argument("executeSplat: not a splat kernel");
+    for (double* p : target.planes)
+        if (!p && !target.box.empty()) throw std::invalid_argument("executeSplat: the target needs 5 planes");
+    if (backend == Backend::Jit && !program.jit) throw std::runtime_error("executeSplat: this program has no machine code");
+    const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, nullptr, &target);
     if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
     else interpret(program.interp, call.args());
 }

@@ -270,3 +270,52 @@ TEST_CASE("Sema: the reprojection kernel checks cleanly", "[expr][sema]") {
     INFO(formatDiagnostics(src, d));
     CHECK(d.empty());
 }
+
+namespace {
+
+Checked runSplat(std::string src) {
+    Checked c;
+    c.src = std::move(src);
+    c.ast = parse(c.src, c.diags);
+    HostInterface h = host();
+    h.kind = KernelKind::Splat;
+    check(c.ast, h, c.diags);
+    return c;
+}
+
+std::string splatErrors(const std::string& src) {
+    Checked c = runSplat(src);
+    std::string out;
+    for (const Diagnostic& d : c.diags)
+        if (d.severity == Diagnostic::Severity::Error) out += d.message + "\n";
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("Sema: splat kernels", "[expr][sema][splat]") {
+    Checked c = runSplat("float u = float(x) + 0.5;\nsplat(u, double(y) + 0.5, A(x, y).rgba);\nsplat(u, 3.5, vec4(1.0), 0.5, parzen);");
+    INFO(formatDiagnostics(c.src, c.diags));
+    REQUIRE(c.diags.empty());  // no return needed
+    CHECK(dump(*c.ast.root->body[1], true) ==
+          "(splat bilinear (conv:double u:float) (+:double (conv:double y:int) 0.5:double) "
+          "(conv:dvec4 (sample A rgba.red,rgba.green,rgba.blue,rgba.alpha:vec4 x:int y:int)) 1.0:double)");
+    CHECK(dump(*c.ast.root->body[2]).rfind("(splat parzen u 3.5", 0) == 0);  // weight and filter taken
+
+    CHECK(splatErrors("if (x > 3) return;\nsplat(1.5, 1.5, vec4(1.0));").empty());
+    CHECK(splatErrors("return vec4(1.0);") ==
+          "a Splat kernel doesn't return a colour: write with splat(...), and use 'return;' to stop early\n");
+    CHECK(splatErrors("splat(x, 1.5, vec4(1.0));") ==
+          "splat positions are pixel coordinates (centres at i + 0.5); use float(x) + 0.5\n");
+    CHECK(splatErrors("splat(1.5, 1.5, vec4(1.0), 1.0, keys);") ==
+          "'keys' can't splat (negative weights or no footprint); use impulse, bilinear or parzen\n");
+    CHECK(splatErrors("splat(1.5, 1.5, vec3(1.0));") == "splat writes a vec4 (r, g, b, a), found vec3\n");
+    CHECK(splatErrors("splat(1.5, 1.5);") ==
+          "splat takes a position, a vec4 value, optionally a weight and a filter: splat(px, py, value), splat(px, py, value, weight, parzen)\n");
+    CHECK(splatErrors("splat(1.5, 1.5, vec4(1.0), vec2(1.0));") == "a splat weight must be a number, found vec2\n");
+    CHECK(splatErrors("float w = splat(1.5, 1.5, vec4(1.0));") ==
+          "splat(...) is a statement: write it on its own, not inside an expression\n");
+    CHECK(splatErrors("float splat = 1.0;") == "'splat' is a function; pick another name\n");
+    // In an Expression (gather) kernel:
+    CHECK(firstError("splat(1.5, 1.5, vec4(1.0));") == "splat(...) only works in a Splat node; an Expression node returns its colour");
+}
