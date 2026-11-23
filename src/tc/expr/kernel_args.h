@@ -90,7 +90,7 @@ struct SplatTarget {
     double* planes[5] = {};
     std::int64_t stride = 0;
     double* zNear = nullptr;  // for kernels with depth-tested splats: a plane like the others
-    double depthTolerance = 0.01;
+    double depthTolerance = 0.02;
 };
 
 // Builds the KernelArgs of one call and owns the tables they point into.
