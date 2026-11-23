@@ -343,6 +343,8 @@ private:
         accX2_ = field(i32, args_, off::accX2);
         accY2_ = field(i32, args_, off::accY2);
         splatPass_ = field(i32, args_, off::splatPass);
+        zNear_ = field(bytePtr, args_, off::zNear);
+        depthTolerance_ = field(f64, args_, off::depthTolerance);
         llvm::Value* channelBase = field(bytePtr, args_, off::channelBase);
         channels_ = field(bytePtr, args_, off::channels);
         zeroPlaneField_ = at(args_, off::zeroPlane);  // the address: selected, then loaded
@@ -927,25 +929,26 @@ private:
     // per tap (j-major, then i; channels 0..3, then the weight); otherwise the reference call.
     // Accumulator loads are not invariant: the kernel writes them.
     void splat(const ir::Inst& I) {
-        if (I.operands.size() > 4) {  // depth-tested: through the reference for now
-            splatCall(I);
-            return;
-        }
         const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
+        const bool depth = I.operands.size() > 4;
         llvm::Type* t = dbl ? f64 : f32;
         const auto filter = static_cast<Filter>(I.imm);
         llvm::Value* px = operand(I, 0)[0];
         llvm::Value* py = operand(I, 1)[0];
         llvm::Value* inf = llvm::ConstantFP::getInfinity(t);
-        llvm::Value* finite = b.CreateAnd(b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, px), inf),
-                                          b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, py), inf));
-        // No depth: nothing to do in the depth pass.
-        finite = b.CreateAnd(finite, b.CreateICmpNE(splatPass_, b.getInt32(0)));
+        llvm::Value* go = b.CreateAnd(b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, px), inf),
+                                      b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, py), inf));
+        llvm::Value* z = nullptr;
+        if (depth) {  // a NaN or infinite depth drops the splat
+            z = operand(I, 4)[0];
+            go = b.CreateAnd(go, b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, z), llvm::ConstantFP::getInfinity(f64)));
+        } else {  // without depth there is nothing to do in the depth pass
+            go = b.CreateAnd(go, b.CreateICmpNE(splatPass_, b.getInt32(0)));
+        }
         auto* body = llvm::BasicBlock::Create(C, "sp.body", fn_);
-        auto* fast = llvm::BasicBlock::Create(C, "sp.fast", fn_);
         auto* slow = llvm::BasicBlock::Create(C, "sp.slow", fn_);
         auto* done = llvm::BasicBlock::Create(C, "sp.done", fn_);
-        b.CreateCondBr(finite, body, done);
+        b.CreateCondBr(go, body, done);
 
         b.SetInsertPoint(body);
         std::vector<llvm::Value*> wx, wy;
@@ -955,8 +958,39 @@ private:
         llvm::Value* inside =
             b.CreateAnd(b.CreateAnd(b.CreateICmpSGE(ix0, accX1_), b.CreateICmpSLT(b.CreateAdd(ix0, b.getInt32(taps - 1)), accX2_)),
                         b.CreateAnd(b.CreateICmpSGE(iy0, accY1_), b.CreateICmpSLT(b.CreateAdd(iy0, b.getInt32(taps - 1)), accY2_)));
-        b.CreateCondBr(inside, fast, slow);
+        auto offsetOf = [&](llvm::Value* base, int i, int j) {
+            return b.CreateAdd(base, b.CreateAdd(b.CreateMul(accStride_, b.getInt64(j)), b.getInt64(i)));
+        };
+        auto planePtr = [&](llvm::Value* plane, llvm::Value* o) { return b.CreateBitCast(elementPtr(f64, plane, o), ptrTo(f64)); };
+        auto tapWeight = [&](int i, int j) { return b.CreateFMul(wx[static_cast<std::size_t>(i)], wy[static_cast<std::size_t>(j)]); };
 
+        auto* accumulate = llvm::BasicBlock::Create(C, "sp.acc", fn_);
+        if (depth) {
+            // Depth pass: every tap with w > 0 keeps the smallest z.
+            auto* depthFast = llvm::BasicBlock::Create(C, "sp.zfast", fn_);
+            auto* depthPass = llvm::BasicBlock::Create(C, "sp.zpass", fn_);
+            b.CreateCondBr(b.CreateICmpEQ(splatPass_, b.getInt32(0)), depthPass, accumulate);
+            b.SetInsertPoint(depthPass);
+            b.CreateCondBr(inside, depthFast, slow);
+            b.SetInsertPoint(depthFast);
+            llvm::Value* base = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(iy0, accY1_), i64), accStride_),
+                                            b.CreateSExt(b.CreateSub(ix0, accX1_), i64));
+            for (int j = 0; j < taps; ++j)
+                for (int i = 0; i < taps; ++i) {
+                    llvm::Value* p = planePtr(zNear_, offsetOf(base, i, j));
+                    llvm::Value* old = b.CreateLoad(f64, p);
+                    llvm::Value* claim = b.CreateAnd(b.CreateFCmpOGT(tapWeight(i, j), llvm::ConstantFP::get(t, 0.0)), b.CreateFCmpOLT(z, old));
+                    b.CreateStore(b.CreateSelect(claim, z, old), p);
+                }
+            b.CreateBr(done);
+        } else {
+            b.CreateBr(accumulate);
+        }
+
+        // Accumulate pass.
+        b.SetInsertPoint(accumulate);
+        auto* fast = llvm::BasicBlock::Create(C, "sp.fast", fn_);
+        b.CreateCondBr(inside, fast, slow);
         b.SetInsertPoint(fast);
         llvm::Value* base = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(iy0, accY1_), i64), accStride_),
                                         b.CreateSExt(b.CreateSub(ix0, accX1_), i64));
@@ -964,14 +998,21 @@ private:
         llvm::Value* weight = operand(I, 3)[0];
         for (int j = 0; j < taps; ++j)
             for (int i = 0; i < taps; ++i) {
-                llvm::Value* w = b.CreateFMul(wx[static_cast<std::size_t>(i)], wy[static_cast<std::size_t>(j)]);
+                llvm::Value* w = tapWeight(i, j);
+                llvm::Value* o = offsetOf(base, i, j);
+                // Depth test: a hidden tap leaves the accumulators as they are.
+                llvm::Value* accept = nullptr;
+                if (depth) {
+                    llvm::Value* zn = b.CreateLoad(f64, planePtr(zNear_, o));
+                    accept = b.CreateFCmpOLE(z, b.CreateFAdd(zn, b.CreateFMul(depthTolerance_, b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, zn))));
+                }
                 if (!dbl) w = b.CreateFPExt(w, f64);
                 llvm::Value* wd = b.CreateFMul(w, weight);
-                llvm::Value* o = b.CreateAdd(base, b.CreateAdd(b.CreateMul(accStride_, b.getInt64(j)), b.getInt64(i)));
                 for (int c = 0; c < 5; ++c) {
-                    llvm::Value* p = elementPtr(f64, accum_[c], o);
-                    llvm::Value* add = c < 4 ? b.CreateFMul(wd, value[static_cast<std::size_t>(c)]) : wd;
-                    b.CreateStore(b.CreateFAdd(b.CreateLoad(f64, b.CreateBitCast(p, ptrTo(f64))), add), b.CreateBitCast(p, ptrTo(f64)));
+                    llvm::Value* p = planePtr(accum_[c], o);
+                    llvm::Value* old = b.CreateLoad(f64, p);
+                    llvm::Value* sum = b.CreateFAdd(old, c < 4 ? b.CreateFMul(wd, value[static_cast<std::size_t>(c)]) : wd);
+                    b.CreateStore(accept ? b.CreateSelect(accept, sum, old) : sum, p);
                 }
             }
         b.CreateBr(done);
@@ -1039,7 +1080,7 @@ private:
     llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *zeroPlaneField_;
     llvm::Value* out_[4];
     llvm::Value* accum_[5];
-    llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_, *splatPass_;
+    llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_, *splatPass_, *zNear_, *depthTolerance_;
     std::vector<Input> inputs_;
     std::vector<llvm::Value*> siteBase_, uPtr_, uLen_;
 };
