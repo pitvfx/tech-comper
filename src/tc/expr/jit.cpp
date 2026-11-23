@@ -1,38 +1,80 @@
 // LLVM ORC JIT for expression kernels. All LLVM use is in this file.
+//
+// A kernel is `void kernel(const KernelArgs* a)`:
+//
+//   entry:    load the KernelArgs fields; prologue = the IR entry block's uniform instructions
+//   for y in [y1, y2): for x in [x1, x2):
+//             the IR blocks; each `ret` stores rgba and continues with the next pixel
+//
+// Every IR value becomes one LLVM scalar per component (vectors and matrices are unpacked), so
+// LLVM sees plain scalar code. Each operation is emitted exactly as the interpreter computes it
+// (src/tc/expr/interpreter.cpp): the same comparisons and selects, the same summation order,
+// no fast-math flags and no FMA contraction, saturating float -> int. That is what makes the two
+// backends bit-identical; keep it that way when adding operations.
 #include "tc/expr/jit.h"
 
-#include <memory>
+#include <chrono>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 
 #include <llvm/Config/llvm-config.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
+#include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Target/TargetMachine.h>
+#if LLVM_VERSION_MAJOR >= 17
+#include <llvm/TargetParser/Host.h>
+#else
+#include <llvm/Support/Host.h>
+#endif
+
+#include "tc/expr/host.h"
 
 namespace tc::expr {
 
 namespace {
 
+using ir::Op;
+
 // ---- LLVM version shims (14 .. current) ----------------------------------------------------
 
-template <class Fn>
-Fn symbolToFunction(const llvm::orc::LLJIT& /*jit*/,
-#if LLVM_VERSION_MAJOR >= 15
-                    llvm::orc::ExecutorAddr addr) {
-    return addr.toPtr<Fn>();
+llvm::PointerType* ptrTo(llvm::Type* elem) {
+#if LLVM_VERSION_MAJOR >= 17
+    return llvm::PointerType::get(elem->getContext(), 0);  // opaque pointers only
 #else
-                    llvm::JITEvaluatedSymbol sym) {
-    return reinterpret_cast<Fn>(static_cast<std::uintptr_t>(sym.getAddress()));
+    return llvm::PointerType::get(elem, 0);
 #endif
 }
+
+llvm::Function* intrinsic(llvm::Module* m, llvm::Intrinsic::ID id, llvm::ArrayRef<llvm::Type*> types) {
+#if LLVM_VERSION_MAJOR >= 20
+    return llvm::Intrinsic::getOrInsertDeclaration(m, id, types);
+#else
+    return llvm::Intrinsic::getDeclaration(m, id, types);
+#endif
+}
+
+template <class Fn>
+#if LLVM_VERSION_MAJOR >= 15
+Fn symbolToFunction(llvm::orc::ExecutorAddr addr) {
+    return addr.toPtr<Fn>();
+}
+#else
+Fn symbolToFunction(llvm::JITEvaluatedSymbol sym) {
+    return reinterpret_cast<Fn>(static_cast<std::uintptr_t>(sym.getAddress()));
+}
+#endif
 
 std::string errorText(llvm::Error e) {
     std::string s;
@@ -41,8 +83,14 @@ std::string errorText(llvm::Error e) {
     return os.str();
 }
 
-// One LLJIT for the process. Kernels are added to its main JITDylib, which also sees the
-// process's symbols (libm: tan, atan2, ...). Access is serialised by `mutex`.
+template <class T>
+T orThrow(llvm::Expected<T> v) {
+    if (!v) throw std::runtime_error("JIT: " + errorText(v.takeError()));
+    return std::move(*v);
+}
+
+// ---- engine: one LLJIT per process, the kernel cache ----------------------------------------
+
 class Engine {
 public:
     static Engine& get() {
@@ -50,38 +98,719 @@ public:
         return e;
     }
 
-    std::mutex mutex;
+    std::mutex mutex;  // serialises compiles, module adds and cache access
+    std::map<std::string, std::shared_ptr<const JitKernel>> cache;
+    JitStats stats;
+    int counter = 0;
 
     llvm::orc::LLJIT& jit() { return *jit_; }
+    llvm::TargetMachine& targetMachine() { return *tm_; }
 
-    // Adds a module and returns the address of `name` in it.
     template <class Fn>
     Fn add(std::unique_ptr<llvm::Module> m, std::unique_ptr<llvm::LLVMContext> ctx, const std::string& name) {
-        if (llvm::verifyModule(*m, &llvm::errs())) throw std::runtime_error("JIT: generated module is invalid");
         if (auto err = jit_->addIRModule(llvm::orc::ThreadSafeModule(std::move(m), std::move(ctx))))
             throw std::runtime_error("JIT: " + errorText(std::move(err)));
-        auto sym = jit_->lookup(name);
-        if (!sym) throw std::runtime_error("JIT: " + errorText(sym.takeError()));
-        return symbolToFunction<Fn>(*jit_, *sym);
+        return symbolToFunction<Fn>(orThrow(jit_->lookup(name)));
     }
 
 private:
     Engine() {
         llvm::InitializeNativeTarget();
         llvm::InitializeNativeTargetAsmPrinter();
-        auto jit = llvm::orc::LLJITBuilder().create();
-        if (!jit) throw std::runtime_error("JIT: " + errorText(jit.takeError()));
-        jit_ = std::move(*jit);
-        auto gen = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
-            jit_->getDataLayout().getGlobalPrefix());
-        if (!gen) throw std::runtime_error("JIT: " + errorText(gen.takeError()));
-        jit_->getMainJITDylib().addGenerator(std::move(*gen));
+        llvm::orc::JITTargetMachineBuilder jtmb = orThrow(llvm::orc::JITTargetMachineBuilder::detectHost());
+        jtmb.setCPU(llvm::sys::getHostCPUName().str());  // kernels run where they are compiled
+        jtmb.getOptions().AllowFPOpFusion = llvm::FPOpFusion::Strict;  // no FMA: match the interpreter
+#if LLVM_VERSION_MAJOR >= 18
+        jtmb.setCodeGenOptLevel(llvm::CodeGenOptLevel::Aggressive);
+#else
+        jtmb.setCodeGenOptLevel(llvm::CodeGenOpt::Aggressive);
+#endif
+        tm_ = orThrow(jtmb.createTargetMachine());
+        jit_ = orThrow(llvm::orc::LLJITBuilder().setJITTargetMachineBuilder(std::move(jtmb)).create());
+        // Kernels call libm (tan, atan2, and what LLVM lowers sin/exp/... to).
+        auto gen = orThrow(llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
+            jit_->getDataLayout().getGlobalPrefix()));
+        jit_->getMainJITDylib().addGenerator(std::move(gen));
     }
 
+    std::unique_ptr<llvm::TargetMachine> tm_;
     std::unique_ptr<llvm::orc::LLJIT> jit_;
 };
 
+void optimize(llvm::Module& m, llvm::TargetMachine& tm) {
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cgam;
+    llvm::ModuleAnalysisManager mam;
+    llvm::PassBuilder pb(&tm);
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cgam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cgam, mam);
+    llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+    mpm.run(m, mam);
+}
+
+// ---- code generation ----------------------------------------------------------------------
+
+// Byte offsets into the structs generated code reads (asserted in kernel_args.h / tile_view.h).
+namespace off {
+constexpr int64_t x1 = 0, y1 = 4, x2 = 8, y2 = 12, frame = 16, width = 20, height = 24;
+constexpr int64_t out = 32, outStride = 64, outX1 = 72, outY1 = 76, inputs = 80, numInputs = 88;
+constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120;
+constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
+constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
+constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
+constexpr int64_t slotX1 = 0, slotY1 = 4, slotStride = 8, slotPlanes = 16, slotSize = 24;
+}  // namespace off
+
+class Codegen {
+public:
+    Codegen(llvm::LLVMContext& ctx, llvm::Module& m, const ir::Function& f, const std::string& name)
+        : C(ctx), M(m), b(ctx), f_(f) {
+        i1 = b.getInt1Ty();
+        i8 = b.getInt8Ty();
+        i32 = b.getInt32Ty();
+        i64 = b.getInt64Ty();
+        f32 = b.getFloatTy();
+        f64 = b.getDoubleTy();
+        bytePtr = ptrTo(i8);
+        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr}, false);
+        fn_ = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, name, &M);
+        fn_->addParamAttr(0, llvm::Attribute::NoAlias);
+        fn_->addParamAttr(0, llvm::Attribute::ReadOnly);
+        fn_->addFnAttr(llvm::Attribute::NoUnwind);
+        args_ = fn_->getArg(0);
+    }
+
+    void run() {
+        auto* entry = llvm::BasicBlock::Create(C, "entry", fn_);
+        auto* yHead = llvm::BasicBlock::Create(C, "y.head", fn_);
+        auto* xHead = llvm::BasicBlock::Create(C, "x.head", fn_);
+        bb_.resize(f_.blocks.size());
+        endBB_.resize(f_.blocks.size());
+        for (std::size_t i = 0; i < f_.blocks.size(); ++i) bb_[i] = llvm::BasicBlock::Create(C, "b" + std::to_string(i), fn_);
+        xLatch_ = llvm::BasicBlock::Create(C, "x.latch", fn_);
+        auto* yLatch = llvm::BasicBlock::Create(C, "y.latch", fn_);
+        auto* exit = llvm::BasicBlock::Create(C, "exit", fn_);
+
+        // entry: arguments, then the prologue (uniform entry-block code, once per call).
+        b.SetInsertPoint(entry);
+        loadArgs();
+        vals_.resize(f_.insts.size());
+        std::vector<bool> inPrologue(f_.insts.size(), false);
+        for (ir::ValueId v : f_.blocks[0].insts) {
+            const ir::Inst& I = f_[v];
+            if (I.uniform && !ir::isTerminator(I.op) && I.op != Op::Phi) {
+                inPrologue[v] = true;
+                vals_[v] = emit(I);
+            }
+        }
+        b.CreateBr(yHead);
+
+        // for (y = y1; y < y2; ++y) for (x = x1; x < x2; ++x)
+        b.SetInsertPoint(yHead);
+        y_ = b.CreatePHI(i32, 2, "y");
+        y_->addIncoming(y1_, entry);
+        b.CreateCondBr(b.CreateICmpSLT(y_, y2_), xHead, exit);
+        // x.head's phi: from y.head (x1) and from x.latch (x + 1)
+        b.SetInsertPoint(xHead);
+        x_ = b.CreatePHI(i32, 2, "x");
+        x_->addIncoming(x1_, yHead);
+        b.CreateCondBr(b.CreateICmpSLT(x_, x2_), bb_[0], yLatch);
+
+        for (ir::BlockId bi = 0; bi < f_.blocks.size(); ++bi) {
+            b.SetInsertPoint(bb_[bi]);
+            for (ir::ValueId v : f_.blocks[bi].insts) {
+                const ir::Inst& I = f_[v];
+                if (I.op != Op::Phi) continue;
+                std::vector<llvm::Value*> comps;
+                for (int c = 0; c < I.type.components(); ++c)
+                    comps.push_back(b.CreatePHI(scalarType(I.type.scalar), static_cast<unsigned>(I.operands.size())));
+                vals_[v] = std::move(comps);
+            }
+            for (ir::ValueId v : f_.blocks[bi].insts) {
+                const ir::Inst& I = f_[v];
+                if (I.op == Op::Phi || inPrologue[v]) continue;
+                if (ir::isTerminator(I.op)) {
+                    endBB_[bi] = b.GetInsertBlock();
+                    terminator(I);
+                } else {
+                    vals_[v] = emit(I);
+                }
+            }
+        }
+        // Phi incoming values, now that every block's last LLVM block is known.
+        for (ir::BlockId bi = 0; bi < f_.blocks.size(); ++bi)
+            for (ir::ValueId v : f_.blocks[bi].insts) {
+                const ir::Inst& I = f_[v];
+                if (I.op != Op::Phi) continue;
+                for (std::size_t p = 0; p < I.operands.size(); ++p)
+                    for (std::size_t c = 0; c < vals_[v].size(); ++c)
+                        llvm::cast<llvm::PHINode>(vals_[v][c])->addIncoming(vals_[I.operands[p]][c], endBB_[f_.blocks[bi].preds[p]]);
+            }
+
+        b.SetInsertPoint(xLatch_);
+        x_->addIncoming(b.CreateAdd(x_, b.getInt32(1)), xLatch_);
+        b.CreateBr(xHead);
+        b.SetInsertPoint(yLatch);
+        y_->addIncoming(b.CreateAdd(y_, b.getInt32(1)), yLatch);
+        b.CreateBr(yHead);
+        b.SetInsertPoint(exit);
+        b.CreateRetVoid();
+    }
+
+private:
+    using Comps = std::vector<llvm::Value*>;
+
+    llvm::Type* scalarType(Scalar s) const {
+        switch (s) {
+        case Scalar::Bool: return i1;
+        case Scalar::Int: return i32;
+        case Scalar::Float: return f32;
+        default: return f64;
+        }
+    }
+    static bool isReal(Scalar s) { return s == Scalar::Float || s == Scalar::Double; }
+
+    // ---- memory -------------------------------------------------------------------------------
+
+    // Everything the kernel reads (arguments, tables, input pixels) is constant during the call,
+    // and the outputs are separate memory: invariant loads let LLVM hoist and CSE them.
+    llvm::Value* load(llvm::Type* ty, llvm::Value* ptr) {
+        llvm::LoadInst* l = b.CreateLoad(ty, b.CreateBitCast(ptr, ptrTo(ty)));
+        l->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(C, {}));
+        return l;
+    }
+    llvm::Value* at(llvm::Value* base, int64_t byteOffset) { return b.CreateConstInBoundsGEP1_64(i8, base, static_cast<uint64_t>(byteOffset)); }
+    llvm::Value* field(llvm::Type* ty, llvm::Value* base, int64_t byteOffset) { return load(ty, at(base, byteOffset)); }
+    // base[index] for an array of `ty` (base: a byte pointer).
+    llvm::Value* element(llvm::Type* ty, llvm::Value* base, llvm::Value* index) {
+        return load(ty, b.CreateInBoundsGEP(ty, b.CreateBitCast(base, ptrTo(ty)), index));
+    }
+    llvm::Value* elementPtr(llvm::Type* ty, llvm::Value* base, llvm::Value* index) {
+        return b.CreateInBoundsGEP(ty, b.CreateBitCast(base, ptrTo(ty)), index);
+    }
+    // A zero-filled constant array, read in place of absent uniforms and inputs.
+    llvm::Value* zeros() {
+        if (!zeros_) {
+            auto* ty = llvm::ArrayType::get(i64, 9);
+            zeros_ = new llvm::GlobalVariable(M, ty, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantAggregateZero::get(ty), "zeros");
+        }
+        return b.CreateBitCast(zeros_, bytePtr);
+    }
+
+    void loadArgs() {
+        x1_ = field(i32, args_, off::x1);
+        y1_ = field(i32, args_, off::y1);
+        x2_ = field(i32, args_, off::x2);
+        y2_ = field(i32, args_, off::y2);
+        frame_ = field(i32, args_, off::frame);
+        width_ = field(i32, args_, off::width);
+        height_ = field(i32, args_, off::height);
+        for (int c = 0; c < 4; ++c) out_[c] = field(bytePtr, args_, off::out + 8 * c);
+        outStride_ = field(i64, args_, off::outStride);
+        outX1_ = field(i32, args_, off::outX1);
+        outY1_ = field(i32, args_, off::outY1);
+
+        // Inputs the program reads; a missing one (index >= numInputs) reads as all zeros.
+        llvm::Value* inputs = field(bytePtr, args_, off::inputs);
+        llvm::Value* numInputs = field(i32, args_, off::numInputs);
+        int maxInput = -1;
+        for (const ir::SampleRef& s : f_.samples) maxInput = std::max(maxInput, s.input);
+        for (int i = 0; i <= maxInput; ++i) {
+            llvm::Value* present = b.CreateICmpSLT(b.getInt32(i), numInputs);
+            llvm::Value* in = b.CreateSelect(present, at(inputs, i * off::inSize), zeros());
+            Input r;
+            r.frameBase = field(i32, in, off::inFrameBase);
+            r.frameCount = field(i32, in, off::inFrameCount);
+            r.frameToView = field(bytePtr, in, off::inFrameToView);
+            r.views = field(bytePtr, in, off::inViews);
+            inputs_.push_back(r);
+        }
+        llvm::Value* channelBase = field(bytePtr, args_, off::channelBase);
+        channels_ = field(bytePtr, args_, off::channels);
+        for (std::size_t s = 0; s < f_.samples.size(); ++s)
+            siteBase_.push_back(element(i64, channelBase, b.getInt64(static_cast<int64_t>(s))));
+
+        // Uniforms: pointer and element count; none given -> the zeros array, one element.
+        llvm::Value* uniforms = field(bytePtr, args_, off::uniforms);
+        llvm::Value* lengths = field(bytePtr, args_, off::uniformLength);
+        std::size_t numUniforms = 0;
+        for (const ir::Inst& I : f_.insts)
+            if (I.op == Op::Uniform) numUniforms = std::max(numUniforms, static_cast<std::size_t>(I.imm) + 1);
+        for (std::size_t u = 0; u < numUniforms; ++u) {
+            llvm::Value* len = element(i32, lengths, b.getInt64(static_cast<int64_t>(u)));
+            llvm::Value* has = b.CreateICmpSGT(len, b.getInt32(0));
+            uPtr_.push_back(b.CreateSelect(has, element(bytePtr, uniforms, b.getInt64(static_cast<int64_t>(u))), zeros()));
+            uLen_.push_back(b.CreateSelect(has, len, b.getInt32(1)));
+        }
+    }
+
+    // ---- instructions -------------------------------------------------------------------------
+
+    const Comps& valueOf(ir::ValueId id) const { return vals_[id]; }
+    const Comps& operand(const ir::Inst& I, std::size_t i) const { return vals_[I.operands[i]]; }
+    Scalar kindOf(ir::ValueId id) const { return f_[id].type.scalar; }
+
+    Comps emit(const ir::Inst& I) {
+        const int n = I.type.components();
+        const Scalar k = I.type.scalar;
+        Comps r(static_cast<std::size_t>(n));
+        switch (I.op) {
+        case Op::Const:
+            for (int i = 0; i < n; ++i) r[i] = constant(k, f_.constants[static_cast<std::size_t>(I.imm + i)]);
+            return r;
+        case Op::Builtin:
+            switch (static_cast<BuiltinVar>(I.imm)) {
+            case BuiltinVar::X: return {x_};
+            case BuiltinVar::Y: return {y_};
+            case BuiltinVar::Frame: return {frame_};
+            case BuiltinVar::Width: return {width_};
+            case BuiltinVar::Height: return {height_};
+            }
+            return {x_};
+        case Op::Uniform: return uniform(I);
+        case Op::Sample: return sample(I);
+        case Op::Neg:
+            for (int i = 0; i < n; ++i)
+                r[i] = isReal(k) ? b.CreateFNeg(operand(I, 0)[i]) : b.CreateSub(b.getInt32(0), operand(I, 0)[i]);
+            return r;
+        case Op::Not: return {b.CreateXor(operand(I, 0)[0], b.getTrue())};
+        case Op::Add:
+        case Op::Sub:
+        case Op::Mul:
+        case Op::Div:
+        case Op::Mod:
+            for (int i = 0; i < n; ++i) r[i] = arith(I.op, k, operand(I, 0)[i], operand(I, 1)[i]);
+            return r;
+        case Op::Eq:
+        case Op::Ne:
+        case Op::Lt:
+        case Op::Le:
+        case Op::Gt:
+        case Op::Ge: return {compare(I.op, kindOf(I.operands[0]), operand(I, 0)[0], operand(I, 1)[0])};
+        case Op::Select:
+            for (int i = 0; i < n; ++i) r[i] = b.CreateSelect(operand(I, 0)[0], operand(I, 1)[i], operand(I, 2)[i]);
+            return r;
+        case Op::Convert: {
+            const Comps& s = operand(I, 0);
+            const Scalar from = kindOf(I.operands[0]);
+            if (s.size() == 1 && n > 1) {
+                llvm::Value* c = convert(s[0], from, k);
+                return Comps(static_cast<std::size_t>(n), c);
+            }
+            for (int i = 0; i < n; ++i) r[i] = convert(s[i], from, k);
+            return r;
+        }
+        case Op::Construct:
+            r.clear();
+            for (ir::ValueId o : I.operands) r.insert(r.end(), valueOf(o).begin(), valueOf(o).end());
+            return r;
+        case Op::Extract:
+            for (int i = 0; i < ir::swizzleCount(I.imm); ++i) r[i] = operand(I, 0)[ir::swizzleIndex(I.imm, i)];
+            return r;
+        case Op::Insert:
+            r = operand(I, 0);
+            r[I.imm] = operand(I, 1)[0];
+            return r;
+        case Op::MatVec:
+        case Op::VecMat:
+        case Op::MatMat: return matrix(I);
+        case Op::Call: return call(I);
+        case Op::Phi:
+        case Op::Br:
+        case Op::CondBr:
+        case Op::Ret: break;
+        }
+        throw std::logic_error("JIT: unexpected instruction");
+    }
+
+    llvm::Value* constant(Scalar k, double value) {
+        switch (k) {
+        case Scalar::Bool: return value != 0 ? b.getTrue() : b.getFalse();
+        case Scalar::Int: return b.getInt32(static_cast<uint32_t>(static_cast<int32_t>(value)));
+        case Scalar::Float: return llvm::ConstantFP::get(f32, static_cast<double>(static_cast<float>(value)));
+        default: return llvm::ConstantFP::get(f64, value);
+        }
+    }
+
+    // Integer arithmetic wraps; division and modulo by 0 give 0, INT_MIN / -1 wraps, x % -1 is 0
+    // (interpreter: wrapAdd/safeDiv/safeMod).
+    llvm::Value* arith(Op op, Scalar k, llvm::Value* a, llvm::Value* c) {
+        if (isReal(k)) {
+            switch (op) {
+            case Op::Add: return b.CreateFAdd(a, c);
+            case Op::Sub: return b.CreateFSub(a, c);
+            case Op::Mul: return b.CreateFMul(a, c);
+            default: return b.CreateFDiv(a, c);
+            }
+        }
+        switch (op) {
+        case Op::Add: return b.CreateAdd(a, c);
+        case Op::Sub: return b.CreateSub(a, c);
+        case Op::Mul: return b.CreateMul(a, c);
+        default: break;
+        }
+        llvm::Value* zero = b.getInt32(0);
+        llvm::Value* isZero = b.CreateICmpEQ(c, zero);
+        llvm::Value* isMinusOne = b.CreateICmpEQ(c, b.getInt32(-1));
+        llvm::Value* safe = b.CreateSelect(b.CreateOr(isZero, isMinusOne), b.getInt32(1), c);
+        if (op == Op::Div) {
+            llvm::Value* q = b.CreateSDiv(a, safe);
+            return b.CreateSelect(isZero, zero, b.CreateSelect(isMinusOne, b.CreateSub(zero, a), q));
+        }
+        return b.CreateSelect(b.CreateOr(isZero, isMinusOne), zero, b.CreateSRem(a, safe));
+    }
+
+    // C++ comparison semantics: ordered, except != (true when either side is NaN).
+    llvm::Value* compare(Op op, Scalar k, llvm::Value* a, llvm::Value* c) {
+        if (isReal(k)) {
+            switch (op) {
+            case Op::Eq: return b.CreateFCmpOEQ(a, c);
+            case Op::Ne: return b.CreateFCmpUNE(a, c);
+            case Op::Lt: return b.CreateFCmpOLT(a, c);
+            case Op::Le: return b.CreateFCmpOLE(a, c);
+            case Op::Gt: return b.CreateFCmpOGT(a, c);
+            default: return b.CreateFCmpOGE(a, c);
+            }
+        }
+        switch (op) {
+        case Op::Eq: return b.CreateICmpEQ(a, c);
+        case Op::Ne: return b.CreateICmpNE(a, c);
+        case Op::Lt: return b.CreateICmpSLT(a, c);
+        case Op::Le: return b.CreateICmpSLE(a, c);
+        case Op::Gt: return b.CreateICmpSGT(a, c);
+        default: return b.CreateICmpSGE(a, c);
+        }
+    }
+    llvm::Value* less(Scalar k, llvm::Value* a, llvm::Value* c) { return compare(Op::Lt, k, a, c); }
+
+    // interpreter: convertComponent
+    llvm::Value* convert(llvm::Value* s, Scalar from, Scalar to) {
+        if (from == to) return s;
+        switch (to) {
+        case Scalar::Bool:
+            return isReal(from) ? b.CreateFCmpUNE(s, llvm::ConstantFP::get(s->getType(), 0.0)) : b.CreateICmpNE(s, b.getInt32(0));
+        case Scalar::Int:
+            if (from == Scalar::Bool) return b.CreateZExt(s, i32);
+            // Saturating, NaN -> 0: llvm.fptosi.sat is defined exactly like the interpreter's toInt.
+            return b.CreateCall(intrinsic(&M, llvm::Intrinsic::fptosi_sat, {i32, s->getType()}), {s});
+        case Scalar::Float:
+        case Scalar::Double: {
+            llvm::Type* t = scalarType(to);
+            if (from == Scalar::Bool) return b.CreateUIToFP(s, t);
+            if (from == Scalar::Int) return b.CreateSIToFP(s, t);
+            return to == Scalar::Double ? b.CreateFPExt(s, t) : b.CreateFPTrunc(s, t);
+        }
+        default: return s;
+        }
+    }
+
+    Comps matrix(const ir::Inst& I) {
+        const Comps& a = operand(I, 0);
+        const Comps& c = operand(I, 1);
+        auto mul = [&](llvm::Value* p, llvm::Value* q) { return b.CreateFMul(p, q); };
+        auto sum3 = [&](llvm::Value* p, llvm::Value* q, llvm::Value* s) { return b.CreateFAdd(b.CreateFAdd(p, q), s); };
+        Comps r;
+        if (I.op == Op::MatVec) {
+            for (int row = 0; row < 3; ++row)
+                r.push_back(sum3(mul(a[row * 3], c[0]), mul(a[row * 3 + 1], c[1]), mul(a[row * 3 + 2], c[2])));
+        } else if (I.op == Op::VecMat) {
+            for (int col = 0; col < 3; ++col)
+                r.push_back(sum3(mul(a[0], c[col]), mul(a[1], c[3 + col]), mul(a[2], c[6 + col])));
+        } else {
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 3; ++col)
+                    r.push_back(sum3(mul(a[row * 3], c[col]), mul(a[row * 3 + 1], c[3 + col]), mul(a[row * 3 + 2], c[6 + col])));
+        }
+        return r;
+    }
+
+    llvm::Value* libmCall(const char* dbl, const char* flt, llvm::Value* a, llvm::Value* c = nullptr) {
+        llvm::Type* t = a->getType();
+        const bool isF = t == f32;
+        std::vector<llvm::Type*> params(c ? 2 : 1, t);
+        llvm::FunctionCallee fn = M.getOrInsertFunction(isF ? flt : dbl, llvm::FunctionType::get(t, params, false));
+        if (c) return b.CreateCall(fn, {a, c});
+        return b.CreateCall(fn, {a});
+    }
+
+    llvm::Value* dot(const Comps& a, const Comps& c) {
+        llvm::Value* s = b.CreateFMul(a[0], c[0]);
+        for (std::size_t i = 1; i < a.size(); ++i) s = b.CreateFAdd(s, b.CreateFMul(a[i], c[i]));
+        return s;
+    }
+
+    Comps call(const ir::Inst& I) {
+        const auto fn = static_cast<BuiltinFn>(I.imm);
+        const Scalar k = kindOf(I.operands[0]);
+        const Comps& a = operand(I, 0);
+        const int n = I.type.components();
+        Comps r(static_cast<std::size_t>(n));
+        auto unary = [&](llvm::Intrinsic::ID id) {
+            for (int i = 0; i < n; ++i) r[i] = b.CreateUnaryIntrinsic(id, a[i]);
+            return r;
+        };
+        switch (fn) {
+        case BuiltinFn::Sin: return unary(llvm::Intrinsic::sin);
+        case BuiltinFn::Cos: return unary(llvm::Intrinsic::cos);
+        case BuiltinFn::Sqrt: return unary(llvm::Intrinsic::sqrt);
+        case BuiltinFn::Exp: return unary(llvm::Intrinsic::exp);
+        case BuiltinFn::Log: return unary(llvm::Intrinsic::log);
+        case BuiltinFn::Floor: return unary(llvm::Intrinsic::floor);
+        case BuiltinFn::Ceil: return unary(llvm::Intrinsic::ceil);
+        case BuiltinFn::Tan:
+            for (int i = 0; i < n; ++i) r[i] = libmCall("tan", "tanf", a[i]);
+            return r;
+        case BuiltinFn::Atan2:
+            for (int i = 0; i < n; ++i) r[i] = libmCall("atan2", "atan2f", a[i], operand(I, 1)[i]);
+            return r;
+        case BuiltinFn::Pow:
+            for (int i = 0; i < n; ++i) r[i] = b.CreateBinaryIntrinsic(llvm::Intrinsic::pow, a[i], operand(I, 1)[i]);
+            return r;
+        case BuiltinFn::Abs:
+            if (isReal(k)) return unary(llvm::Intrinsic::fabs);
+            for (int i = 0; i < n; ++i)
+                r[i] = b.CreateSelect(b.CreateICmpSLT(a[i], b.getInt32(0)), b.CreateSub(b.getInt32(0), a[i]), a[i]);
+            return r;
+        // As the interpreter (GLSL / std::min order): min = y < x ? y : x, max = x < y ? y : x.
+        case BuiltinFn::Min:
+            for (int i = 0; i < n; ++i) {
+                llvm::Value* y = operand(I, 1)[i];
+                r[i] = b.CreateSelect(less(k, y, a[i]), y, a[i]);
+            }
+            return r;
+        case BuiltinFn::Max:
+            for (int i = 0; i < n; ++i) {
+                llvm::Value* y = operand(I, 1)[i];
+                r[i] = b.CreateSelect(less(k, a[i], y), y, a[i]);
+            }
+            return r;
+        case BuiltinFn::Clamp:
+            for (int i = 0; i < n; ++i) {
+                llvm::Value* lo = operand(I, 1)[i];
+                llvm::Value* hi = operand(I, 2)[i];
+                llvm::Value* m = b.CreateSelect(less(k, a[i], lo), lo, a[i]);
+                r[i] = b.CreateSelect(less(k, hi, m), hi, m);
+            }
+            return r;
+        case BuiltinFn::Dot: return {dot(a, operand(I, 1))};
+        case BuiltinFn::Length: return {b.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, dot(a, a))};
+        case BuiltinFn::Normalize: {
+            llvm::Value* len = b.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, dot(a, a));
+            for (int i = 0; i < n; ++i) r[i] = b.CreateFDiv(a[i], len);
+            return r;
+        }
+        case BuiltinFn::Cross: {
+            const Comps& c = operand(I, 1);
+            r[0] = b.CreateFSub(b.CreateFMul(a[1], c[2]), b.CreateFMul(a[2], c[1]));
+            r[1] = b.CreateFSub(b.CreateFMul(a[2], c[0]), b.CreateFMul(a[0], c[2]));
+            r[2] = b.CreateFSub(b.CreateFMul(a[0], c[1]), b.CreateFMul(a[1], c[0]));
+            return r;
+        }
+        case BuiltinFn::Transpose:
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 3; ++col) r[row * 3 + col] = a[col * 3 + row];
+            return r;
+        }
+        throw std::logic_error("JIT: unknown built-in");
+    }
+
+    // Uniform value or array element; the index clamps to [0, length - 1].
+    Comps uniform(const ir::Inst& I) {
+        const std::size_t u = static_cast<std::size_t>(I.imm);
+        const int n = I.type.components();
+        llvm::Value* index = b.getInt32(0);
+        if (!I.operands.empty()) {
+            llvm::Value* i = operand(I, 0)[0];
+            llvm::Value* last = b.CreateSub(uLen_[u], b.getInt32(1));
+            index = b.CreateSelect(b.CreateICmpSLT(i, b.getInt32(0)), b.getInt32(0),
+                                   b.CreateSelect(b.CreateICmpSGE(i, uLen_[u]), last, i));
+        }
+        llvm::Value* first = b.CreateMul(b.CreateSExt(index, i64), b.getInt64(n));
+        const bool isBool = I.type.scalar == Scalar::Bool;
+        llvm::Type* storeTy = isBool ? i32 : scalarType(I.type.scalar);
+        Comps r;
+        for (int c = 0; c < n; ++c) {
+            llvm::Value* value = element(storeTy, uPtr_[u], b.CreateAdd(first, b.getInt64(c)));
+            r.push_back(isBool ? b.CreateICmpNE(value, b.getInt32(0)) : value);
+        }
+        return r;
+    }
+
+    // Input read, as sampleInput() in kernel_args.h: frame -> view -> clamp -> tile slot -> pixel.
+    Comps sample(const ir::Inst& I) {
+        const int site = I.imm;
+        const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
+        const int n = I.type.components();
+        const Input& in = inputs_[static_cast<std::size_t>(ref.input)];
+        llvm::Value* x = operand(I, 0)[0];
+        llvm::Value* y = operand(I, 1)[0];
+        llvm::Value* frame = I.operands.size() > 2 ? operand(I, 2)[0] : frame_;
+        llvm::Value* zero = llvm::ConstantFP::get(f32, 0.0);
+
+        auto* done = llvm::BasicBlock::Create(C, "s.done", fn_);
+        auto* haveK = llvm::BasicBlock::Create(C, "s.k", fn_);
+        auto* haveView = llvm::BasicBlock::Create(C, "s.view", fn_);
+        auto* pixel = llvm::BasicBlock::Create(C, "s.px", fn_);
+        std::vector<std::pair<llvm::BasicBlock*, Comps>> incoming;
+        const Comps zeros(static_cast<std::size_t>(n), zero);
+
+        llvm::Value* rel = b.CreateSub(b.CreateSExt(frame, i64), b.CreateSExt(in.frameBase, i64));
+        incoming.push_back({b.GetInsertBlock(), zeros});
+        b.CreateCondBr(b.CreateICmpULT(rel, b.CreateZExt(in.frameCount, i64)), haveK, done);
+
+        b.SetInsertPoint(haveK);
+        llvm::Value* k = element(i32, in.frameToView, rel);
+        incoming.push_back({haveK, zeros});
+        b.CreateCondBr(b.CreateICmpSGE(k, b.getInt32(0)), haveView, done);
+
+        b.SetInsertPoint(haveView);
+        llvm::Value* d = b.CreateInBoundsGEP(i8, in.views, b.CreateMul(b.CreateSExt(k, i64), b.getInt64(off::descSize)));
+        llvm::Value* bx1 = field(i32, d, off::descX1);
+        llvm::Value* by1 = field(i32, d, off::descY1);
+        llvm::Value* bx2 = field(i32, d, off::descX2);
+        llvm::Value* by2 = field(i32, d, off::descY2);
+        incoming.push_back({haveView, zeros});
+        b.CreateCondBr(b.CreateAnd(b.CreateICmpSGT(bx2, bx1), b.CreateICmpSGT(by2, by1)), pixel, done);
+
+        b.SetInsertPoint(pixel);
+        auto clampTo = [&](llvm::Value* p, llvm::Value* lo, llvm::Value* hi) {
+            llvm::Value* last = b.CreateSub(hi, b.getInt32(1));
+            return b.CreateSelect(b.CreateICmpSLT(p, lo), lo, b.CreateSelect(b.CreateICmpSGT(p, last), last, p));
+        };
+        llvm::Value* cx = clampTo(x, bx1, bx2);
+        llvm::Value* cy = clampTo(y, by1, by2);
+        llvm::Value* shift = b.getInt32(image::kTileShift);
+        llvm::Value* slotIndex =
+            b.CreateAdd(b.CreateMul(b.CreateSub(b.CreateAShr(cy, shift), field(i32, d, off::descTy1)), field(i32, d, off::descTilesX)),
+                        b.CreateSub(b.CreateAShr(cx, shift), field(i32, d, off::descTx1)));
+        llvm::Value* slot = b.CreateInBoundsGEP(i8, field(bytePtr, d, off::descSlots),
+                                                b.CreateMul(b.CreateSExt(slotIndex, i64), b.getInt64(off::slotSize)));
+        llvm::Value* offset = b.CreateAdd(
+            b.CreateMul(b.CreateSExt(b.CreateSub(cy, field(i32, slot, off::slotY1)), i64), b.CreateSExt(field(i32, slot, off::slotStride), i64)),
+            b.CreateSExt(b.CreateSub(cx, field(i32, slot, off::slotX1)), i64));
+        llvm::Value* planeBase = field(i64, slot, off::slotPlanes);
+        llvm::Value* planes = field(bytePtr, d, off::descPlanes);
+        llvm::Value* chBase = b.CreateAdd(siteBase_[static_cast<std::size_t>(site)], b.CreateMul(b.CreateSExt(k, i64), b.getInt64(n)));
+        Comps values;
+        for (int c = 0; c < n; ++c) {
+            llvm::Value* ci = element(i32, channels_, b.CreateAdd(chBase, b.getInt64(c)));
+            auto* loadBB = llvm::BasicBlock::Create(C, "s.load", fn_);
+            auto* next = llvm::BasicBlock::Create(C, "s.next", fn_);
+            llvm::BasicBlock* from = b.GetInsertBlock();
+            b.CreateCondBr(b.CreateICmpSGE(ci, b.getInt32(0)), loadBB, next);
+            b.SetInsertPoint(loadBB);
+            llvm::Value* plane = element(bytePtr, planes, b.CreateAdd(planeBase, b.CreateSExt(ci, i64)));
+            llvm::Value* value = element(f32, plane, offset);
+            b.CreateBr(next);
+            b.SetInsertPoint(next);
+            llvm::PHINode* phi = b.CreatePHI(f32, 2);
+            phi->addIncoming(zero, from);
+            phi->addIncoming(value, loadBB);
+            values.push_back(phi);
+        }
+        incoming.push_back({b.GetInsertBlock(), values});
+        b.CreateBr(done);
+
+        b.SetInsertPoint(done);
+        Comps r;
+        for (int c = 0; c < n; ++c) {
+            llvm::PHINode* phi = b.CreatePHI(f32, static_cast<unsigned>(incoming.size()));
+            for (const auto& [block, vs] : incoming) phi->addIncoming(vs[static_cast<std::size_t>(c)], block);
+            r.push_back(phi);
+        }
+        return r;
+    }
+
+    void terminator(const ir::Inst& I) {
+        switch (I.op) {
+        case Op::Br: b.CreateBr(bb_[I.target[0]]); return;
+        case Op::CondBr: b.CreateCondBr(operand(I, 0)[0], bb_[I.target[0]], bb_[I.target[1]]); return;
+        case Op::Ret: {
+            llvm::Value* o = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(y_, outY1_), i64), outStride_),
+                                         b.CreateSExt(b.CreateSub(x_, outX1_), i64));
+            for (int c = 0; c < 4; ++c) b.CreateStore(operand(I, 0)[static_cast<std::size_t>(c)], elementPtr(f32, out_[c], o));
+            b.CreateBr(xLatch_);
+            return;
+        }
+        default: throw std::logic_error("JIT: not a terminator");
+        }
+    }
+
+    struct Input {
+        llvm::Value *frameBase, *frameCount, *frameToView, *views;
+    };
+
+    llvm::LLVMContext& C;
+    llvm::Module& M;
+    llvm::IRBuilder<> b;
+    const ir::Function& f_;
+    llvm::Type *i1, *i8, *i32, *i64, *f32, *f64;
+    llvm::PointerType* bytePtr;
+    llvm::Function* fn_;
+    llvm::Value* args_;
+    llvm::GlobalVariable* zeros_ = nullptr;
+    std::vector<Comps> vals_;
+    std::vector<llvm::BasicBlock*> bb_, endBB_;
+    llvm::BasicBlock* xLatch_ = nullptr;
+    llvm::PHINode *x_ = nullptr, *y_ = nullptr;
+    llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_;
+    llvm::Value* out_[4];
+    std::vector<Input> inputs_;
+    std::vector<llvm::Value*> siteBase_, uPtr_, uLen_;
+};
+
+std::unique_ptr<llvm::Module> generate(llvm::LLVMContext& ctx, const ir::Function& f, const std::string& name,
+                                       const llvm::DataLayout* layout) {
+    auto m = std::make_unique<llvm::Module>(name, ctx);
+    if (layout) m->setDataLayout(*layout);
+    Codegen(ctx, *m, f, name).run();
+    std::string err;
+    llvm::raw_string_ostream os(err);
+    if (llvm::verifyModule(*m, &os)) throw std::runtime_error("JIT: generated invalid IR: " + os.str());
+    return m;
+}
+
 }  // namespace
+
+std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::string& key) {
+    Engine& e = Engine::get();
+    std::lock_guard lock(e.mutex);
+    if (auto it = e.cache.find(key); it != e.cache.end()) {
+        ++e.stats.cacheHits;
+        return it->second;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::string name = "tc_kernel_" + std::to_string(e.counter++);
+    auto ctx = std::make_unique<llvm::LLVMContext>();
+    auto m = generate(*ctx, f, name, &e.jit().getDataLayout());
+    m->setTargetTriple(e.targetMachine().getTargetTriple().str());
+    optimize(*m, e.targetMachine());
+    auto kernel = std::make_shared<JitKernel>();
+    kernel->fn = e.add<KernelFn>(std::move(m), std::move(ctx), name);
+    kernel->compileMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++e.stats.compiles;
+    e.cache.emplace(key, kernel);
+    return kernel;
+}
+
+std::string jitDumpIR(const ir::Function& f) {
+    llvm::LLVMContext ctx;
+    auto m = generate(ctx, f, "kernel", nullptr);
+    std::string s;
+    llvm::raw_string_ostream os(s);
+    m->print(os, nullptr);
+    return os.str();
+}
+
+JitStats jitStats() {
+    Engine& e = Engine::get();
+    std::lock_guard lock(e.mutex);
+    return e.stats;
+}
 
 namespace detail {
 

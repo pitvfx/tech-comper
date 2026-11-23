@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <vector>
@@ -65,7 +66,20 @@ struct Fixture {
         ctx.inputs = std::span<const InputFrames>(&in, 1);
         ctx.uniforms = &uniforms;
         tc::image::ImageBuffer out(box, tc::image::rgbaChannels());
-        interpret(r.program->interp, ctx, box, out);
+        execute(*r.program, ctx, box, out, Backend::Interpreter);
+        if (kJitAvailable) {
+            // Every test here also checks the JIT: same pixels, bit for bit (NaN and inf included).
+            REQUIRE(r.program->jit);
+            tc::image::ImageBuffer jit(box, tc::image::rgbaChannels());
+            execute(*r.program, ctx, box, jit, Backend::Jit);
+            for (int c = 0; c < 4; ++c)
+                for (int y = box.y1; y < box.y2; ++y)
+                    for (int x = box.x1; x < box.x2; ++x) {
+                        const float i = out.at(c, x, y), j = jit.at(c, x, y);
+                        INFO("channel " << c << " at " << x << "," << y << ": interpreter " << i << ", JIT " << j);
+                        REQUIRE(std::memcmp(&i, &j, sizeof(float)) == 0);
+                    }
+        }
         return out;
     }
 
