@@ -26,7 +26,8 @@ Status: early stage. The sections below record the decisions already made. Follo
 - One test case: `./build/dev/tests/tc_tests "<test name>"`, or by tag, e.g. `"[cache]"`
 - Poke the engine by hand: `./build/dev/bin/tc-sample --gain 2 --translate 300,40 400 100`, or `--read plate.####.exr --frame 1001 960 540` (see `--help`). It builds Constant-or-Read → Multiply → Translate from flags and prints pixel values or region stats, with cold vs cached timings. Use `build/release-native/bin/` for meaningful timings. Its smoke tests run under ctest.
 - Benchmarks (hidden from ctest): `./build/release-native/tests/tc_tests "[!benchmark]"`. Benchmarks run in `release-native` (build it first: `cmake --preset release-native && cmake --build --preset release-native -j`), never in Debug. Numbers recorded before 2026-11-22's `a3600fd` (earlier commits, `bench/README.md` port section) are plain `release`. A tag filter such as `"[view]"` also selects hidden benchmarks, so exclude them with `"[view]~[!benchmark]"` in Debug.
-- `bench/` reprojection cleanup, ported into the engine: `tc_tests "Reprojection cleanup 1280*"` (scene node + native kernel reading through `TileView`, in `tests/reproject_scene.h`). Its output is bit-identical to `bench/out/cpp_native_hoisted.f32` with the rows flipped. This is the target the Expression node must reach.
+- `bench/` reprojection cleanup, ported into the engine: `tc_tests "Reprojection cleanup 1280*"` (scene node + native kernel reading through `TileView`, in `tests/reproject_scene.h`). Its output is bit-identical to `bench/out/cpp_native_hoisted.f32` with the rows flipped. This is the target the Expression node must reach. The same kernel in the DSL (`tests/data/reproject.tcx`, run by `nodes::Expression`) is checked bit-identical to it: `tc_tests "Reprojection cleanup written in the DSL*"`. Interpreter vs native: `tc_tests "Reprojection cleanup in the DSL*" --benchmark-samples 10` (release-native).
+- DSL tests only: `tc_tests "[expr]"`.
 - No generator is pinned, so Linux uses Makefiles. On Windows/MSVC the default generator is multi-config, so binaries land under `build/<preset>/tests/<Config>/`.
 
 ## Architecture
@@ -44,9 +45,9 @@ app       Qt 6 UI: node graph, viewer, property panels, pixel inspector
 python    (later) nanobind bindings over graph/render
 ```
 
-Code lives in `src/tc/<module>/`. Each directory becomes the static library `tc_<module>` (alias `tc::<module>`), created with `tc_add_module()` from `cmake/TcCompileOptions.cmake`. The include root is `src/`, so headers are included as `"tc/<module>/file.h"`. A module with no sources becomes an INTERFACE library (`expr` currently). Tests are a single Catch2 binary, `tests/tc_tests`.
+Code lives in `src/tc/<module>/`. Each directory becomes the static library `tc_<module>` (alias `tc::<module>`), created with `tc_add_module()` from `cmake/TcCompileOptions.cmake`. The include root is `src/`, so headers are included as `"tc/<module>/file.h"`. A module with no sources becomes an INTERFACE library. Tests are a single Catch2 binary, `tests/tc_tests`.
 
-Current state: `core`, `image`, `graph`, `render`, `nodes` (Constant, Multiply, Translate) and `io` (Read) work end to end. The evaluator is single-threaded and synchronous. There is no knob/param system yet (nodes use plain setters), no Write node, the DSL is a stub, and the app is an empty window.
+Current state: `core`, `image`, `graph`, `render`, `nodes` (Constant, Multiply, Translate, Expression) and `io` (Read) work end to end. The DSL front end is complete (lexer, parser, sema, SSA IR, analyses) and runs on a reference interpreter; the LLVM JIT is not started (`jit` feature not wired). The evaluator is single-threaded and synchronous. There is no knob/param system yet (nodes use plain setters), no Write node, and the app is an empty window.
 
 ### Coordinates (Nuke convention, project-wide)
 - The origin is the **bottom-left of the format** (the display window), and **y points up**. `(x, y)` means the same thing in `sample`, the DSL and the viewer.
@@ -89,6 +90,18 @@ Adding a node: subclass `tc::graph::Node`, then implement `typeName`, `getRegion
 - Vectorise across pixels (SPMD style, as OSL/ISPC do). Planar float32 layout makes loads contiguous.
 - Cache compiled kernels by hash of the source + input channel layout.
 - Error messages report source line and column. Artists will read them.
+
+#### Language and implementation (v0, `src/tc/expr/`)
+- C/GLSL-like syntax (chosen 2026-11-23). Types: `bool int float double`, `vec2-4`/`dvec2-4`, `mat3`/`dmat3` (row-major: `mat3(r0, r1, r2)` takes rows, `M * v` is the math product). No user functions, local arrays or structs yet.
+- Implicit conversions only widen (int -> float -> double, vecN -> dvecN). Narrowing needs a constructor (`float(d)`, `int(px)`, `vec4(dv, a)`). Real literals are untyped until they meet a typed operand: `d > 0.0` compares doubles; alone or next to an int they're float.
+- Statements: `let` and typed declarations (initialiser required), `= += -= *= /=`, `++/--`, `if/else`, `for`, `while`, `break`, `continue`, `return`. Every path must return the rgba `vec4`. Conditions must be bool.
+- Built-ins: `x y frame width height` (ints; `frame` = rounded render frame, `width/height` = input A's RoD size). Functions: `sin cos tan sqrt exp log floor ceil abs atan2 pow min max clamp dot cross length normalize transpose`.
+- Inputs `A, B, …`: `A(ix, iy[, f]).rgb` with int positions/frames; channels are 1-4 of `r g b a` in any order, or `.layer.chan` (`.depth.Z`). Host uniforms (scalars or fixed arrays `camR[i]`) come from the node (`declareUniform`/`setUniform`).
+- Defined behaviour everywhere (the JIT must match): positions clamp to the input's edge; frames the node didn't load and missing channels read 0; array indices clamp; int division/modulo by 0 give 0, int overflow wraps, real -> int saturates (NaN -> 0).
+- Pipeline: `compile()` = `parse` -> `check` (sema inserts every conversion as an explicit node) -> `lower` (Braun et al. SSA, constants pooled in the entry block, DCE, blocks in RPO) -> `analyzeUniformity` + `analyzeAccess` -> `prepareInterpreter`. Evaluation order follows the source exactly ((a + b) + c, `t += v` is `t = t + v`, matrix rows sum left to right), which is why the reprojection kernel matches C++ bit for bit. Keep that in the JIT (no reassociation, no fast-math).
+- Uniform/varying: loop-header phis stay uniform under varying `continue`/`break`; values leaving a loop with a varying exit become varying. Uniform entry-block code runs once per call (interpreter prologue). Hoisting loop-dependent uniforms (per-frame camera math) into per-call tables is for the JIT.
+- Access analysis: reads at `x + c`, `y + c`, `frame + c` give exact ROIs/frames; anything else falls back to the input's RoD and the node's frame window (`setFrameWindow`), with a compile warning if no window is set.
+- Interpreter speed (release-native, reprojection 320x180, 20 samples/pixel, 1 thread): 1.01 s vs 48 ms native, ~21x. At 1280x720 that is ~16 s, about ExprTk's level: fine as a reference, not for artists.
 - The findings below come from `bench/` (reprojection cleanup, 1280×720, 20 samples/pixel, Ryzen 5 5500U; see `bench/README.md`):
   - **JIT is mandatory.** An AST interpreter (ExprTk) was ~30× slower than native code, and CPython ~500×. The interpreter backend is for debugging and as a reference only, never the path artists rely on. Python never runs per-pixel code.
   - **Compile latency is a first-class budget.** Target tens of ms per kernel. Numba ran fast but took ~9 s to compile, which no interactive tool can accept. LuaJIT compiled in <1 ms and ran within 1.3× of native. Use a lean pass pipeline, the kernel cache, and optionally run the interpreter while the JIT compiles in the background.

@@ -791,21 +791,22 @@ private:
     // Unify all arguments to one kind and shape (scalars splat). requireReal: ints become float.
     std::optional<Type> unifyArgs(Expr* e, bool requireReal) {
         auto& args = e->operands;
-        Type shape = args[0]->type;
-        std::optional<Scalar> k = shape.isNumeric() ? std::optional<Scalar>(shape.scalar) : std::nullopt;
-        for (const Expr* a : args) {
+        for (const Expr* a : args)
             if (!a->type.isNumeric() || a->type.isMatrix()) {
                 fail(e, a->loc, quoted(e->name) + " needs numbers, found " + typeName(a->type));
                 return std::nullopt;
             }
-            k = commonKind(Type{*k, 1, 1}, a->type);
+        Type shape = args[0]->type;
+        Scalar kind = shape.scalar;
+        for (const Expr* a : args) {
+            kind = *commonKind(Type{kind, 1, 1}, a->type);  // both numeric: always has a value
             if (shape.isScalar()) shape = a->type;
             else if (!a->type.isScalar() && a->type.rows != shape.rows) {
                 fail(e, a->loc, quoted(e->name) + " got vectors of different sizes");
                 return std::nullopt;
             }
         }
-        Scalar kind = *k == Scalar::UntypedReal ? Scalar::Float : *k;
+        if (kind == Scalar::UntypedReal) kind = Scalar::Float;
         if (requireReal && kind == Scalar::Int) kind = Scalar::Float;
         const Type t = shape.withScalar(kind);
         for (Expr*& a : args) coerce(a, t);

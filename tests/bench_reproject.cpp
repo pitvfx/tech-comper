@@ -3,11 +3,15 @@
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 
 #include "reproject_scene.h"
+#include "tc/expr/diagnostic.h"
 #include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
 
 namespace rp = tc_test::reproject;
 using tc::core::Box2i;
@@ -36,6 +40,46 @@ Stats compare(const tc::image::ImageBuffer& out, const tc::render::TileView& src
     s.coverage = double(valid) / double(b.area());
     s.meanErr = valid ? err / (3.0 * double(valid)) : 0;
     return s;
+}
+
+// The cleanup as an artist would build it: an Expression node running tests/data/reproject.tcx,
+// with the cameras of frames frame - offset .. frame + offset passed as uniform arrays.
+tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset) {
+    using tc::expr::Scalar;
+    using tc::expr::Type;
+    auto& e = g.create<tc::nodes::Expression>(1);
+    e.setInput(0, &scene);
+    const int n = 2 * offset + 1;
+    e.declareUniform("offset", Type::intType());
+    e.declareUniform("camFocal", Type::doubleType(), n);
+    e.declareUniform("camSensorW", Type::doubleType(), n);
+    e.declareUniform("camSensorH", Type::doubleType(), n);
+    e.declareUniform("camPos", Type::vec(Scalar::Double, 3), n);
+    e.declareUniform("camR", Type::mat3(Scalar::Double), n);
+    e.declareUniform("generation", Type::intType());  // benchmark: re-render without changing the result
+    std::vector<double> focal, sw, sh, pos, rot;
+    for (int f = kFrame - offset; f <= kFrame + offset; ++f) {
+        const rp::Camera c = rp::cameraForFrame(f, kFrame);
+        focal.push_back(c.focal);
+        sw.push_back(c.sensorW);
+        sh.push_back(c.sensorH);
+        pos.insert(pos.end(), c.pos.begin(), c.pos.end());
+        rot.insert(rot.end(), c.R.begin(), c.R.end());
+    }
+    e.setUniform("offset", {double(offset)});
+    e.setUniform("camFocal", focal);
+    e.setUniform("camSensorW", sw);
+    e.setUniform("camSensorH", sh);
+    e.setUniform("camPos", pos);
+    e.setUniform("camR", rot);
+    e.setFrameWindow(-offset, offset);
+    std::ifstream file(TC_TEST_DATA_DIR "/reproject.tcx");
+    std::stringstream src;
+    src << file.rdbuf();
+    const auto& d = e.setSource(src.str());
+    INFO(tc::expr::formatDiagnostics(e.source(), d));
+    REQUIRE(d.empty());
+    return e;
 }
 
 }  // namespace
@@ -94,6 +138,64 @@ TEST_CASE("ReprojectCleanup as a ViewNode matches the direct kernel", "[render][
     const auto key = ev.nodeHash(cleanup, ctx);
     CHECK(ev.nodeHash(cleanup, tc::graph::RenderContext{kFrame + 1.0}) != key);
     CHECK(cache.size() == 21 * 2 + 2);  // 320x180 = 2 tiles per scene frame, + 2 output tiles
+}
+
+TEST_CASE("Reprojection cleanup written in the DSL matches the hand-written kernel", "[render][reproject][expr]") {
+    // Small, so the interpreter runs quickly in Debug + sanitizers.
+    constexpr int W = 160, H = 90, kOff = 3;
+    tc::graph::Graph g;
+    auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
+    auto& dsl = makeDslCleanup(g, scene, kOff);
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{double(kFrame)};
+
+    // The compiler worked out what to request: the whole frame (reads land wherever the cameras
+    // project them) at the 7 frames of the window.
+    CHECK(dsl.getRegionsOfInterest(ctx, Box2i{0, 0, 16, 16})[0] == Box2i{0, 0, W, H});
+    CHECK((*dsl.getFramesNeeded(ctx))[0].size() == 2 * kOff + 1);
+
+    const auto viaDsl = ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H});
+    const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOff, kFrame);
+    tc::image::ImageBuffer direct(Box2i{0, 0, W, H}, tc::image::rgbaChannels());
+    rp::reprojectCleanup<true>(fr.in, W, H, 1, direct);
+
+    float maxDiff = 0;
+    for (int c = 0; c < 4; ++c)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) maxDiff = std::max(maxDiff, std::abs(viaDsl.at(c, x, y) - direct.at(c, x, y)));
+    INFO("max difference " << maxDiff);
+#if defined(__FMA__)
+    // -march=native lets GCC contract a*b + c into FMAs (in the C++ reference and in the
+    // interpreter's own matrix code) differently, which changes the last bits.
+    CHECK(maxDiff < 1e-5f);
+#else
+    CHECK(maxDiff == 0.0f);  // same operations in the same order: bit-identical
+#endif
+    const Stats st = compare(viaDsl, fr.in.view(kFrame));
+    CHECK(st.coverage > 0.95);
+}
+
+TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark][render][reproject][expr]") {
+    constexpr int W = 320, H = 180;
+    tc::graph::Graph g;
+    auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
+    auto& dsl = makeDslCleanup(g, scene, kOffset);
+    tc::render::TileCache cache(512ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{double(kFrame)};
+
+    const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOffset, kFrame);  // renders the scene once
+    tc::image::ImageBuffer out(Box2i{0, 0, W, H}, tc::image::rgbaChannels());
+    int generation = 0;
+    BENCHMARK("Expression node (interpreter) via Evaluator::readRegion, 1 thread") {
+        dsl.setUniform("generation", {double(++generation)});
+        return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 160, 90);
+    };
+    BENCHMARK("hand-written kernel (hoisted), 1 thread") {
+        rp::reprojectCleanup<true>(fr.in, W, H, 1, out);
+        return out.at(0, 160, 90);
+    };
 }
 
 TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][render][reproject]") {

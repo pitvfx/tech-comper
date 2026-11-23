@@ -1,0 +1,165 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <stdexcept>
+#include <string>
+
+#include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
+#include "tc/nodes/translate.h"
+#include "tc/render/evaluator.h"
+
+using tc::core::Box2i;
+using tc::graph::RenderContext;
+using tc::nodes::Expression;
+
+namespace {
+
+// rgba = (x + 0.5, y, frame, 1): distinct per pixel and frame.
+class RgbRamp final : public tc::graph::Node {
+public:
+    explicit RgbRamp(Box2i rod) : Node(0), rod_(rod) {}
+    std::string_view typeName() const override { return "test.RgbRamp"; }
+    Box2i getRegionOfDefinition(const RenderContext&) const override { return rod_; }
+    tc::image::ChannelSet getChannels(const RenderContext&) const override { return tc::image::rgbaChannels(); }
+    void hashParams(tc::core::Hasher& h, const RenderContext&) const override { h.add(rod_); }
+    void renderTile(const RenderContext& ctx, std::span<const tc::image::ImageBuffer>,
+                    tc::image::ImageBuffer& out) const override {
+        const Box2i& b = out.bounds();
+        for (int y = b.y1; y < b.y2; ++y)
+            for (int x = b.x1; x < b.x2; ++x) {
+                out.at(0, x, y) = float(x) + 0.5f;
+                out.at(1, x, y) = float(y);
+                out.at(2, x, y) = float(ctx.frame);
+                out.at(3, x, y) = 1.0f;
+            }
+    }
+
+private:
+    Box2i rod_;
+};
+
+struct Scene {
+    tc::graph::Graph g;
+    RgbRamp& ramp = g.create<RgbRamp>(Box2i{-20, -10, 600, 300});  // spans several tiles, negative coords
+    Expression& expr = g.create<Expression>(1);
+    tc::render::TileCache cache{256ull << 20};
+    tc::render::Evaluator ev{cache};
+    Scene() { expr.setInput(0, &ramp); }
+};
+
+}  // namespace
+
+TEST_CASE("Expression reads neighbours across tile boundaries like Translate", "[expr][node]") {
+    Scene s;
+    auto& move = s.g.create<tc::nodes::Translate>(-1, 2);  // out(x, y) = in(x + 1, y - 2)
+    move.setInput(0, &s.ramp);
+    REQUIRE(s.expr.setSource("return A(x + 1, y - 2).rgba;").empty());
+
+    const RenderContext ctx{5.0};
+    const auto rois = s.expr.getRegionsOfInterest(ctx, Box2i{0, 0, 256, 256});
+    CHECK(rois[0] == Box2i{1, -2, 257, 254});  // exactly the shifted tile
+    const auto frames = s.expr.getFramesNeeded(ctx);
+    REQUIRE(frames);
+    CHECK((*frames)[0] == std::vector<double>{5.0});
+
+    // Interior: identical to Translate, including across the tiles at x = 256 and y = 0, 256.
+    const Box2i region{200, -5, 520, 290};
+    const auto a = s.ev.readRegion(&s.expr, ctx, region);
+    const auto b = s.ev.readRegion(&move, ctx, region);
+    for (int y = region.y1; y < region.y2; ++y)
+        for (int x = region.x1; x < region.x2; ++x)
+            for (int c = 0; c < 4; ++c) REQUIRE(a.at(c, x, y) == b.at(c, x, y));
+    // Edges clamp: the last column reads the input's last column, the bottom rows its first row.
+    CHECK(s.ev.sample(s.expr, ctx, 599, 100, "rgba.red") == 599.5f);
+    CHECK(s.ev.sample(s.expr, ctx, 10, -10, "rgba.green") == -10.0f);
+}
+
+TEST_CASE("Expression reads other frames; requests follow the code", "[expr][node][frames]") {
+    Scene s;
+    REQUIRE(s.expr.setSource("return vec4(A(x, y, frame - 2).b, A(x, y, frame + 1).b, A(x, y).b, 1.0);").empty());
+    const RenderContext ctx{10.0};
+    const auto frames = s.expr.getFramesNeeded(ctx);
+    REQUIRE(frames);
+    CHECK((*frames)[0] == std::vector<double>{8.0, 10.0, 11.0});
+    CHECK(s.ev.sample(s.expr, ctx, 300, 100, "rgba.red") == 8.0f);
+    CHECK(s.ev.sample(s.expr, ctx, 300, 100, "rgba.green") == 11.0f);
+    CHECK(s.ev.sample(s.expr, ctx, 300, 100, "rgba.blue") == 10.0f);
+}
+
+TEST_CASE("Expression: computed frames need a frame window", "[expr][node][frames]") {
+    Scene s;
+    const std::string src =
+        "float sum = 0.0;\n"
+        "for (int f = frame - 2; f <= frame + 2; f++) sum += A(x, y, f).b;\n"
+        "return vec4(sum);\n";
+    const auto& d = s.expr.setSource(src);
+    REQUIRE(s.expr.ok());
+    REQUIRE(d.size() == 1);
+    CHECK(d[0].severity == tc::expr::Diagnostic::Severity::Warning);
+    CHECK(d[0].line == 2);
+    CHECK(d[0].message.find("set a frame window") != std::string::npos);
+    const RenderContext ctx{10.0};
+    CHECK(s.ev.sample(s.expr, ctx, 3, 3, "rgba.red") == 0.0f);  // frames 8..12 aren't loaded
+
+    s.expr.setFrameWindow(-2, 2);
+    CHECK(s.expr.diagnostics().empty());
+    CHECK((*s.expr.getFramesNeeded(ctx))[0] == std::vector<double>{8, 9, 10, 11, 12});
+    CHECK(s.ev.sample(s.expr, ctx, 3, 3, "rgba.red") == 50.0f);  // 8 + 9 + 10 + 11 + 12
+    // Only the frame is computed; positions are x, y: just the tile.
+    CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{0, 0, 256, 256})[0] == Box2i{0, 0, 256, 256});
+    // Data-dependent positions: the whole input RoD.
+    REQUIRE(s.expr.setSource("return A(int(A(x, y).r) * 2, y).rgba;").empty());
+    CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{0, 0, 256, 256})[0] == Box2i{-20, -10, 600, 300});
+    CHECK(s.ev.sample(s.expr, ctx, 100, 3, "rgba.red") == 200.5f);  // reads x = 200, another tile
+}
+
+TEST_CASE("Expression: uniforms, cache keys, compile errors", "[expr][node][cache]") {
+    Scene s;
+    s.expr.declareUniform("gain", tc::expr::Type::floatType());
+    s.expr.declareUniform("offsets", tc::expr::Type::vec(tc::expr::Scalar::Float, 2), 2);
+    REQUIRE(s.expr.setSource("return vec4(A(x, y).r * gain + offsets[1].y);").empty());
+    const RenderContext ctx{1.0};
+    CHECK(s.ev.sample(s.expr, ctx, 9, 9, "rgba.red") == 0.0f);  // uniforms start at 0
+
+    const auto key0 = s.ev.nodeHash(s.expr, ctx);
+    s.expr.setUniform("gain", {2.0});
+    s.expr.setUniform("offsets", {0, 0, 0, 100});
+    const auto key1 = s.ev.nodeHash(s.expr, ctx);
+    CHECK(key1 != key0);
+    CHECK(s.ev.sample(s.expr, ctx, 9, 9, "rgba.red") == 9.5f * 2.0f + 100.0f);
+
+    s.expr.setSource("return vec4(A(x, y).r * gain + offsets[1].y + 1.0);");
+    CHECK(s.ev.nodeHash(s.expr, ctx) != key1);
+    CHECK(s.ev.sample(s.expr, ctx, 9, 9, "rgba.red") == 9.5f * 2.0f + 101.0f);
+
+    // A compile error renders black and keeps the diagnostics.
+    const auto& d = s.expr.setSource("return vec4(A(x, y).r * gian);");
+    CHECK_FALSE(s.expr.ok());
+    REQUIRE(d.errorCount() == 1);
+    CHECK(d[0].message == "unknown name 'gian'; did you mean 'gain'?");
+    CHECK(s.ev.sample(s.expr, ctx, 9, 9, "rgba.red") == 0.0f);
+
+    CHECK_THROWS_AS(s.expr.setUniform("nope", {1.0}), std::invalid_argument);
+    CHECK_THROWS_AS(s.expr.setUniform("gain", {1.0, 2.0}), std::invalid_argument);
+    CHECK_THROWS_AS(s.expr.declareUniform("x", tc::expr::Type::floatType()), std::invalid_argument);
+    CHECK_THROWS_AS(s.expr.declareUniform("A", tc::expr::Type::floatType()), std::invalid_argument);
+    CHECK_THROWS_AS(s.expr.declareUniform("2b", tc::expr::Type::floatType()), std::invalid_argument);
+}
+
+TEST_CASE("Expression: unconnected and unread inputs", "[expr][node]") {
+    tc::graph::Graph g;
+    auto& ramp = g.create<RgbRamp>(Box2i{0, 0, 100, 100});
+    auto& e = g.create<Expression>(2);
+    e.setInput(0, &ramp);  // B stays unconnected
+    REQUIRE(e.setSource("return vec4(A(x, y).r, B(x, y).r, 0.0, 1.0);").empty());
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    CHECK(ev.sample(e, {}, 7, 7, "rgba.red") == 7.5f);
+    CHECK(ev.sample(e, {}, 7, 7, "rgba.green") == 0.0f);
+
+    REQUIRE(e.setSource("return vec4(1.0);").empty());  // reads nothing: requests nothing
+    const auto frames = e.getFramesNeeded({});
+    CHECK((*frames)[0].empty());
+    CHECK(e.getRegionsOfInterest({}, Box2i{0, 0, 10, 10})[0].empty());
+    CHECK(ev.sample(e, {}, 7, 7, "rgba.alpha") == 1.0f);
+}

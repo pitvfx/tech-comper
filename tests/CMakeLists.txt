@@ -20,6 +20,7 @@ add_executable(tc_tests
   test_expr_sema.cpp
   test_expr_ir.cpp
   test_expr_interp.cpp
+  test_expression_node.cpp
   bench_render.cpp
   bench_reproject.cpp)
 find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
