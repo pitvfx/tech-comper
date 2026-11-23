@@ -25,6 +25,7 @@ bool reservedName(std::string_view s, int numInputs) {
     for (std::string_view k : expr::kBuiltinFnNames)
         if (s == k) return true;
     if (expr::parseTypeName(s)) return true;
+    if (expr::parseFilter(s)) return true;
     for (int i = 0; i < numInputs; ++i)
         if (s == expr::inputName(i)) return true;
     return false;

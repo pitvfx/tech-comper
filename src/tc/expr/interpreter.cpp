@@ -513,9 +513,21 @@ private:
     void sample(const InterpCode::Instr& in, Slot* d) {
         const ir::SampleRef& ref = c_.samples[static_cast<std::size_t>(in.imm)];
         const std::int32_t frame = in.numOperands > 2 ? reg(op(in, 2))->i : a_.frame;
-        float v[4];
-        sampleInput(a_, in.imm, ref.input, in.comps, reg(op(in, 0))->i, reg(op(in, 1))->i, frame, v);
-        for (int i = 0; i < in.comps; ++i) d[i].f = v[i];
+        if (ref.filter == Filter::None) {
+            float v[4];
+            sampleInput(a_, in.imm, ref.input, in.comps, reg(op(in, 0))->i, reg(op(in, 1))->i, frame, v);
+            for (int i = 0; i < in.comps; ++i) d[i].f = v[i];
+        } else if (in.kind == Scalar::Double) {
+            double v[4];
+            sampleFiltered(&a_, in.imm, ref.input, in.comps, reg(op(in, 0))->d, reg(op(in, 1))->d, frame,
+                           static_cast<std::int32_t>(ref.filter), v);
+            for (int i = 0; i < in.comps; ++i) d[i].d = v[i];
+        } else {
+            float v[4];
+            sampleFiltered(&a_, in.imm, ref.input, in.comps, reg(op(in, 0))->f, reg(op(in, 1))->f, frame,
+                           static_cast<std::int32_t>(ref.filter), v);
+            for (int i = 0; i < in.comps; ++i) d[i].f = v[i];
+        }
     }
 
     const InterpCode& c_;

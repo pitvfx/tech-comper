@@ -1,5 +1,7 @@
 #include "tc/expr/kernel_args.h"
 
+#include "tc/expr/filters.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -92,6 +94,8 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.channelBase = channelBase_.data();
     a.channels = channels_.data();
     a.zeroPlane = kZeroPlane;
+    a.sampleFilteredF = static_cast<decltype(a.sampleFilteredF)>(&sampleFiltered);
+    a.sampleFilteredD = static_cast<decltype(a.sampleFilteredD)>(&sampleFiltered);
 }
 
 }  // namespace tc::expr

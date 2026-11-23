@@ -159,6 +159,7 @@ namespace off {
 constexpr int64_t x1 = 0, y1 = 4, x2 = 8, y2 = 12, frame = 16, width = 20, height = 24;
 constexpr int64_t out = 32, outStride = 64, outX1 = 72, outY1 = 76, inputs = 80, numInputs = 88;
 constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120, zeroPlane = 128;
+constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
 constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
@@ -646,9 +647,37 @@ private:
     // The frame -> view -> descriptor part is branch-free (absent things select a zero block, which
     // reads as an empty view), so reads at the same frame share it: LLVM's GVN merges the identical
     // invariant loads (5 reads per frame in the reprojection kernel). Only the pixel fetch branches.
+    // Filtered read through the reference implementation (filters.cpp), called via KernelArgs.
+    Comps sampleFilteredCall(const ir::Inst& I) {
+        const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(I.imm)];
+        const int n = I.type.components();
+        const bool dbl = I.type.scalar == Scalar::Double;
+        llvm::Type* t = dbl ? f64 : f32;
+        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, i32, i32, t, t, i32, i32, ptrTo(t)}, false);
+        llvm::Value* fn = field(ptrTo(fnTy), args_, dbl ? off::sampleFilteredD : off::sampleFilteredF);
+        llvm::Value* dst = b.CreateBitCast(scratch(), ptrTo(t));
+        llvm::Value* frame = I.operands.size() > 2 ? operand(I, 2)[0] : frame_;
+        b.CreateCall(fnTy, fn,
+                     {args_, b.getInt32(I.imm), b.getInt32(ref.input), b.getInt32(n), operand(I, 0)[0], operand(I, 1)[0], frame,
+                      b.getInt32(static_cast<int>(ref.filter)), dst});
+        Comps r;
+        for (int c = 0; c < n; ++c) r.push_back(b.CreateLoad(t, b.CreateInBoundsGEP(t, dst, b.getInt64(c))));  // written by the call: not invariant
+        return r;
+    }
+
+    // Four doubles of stack, allocated once in the entry block.
+    llvm::Value* scratch() {
+        if (!scratch_) {
+            llvm::IRBuilder<> eb(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+            scratch_ = eb.CreateAlloca(llvm::ArrayType::get(f64, 4));
+        }
+        return b.CreateBitCast(scratch_, bytePtr);
+    }
+
     Comps sample(const ir::Inst& I) {
         const int site = I.imm;
         const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
+        if (ref.filter != Filter::None) return sampleFilteredCall(I);
         const int n = I.type.components();
         const Input& in = inputs_[static_cast<std::size_t>(ref.input)];
         llvm::Value* x = operand(I, 0)[0];
@@ -763,6 +792,7 @@ private:
     llvm::Function* fn_;
     llvm::Value* args_;
     llvm::GlobalVariable* zeros_ = nullptr;
+    llvm::AllocaInst* scratch_ = nullptr;
     std::vector<Comps> vals_;
     std::vector<llvm::BasicBlock*> bb_, endBB_;
     llvm::BasicBlock* xLatch_ = nullptr;

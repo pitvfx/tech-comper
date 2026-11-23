@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "tc/expr/diagnostic.h"
+#include "tc/expr/filters.h"
 #include "tc/expr/types.h"
 
 // Typed SSA IR of an expression kernel. Owned by the project and independent of LLVM, so the
@@ -73,6 +74,7 @@ struct Block {
 struct SampleRef {
     int input = 0;
     std::vector<std::string> channels;
+    Filter filter = Filter::None;  // None: exact read at int positions; else filtered at real positions
 };
 
 struct Function {

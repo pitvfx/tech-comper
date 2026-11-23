@@ -137,4 +137,16 @@ std::int32_t filterWeights(Filter f, T u, T* w) {
     return first;
 }
 
+struct KernelArgs;
+
+// Filtered read of input `input` at (px, py) and `frame` for sample site `site` with `n` channels,
+// into dst[0..n): the reference implementation of A(px, py, frame, filter). Taps clamp to the view;
+// a frame not loaded, an empty view or a missing channel gives 0. Accumulation, per channel:
+//   row_j = ((wx0*p(0,j) + wx1*p(1,j)) + ...),   result = ((wy0*row_0 + wy1*row_1) + ...)
+// The interpreter calls these; JIT code calls them when a footprint isn't inside one tile.
+void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, std::int32_t n, float px, float py,
+                    std::int32_t frame, std::int32_t filter, float* dst);
+void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, std::int32_t n, double px, double py,
+                    std::int32_t frame, std::int32_t filter, double* dst);
+
 }  // namespace tc::expr

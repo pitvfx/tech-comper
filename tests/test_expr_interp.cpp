@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
@@ -186,6 +187,44 @@ TEST_CASE("Interpreter: input samples, edges, frames and channels", "[expr][inte
     CHECK(frames("return vec4(A(x, y, frame - 50).b);") == 0.0f);
     // Missing channel reads 0.
     CHECK(fx.at("return vec4(A(x, y).motion.u + 1.0);") == 1.0f);
+}
+
+TEST_CASE("Interpreter: filtered reads", "[expr][interp][filters]") {
+    Fixture fx;
+    // The ramp: r = x + 0.25, g = y, b = frame, a = 0.5, depth = 100 + x, per pixel. Pixel centres
+    // are at i + 0.5, so bilinear at position u gives (u - 0.5) + 0.25 = u - 0.25 inside the image.
+    const auto lin = fx.run("return vec4(A(float(x) * 0.37 + 2.0, float(y) * 0.81 + 3.0).rgba);", Box2i{0, 0, 40, 30});
+    for (int y = 0; y < 30; ++y)
+        for (int x = 0; x < 40; ++x) {
+            REQUIRE(lin.at(0, x, y) == Catch::Approx(float(x) * 0.37f + 2.0f - 0.25f).margin(1e-5));
+            REQUIRE(lin.at(1, x, y) == Catch::Approx(float(y) * 0.81f + 3.0f - 0.5f).margin(1e-5));
+            REQUIRE(lin.at(3, x, y) == 0.5f);
+        }
+    // At a pixel centre, interpolating filters return the pixel; impulse returns the pixel containing
+    // the point.
+    for (std::string f : {"bilinear", "cubic", "keys", "simon", "rifman", "lanczos4", "lanczos6", "sinc4"}) {
+        INFO(f);
+        CHECK(fx.at("return vec4(A(12.5, 34.5, frame, " + f + ").r);") == Catch::Approx(12.25f).margin(1e-5));
+    }
+    CHECK(fx.at("return vec4(A(12.9, 34.1, frame, impulse).r);") == 12.25f);
+    CHECK(fx.at("return vec4(A(-0.1, 34.1, frame, impulse).r);") == 0.25f);  // pixel -1, clamped to 0
+    // Smoothing filters on a ramp: still the ramp (they reproduce linear functions).
+    CHECK(fx.at("return vec4(A(20.3, 40.0, frame, mitchell).g);") == Catch::Approx(39.5f).margin(1e-4));
+    // Constant channel: every filter gives the constant, also where taps clamp at the edge.
+    for (std::string f : {"impulse", "bilinear", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
+                          "lanczos4", "lanczos6", "sinc4"}) {
+        INFO(f);
+        CHECK(fx.at("return vec4(A(1.3, 197.9, frame, " + f + ").a);") == Catch::Approx(0.5f).margin(1e-6));
+    }
+    // Edges clamp: far left reads column 0.
+    CHECK(fx.at("return vec4(A(-50.0, 10.0).r);") == 0.25f);
+    // Double positions: double result.
+    CHECK(fx.at("double u = 10.5; return vec4(float(A(u, 3.5).depth.Z - 110.0));") == 0.0f);
+    // Frames and channels as for exact reads.
+    auto framed = [&](const std::string& src) { return fx.run(src, Box2i{3, 3, 4, 4}, 10, {9, 10, 12}).at(0, 3, 3); };
+    CHECK(framed("return vec4(A(5.5, 5.5, frame - 1, cubic).b);") == Catch::Approx(9.0f));
+    CHECK(framed("return vec4(A(5.5, 5.5, frame + 1, cubic).b);") == 0.0f);  // frame 11 not loaded
+    CHECK(fx.at("return vec4(A(5.2, 5.7, frame, lanczos6).motion.u + 1.0);") == 1.0f);
 }
 
 TEST_CASE("Interpreter: uniforms and array indices clamp", "[expr][interp]") {
