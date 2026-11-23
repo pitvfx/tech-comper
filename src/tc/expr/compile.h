@@ -9,6 +9,8 @@
 #include "tc/expr/host.h"
 #include "tc/expr/interpreter.h"
 #include "tc/expr/ir.h"
+#include "tc/expr/jit.h"
+#include "tc/expr/kernel_args.h"
 
 namespace tc::expr {
 
@@ -18,6 +20,11 @@ struct Program {
     ir::Function function;
     std::vector<InputAccess> access;  // per input
     InterpCode interp;
+    std::shared_ptr<const JitKernel> jit;  // null without the JIT (or if it failed: then a warning says so)
+};
+
+struct CompileOptions {
+    bool jit = true;  // also compile machine code, when the JIT is built in
 };
 
 struct CompileResult {
@@ -26,7 +33,19 @@ struct CompileResult {
     bool ok() const { return program != nullptr; }
 };
 
-// Source -> tokens -> AST -> checked AST -> SSA IR (+ uniformity and access analysis) -> interpreter code.
-CompileResult compile(std::string_view source, const HostInterface& host);
+// Source -> tokens -> AST -> checked AST -> SSA IR (+ uniformity and access analysis) -> interpreter
+// code and, with the JIT, machine code (cached per source + host interface for the process).
+CompileResult compile(std::string_view source, const HostInterface& host, const CompileOptions& options = {});
+
+enum class Backend {
+    Auto,         // the JIT when the program has machine code, else the interpreter
+    Interpreter,  // always the interpreter (reference)
+    Jit,          // machine code; throws std::runtime_error if the program has none
+};
+
+// Runs the program over `box`, writing rgba into channels 0-3 of `out` (which must cover `box` and
+// have at least 4 channels). Both backends give identical results.
+void execute(const Program& program, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out,
+             Backend backend = Backend::Auto);
 
 }  // namespace tc::expr

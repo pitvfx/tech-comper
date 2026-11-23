@@ -8,6 +8,12 @@ endif()
 
 tc_add_module(expr SOURCES ${_expr_sources} DEPS tc::image)
 
+# The interpreter defines the DSL's arithmetic: a*b + c must stay two roundings, as in the JIT's
+# code, so compilers must not contract it into an FMA (-march=native enables FMA).
+if(NOT MSVC)
+  set_source_files_properties(interpreter.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
+
 if(TC_ENABLE_JIT)
   # LLVM is private to tc_expr: no LLVM types in tc/expr headers. SYSTEM: LLVM's headers don't
   # build cleanly with our warning flags.
