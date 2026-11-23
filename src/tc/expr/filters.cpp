@@ -10,6 +10,53 @@ std::optional<Filter> parseFilter(std::string_view name) {
     return std::nullopt;
 }
 
+template <class T>
+std::int32_t filterWeights(Filter f, T u, T* w) {
+    if (f == Filter::Impulse) {
+        w[0] = T(1);
+        return tapIndex(std::floor(u));
+    }
+    const T t = u - T(0.5);
+    const T base = std::floor(t);
+    const T frac = t - base;
+    const int r = filterRadius(f);
+    const std::int32_t first = tapIndex(base) - r + 1;
+    if (f == Filter::Bilinear) {
+        w[0] = T(1) - frac;
+        w[1] = frac;
+        return first;
+    }
+    if (isCubic(f)) {
+        const CubicCoefficients k = cubicCoefficients(f);
+        auto poly = [&](const double* a, T x) {
+            return ((T(a[0]) * x + T(a[1])) * x + T(a[2])) * x + T(a[3]);
+        };
+        // Distances |d_k| for k = 0..3: 1 + f, f, 1 - f, 2 - f (outer, inner, inner, outer).
+        w[0] = poly(k.outer, T(1) + frac);
+        w[1] = poly(k.inner, frac);
+        w[2] = poly(k.inner, T(1) - frac);
+        w[3] = poly(k.outer, T(2) - frac);
+        return first;
+    }
+    // Windowed sinc: sinc(x) * sinc(x / a), sinc(x) = sin(pi x) / (pi x), weight 1 at x = 0;
+    // normalised so the weights sum to 1. |d_k| = (r - 1 - k) + f for k < r, (k - r + 1) - f above.
+    const T a = T(sincLobes(f));
+    T sum = T(0);
+    for (int k = 0; k < 2 * r; ++k) {
+        const T x = k < r ? T(r - 1 - k) + frac : T(k - r + 1) - frac;
+        const T px = T(kPi) * x;
+        const T pxa = px / a;
+        const T v = x == T(0) ? T(1) : (std::sin(px) / px) * (std::sin(pxa) / pxa);
+        w[k] = v;
+        sum = k == 0 ? v : sum + v;
+    }
+    for (int k = 0; k < 2 * r; ++k) w[k] = w[k] / sum;
+    return first;
+}
+
+template std::int32_t filterWeights<float>(Filter, float, float*);
+template std::int32_t filterWeights<double>(Filter, double, double*);
+
 namespace {
 
 template <class T>
