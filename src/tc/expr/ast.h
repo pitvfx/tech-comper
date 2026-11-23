@@ -63,7 +63,9 @@ struct Expr {
     std::vector<std::string> channels;         // Sample: channel names, e.g. {"rgba.red", ...}
 };
 
-enum class StmtKind { Block, VarDecl, Assign, IncDec, ExprStmt, If, For, While, Break, Continue, Return };
+// Splat is created by sema from an ExprStmt `splat(...)`: value = the call, with operands
+// [px, py, value (dvec4), weight (double)] and builtin = the Filter.
+enum class StmtKind { Block, VarDecl, Assign, IncDec, ExprStmt, If, For, While, Break, Continue, Return, Splat };
 enum class AssignOp { Set, Add, Sub, Mul, Div };
 
 std::string_view opSpelling(AssignOp op);

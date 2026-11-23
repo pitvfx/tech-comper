@@ -312,6 +312,7 @@ public:
                 x_ = x;
                 y_ = y;
                 const Slot* rgba = pixel();
+                if (!rgba) continue;  // splat kernel: nothing to write
                 const std::int64_t o = std::int64_t(y - a_.outY1) * a_.outStride + (x - a_.outX1);
                 for (int ch = 0; ch < 4; ++ch)
                     if (a_.out[ch]) a_.out[ch][o] = rgba[ch].f;
@@ -328,7 +329,7 @@ private:
             const InterpCode::Instr* end = in + bc.count - 1;  // the terminator
             for (; in != end; ++in) exec(*in);
             const InterpCode::Instr& t = *end;
-            if (t.op == Op::Ret) return &regs_[op(t, 0).slot];
+            if (t.op == Op::Ret) return t.numOperands ? &regs_[op(t, 0).slot] : nullptr;
             const std::uint32_t k = (t.op == Op::CondBr && regs_[op(t, 0).slot].i == 0) ? 1 : 0;
             b = follow(c_.edges[t.edge[k]]);
         }
@@ -503,6 +504,15 @@ private:
             std::memcpy(d, tmp, static_cast<std::size_t>(n) * sizeof(Slot));
             return;
         }
+        case Op::Splat: {
+            const auto& p = op(in, 0);
+            double value[4];
+            for (int i = 0; i < 4; ++i) value[i] = reg(op(in, 2))[i].d;
+            const double weight = reg(op(in, 3))->d;
+            if (p.kind == Scalar::Double) splatInto(&a_, in.imm, reg(p)->d, reg(op(in, 1))->d, value, weight);
+            else splatInto(&a_, in.imm, reg(p)->f, reg(op(in, 1))->f, value, weight);
+            return;
+        }
         case Op::Phi:
         case Op::Br:
         case Op::CondBr:
@@ -542,7 +552,7 @@ void interpret(const InterpCode& code, const KernelArgs& args) { Machine(code, a
 
 void interpret(const InterpCode& code, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out) {
     if (box.empty()) return;
-    const KernelCall call(code.samples, code.uniforms, ctx, box, out);
+    const KernelCall call(code.samples, code.uniforms, ctx, box, &out);
     interpret(code, call.args());
 }
 

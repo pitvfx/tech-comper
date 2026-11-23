@@ -114,7 +114,8 @@ void analyzeUniformity(Function& f) {
                 case Op::Builtin:
                     vary = I.imm == static_cast<int>(BuiltinVar::X) || I.imm == static_cast<int>(BuiltinVar::Y);
                     break;
-                case Op::Sample: vary = true; break;
+                case Op::Sample:
+                case Op::Splat: vary = true; break;  // a side effect: never hoisted into the prologue
                 case Op::Phi:
                     for (std::size_t i = 0; i < I.operands.size() && !vary; ++i)
                         vary = varyingAt(I.operands[i], f.blocks[b].preds[i]);

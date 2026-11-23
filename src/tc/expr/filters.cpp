@@ -1,5 +1,8 @@
 #include "tc/expr/filters.h"
 
+#include <cmath>
+#include <limits>
+
 #include "tc/expr/kernel_args.h"
 
 namespace tc::expr {
@@ -97,7 +100,37 @@ void sampleFilteredT(const KernelArgs& a, std::int32_t site, std::int32_t input,
     }
 }
 
+template <class T>
+void splatIntoT(const KernelArgs& a, Filter filter, T px, T py, const double* value, double weight) {
+    if (!(std::fabs(px) < std::numeric_limits<T>::infinity()) || !(std::fabs(py) < std::numeric_limits<T>::infinity()))
+        return;  // NaN or infinite position: dropped
+    T wx[kMaxFilterTaps], wy[kMaxFilterTaps];
+    const std::int32_t ix0 = filterWeights(filter, px, wx);
+    const std::int32_t iy0 = filterWeights(filter, py, wy);
+    const int taps = filterTaps(filter);
+    for (int j = 0; j < taps; ++j) {
+        const std::int32_t y = iy0 + j;
+        if (y < a.accY1 || y >= a.accY2) continue;
+        for (int i = 0; i < taps; ++i) {
+            const std::int32_t x = ix0 + i;
+            if (x < a.accX1 || x >= a.accX2) continue;
+            const T w = wx[i] * wy[j];
+            const double wd = double(w) * weight;
+            const std::int64_t off = std::int64_t(y - a.accY1) * a.accStride + (x - a.accX1);
+            for (int c = 0; c < 4; ++c) a.accum[c][off] += wd * value[c];
+            a.accum[4][off] += wd;
+        }
+    }
+}
+
 }  // namespace
+
+void splatInto(const KernelArgs* a, std::int32_t filter, float px, float py, const double* value, double weight) {
+    splatIntoT(*a, static_cast<Filter>(filter), px, py, value, weight);
+}
+void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, const double* value, double weight) {
+    splatIntoT(*a, static_cast<Filter>(filter), px, py, value, weight);
+}
 
 void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, std::int32_t n, float px, float py,
                     std::int32_t frame, std::int32_t filter, float* dst) {

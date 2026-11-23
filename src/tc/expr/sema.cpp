@@ -98,7 +98,7 @@ public:
     void run() {
         ast_.varTypes.clear();
         block(ast_.root, false);
-        if (!terminates(ast_.root) && !d_.hasErrors()) {
+        if (host_.kind == KernelKind::Gather && !terminates(ast_.root) && !d_.hasErrors()) {
             SourceLoc end{1, 1};
             if (!ast_.root->body.empty()) end = ast_.root->body.back()->loc;
             d_.error(end, "not every path returns a value; end the code with 'return vec4(...);'");
@@ -220,6 +220,7 @@ private:
         case StmtKind::Block: block(s); return;
         case StmtKind::VarDecl: declare(s); return;
         case StmtKind::Assign: assign(s); return;
+        case StmtKind::Splat: return;  // already checked (created by splatStmt)
         case StmtKind::IncDec: {
             // a++ -> a = a + 1
             Expr* one = ast_.newExpr(ExprKind::IntLit, s->loc);
@@ -237,6 +238,10 @@ private:
             return;
         }
         case StmtKind::ExprStmt:
+            if (s->value->kind == ExprKind::Call && s->value->name == "splat") {
+                splatStmt(s);
+                return;
+            }
             expr(s->value);
             if (!isError(s->value->type)) d_.error(s->loc, "this expression does nothing; assign it to a variable or return it");
             return;
@@ -267,6 +272,14 @@ private:
                 d_.error(s->loc, quoted(s->kind == StmtKind::Break ? "break" : "continue") + " is only allowed inside a loop");
             return;
         case StmtKind::Return:
+            if (host_.kind == KernelKind::Splat) {
+                if (s->value) {
+                    expr(s->value);
+                    d_.error(s->value->loc, "a Splat kernel doesn't return a colour: write with splat(...), and use "
+                                            "'return;' to stop early");
+                }
+                return;
+            }
             if (!s->value) {
                 d_.error(s->loc, "return needs the output colour, e.g. 'return vec4(r, g, b, a);'");
                 return;
@@ -318,6 +331,7 @@ private:
         else if (parseTypeName(s->name)) clash = "a type";
         else if (builtinFn(s->name)) clash = "a function";
         else if (parseFilter(s->name)) clash = "a filter";
+        else if (s->name == "splat") clash = "a function";
         if (!clash.empty()) {
             d_.error(s->nameLoc, quoted(s->name) + " is " + clash + "; pick another name");
         } else if (scopes_.back().count(s->name)) {
@@ -698,20 +712,7 @@ private:
         const std::string name(c->name);
         // A trailing filter name: only recognised as the last argument, after a position.
         Filter filter = Filter::None;
-        if (args.size() >= 3 && args.back()->kind == ExprKind::Name) {
-            const std::string_view last = args.back()->name;
-            if (auto f = parseFilter(last)) {
-                filter = *f;
-                args.pop_back();
-            } else if (findLocal(last) < 0 && !builtinVar(last) && findUniform(last) < 0) {
-                std::vector<std::string> names(std::begin(kFilterNames) + 1, std::end(kFilterNames));
-                const std::string guess = closestMatch(last, names);
-                if (!guess.empty()) {
-                    fail(e, args.back()->loc, "unknown filter " + quoted(last) + "; did you mean " + quoted(guess) + "?");
-                    return;
-                }
-            }
-        }
+        if (!trailingFilter(e, args, 3, filter)) return;
         e->operands = args;
         e->type = n == 1 ? Type::floatType() : Type::vec(Scalar::Float, static_cast<int>(n));
         if (args.size() < 2 || args.size() > 3) {
@@ -758,9 +759,108 @@ private:
         e->type = n == 1 ? Type{kind, 1, 1} : Type::vec(kind, static_cast<int>(n));
     }
 
+    // A filter keyword as the last of at least `minArgs` arguments: removed from args into `filter`.
+    // A near-miss of a filter name that isn't a variable is an error ("did you mean").
+    bool trailingFilter(Expr* e, std::vector<Expr*>& args, std::size_t minArgs, Filter& filter) {
+        if (args.size() < minArgs || args.back()->kind != ExprKind::Name) return true;
+        const std::string_view last = args.back()->name;
+        if (auto f = parseFilter(last)) {
+            filter = *f;
+            args.pop_back();
+            return true;
+        }
+        if (findLocal(last) < 0 && !builtinVar(last) && findUniform(last) < 0) {
+            std::vector<std::string> names(std::begin(kFilterNames) + 1, std::end(kFilterNames));
+            const std::string guess = closestMatch(last, names);
+            if (!guess.empty()) {
+                fail(e, args.back()->loc, "unknown filter " + quoted(last) + "; did you mean " + quoted(guess) + "?");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // splat(px, py, value[, weight][, filter]) in a Splat kernel. Rewritten to a Splat statement
+    // whose call has exactly [px, py, value as dvec4, weight as double] and builtin = the filter.
+    void splatStmt(Stmt* s) {
+        Expr* c = s->value;
+        const SourceLoc loc = c->loc;
+        if (host_.kind != KernelKind::Splat) {
+            for (Expr*& a : c->operands) expr(a);
+            d_.error(loc, "splat(...) only works in a Splat node; an Expression node returns its colour");
+            return;
+        }
+        std::vector<Expr*> args = c->operands;
+        Filter filter = Filter::None;
+        if (!trailingFilter(c, args, 4, filter)) return;
+        if (filter == Filter::None) filter = Filter::Bilinear;
+        const auto usage = [&] {
+            d_.error(loc, "splat takes a position, a vec4 value, optionally a weight and a filter: "
+                          "splat(px, py, value), splat(px, py, value, weight, parzen)");
+        };
+        if (args.size() < 3 || args.size() > 4) return usage();
+        c->operands = args;
+        bool ok = true;
+        for (Expr*& a : c->operands) {
+            expr(a);
+            ok = ok && !isError(a->type);
+        }
+        if (!ok) return;
+        if (!splatFootprint(filter)) {
+            d_.error(loc, "'" + std::string(filterName(filter)) +
+                              "' can't splat (negative weights or no footprint); use impulse, bilinear or parzen");
+            return;
+        }
+        Expr*& px = c->operands[0];
+        Expr*& py = c->operands[1];
+        for (Expr* p : {px, py}) {
+            if (p->type == Type::intType()) {
+                d_.error(p->loc, "splat positions are pixel coordinates (centres at i + 0.5); use float(x) + 0.5");
+                return;
+            }
+            if (!p->type.isScalar() || !p->type.isNumeric()) {
+                finish(p);
+                d_.error(p->loc, "a splat position must be a number, found " + typeName(p->type));
+                return;
+            }
+        }
+        const Scalar kind = px->type.scalar == Scalar::Double || py->type.scalar == Scalar::Double ? Scalar::Double : Scalar::Float;
+        coerce(px, Type{kind, 1, 1});
+        coerce(py, Type{kind, 1, 1});
+        Expr*& value = c->operands[2];
+        if (!value->type.isVector() || value->type.rows != 4 || !value->type.isReal()) {
+            finish(value);
+            d_.error(value->loc, "splat writes a vec4 (r, g, b, a), found " + typeName(value->type));
+            return;
+        }
+        coerce(value, Type::vec(Scalar::Double, 4));
+        if (c->operands.size() == 3) {
+            Expr* one = ast_.newExpr(ExprKind::RealLit, loc);
+            one->realValue = 1.0;
+            one->type = Type::doubleType();
+            c->operands.push_back(one);
+        } else {
+            Expr*& w = c->operands[3];
+            if (!w->type.isScalar() || !w->type.isNumeric()) {
+                finish(w);
+                d_.error(w->loc, "a splat weight must be a number, found " + typeName(w->type));
+                return;
+            }
+            coerce(w, Type::doubleType());
+        }
+        c->builtin = static_cast<int>(filter);
+        c->type = Type::voidType();
+        s->kind = StmtKind::Splat;
+    }
+
     // ---- calls: constructors, built-ins, inputs ------------------------------------------
 
     void call(Expr* e) {
+        if (e->name == "splat" && findLocal(e->name) < 0) {
+            for (Expr*& a : e->operands) expr(a);
+            fail(e, e->loc, "splat(...) is a statement: write it on its own, not inside an expression");
+            return;
+        }
         if (isInputCall(e)) {
             for (Expr*& a : e->operands) expr(a);
             fail(e, e->loc, quoted(e->name) + "(...) needs a channel after it, e.g. " + std::string(e->name) + "(x, y).rgb");

@@ -47,6 +47,8 @@ inline constexpr int kMaxFilterTaps = 8;
 
 inline constexpr bool isCubic(Filter f) { return f >= Filter::Cubic && f <= Filter::Notch; }
 inline constexpr bool isWindowedSinc(Filter f) { return f >= Filter::Lanczos4 && f <= Filter::Sinc4; }
+// Footprints a splat may use: no negative weights (they make normalised splatting unstable).
+inline constexpr bool splatFootprint(Filter f) { return f == Filter::Impulse || f == Filter::Bilinear || f == Filter::Parzen; }
 
 // Mitchell-Netravali B, C. Nuke's names; cubic = (0, 0), parzen = cubic B-spline.
 struct CubicBC {
@@ -114,5 +116,14 @@ void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, 
                     std::int32_t frame, std::int32_t filter, float* dst);
 void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, std::int32_t n, double px, double py,
                     std::int32_t frame, std::int32_t filter, double* dst);
+
+// splat(px, py, value, weight, filter): accumulates into KernelArgs::accum. Taps outside the
+// accumulation box are dropped. For tap (i, j), in this order:
+//   w = wx_i * wy_j (in the positions' type),  wd = double(w) * weight,
+//   accum[c] += wd * value[c] for c = 0..3,  accum[4] += wd
+// taps j-major, then i. A splat at a NaN or infinite position is dropped. The interpreter calls
+// these; JIT code calls them off its fast path.
+void splatInto(const KernelArgs* a, std::int32_t filter, float px, float py, const double* value, double weight);
+void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, const double* value, double weight);
 
 }  // namespace tc::expr

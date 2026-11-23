@@ -36,10 +36,11 @@ enum class Op : std::uint8_t {
     Insert,                   // [v, scalar]: v with component imm replaced
     MatVec, VecMat, MatMat,   // row-major mat3 products
     Call,                     // imm = BuiltinFn
+    Splat,                    // [px, py, value (dvec4), weight (double)], imm = Filter: accumulate (a side effect)
     Phi,                      // one operand per predecessor of the block, in Block::preds order
     Br,                       // -> target[0]
     CondBr,                   // [cond] -> target[0] if true, target[1] if false
-    Ret,                      // [vec4]
+    Ret,                      // [vec4] in gather kernels, [] in splat kernels
 };
 
 const char* opName(Op op);

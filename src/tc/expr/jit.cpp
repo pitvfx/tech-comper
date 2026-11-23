@@ -160,6 +160,7 @@ constexpr int64_t x1 = 0, y1 = 4, x2 = 8, y2 = 12, frame = 16, width = 20, heigh
 constexpr int64_t out = 32, outStride = 64, outX1 = 72, outY1 = 76, inputs = 80, numInputs = 88;
 constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120, zeroPlane = 128;
 constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
+constexpr int64_t accum = 152, accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
 constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
@@ -424,6 +425,9 @@ private:
         case Op::VecMat:
         case Op::MatMat: return matrix(I);
         case Op::Call: return call(I);
+        case Op::Splat:
+            splat(I);
+            return {};
         case Op::Phi:
         case Op::Br:
         case Op::CondBr:
@@ -909,6 +913,17 @@ private:
         return r;
     }
 
+    // splat(px, py, value, weight, filter): through the reference implementation for now.
+    void splat(const ir::Inst& I) {
+        const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
+        llvm::Type* t = dbl ? f64 : f32;
+        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, t, t, ptrTo(f64), f64}, false);
+        llvm::Value* fn = field(ptrTo(fnTy), args_, dbl ? off::splatD : off::splatF);
+        llvm::Value* value = b.CreateBitCast(scratch(), ptrTo(f64));
+        for (int c = 0; c < 4; ++c) b.CreateStore(operand(I, 2)[static_cast<std::size_t>(c)], b.CreateInBoundsGEP(f64, value, b.getInt64(c)));
+        b.CreateCall(fnTy, fn, {args_, b.getInt32(I.imm), operand(I, 0)[0], operand(I, 1)[0], value, operand(I, 3)[0]});
+    }
+
     // The first sample site with the same input and channels: its channel table is identical.
     std::size_t canonicalSite(int site) const {
         const ir::SampleRef& s = f_.samples[static_cast<std::size_t>(site)];
@@ -922,6 +937,10 @@ private:
         case Op::Br: b.CreateBr(bb_[I.target[0]]); return;
         case Op::CondBr: b.CreateCondBr(operand(I, 0)[0], bb_[I.target[0]], bb_[I.target[1]]); return;
         case Op::Ret: {
+            if (I.operands.empty()) {  // splat kernel: nothing to store
+                b.CreateBr(xLatch_);
+                return;
+            }
             llvm::Value* o = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(y_, outY1_), i64), outStride_),
                                          b.CreateSExt(b.CreateSub(x_, outX1_), i64));
             for (int c = 0; c < 4; ++c) b.CreateStore(operand(I, 0)[static_cast<std::size_t>(c)], elementPtr(f32, out_[c], o));
