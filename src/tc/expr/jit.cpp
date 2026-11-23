@@ -334,6 +334,13 @@ private:
             r.views = field(bytePtr, in, off::inViews);
             inputs_.push_back(r);
         }
+        // Splat accumulators (only splat kernels have them).
+        for (int c = 0; c < 5; ++c) accum_[c] = field(bytePtr, args_, off::accum + 8 * c);
+        accStride_ = field(i64, args_, off::accStride);
+        accX1_ = field(i32, args_, off::accX1);
+        accY1_ = field(i32, args_, off::accY1);
+        accX2_ = field(i32, args_, off::accX2);
+        accY2_ = field(i32, args_, off::accY2);
         llvm::Value* channelBase = field(bytePtr, args_, off::channelBase);
         channels_ = field(bytePtr, args_, off::channels);
         zeroPlaneField_ = at(args_, off::zeroPlane);  // the address: selected, then loaded
@@ -913,8 +920,62 @@ private:
         return r;
     }
 
-    // splat(px, py, value, weight, filter): through the reference implementation for now.
+    // splat(px, py, value, weight, filter), as splatInto() in filters.cpp: non-finite positions are
+    // dropped; weights inline; when the footprint lies inside the target, unrolled load-add-store
+    // per tap (j-major, then i; channels 0..3, then the weight); otherwise the reference call.
+    // Accumulator loads are not invariant: the kernel writes them.
     void splat(const ir::Inst& I) {
+        const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
+        llvm::Type* t = dbl ? f64 : f32;
+        const auto filter = static_cast<Filter>(I.imm);
+        llvm::Value* px = operand(I, 0)[0];
+        llvm::Value* py = operand(I, 1)[0];
+        llvm::Value* inf = llvm::ConstantFP::getInfinity(t);
+        llvm::Value* finite = b.CreateAnd(b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, px), inf),
+                                          b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, py), inf));
+        auto* body = llvm::BasicBlock::Create(C, "sp.body", fn_);
+        auto* fast = llvm::BasicBlock::Create(C, "sp.fast", fn_);
+        auto* slow = llvm::BasicBlock::Create(C, "sp.slow", fn_);
+        auto* done = llvm::BasicBlock::Create(C, "sp.done", fn_);
+        b.CreateCondBr(finite, body, done);
+
+        b.SetInsertPoint(body);
+        std::vector<llvm::Value*> wx, wy;
+        llvm::Value* ix0 = filterWeightsIR(filter, t, px, wx);
+        llvm::Value* iy0 = filterWeightsIR(filter, t, py, wy);
+        const int taps = filterTaps(filter);
+        llvm::Value* inside =
+            b.CreateAnd(b.CreateAnd(b.CreateICmpSGE(ix0, accX1_), b.CreateICmpSLT(b.CreateAdd(ix0, b.getInt32(taps - 1)), accX2_)),
+                        b.CreateAnd(b.CreateICmpSGE(iy0, accY1_), b.CreateICmpSLT(b.CreateAdd(iy0, b.getInt32(taps - 1)), accY2_)));
+        b.CreateCondBr(inside, fast, slow);
+
+        b.SetInsertPoint(fast);
+        llvm::Value* base = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(iy0, accY1_), i64), accStride_),
+                                        b.CreateSExt(b.CreateSub(ix0, accX1_), i64));
+        const Comps& value = operand(I, 2);
+        llvm::Value* weight = operand(I, 3)[0];
+        for (int j = 0; j < taps; ++j)
+            for (int i = 0; i < taps; ++i) {
+                llvm::Value* w = b.CreateFMul(wx[static_cast<std::size_t>(i)], wy[static_cast<std::size_t>(j)]);
+                if (!dbl) w = b.CreateFPExt(w, f64);
+                llvm::Value* wd = b.CreateFMul(w, weight);
+                llvm::Value* o = b.CreateAdd(base, b.CreateAdd(b.CreateMul(accStride_, b.getInt64(j)), b.getInt64(i)));
+                for (int c = 0; c < 5; ++c) {
+                    llvm::Value* p = elementPtr(f64, accum_[c], o);
+                    llvm::Value* add = c < 4 ? b.CreateFMul(wd, value[static_cast<std::size_t>(c)]) : wd;
+                    b.CreateStore(b.CreateFAdd(b.CreateLoad(f64, b.CreateBitCast(p, ptrTo(f64))), add), b.CreateBitCast(p, ptrTo(f64)));
+                }
+            }
+        b.CreateBr(done);
+
+        b.SetInsertPoint(slow);
+        splatCall(I);
+        b.CreateBr(done);
+        b.SetInsertPoint(done);
+    }
+
+    // The reference splat (filters.cpp), called through KernelArgs.
+    void splatCall(const ir::Inst& I) {
         const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
         llvm::Type* t = dbl ? f64 : f32;
         auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, t, t, ptrTo(f64), f64}, false);
@@ -967,6 +1028,8 @@ private:
     llvm::PHINode *x_ = nullptr, *y_ = nullptr;
     llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *zeroPlaneField_;
     llvm::Value* out_[4];
+    llvm::Value* accum_[5];
+    llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_;
     std::vector<Input> inputs_;
     std::vector<llvm::Value*> siteBase_, uPtr_, uLen_;
 };
