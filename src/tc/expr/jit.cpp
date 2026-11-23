@@ -264,6 +264,9 @@ public:
 
 private:
     using Comps = std::vector<llvm::Value*>;
+    struct Input {
+        llvm::Value *frameBase, *frameCount, *frameToView, *views;
+    };
 
     llvm::Type* scalarType(Scalar s) const {
         switch (s) {
@@ -674,17 +677,15 @@ private:
         return b.CreateBitCast(scratch_, bytePtr);
     }
 
-    Comps sample(const ir::Inst& I) {
-        const int site = I.imm;
-        const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
-        if (ref.filter != Filter::None) return sampleFilteredCall(I);
-        const int n = I.type.components();
-        const Input& in = inputs_[static_cast<std::size_t>(ref.input)];
-        llvm::Value* x = operand(I, 0)[0];
-        llvm::Value* y = operand(I, 1)[0];
-        llvm::Value* frame = I.operands.size() > 2 ? operand(I, 2)[0] : frame_;
-        llvm::Value* zero = llvm::ConstantFP::get(f32, 0.0);
-
+    // The view an input read uses, looked up branch-free (absent things select the zero block, which
+    // reads as an empty view), so reads at the same frame share it: LLVM's GVN merges the identical
+    // invariant loads (5 reads per frame in the reprojection kernel).
+    struct View {
+        llvm::Value *bx1, *by1, *bx2, *by2, *tx1, *ty1, *tilesX, *slots, *planes, *nonEmpty;
+        std::vector<llvm::Value*> channel;  // per channel of the read: plane index in the view, or -1
+    };
+    View viewLookup(int site, const Input& in, int n, llvm::Value* frame) {
+        View v;
         llvm::Value* rel = b.CreateSub(b.CreateSExt(frame, i64), b.CreateSExt(in.frameBase, i64));
         llvm::Value* inRange = b.CreateICmpULT(rel, b.CreateZExt(in.frameCount, i64));
         llvm::Value* kPtr = b.CreateSelect(inRange, b.CreateBitCast(elementPtr(i32, in.frameToView, rel), bytePtr), zeros());
@@ -693,25 +694,189 @@ private:
         llvm::Value* kSafe = b.CreateSelect(haveView, k, b.getInt32(0));
         llvm::Value* d = b.CreateSelect(haveView, b.CreateInBoundsGEP(i8, in.views, b.CreateMul(b.CreateSExt(kSafe, i64), b.getInt64(off::descSize))),
                                         zeros());
-        llvm::Value* bx1 = field(i32, d, off::descX1);
-        llvm::Value* by1 = field(i32, d, off::descY1);
-        llvm::Value* bx2 = field(i32, d, off::descX2);
-        llvm::Value* by2 = field(i32, d, off::descY2);
-        llvm::Value* tx1 = field(i32, d, off::descTx1);
-        llvm::Value* ty1 = field(i32, d, off::descTy1);
-        llvm::Value* tilesX = field(i32, d, off::descTilesX);
-        llvm::Value* slots = field(bytePtr, d, off::descSlots);
-        llvm::Value* planes = field(bytePtr, d, off::descPlanes);
-        // Channel indices of this read for view k. Sites reading the same input and channels share
-        // one table, so their loads merge too.
+        v.bx1 = field(i32, d, off::descX1);
+        v.by1 = field(i32, d, off::descY1);
+        v.bx2 = field(i32, d, off::descX2);
+        v.by2 = field(i32, d, off::descY2);
+        v.tx1 = field(i32, d, off::descTx1);
+        v.ty1 = field(i32, d, off::descTy1);
+        v.tilesX = field(i32, d, off::descTilesX);
+        v.slots = field(bytePtr, d, off::descSlots);
+        v.planes = field(bytePtr, d, off::descPlanes);
+        v.nonEmpty = b.CreateAnd(b.CreateICmpSGT(v.bx2, v.bx1), b.CreateICmpSGT(v.by2, v.by1));  // false for the zero block
+        // Channel indices for view k. Sites reading the same input and channels share one table, so
+        // their loads merge too.
         llvm::Value* chBase = b.CreateAdd(siteBase_[canonicalSite(site)], b.CreateMul(b.CreateSExt(kSafe, i64), b.getInt64(n)));
-        llvm::Value* nonEmpty = b.CreateAnd(b.CreateICmpSGT(bx2, bx1), b.CreateICmpSGT(by2, by1));  // false for the zero block
-        // The channel indices too (from the zero block when there is no view: unused then).
-        std::vector<llvm::Value*> channelIndex;
         for (int c = 0; c < n; ++c) {
             llvm::Value* p = b.CreateBitCast(elementPtr(i32, channels_, b.CreateAdd(chBase, b.getInt64(c))), bytePtr);
-            channelIndex.push_back(load(i32, b.CreateSelect(haveView, p, zeros())));
+            v.channel.push_back(load(i32, b.CreateSelect(haveView, p, zeros())));
         }
+        return v;
+    }
+
+    // The tile slot holding (x, y), which must lie inside the view.
+    llvm::Value* slotAt(const View& v, llvm::Value* x, llvm::Value* y) {
+        llvm::Value* shift = b.getInt32(image::kTileShift);
+        llvm::Value* index = b.CreateAdd(b.CreateMul(b.CreateSub(b.CreateAShr(y, shift), v.ty1), v.tilesX),
+                                         b.CreateSub(b.CreateAShr(x, shift), v.tx1));
+        return b.CreateInBoundsGEP(i8, v.slots, b.CreateMul(b.CreateSExt(index, i64), b.getInt64(off::slotSize)));
+    }
+    // Offset of (x, y) within its slot's planes.
+    llvm::Value* offsetIn(llvm::Value* slot, llvm::Value* x, llvm::Value* y) {
+        return b.CreateAdd(
+            b.CreateMul(b.CreateSExt(b.CreateSub(y, field(i32, slot, off::slotY1)), i64), b.CreateSExt(field(i32, slot, off::slotStride), i64)),
+            b.CreateSExt(b.CreateSub(x, field(i32, slot, off::slotX1)), i64));
+    }
+    // Plane of channel c (index ci) in this slot; the zero plane for a missing channel (-1).
+    llvm::Value* planeFor(const View& v, llvm::Value* slot, llvm::Value* ci) {
+        llvm::Value* entry = b.CreateBitCast(
+            elementPtr(bytePtr, v.planes, b.CreateAdd(field(i64, slot, off::slotPlanes), b.CreateSExt(ci, i64))), bytePtr);
+        return load(bytePtr, b.CreateSelect(b.CreateICmpSGE(ci, b.getInt32(0)), entry, zeroPlaneField_));
+    }
+
+    llvm::Value* realConst(llvm::Type* t, double v) {
+        return llvm::ConstantFP::get(t, t == f32 ? static_cast<double>(static_cast<float>(v)) : v);
+    }
+
+    // tapIndex() of filters.h: saturating, NaN -> 0, limited to +-2^30.
+    llvm::Value* tapIndex(llvm::Value* floored) {
+        llvm::Value* s = b.CreateCall(intrinsic(&M, llvm::Intrinsic::fptosi_sat, {i32, floored->getType()}), {floored});
+        llvm::Value* hi = b.getInt32(1 << 30);
+        llvm::Value* lo = b.getInt32(-(1 << 30));
+        return b.CreateSelect(b.CreateICmpSGT(s, hi), hi, b.CreateSelect(b.CreateICmpSLT(s, lo), lo, s));
+    }
+
+    // filterWeights() of filters.h, operation for operation. Returns the first tap index.
+    llvm::Value* filterWeightsIR(Filter f, llvm::Type* t, llvm::Value* u, std::vector<llvm::Value*>& w) {
+        w.clear();
+        auto c = [&](double v) { return realConst(t, v); };
+        if (f == Filter::Impulse) {
+            w.push_back(c(1.0));
+            return tapIndex(b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, u));
+        }
+        llvm::Value* tt = b.CreateFSub(u, c(0.5));
+        llvm::Value* base = b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, tt);
+        llvm::Value* frac = b.CreateFSub(tt, base);
+        const int r = filterRadius(f);
+        llvm::Value* first = b.CreateAdd(b.CreateSub(tapIndex(base), b.getInt32(r)), b.getInt32(1));
+        if (f == Filter::Bilinear) {
+            w.push_back(b.CreateFSub(c(1.0), frac));
+            w.push_back(frac);
+            return first;
+        }
+        if (isCubic(f)) {
+            const CubicCoefficients k = cubicCoefficients(f);
+            auto poly = [&](const double* a, llvm::Value* x) {
+                llvm::Value* p = b.CreateFAdd(b.CreateFMul(c(a[0]), x), c(a[1]));
+                p = b.CreateFAdd(b.CreateFMul(p, x), c(a[2]));
+                return b.CreateFAdd(b.CreateFMul(p, x), c(a[3]));
+            };
+            w.push_back(poly(k.outer, b.CreateFAdd(c(1.0), frac)));
+            w.push_back(poly(k.inner, frac));
+            w.push_back(poly(k.inner, b.CreateFSub(c(1.0), frac)));
+            w.push_back(poly(k.outer, b.CreateFSub(c(2.0), frac)));
+            return first;
+        }
+        llvm::Value* a = c(double(sincLobes(f)));
+        llvm::Value* sum = nullptr;
+        for (int kk = 0; kk < 2 * r; ++kk) {
+            llvm::Value* x = kk < r ? b.CreateFAdd(c(double(r - 1 - kk)), frac) : b.CreateFSub(c(double(kk - r + 1)), frac);
+            llvm::Value* px = b.CreateFMul(c(kPi), x);
+            llvm::Value* pxa = b.CreateFDiv(px, a);
+            llvm::Value* sinc = b.CreateFMul(b.CreateFDiv(b.CreateUnaryIntrinsic(llvm::Intrinsic::sin, px), px),
+                                             b.CreateFDiv(b.CreateUnaryIntrinsic(llvm::Intrinsic::sin, pxa), pxa));
+            llvm::Value* v = b.CreateSelect(b.CreateFCmpOEQ(x, c(0.0)), c(1.0), sinc);
+            w.push_back(v);
+            sum = kk == 0 ? v : b.CreateFAdd(sum, v);
+        }
+        for (llvm::Value*& v : w) v = b.CreateFDiv(v, sum);
+        return first;
+    }
+
+    // Filtered read: weights inline; when the footprint lies inside the view and one tile, the taps
+    // are direct loads at base + j * stride + i. Otherwise (tile seams, edges, no view) the reference
+    // implementation is called. Both compute exactly what sampleFiltered() computes.
+    Comps sampleFiltered(const ir::Inst& I) {
+        const int site = I.imm;
+        const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
+        const int n = I.type.components();
+        llvm::Type* t = I.type.scalar == Scalar::Double ? f64 : f32;
+        const Input& in = inputs_[static_cast<std::size_t>(ref.input)];
+        llvm::Value* frame = I.operands.size() > 2 ? operand(I, 2)[0] : frame_;
+        const View v = viewLookup(site, in, n, frame);
+        std::vector<llvm::Value*> wx, wy;
+        llvm::Value* ix0 = filterWeightsIR(ref.filter, t, operand(I, 0)[0], wx);
+        llvm::Value* iy0 = filterWeightsIR(ref.filter, t, operand(I, 1)[0], wy);
+        const int taps = filterTaps(ref.filter);
+        llvm::Value* ix1 = b.CreateAdd(ix0, b.getInt32(taps - 1));
+        llvm::Value* iy1 = b.CreateAdd(iy0, b.getInt32(taps - 1));
+        llvm::Value* shift = b.getInt32(image::kTileShift);
+        llvm::Value* inside = b.CreateAnd(b.CreateAnd(b.CreateICmpSGE(ix0, v.bx1), b.CreateICmpSLT(ix1, v.bx2)),
+                                          b.CreateAnd(b.CreateICmpSGE(iy0, v.by1), b.CreateICmpSLT(iy1, v.by2)));
+        llvm::Value* oneTile = b.CreateAnd(b.CreateICmpEQ(b.CreateAShr(ix0, shift), b.CreateAShr(ix1, shift)),
+                                           b.CreateICmpEQ(b.CreateAShr(iy0, shift), b.CreateAShr(iy1, shift)));
+        auto* fast = llvm::BasicBlock::Create(C, "f.fast", fn_);
+        auto* slow = llvm::BasicBlock::Create(C, "f.slow", fn_);
+        auto* done = llvm::BasicBlock::Create(C, "f.done", fn_);
+        b.CreateCondBr(b.CreateAnd(inside, oneTile), fast, slow);
+
+        b.SetInsertPoint(fast);
+        llvm::Value* slot = slotAt(v, ix0, iy0);
+        llvm::Value* base = offsetIn(slot, ix0, iy0);
+        llvm::Value* stride = b.CreateSExt(field(i32, slot, off::slotStride), i64);
+        Comps fastValues;
+        for (int c = 0; c < n; ++c) {
+            llvm::Value* plane = planeFor(v, slot, v.channel[static_cast<std::size_t>(c)]);
+            llvm::Value* acc = nullptr;
+            for (int j = 0; j < taps; ++j) {
+                llvm::Value* rowBase = b.CreateAdd(base, b.CreateMul(stride, b.getInt64(j)));
+                llvm::Value* row = nullptr;
+                for (int i = 0; i < taps; ++i) {
+                    llvm::Value* p = element(f32, plane, b.CreateAdd(rowBase, b.getInt64(i)));
+                    if (t == f64) p = b.CreateFPExt(p, f64);
+                    llvm::Value* term = b.CreateFMul(wx[static_cast<std::size_t>(i)], p);
+                    row = i == 0 ? term : b.CreateFAdd(row, term);
+                }
+                llvm::Value* term = b.CreateFMul(wy[static_cast<std::size_t>(j)], row);
+                acc = j == 0 ? term : b.CreateFAdd(acc, term);
+            }
+            // A missing channel is +0, as in sampleFiltered (not the sign of a weighted zero).
+            fastValues.push_back(b.CreateSelect(b.CreateICmpSGE(v.channel[static_cast<std::size_t>(c)], b.getInt32(0)), acc,
+                                                realConst(t, 0.0)));
+        }
+        llvm::BasicBlock* fastEnd = b.GetInsertBlock();
+        b.CreateBr(done);
+
+        b.SetInsertPoint(slow);
+        const Comps slowValues = sampleFilteredCall(I);
+        llvm::BasicBlock* slowEnd = b.GetInsertBlock();
+        b.CreateBr(done);
+
+        b.SetInsertPoint(done);
+        Comps r;
+        for (int c = 0; c < n; ++c) {
+            llvm::PHINode* phi = b.CreatePHI(t, 2);
+            phi->addIncoming(fastValues[static_cast<std::size_t>(c)], fastEnd);
+            phi->addIncoming(slowValues[static_cast<std::size_t>(c)], slowEnd);
+            r.push_back(phi);
+        }
+        return r;
+    }
+
+    Comps sample(const ir::Inst& I) {
+        const int site = I.imm;
+        const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
+        if (ref.filter != Filter::None) return sampleFiltered(I);
+        const int n = I.type.components();
+        const Input& in = inputs_[static_cast<std::size_t>(ref.input)];
+        llvm::Value* x = operand(I, 0)[0];
+        llvm::Value* y = operand(I, 1)[0];
+        llvm::Value* frame = I.operands.size() > 2 ? operand(I, 2)[0] : frame_;
+        llvm::Value* zero = llvm::ConstantFP::get(f32, 0.0);
+        const View view = viewLookup(site, in, n, frame);
+        llvm::Value *bx1 = view.bx1, *by1 = view.by1, *bx2 = view.bx2, *by2 = view.by2;
+        const std::vector<llvm::Value*>& channelIndex = view.channel;
+        llvm::Value* nonEmpty = view.nonEmpty;
 
         auto* pixel = llvm::BasicBlock::Create(C, "s.px", fn_);
         auto* done = llvm::BasicBlock::Create(C, "s.done", fn_);
@@ -725,23 +890,11 @@ private:
         };
         llvm::Value* cx = clampTo(x, bx1, bx2);
         llvm::Value* cy = clampTo(y, by1, by2);
-        llvm::Value* shift = b.getInt32(image::kTileShift);
-        llvm::Value* slotIndex = b.CreateAdd(b.CreateMul(b.CreateSub(b.CreateAShr(cy, shift), ty1), tilesX),
-                                             b.CreateSub(b.CreateAShr(cx, shift), tx1));
-        llvm::Value* slot = b.CreateInBoundsGEP(i8, slots, b.CreateMul(b.CreateSExt(slotIndex, i64), b.getInt64(off::slotSize)));
-        llvm::Value* offset = b.CreateAdd(
-            b.CreateMul(b.CreateSExt(b.CreateSub(cy, field(i32, slot, off::slotY1)), i64), b.CreateSExt(field(i32, slot, off::slotStride), i64)),
-            b.CreateSExt(b.CreateSub(cx, field(i32, slot, off::slotX1)), i64));
-        llvm::Value* planeBase = field(i64, slot, off::slotPlanes);
+        llvm::Value* slot = slotAt(view, cx, cy);
+        llvm::Value* offset = offsetIn(slot, cx, cy);
         Comps values;
-        for (int c = 0; c < n; ++c) {
-            // Missing channel (-1): read the zero plane instead. Branch-free.
-            llvm::Value* ci = channelIndex[static_cast<std::size_t>(c)];
-            llvm::Value* has = b.CreateICmpSGE(ci, b.getInt32(0));
-            llvm::Value* entry = b.CreateBitCast(elementPtr(bytePtr, planes, b.CreateAdd(planeBase, b.CreateSExt(ci, i64))), bytePtr);
-            llvm::Value* plane = load(bytePtr, b.CreateSelect(has, entry, zeroPlaneField_));
-            values.push_back(element(f32, plane, offset));
-        }
+        for (int c = 0; c < n; ++c)  // a missing channel (-1) reads the zero plane: branch-free
+            values.push_back(element(f32, planeFor(view, slot, channelIndex[static_cast<std::size_t>(c)]), offset));
         llvm::BasicBlock* last = b.GetInsertBlock();
         b.CreateBr(done);
 
@@ -778,10 +931,6 @@ private:
         default: throw std::logic_error("JIT: not a terminator");
         }
     }
-
-    struct Input {
-        llvm::Value *frameBase, *frameCount, *frameToView, *views;
-    };
 
     llvm::LLVMContext& C;
     llvm::Module& M;

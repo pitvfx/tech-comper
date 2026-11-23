@@ -1,3 +1,4 @@
+#include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -227,6 +228,24 @@ TEST_CASE("Interpreter: filtered reads", "[expr][interp][filters]") {
     CHECK(fx.at("return vec4(A(5.2, 5.7, frame, lanczos6).motion.u + 1.0);") == 1.0f);
 }
 
+TEST_CASE("Filtered reads across tile seams, edges and odd positions (JIT == interpreter)", "[expr][interp][filters]") {
+    Fixture fx;  // the fixture checks every pixel of every run against the JIT, bit for bit
+    for (std::string f : {"impulse", "bilinear", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
+                          "lanczos4", "lanczos6", "sinc4"}) {
+        INFO(f);
+        // x positions 200..290 cross the tile seam at 256 and the right edge at 300; y runs from
+        // -20 (below the image) through the bottom edge.
+        fx.run("return A(float(x) * 0.731 + 200.0 + float(y) * 0.013, float(y) * 1.37 - 20.0, frame, " + f + ").rgba;",
+               Box2i{0, 0, 120, 40});
+        fx.run("double u = double(x) * 0.731 + 200.0; double v = double(y) * 0.37 + 180.0;\n"
+               "return vec4(vec3(A(u, v, frame, " + f + ").rgb), float(A(u, v, frame, " + f + ").depth.Z));",
+               Box2i{0, 0, 120, 40});
+        fx.run("return vec4(A(sqrt(-1.0), 5.0, frame, " + f + ").r, A(1e30, -1e30, frame, " + f + ").g, "
+               "A(float(x), 3.0, frame, " + f + ").motion.u, 1.0);",
+               Box2i{0, 0, 4, 1});
+    }
+}
+
 TEST_CASE("Interpreter: uniforms and array indices clamp", "[expr][interp]") {
     Fixture fx;
     HostInterface h;
@@ -285,4 +304,38 @@ TEST_CASE("compile() reports syntax errors before type errors", "[expr][interp]"
     CHECK_FALSE(r.ok());
     REQUIRE(r.diagnostics.errorCount() == 1);
     CHECK(r.diagnostics[0].message == "expected ';', found 'return'");
+}
+
+TEST_CASE("Filtered read cost per filter, 1M reads", "[!benchmark][expr][filters]") {
+    Fixture fx;
+    std::vector<tc::image::TileView> views{fx.ev.view(&fx.ramp, RenderContext{10.0}, fx.ramp.getRegionOfDefinition({}))};
+    const std::vector<int> frames{10};
+    const InputFrames in{views, frames};
+    ExecContext ctx;
+    ctx.frame = 10;
+    ctx.width = 300;
+    ctx.height = 200;
+    ctx.inputs = std::span<const InputFrames>(&in, 1);
+    const Box2i box{0, 0, 1000, 1000};
+    tc::image::ImageBuffer out(box, tc::image::rgbaChannels());
+    // Scattered positions over the whole 300x200 input (so some footprints cross tile seams).
+    auto kernel = [](const std::string& f) {
+        return "float u = float((x * 37 + y * 11) % 300) + 0.37; float v = float((y * 13 + x * 3) % 200) + 0.61;\n"
+               "return vec4(A(u, v, frame, " + f + ").rgb, 1.0);";
+    };
+    const CompileResult exact = compile("return vec4(A((x * 37 + y * 11) % 300, (y * 13 + x * 3) % 200).rgb, 1.0);", HostInterface{});
+    REQUIRE(exact.ok());
+    const Backend backend = kJitAvailable ? Backend::Jit : Backend::Interpreter;
+    BENCHMARK("exact read A(ix, iy).rgb") {
+        execute(*exact.program, ctx, box, out, backend);
+        return out.at(0, 500, 500);
+    };
+    for (std::string f : {"impulse", "bilinear", "cubic", "mitchell", "lanczos4", "lanczos6", "sinc4"}) {
+        const CompileResult r = compile(kernel(f), HostInterface{});
+        REQUIRE(r.ok());
+        BENCHMARK("A(u, v, frame, " + f + ").rgb") {
+            execute(*r.program, ctx, box, out, backend);
+            return out.at(0, 500, 500);
+        };
+    }
 }
