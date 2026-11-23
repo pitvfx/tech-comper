@@ -17,11 +17,13 @@ add_executable(tc_tests
   test_tile_cache.cpp
   test_evaluator.cpp
   test_expr_parse.cpp
+  test_expr_sema.cpp
   bench_render.cpp
   bench_reproject.cpp)
 find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
 target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr Threads::Threads)
 tc_target_warnings(tc_tests)
+target_compile_definitions(tc_tests PRIVATE TC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 if(TC_ENABLE_IO)
   target_sources(tc_tests PRIVATE test_read.cpp)
