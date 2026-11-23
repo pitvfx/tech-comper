@@ -5,6 +5,10 @@
 
 namespace tc::expr {
 
+namespace {
+const float kZeroPlane[image::kTileSize * image::kTileSize] = {};
+}  // namespace
+
 KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const UniformDecl> uniforms,
                        const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out) {
     KernelArgs& a = args_;
@@ -87,6 +91,7 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     }
     a.channelBase = channelBase_.data();
     a.channels = channels_.data();
+    a.zeroPlane = kZeroPlane;
 }
 
 }  // namespace tc::expr

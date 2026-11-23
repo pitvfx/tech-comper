@@ -37,8 +37,8 @@ struct JitKernel {
 // fails.
 std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::string& key);
 
-// The generated LLVM IR of `f` before optimisation, for tests and debugging.
-std::string jitDumpIR(const ir::Function& f);
+// The generated LLVM IR of `f`, before or after LLVM's optimisation, for tests and debugging.
+std::string jitDumpIR(const ir::Function& f, bool optimized = false);
 
 struct JitStats {
     int compiles = 0;   // kernels compiled

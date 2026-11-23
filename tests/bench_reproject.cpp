@@ -2,6 +2,7 @@
 // Benchmarks are hidden; run in Release: tc_tests "Reprojection cleanup*"
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <fstream>
 #include <sstream>
@@ -146,6 +147,10 @@ TEST_CASE("Reprojection cleanup written in the DSL matches the hand-written kern
     tc::graph::Graph g;
     auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
     auto& dsl = makeDslCleanup(g, scene, kOff);
+    const auto backend = tc::expr::kJitAvailable ? GENERATE(tc::expr::Backend::Interpreter, tc::expr::Backend::Jit)
+                                                 : tc::expr::Backend::Interpreter;
+    dsl.setBackend(backend);
+    INFO((backend == tc::expr::Backend::Jit ? "JIT" : "interpreter"));
     tc::render::TileCache cache(256ull << 20);
     tc::render::Evaluator ev(cache);
     const tc::graph::RenderContext ctx{double(kFrame)};
@@ -188,10 +193,18 @@ TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark]
     const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOffset, kFrame);  // renders the scene once
     tc::image::ImageBuffer out(Box2i{0, 0, W, H}, tc::image::rgbaChannels());
     int generation = 0;
+    dsl.setBackend(tc::expr::Backend::Interpreter);
     BENCHMARK("Expression node (interpreter) via Evaluator::readRegion, 1 thread") {
         dsl.setUniform("generation", {double(++generation)});
         return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 160, 90);
     };
+    if (tc::expr::kJitAvailable) {
+        dsl.setBackend(tc::expr::Backend::Jit);
+        BENCHMARK("Expression node (JIT) via Evaluator::readRegion, 1 thread") {
+            dsl.setUniform("generation", {double(++generation)});
+            return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 160, 90);
+        };
+    }
     BENCHMARK("hand-written kernel (hoisted), 1 thread") {
         rp::reprojectCleanup<true>(fr.in, W, H, 1, out);
         return out.at(0, 160, 90);
@@ -222,6 +235,16 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
         cleanup.bumpGeneration();
         return ev.readRegion(&cleanup, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
     };
+
+    if (tc::expr::kJitAvailable) {
+        auto& dsl = makeDslCleanup(g, scene, kOffset);
+        dsl.setBackend(tc::expr::Backend::Jit);
+        int generation = 0;
+        BENCHMARK("Expression node (JIT, tests/data/reproject.tcx) via Evaluator::readRegion, 1 thread") {
+            dsl.setUniform("generation", {double(++generation)});
+            return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+        };
+    }
 
     BENCHMARK("acquire 21 frames as views (warm)") {
         return rp::acquire(ev, scene, kFrame, kOffset, kFrame).views.size();

@@ -174,7 +174,7 @@ void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<cons
     ec.height = rod.height();
     ec.inputs = in;
     ec.uniforms = &uniforms_;
-    expr::interpret(program_->interp, ec, out.bounds(), out);
+    expr::execute(*program_, ec, out.bounds(), out, backend_);
 }
 
 }  // namespace tc::nodes
