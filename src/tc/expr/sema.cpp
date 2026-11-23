@@ -1,5 +1,7 @@
 #include "tc/expr/sema.h"
 
+#include "tc/expr/filters.h"
+
 #include <algorithm>
 #include <optional>
 #include <string>
@@ -315,6 +317,7 @@ private:
         else if (findInput(s->name) >= 0) clash = "an input";
         else if (parseTypeName(s->name)) clash = "a type";
         else if (builtinFn(s->name)) clash = "a function";
+        else if (parseFilter(s->name)) clash = "a filter";
         if (!clash.empty()) {
             d_.error(s->nameLoc, quoted(s->name) + " is " + clash + "; pick another name");
         } else if (scopes_.back().count(s->name)) {
@@ -679,6 +682,10 @@ private:
     }
 
     // Rewrite member node e into a Sample of input call `c` with the given channels.
+    // Rewrite member node e into a Sample of input call `c` with the given channels.
+    //   A(x, y[, frame])                 ints: the exact pixel
+    //   A(px, py[, frame][, filter])     reals: a filtered read (default bilinear), computed in double
+    //                                    if a position is double, else float
     void sample(Expr* e, Expr* c, std::vector<std::string> channels) {
         const int in = findInput(c->name);
         std::vector<Expr*> args = c->operands;
@@ -686,29 +693,69 @@ private:
         e->refIndex = in;
         e->ref = NameRef::Input;
         e->channels = std::move(channels);
-        e->operands = args;
+        e->builtin = static_cast<int>(Filter::None);
         const std::size_t n = e->channels.size();
+        const std::string name(c->name);
+        // A trailing filter name: only recognised as the last argument, after a position.
+        Filter filter = Filter::None;
+        if (args.size() >= 3 && args.back()->kind == ExprKind::Name) {
+            const std::string_view last = args.back()->name;
+            if (auto f = parseFilter(last)) {
+                filter = *f;
+                args.pop_back();
+            } else if (findLocal(last) < 0 && !builtinVar(last) && findUniform(last) < 0) {
+                std::vector<std::string> names(std::begin(kFilterNames) + 1, std::end(kFilterNames));
+                const std::string guess = closestMatch(last, names);
+                if (!guess.empty()) {
+                    fail(e, args.back()->loc, "unknown filter " + quoted(last) + "; did you mean " + quoted(guess) + "?");
+                    return;
+                }
+            }
+        }
+        e->operands = args;
         e->type = n == 1 ? Type::floatType() : Type::vec(Scalar::Float, static_cast<int>(n));
         if (args.size() < 2 || args.size() > 3) {
-            fail(e, c->loc, quoted(c->name) + " takes a position and optionally a frame: " + std::string(c->name) +
-                                "(x, y) or " + std::string(c->name) + "(x, y, frame)");
+            fail(e, c->loc, quoted(name) + " takes a position, optionally a frame and a filter: " + name + "(x, y), " +
+                                name + "(x, y, frame) or " + name + "(px, py, frame, cubic)");
             return;
         }
         bool ok = true;
         for (Expr*& a : e->operands) {
             expr(a);
-            if (isError(a->type)) {
-                ok = false;
-                continue;
-            }
-            if (a->type != Type::intType()) {
-                finish(a);
-                d_.error(a->loc, "pixel positions and frames must be ints, found " + typeName(a->type) +
-                                     "; use int(...) or int(floor(...))");
-                ok = false;
-            }
+            if (isError(a->type)) ok = false;
         }
-        if (!ok) e->type = kError;
+        if (!ok) {
+            e->type = kError;
+            return;
+        }
+        Expr*& px = e->operands[0];
+        Expr*& py = e->operands[1];
+        for (Expr* p : {px, py})
+            if (!p->type.isScalar() || !p->type.isNumeric()) {
+                finish(p);
+                fail(e, p->loc, "a pixel position must be a number, found " + typeName(p->type));
+                return;
+            }
+        if (e->operands.size() > 2 && e->operands[2]->type != Type::intType()) {
+            finish(e->operands[2]);
+            fail(e, e->operands[2]->loc, "the frame must be an int, found " + typeName(e->operands[2]->type) + "; use int(...)");
+            return;
+        }
+        const bool exact = px->type == Type::intType() && py->type == Type::intType();
+        if (exact) {
+            if (filter != Filter::None) {
+                fail(e, c->loc, "a filter needs real positions, e.g. " + name + "(float(x) + 0.5, float(y) + 0.5, " +
+                                    std::string(filterName(filter)) + ")");
+                return;
+            }
+            return;  // exact read: float channels
+        }
+        // Filtered: positions in one real kind; double if either is double.
+        const Scalar kind = px->type.scalar == Scalar::Double || py->type.scalar == Scalar::Double ? Scalar::Double : Scalar::Float;
+        coerce(px, Type{kind, 1, 1});
+        coerce(py, Type{kind, 1, 1});
+        e->builtin = static_cast<int>(filter == Filter::None ? Filter::Bilinear : filter);
+        e->type = n == 1 ? Type{kind, 1, 1} : Type::vec(kind, static_cast<int>(n));
     }
 
     // ---- calls: constructors, built-ins, inputs ------------------------------------------

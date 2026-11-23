@@ -153,11 +153,27 @@ TEST_CASE("Sema: input samples resolve channels", "[expr][sema]") {
 
     CHECK(firstError("float a = A(x, y);") == "'A'(...) needs a channel after it, e.g. A(x, y).rgb");
     CHECK(firstError("float a = A(x, y).depth;") == "'.depth' isn't a channel; use r, g, b, a (e.g. .rgb), or layer and channel like .depth.Z");
-    CHECK(firstError("float a = A(x).r;") == "'A' takes a position and optionally a frame: A(x, y) or A(x, y, frame)");
-    CHECK(firstError("float a = A(x + 0.5, y).r;") ==
-          "pixel positions and frames must be ints, found float; use int(...) or int(floor(...))");
+    CHECK(firstError("float a = A(x).r;") ==
+          "'A' takes a position, optionally a frame and a filter: A(x, y), A(x, y, frame) or A(px, py, frame, cubic)");
     CHECK(firstError("float a = C(x, y).r;") == "unknown function 'C'");
     CHECK(firstError("float a = A;") == "input 'A' is read with a position and channel, e.g. A(x, y).rgb");
+}
+
+TEST_CASE("Sema: real positions are filtered reads", "[expr][sema]") {
+    CHECK(typedExpr("A(float(x) + 0.5, float(y) + 0.5).r") ==
+          "(sample A rgba.red bilinear:float (+:float (conv:float x:int) 0.5:float) (+:float (conv:float y:int) 0.5:float))");
+    CHECK(typedExpr("A(d, 1.5, frame - 1, mitchell).rgb") ==
+          "(sample A rgba.red,rgba.green,rgba.blue mitchell:dvec3 d:double 1.5:double (-:int frame:int 1:int))");
+    CHECK(typedExpr("A(x, f, sinc4).g") == "(sample A rgba.green sinc4:float (conv:float x:int) f:float)");
+    CHECK(typedExpr("A(f, d).depth.Z") == "(sample A depth.Z bilinear:double (conv:double f:float) d:double)");
+    CHECK(typedExpr("A(x, y).r") == "(sample A rgba.red:float x:int y:int)");  // ints: exact
+    CHECK(firstError("float a = A(x, y, cubic).r;") == "a filter needs real positions, e.g. A(float(x) + 0.5, float(y) + 0.5, cubic)");
+    CHECK(firstError("float f = 1.0; float a = A(f, f, cubci).r;") == "unknown filter 'cubci'; did you mean 'cubic'?");
+    CHECK(firstError("float f = 1.0; float a = A(f, f, 1.5).r;") == "the frame must be an int, found float; use int(...)");
+    CHECK(firstError("float f = 1.0; float a = A(f, f, frame, cubic, 2).r;") ==
+          "'A' takes a position, optionally a frame and a filter: A(x, y), A(x, y, frame) or A(px, py, frame, cubic)");
+    CHECK(firstError("float a = A(vec2(1.0), 2.0).r;") == "a pixel position must be a number, found vec2");
+    CHECK(firstError("float cubic = 1.0;") == "'cubic' is a filter; pick another name");
 }
 
 TEST_CASE("Sema: names, uniforms and scopes", "[expr][sema]") {

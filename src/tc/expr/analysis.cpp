@@ -179,8 +179,10 @@ std::vector<InputAccess> analyzeAccess(const Function& f, int numInputs) {
             if (I.op != Op::Sample) continue;
             const std::size_t in = static_cast<std::size_t>(f.samples[static_cast<std::size_t>(I.imm)].input);
             InputAccess& a = out[in];
-            const auto dx = offsetFrom(f, I.operands[0], BuiltinVar::X);
-            const auto dy = offsetFrom(f, I.operands[1], BuiltinVar::Y);
+            // Filtered reads (real positions) cover a footprint around a computed point: unbounded.
+            const bool filtered = f.samples[static_cast<std::size_t>(I.imm)].filter != Filter::None;
+            const auto dx = filtered ? std::nullopt : offsetFrom(f, I.operands[0], BuiltinVar::X);
+            const auto dy = filtered ? std::nullopt : offsetFrom(f, I.operands[1], BuiltinVar::Y);
             const auto df = I.operands.size() > 2 ? offsetFrom(f, I.operands[2], BuiltinVar::Frame) : std::optional<int>(0);
             if (dx && dy) {
                 const bool first = !haveOffsets[in];

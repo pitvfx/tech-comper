@@ -348,7 +348,7 @@ private:
             std::vector<ValueId> args;
             for (const Expr* a : e->operands) args.push_back(expr(a));
             const std::int32_t s = static_cast<std::int32_t>(f_.samples.size());
-            f_.samples.push_back({e->refIndex, e->channels});
+            f_.samples.push_back({e->refIndex, e->channels, static_cast<Filter>(e->builtin < 0 ? 0 : e->builtin)});
             return emit(Op::Sample, e->type, std::move(args), e->loc, s);
         }
         }
