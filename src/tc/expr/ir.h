@@ -1,0 +1,97 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "tc/expr/diagnostic.h"
+#include "tc/expr/types.h"
+
+// Typed SSA IR of an expression kernel. Owned by the project and independent of LLVM, so the
+// interpreter (reference/debug backend) and the JIT (later) share it.
+//
+// A Function is a list of basic blocks; blocks list their instructions by id. Every value is
+// defined once (SSA); values that merge at control-flow joins go through Phi instructions, whose
+// operands are parallel to the block's predecessors. Operands of an instruction have exactly the
+// types it needs: sema inserted all conversions.
+namespace tc::expr::ir {
+
+using ValueId = std::uint32_t;
+using BlockId = std::uint32_t;
+inline constexpr std::uint32_t kNone = ~0u;
+
+enum class Op : std::uint8_t {
+    Const,      // imm = index of the first component in Function::constants
+    Builtin,    // imm = BuiltinVar (x, y, frame, width, height)
+    Uniform,    // imm = uniform index; operands: [] or [index] for arrays (index clamps)
+    Sample,     // imm = index into Function::samples; operands: [x, y] or [x, y, frame]
+    Neg, Not,
+    Add, Sub, Mul, Div, Mod,  // componentwise; operands have the result type
+    Eq, Ne, Lt, Le, Gt, Ge,   // scalar operands of one type -> bool
+    Select,                   // [cond, a, b]
+    Convert,                  // [v]: componentwise kind change, or scalar -> vector/matrix splat
+    Construct,                // components of all operands, in order
+    Extract,                  // [v]: swizzle, imm = packSwizzle(...)
+    Insert,                   // [v, scalar]: v with component imm replaced
+    MatVec, VecMat, MatMat,   // row-major mat3 products
+    Call,                     // imm = BuiltinFn
+    Phi,                      // one operand per predecessor of the block, in Block::preds order
+    Br,                       // -> target[0]
+    CondBr,                   // [cond] -> target[0] if true, target[1] if false
+    Ret,                      // [vec4]
+};
+
+const char* opName(Op op);
+inline bool isTerminator(Op op) { return op == Op::Br || op == Op::CondBr || op == Op::Ret; }
+
+// Swizzle packing for Extract: bits 0-2 count, then 2 bits per component index.
+inline std::int32_t packSwizzle(const std::vector<int>& comps) {
+    std::int32_t v = static_cast<std::int32_t>(comps.size());
+    for (std::size_t i = 0; i < comps.size(); ++i) v |= comps[i] << (3 + 2 * i);
+    return v;
+}
+inline int swizzleCount(std::int32_t packed) { return packed & 7; }
+inline int swizzleIndex(std::int32_t packed, int i) { return (packed >> (3 + 2 * i)) & 3; }
+
+struct Inst {
+    Op op = Op::Const;
+    Type type;  // result type; void for terminators
+    std::int32_t imm = 0;
+    std::vector<ValueId> operands;
+    BlockId target[2] = {kNone, kNone};
+    BlockId block = kNone;
+    SourceLoc loc;
+    bool uniform = false;  // same value for every pixel of a call (set by analyzeUniformity)
+};
+
+struct Block {
+    std::vector<ValueId> insts;  // phis first, terminator last
+    std::vector<BlockId> preds;
+};
+
+// One input read site: which input and channels (resolved to view channel indices at render time).
+struct SampleRef {
+    int input = 0;
+    std::vector<std::string> channels;
+};
+
+struct Function {
+    std::vector<Inst> insts;
+    std::vector<Block> blocks;  // blocks[0] is the entry; after lowering, in reverse post-order
+    std::vector<double> constants;  // component values (ints and floats stored exactly)
+    std::vector<SampleRef> samples;
+    std::vector<std::string> uniformNames;  // for printing
+
+    const Inst& operator[](ValueId v) const { return insts[v]; }
+    Inst& operator[](ValueId v) { return insts[v]; }
+    const Inst& terminator(BlockId b) const { return insts[blocks[b].insts.back()]; }
+    std::vector<BlockId> successors(BlockId b) const;
+};
+
+// Text form for tests and debugging, one instruction per line:
+//   b1:  ; preds b0
+//     %7:double = mul %5, %6
+//     %9:int = phi [%3, b0], [%12, b4]   ; varying
+std::string print(const Function& f);
+
+}  // namespace tc::expr::ir

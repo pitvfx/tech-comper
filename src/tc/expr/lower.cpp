@@ -1,0 +1,560 @@
+#include "tc/expr/lower.h"
+
+#include <algorithm>
+#include <cassert>
+#include <map>
+#include <unordered_map>
+
+namespace tc::expr {
+
+using namespace ir;
+
+namespace {
+
+class Lowering {
+public:
+    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast) {
+        for (const UniformDecl& u : host.uniforms) f_.uniformNames.push_back(u.name);
+    }
+
+    Function run() {
+        entry_ = newBlock();
+        seal(entry_);
+        cur_ = entry_;
+        stmt(ast_.root);
+        // Sema guarantees every path returned, so this block is unreachable; it still needs a
+        // terminator until it is dropped.
+        emitRet(constZero(Type::vec(Scalar::Float, 4)), {});
+        removeUnreachable();
+        return compact();
+    }
+
+private:
+    // ---- blocks, instructions, constants ---------------------------------------------------
+
+    BlockId newBlock() {
+        f_.blocks.emplace_back();
+        defs_.emplace_back();
+        sealed_.push_back(false);
+        incomplete_.emplace_back();
+        return static_cast<BlockId>(f_.blocks.size() - 1);
+    }
+
+    ValueId newInst(Op op, Type type, std::vector<ValueId> operands, SourceLoc loc) {
+        Inst i;
+        i.op = op;
+        i.type = type;
+        i.operands = std::move(operands);
+        i.loc = loc;
+        f_.insts.push_back(std::move(i));
+        dead_.push_back(false);
+        return static_cast<ValueId>(f_.insts.size() - 1);
+    }
+
+    ValueId emit(Op op, Type type, std::vector<ValueId> operands, SourceLoc loc, std::int32_t imm = 0) {
+        const ValueId v = newInst(op, type, std::move(operands), loc);
+        f_[v].imm = imm;
+        f_[v].block = cur_;
+        f_.blocks[cur_].insts.push_back(v);
+        return v;
+    }
+
+    // Values that depend on nothing (constants, built-ins, plain uniforms) live at the start of
+    // the entry block, deduplicated, so they dominate every use.
+    ValueId entryValue(Op op, Type type, std::int32_t imm, const std::vector<double>* comps = nullptr) {
+        std::vector<double> key{static_cast<double>(op), static_cast<double>(type.scalar), double(type.rows),
+                                double(type.cols), double(imm)};
+        if (comps) key.insert(key.end(), comps->begin(), comps->end());
+        if (auto it = pool_.find(key); it != pool_.end()) return it->second;
+        if (op == Op::Const) {
+            imm = static_cast<std::int32_t>(f_.constants.size());
+            f_.constants.insert(f_.constants.end(), comps->begin(), comps->end());
+        }
+        const ValueId v = newInst(op, type, {}, {});
+        f_[v].imm = imm;
+        f_[v].block = entry_;
+        entryPrefix_.push_back(v);
+        pool_.emplace(std::move(key), v);
+        return v;
+    }
+
+    ValueId constant(Type type, std::vector<double> comps) {
+        // Store exactly what the type holds: a float literal is rounded to float once, here.
+        for (double& c : comps) {
+            if (type.scalar == Scalar::Float) c = static_cast<double>(static_cast<float>(c));
+            if (type.scalar == Scalar::Int) c = static_cast<double>(static_cast<std::int32_t>(c));
+            if (type.scalar == Scalar::Bool) c = c != 0 ? 1.0 : 0.0;
+        }
+        return entryValue(Op::Const, type, 0, &comps);
+    }
+    ValueId constZero(Type type) { return constant(type, std::vector<double>(static_cast<std::size_t>(type.components()), 0.0)); }
+
+    void addPred(BlockId target, BlockId pred) { f_.blocks[target].preds.push_back(pred); }
+
+    void emitBr(BlockId target) {
+        const ValueId v = emit(Op::Br, Type::voidType(), {}, {});
+        f_[v].target[0] = target;
+        addPred(target, cur_);
+    }
+    void emitCondBr(ValueId cond, BlockId t, BlockId e) {
+        const ValueId v = emit(Op::CondBr, Type::voidType(), {cond}, {});
+        f_[v].target[0] = t;
+        f_[v].target[1] = e;
+        addPred(t, cur_);
+        addPred(e, cur_);
+    }
+    void emitRet(ValueId value, SourceLoc loc) { emit(Op::Ret, Type::voidType(), {value}, loc); }
+
+    // After return/break/continue: following code goes to a fresh block with no predecessors,
+    // dropped as unreachable at the end.
+    void startUnreachable() {
+        cur_ = newBlock();
+        seal(cur_);
+    }
+
+    // ---- SSA construction (Braun et al.) ---------------------------------------------------
+
+    void writeVar(int var, BlockId b, ValueId v) { defs_[b][var] = v; }
+
+    ValueId readVar(int var, BlockId b) {
+        if (auto it = defs_[b].find(var); it != defs_[b].end()) return it->second;
+        return readVarRecursive(var, b);
+    }
+
+    ValueId readVarRecursive(int var, BlockId b) {
+        const Type t = ast_.varTypes[static_cast<std::size_t>(var)];
+        ValueId v;
+        const auto& preds = f_.blocks[b].preds;
+        if (!sealed_[b]) {
+            v = newPhi(b, t);
+            incomplete_[b].push_back({var, v});
+        } else if (preds.size() == 1) {
+            v = readVar(var, preds[0]);
+        } else if (preds.empty()) {
+            v = constZero(t);  // unreachable block: any value will do
+        } else {
+            v = newPhi(b, t);
+            writeVar(var, b, v);  // break cycles through loops
+            v = addPhiOperands(var, v);
+        }
+        writeVar(var, b, v);
+        return v;
+    }
+
+    ValueId newPhi(BlockId b, Type t) {
+        const ValueId v = newInst(Op::Phi, t, {}, {});
+        f_[v].block = b;
+        auto& insts = f_.blocks[b].insts;
+        insts.insert(insts.begin(), v);  // phis go first
+        return v;
+    }
+
+    ValueId addPhiOperands(int var, ValueId phi) {
+        const BlockId b = f_[phi].block;
+        for (BlockId p : f_.blocks[b].preds) {
+            const ValueId op = readVar(var, p);
+            f_[phi].operands.push_back(op);
+        }
+        return tryRemoveTrivialPhi(phi);
+    }
+
+    // A phi whose operands are all the same value (or itself) is that value.
+    ValueId tryRemoveTrivialPhi(ValueId phi) {
+        ValueId same = kNone;
+        for (ValueId op : f_[phi].operands) {
+            if (op == same || op == phi) continue;
+            if (same != kNone) return phi;  // merges at least two values: not trivial
+            same = op;
+        }
+        if (same == kNone) same = constZero(f_[phi].type);  // unreachable, or only self references
+        std::vector<ValueId> users;
+        for (ValueId u = 0; u < f_.insts.size(); ++u) {
+            if (dead_[u] || u == phi) continue;
+            const auto& ops = f_[u].operands;
+            if (std::find(ops.begin(), ops.end(), phi) != ops.end()) users.push_back(u);
+        }
+        replaceAllUses(phi, same);
+        for (ValueId u : users)
+            if (f_[u].op == Op::Phi && !dead_[u]) tryRemoveTrivialPhi(u);
+        return same;
+    }
+
+    void replaceAllUses(ValueId from, ValueId to) {
+        for (ValueId u = 0; u < f_.insts.size(); ++u) {
+            if (dead_[u]) continue;
+            for (ValueId& op : f_[u].operands)
+                if (op == from) op = to;
+        }
+        for (auto& block : defs_)
+            for (auto& [var, v] : block)
+                if (v == from) v = to;
+        for (auto& list : incomplete_)
+            for (auto& [var, v] : list)
+                if (v == from) v = to;
+        dead_[from] = true;
+        auto& insts = f_.blocks[f_[from].block].insts;
+        insts.erase(std::remove(insts.begin(), insts.end(), from), insts.end());
+    }
+
+    void seal(BlockId b) {
+        // addPhiOperands may add entries (recursive reads), so iterate by index over a copy.
+        const auto pending = incomplete_[b];
+        incomplete_[b].clear();
+        sealed_[b] = true;
+        for (const auto& [var, phi] : pending)
+            if (!dead_[phi]) addPhiOperands(var, phi);
+    }
+
+    // ---- statements ------------------------------------------------------------------------
+
+    struct LoopTargets {
+        BlockId continueTo, breakTo;
+    };
+
+    void stmt(const Stmt* s) {
+        switch (s->kind) {
+        case StmtKind::Block:
+            for (const Stmt* c : s->body) stmt(c);
+            return;
+        case StmtKind::VarDecl: writeVar(s->varId, cur_, expr(s->init)); return;
+        case StmtKind::Assign: {
+            const ValueId v = expr(s->value);
+            const Expr* t = s->target;
+            if (t->kind == ExprKind::Name) {
+                writeVar(t->refIndex, cur_, v);
+            } else {  // one component of a local vector
+                const Expr* base = t->operands[0];
+                const ValueId old = readVar(base->refIndex, cur_);
+                writeVar(base->refIndex, cur_, emit(Op::Insert, base->type, {old, v}, s->loc, t->components[0]));
+            }
+            return;
+        }
+        case StmtKind::If: {
+            const ValueId c = expr(s->cond);
+            const BlockId thenB = newBlock(), merge = newBlock();
+            const BlockId elseB = s->elseStmt ? newBlock() : merge;
+            emitCondBr(c, thenB, elseB);
+            seal(thenB);
+            cur_ = thenB;
+            stmt(s->thenStmt);
+            emitBr(merge);
+            if (s->elseStmt) {
+                seal(elseB);
+                cur_ = elseB;
+                stmt(s->elseStmt);
+                emitBr(merge);
+            }
+            seal(merge);
+            cur_ = merge;
+            return;
+        }
+        case StmtKind::While:
+        case StmtKind::For: {
+            const bool isFor = s->kind == StmtKind::For;
+            if (isFor && s->initStmt) stmt(s->initStmt);
+            const BlockId header = newBlock(), body = newBlock(), exit = newBlock();
+            const BlockId latch = isFor ? newBlock() : header;
+            emitBr(header);
+            cur_ = header;
+            const ValueId c = s->cond ? expr(s->cond) : constant(Type::boolType(), {1.0});
+            emitCondBr(c, body, exit);
+            seal(body);
+            loops_.push_back({latch, exit});
+            cur_ = body;
+            stmt(s->loopBody);
+            emitBr(latch);
+            loops_.pop_back();
+            if (isFor) {
+                seal(latch);
+                cur_ = latch;
+                if (s->stepStmt) stmt(s->stepStmt);
+                emitBr(header);
+            }
+            seal(header);
+            seal(exit);
+            cur_ = exit;
+            return;
+        }
+        case StmtKind::Break:
+            emitBr(loops_.back().breakTo);
+            startUnreachable();
+            return;
+        case StmtKind::Continue:
+            emitBr(loops_.back().continueTo);
+            startUnreachable();
+            return;
+        case StmtKind::Return:
+            emitRet(expr(s->value), s->loc);
+            startUnreachable();
+            return;
+        case StmtKind::IncDec:    // rewritten to Assign by sema
+        case StmtKind::ExprStmt:  // rejected by sema
+            assert(false && "unexpected statement after sema");
+            return;
+        }
+    }
+
+    // ---- expressions -----------------------------------------------------------------------
+
+    ValueId expr(const Expr* e) {
+        switch (e->kind) {
+        case ExprKind::IntLit: return constant(e->type, {static_cast<double>(e->intValue)});
+        case ExprKind::RealLit: return constant(e->type, {e->realValue});
+        case ExprKind::BoolLit: return constant(e->type, {e->boolValue ? 1.0 : 0.0});
+        case ExprKind::Name:
+            switch (e->ref) {
+            case NameRef::Local: return readVar(e->refIndex, cur_);
+            case NameRef::Builtin: return entryValue(Op::Builtin, e->type, e->refIndex);
+            case NameRef::Uniform: return entryValue(Op::Uniform, e->type, e->refIndex);
+            default: assert(false && "unresolved name"); return kNone;
+            }
+        case ExprKind::Unary: {
+            const ValueId v = expr(e->operands[0]);
+            if (e->unaryOp == UnaryOp::Plus) return v;
+            return emit(e->unaryOp == UnaryOp::Neg ? Op::Neg : Op::Not, e->type, {v}, e->loc);
+        }
+        case ExprKind::Binary: return binary(e);
+        case ExprKind::Ternary: {
+            const ValueId c = expr(e->operands[0]);
+            const ValueId a = expr(e->operands[1]);
+            const ValueId b = expr(e->operands[2]);
+            return emit(Op::Select, e->type, {c, a, b}, e->loc);
+        }
+        case ExprKind::Call: {
+            std::vector<ValueId> args;
+            for (const Expr* a : e->operands) args.push_back(expr(a));
+            return emit(Op::Call, e->type, std::move(args), e->loc, e->builtin);
+        }
+        case ExprKind::Member:
+            return emit(Op::Extract, e->type, {expr(e->operands[0])}, e->loc, packSwizzle(e->components));
+        case ExprKind::Index:
+            return emit(Op::Uniform, e->type, {expr(e->operands[1])}, e->loc, e->refIndex);
+        case ExprKind::Convert: {
+            const ValueId v = expr(e->operands[0]);
+            if (e->operands[0]->type == e->type) return v;
+            // Constants convert at compile time: no runtime work, same result.
+            const Inst& src = f_[v];
+            // (To int stays a runtime Convert, so its saturation rules live in one place.)
+            if (src.op == Op::Const && src.type.isScalar() && e->type.isScalar() && e->type.scalar != Scalar::Int)
+                return constant(e->type, {f_.constants[static_cast<std::size_t>(src.imm)]});
+            return emit(Op::Convert, e->type, {v}, e->loc);
+        }
+        case ExprKind::Construct: {
+            std::vector<ValueId> args;
+            for (const Expr* a : e->operands) args.push_back(expr(a));
+            return emit(Op::Construct, e->type, std::move(args), e->loc);
+        }
+        case ExprKind::Sample: {
+            std::vector<ValueId> args;
+            for (const Expr* a : e->operands) args.push_back(expr(a));
+            const std::int32_t s = static_cast<std::int32_t>(f_.samples.size());
+            f_.samples.push_back({e->refIndex, e->channels});
+            return emit(Op::Sample, e->type, std::move(args), e->loc, s);
+        }
+        }
+        return kNone;
+    }
+
+    ValueId binary(const Expr* e) {
+        if (e->binaryOp == BinaryOp::And || e->binaryOp == BinaryOp::Or) {
+            const bool isAnd = e->binaryOp == BinaryOp::And;
+            const ValueId a = expr(e->operands[0]);
+            const BlockId rhs = newBlock(), merge = newBlock();
+            if (isAnd) emitCondBr(a, rhs, merge);
+            else emitCondBr(a, merge, rhs);
+            seal(rhs);
+            cur_ = rhs;
+            const ValueId b = expr(e->operands[1]);
+            emitBr(merge);
+            seal(merge);
+            cur_ = merge;
+            // merge's preds: [block that evaluated a, block that ended evaluating b]
+            const ValueId shortCut = constant(Type::boolType(), {isAnd ? 0.0 : 1.0});
+            const ValueId phi = newPhi(merge, Type::boolType());
+            f_[phi].operands = {shortCut, b};
+            return phi;
+        }
+        const ValueId a = expr(e->operands[0]);
+        const ValueId b = expr(e->operands[1]);
+        Op op = Op::Add;
+        switch (e->binaryOp) {
+        case BinaryOp::Add: op = Op::Add; break;
+        case BinaryOp::Sub: op = Op::Sub; break;
+        case BinaryOp::Mul:
+            switch (e->mulKind) {
+            case MulKind::Componentwise: op = Op::Mul; break;
+            case MulKind::MatVec: op = Op::MatVec; break;
+            case MulKind::VecMat: op = Op::VecMat; break;
+            case MulKind::MatMat: op = Op::MatMat; break;
+            }
+            break;
+        case BinaryOp::Div: op = Op::Div; break;
+        case BinaryOp::Mod: op = Op::Mod; break;
+        case BinaryOp::Eq: op = Op::Eq; break;
+        case BinaryOp::Ne: op = Op::Ne; break;
+        case BinaryOp::Lt: op = Op::Lt; break;
+        case BinaryOp::Le: op = Op::Le; break;
+        case BinaryOp::Gt: op = Op::Gt; break;
+        case BinaryOp::Ge: op = Op::Ge; break;
+        case BinaryOp::And:
+        case BinaryOp::Or: break;
+        }
+        return emit(op, e->type, {a, b}, e->loc);
+    }
+
+    // ---- cleanup ---------------------------------------------------------------------------
+
+    std::vector<BlockId> successors(BlockId b) const {
+        const auto& insts = f_.blocks[b].insts;
+        if (insts.empty()) return {};
+        const Inst& t = f_[insts.back()];
+        if (t.op == Op::Br) return {t.target[0]};
+        if (t.op == Op::CondBr) return {t.target[0], t.target[1]};
+        return {};
+    }
+
+    // Drop blocks not reachable from the entry, with their predecessor edges and phi operands.
+    void removeUnreachable() {
+        reachable_.assign(f_.blocks.size(), false);
+        std::vector<BlockId> stack{entry_};
+        reachable_[entry_] = true;
+        while (!stack.empty()) {
+            const BlockId b = stack.back();
+            stack.pop_back();
+            for (BlockId s : successors(b))
+                if (!reachable_[s]) {
+                    reachable_[s] = true;
+                    stack.push_back(s);
+                }
+        }
+        for (BlockId b = 0; b < f_.blocks.size(); ++b) {
+            if (!reachable_[b]) continue;
+            Block& B = f_.blocks[b];
+            std::vector<bool> keep(B.preds.size());
+            for (std::size_t i = 0; i < B.preds.size(); ++i) keep[i] = reachable_[B.preds[i]];
+            for (ValueId v : B.insts) {
+                Inst& I = f_[v];
+                if (I.op != Op::Phi) continue;
+                std::vector<ValueId> ops;
+                for (std::size_t i = 0; i < I.operands.size(); ++i)
+                    if (keep[i]) ops.push_back(I.operands[i]);
+                I.operands = std::move(ops);
+            }
+            std::vector<BlockId> preds;
+            for (std::size_t i = 0; i < B.preds.size(); ++i)
+                if (keep[i]) preds.push_back(B.preds[i]);
+            B.preds = std::move(preds);
+        }
+        // Fewer operands can make phis trivial; repeat until none is.
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (BlockId b = 0; b < f_.blocks.size(); ++b) {
+                if (!reachable_[b]) continue;
+                const std::vector<ValueId> insts = f_.blocks[b].insts;
+                for (ValueId v : insts)
+                    if (!dead_[v] && f_[v].op == Op::Phi && tryRemoveTrivialPhi(v) != v) changed = true;
+            }
+        }
+    }
+
+    // Renumber reachable blocks in reverse post-order and values in block order, dropping the
+    // rest. The entry prefix (constants, built-ins, uniforms) goes first.
+    Function compact() {
+        std::vector<BlockId> post;
+        std::vector<bool> seen(f_.blocks.size(), false);
+        // Iterative DFS for post-order.
+        std::vector<std::pair<BlockId, std::size_t>> stack{{entry_, 0}};
+        seen[entry_] = true;
+        while (!stack.empty()) {
+            auto& [b, next] = stack.back();
+            const auto succ = successors(b);
+            if (next < succ.size()) {
+                const BlockId s = succ[next++];
+                if (!seen[s]) {
+                    seen[s] = true;
+                    stack.push_back({s, 0});
+                }
+            } else {
+                post.push_back(b);
+                stack.pop_back();
+            }
+        }
+        std::vector<BlockId> order(post.rbegin(), post.rend());
+        std::vector<BlockId> newBlockId(f_.blocks.size(), kNone);
+        for (std::size_t i = 0; i < order.size(); ++i) newBlockId[order[i]] = static_cast<BlockId>(i);
+
+        // The entry block's own instructions come after the prefix.
+        auto& entryInsts = f_.blocks[entry_].insts;
+        entryInsts.insert(entryInsts.begin(), entryPrefix_.begin(), entryPrefix_.end());
+
+        // Dead-code elimination: everything but terminators is pure, so keep only what a
+        // terminator (transitively) uses.
+        std::vector<bool> live(f_.insts.size(), false);
+        std::vector<ValueId> work;
+        for (BlockId b : order)
+            for (ValueId v : f_.blocks[b].insts)
+                if (isTerminator(f_[v].op)) {
+                    live[v] = true;
+                    work.push_back(v);
+                }
+        while (!work.empty()) {
+            const ValueId v = work.back();
+            work.pop_back();
+            for (ValueId o : f_[v].operands)
+                if (!live[o]) {
+                    live[o] = true;
+                    work.push_back(o);
+                }
+        }
+        for (BlockId b : order) {
+            auto& insts = f_.blocks[b].insts;
+            insts.erase(std::remove_if(insts.begin(), insts.end(), [&](ValueId v) { return !live[v]; }), insts.end());
+        }
+
+        Function out;
+        out.constants = f_.constants;
+        out.samples = f_.samples;
+        out.uniformNames = f_.uniformNames;
+        std::vector<ValueId> newId(f_.insts.size(), kNone);
+        for (BlockId b : order)
+            for (ValueId v : f_.blocks[b].insts) newId[v] = counter_++;
+        out.insts.resize(counter_);
+        out.blocks.resize(order.size());
+        for (BlockId b : order) {
+            Block& nb = out.blocks[newBlockId[b]];
+            for (BlockId p : f_.blocks[b].preds) nb.preds.push_back(newBlockId[p]);
+            for (ValueId v : f_.blocks[b].insts) {
+                Inst I = f_[v];
+                for (ValueId& op : I.operands) {
+                    assert(newId[op] != kNone && "use of a dropped value");
+                    op = newId[op];
+                }
+                for (BlockId& t : I.target)
+                    if (t != kNone) t = newBlockId[t];
+                I.block = newBlockId[b];
+                out.insts[newId[v]] = std::move(I);
+                nb.insts.push_back(newId[v]);
+            }
+        }
+        return out;
+    }
+
+    const Ast& ast_;
+    Function f_;
+    BlockId entry_ = 0, cur_ = 0;
+    std::vector<std::unordered_map<int, ValueId>> defs_;  // per block: variable -> current value
+    std::vector<bool> sealed_;
+    std::vector<std::vector<std::pair<int, ValueId>>> incomplete_;  // per block: (variable, phi)
+    std::vector<bool> dead_;
+    std::vector<bool> reachable_;
+    std::vector<ValueId> entryPrefix_;
+    std::map<std::vector<double>, ValueId> pool_;
+    std::vector<LoopTargets> loops_;
+    std::uint32_t counter_ = 0;
+};
+
+}  // namespace
+
+Function lower(const Ast& ast, const HostInterface& host) { return Lowering(ast, host).run(); }
+
+}  // namespace tc::expr
