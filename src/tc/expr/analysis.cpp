@@ -196,6 +196,7 @@ std::vector<InputAccess> analyzeAccess(const Function& f, int numInputs) {
                 if (std::find(a.frameOffsets.begin(), a.frameOffsets.end(), *df) == a.frameOffsets.end())
                     a.frameOffsets.push_back(*df);
             } else {
+                if (a.framesBounded) a.unboundedFrameAt = I.loc;
                 a.framesBounded = false;
             }
             a.read = true;

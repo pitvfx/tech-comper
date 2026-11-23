@@ -32,6 +32,7 @@ struct InputAccess {
     // Otherwise the node must request its frame window.
     bool framesBounded = true;
     std::vector<int> frameOffsets;
+    SourceLoc unboundedFrameAt;  // the first read whose frame isn't frame + constant
 };
 
 std::vector<InputAccess> analyzeAccess(const ir::Function& f, int numInputs);
