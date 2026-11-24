@@ -1,6 +1,6 @@
-#include "tc/nodes/multiply.h"
+#include "fixtures/multiply.h"
 
-namespace tc::nodes {
+namespace tc::fixtures {
 
 core::Box2i Multiply::getRegionOfDefinition(const graph::RenderContext& ctx) const {
     return input(0) ? input(0)->getRegionOfDefinition(ctx) : core::Box2i{};
@@ -27,4 +27,4 @@ void Multiply::renderTile(const graph::RenderContext&, std::span<const image::Im
     }
 }
 
-}  // namespace tc::nodes
+}  // namespace tc::fixtures

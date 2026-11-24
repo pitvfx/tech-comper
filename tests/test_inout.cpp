@@ -167,11 +167,7 @@ TEST_CASE("in/out: errors", "[expr][out]") {
     CHECK(firstError("out = in;", 0) == "1:7 'in' is input A at (x, y), but this node has no inputs");
     CHECK(firstError("out.rgb = vec4(1.0);") == "1:11 assigning to 'out' needs a vec3, found a vec4");
     CHECK(firstError("float v = A(x, y);") == "1:11 the initial value of 'v' needs a float, found a vec4");
-    tc::expr::HostInterface splat;
-    splat.kind = tc::expr::KernelKind::Splat;
-    const auto r = tc::expr::compile("out = 1.0;", splat, {.jit = false});
-    REQUIRE(r.diagnostics.errorCount() >= 1);
-    CHECK(r.diagnostics[0].message == "'out' is the pixel a gather kernel computes; a Splat kernel writes with splat(...)");
+    CHECK(firstError("write(0.5, 0.5, vec4(1.0));\nout = 1.0;") == "2:1 this script writes pixels with write(...), so it can't also set 'out'");
 }
 
 TEST_CASE("out: a channel overwritten on every path costs no read of A", "[expr][out]") {

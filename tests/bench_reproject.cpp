@@ -14,7 +14,7 @@
 #include "tc/expr/diagnostic.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
-#include "tc/nodes/splat.h"
+#include "tc/nodes/expression.h"
 
 namespace rp = tc_test::reproject;
 using tc::core::Box2i;
@@ -88,11 +88,11 @@ tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender
 }
 
 // Forward warp of frame kFrame into kFrame + 1 (tests/data/forward_warp.tcx) as a Splat node.
-tc::nodes::Splat& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& scene,
+tc::nodes::Expression& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& scene,
                                   const char* kernel = "forward_warp.tcx", int step = 1) {
     using tc::expr::Scalar;
     using tc::expr::Type;
-    auto& s = g.create<tc::nodes::Splat>(1);
+    auto& s = g.create<tc::nodes::Expression>(1);
     s.setInput(0, &scene);
     s.declareUniform("camFocal", Type::doubleType(), 2);
     s.declareUniform("camSensorW", Type::doubleType(), 2);

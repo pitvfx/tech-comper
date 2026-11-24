@@ -1,5 +1,5 @@
-// tc-sample: build a demo graph (Constant -> Multiply -> Translate) from flags and read pixels
-// from it through the tiled, cached evaluator. Prints values plus cold/warm timings.
+// tc-sample: run a script (Expression node) on an optional Read, from flags, and read pixels
+// through the tiled, cached evaluator. Prints values plus cold/warm timings.
 
 #include <algorithm>
 #include <array>
@@ -7,15 +7,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <vector>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/constant.h"
-#include "tc/nodes/multiply.h"
-#include "tc/nodes/translate.h"
+#include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
@@ -26,23 +26,28 @@ namespace {
 constexpr const char* kUsage = R"(usage: tc-sample [options] <x> <y> [channel]
        tc-sample [options] --region X1,Y1,X2,Y2
 
-Reads pixels from the demo graph  <source> -> Multiply -> Translate  through the
-tiled, cached evaluator (the same path as Evaluator::sample / readRegion).
-<source> is a Read of --read PATH, otherwise a Constant.
+Runs a script on   [Read] -> Expression   and reads pixels through the tiled,
+cached evaluator (the same path as Evaluator::sample / readRegion).
 Coordinates are Nuke style: origin bottom-left of the format, y up.
 
 options:
-  --read PATH           Read an image file (EXR, TIFF, PNG, JPEG, ... via OIIO).
+  --read PATH           Input A: an image file (EXR, TIFF, PNG, JPEG, ... via OIIO).
                         Frame patterns: plate.####.exr, plate.%04d.exr
-  --format W,H          Constant format                  (default 1920,1080)
-  --color R,G,B,A       Constant colour                  (default 0.18,0.18,0.18,1)
-  --gain G              Multiply gain; 1 = identity      (default 1)
-  --translate DX,DY     Integer translation; 0,0 = identity (default 0,0)
+  --expr SCRIPT         The script     (default: out = in; with --read, else a grey)
+  --expr-file PATH      The script, from a file
+  --format W,H          The image without --read             (default 1920,1080)
+  --param NAME=V[,V..]  Set a param (knob) to a constant
+  --key NAME@F=V[,V..]  Key a param at frame F (repeat for more keys)
+  --interp MODE         Interpolation of keys: smooth, linear, constant (default smooth)
   --frame F             Frame number (part of the cache key) (default 1)
   --region X1,Y1,X2,Y2  Print min/max/mean per channel over a half-open region
   --repeat N            Read N times to compare cold vs cached (default 2)
   --threads N           Render threads; 0 = all logical CPUs (default 0)
   -h, --help            Show this help
+
+example:
+  tc-sample --expr 'param float gain = 1.0; out = vec4(0.18) * gain;' \
+            --key gain@1=1 --key gain@11=3 --interp linear --frame 6 100 100
 )";
 
 template <class T, std::size_t N>
@@ -64,6 +69,22 @@ bool parseList(const char* text, std::array<T, N>& out) {
     return *p == '\0';
 }
 
+// "1.5,2,-3" -> numbers; false on anything else.
+bool parseNumbers(const char* text, std::vector<double>& out) {
+    out.clear();
+    const char* p = text;
+    for (;;) {
+        char* end = nullptr;
+        const double v = std::strtod(p, &end);
+        if (end == p) return false;
+        out.push_back(v);
+        p = end;
+        if (*p == '\0') return true;
+        if (*p != ',') return false;
+        ++p;
+    }
+}
+
 int fail(const char* fmt, const char* arg = "") {
     std::fprintf(stderr, "tc-sample: ");
     std::fprintf(stderr, fmt, arg);
@@ -71,17 +92,25 @@ int fail(const char* fmt, const char* arg = "") {
     return 2;
 }
 
+struct ParamSet {
+    std::string name;
+    bool key = false;
+    double frame = 0.0;
+    std::vector<double> values;
+};
+
 struct Options {
     std::array<int, 2> format{1920, 1080};
-    std::array<float, 4> color{0.18f, 0.18f, 0.18f, 1.0f};
-    std::array<float, 1> gain{1.0f};
-    std::array<int, 2> translate{0, 0};
     std::array<float, 1> frame{1.0f};
     std::array<int, 4> region{};
     bool hasRegion = false;
     std::array<int, 1> repeat{2};
     std::array<int, 1> threads{0};
     const char* read = nullptr;
+    std::string script;
+    bool hasScript = false;
+    tc::graph::Interp interp = tc::graph::Interp::Smooth;
+    std::vector<ParamSet> params;
     std::vector<const char*> positional;
 };
 
@@ -105,9 +134,6 @@ int main(int argc, char** argv) {
             std::printf("%s", kUsage);
             return 0;
         } else if (!std::strcmp(a, "--format")) err = opt(a, o.format);
-        else if (!std::strcmp(a, "--color")) err = opt(a, o.color);
-        else if (!std::strcmp(a, "--gain")) err = opt(a, o.gain);
-        else if (!std::strcmp(a, "--translate")) err = opt(a, o.translate);
         else if (!std::strcmp(a, "--frame")) err = opt(a, o.frame);
         else if (!std::strcmp(a, "--repeat")) err = opt(a, o.repeat);
         else if (!std::strcmp(a, "--threads")) err = opt(a, o.threads);
@@ -115,6 +141,47 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--read")) {
             o.read = value();
             if (!o.read) return fail("missing value for --read");
+        } else if (!std::strcmp(a, "--expr")) {
+            const char* v = value();
+            if (!v) return fail("missing value for --expr");
+            o.script = v;
+            o.hasScript = true;
+        } else if (!std::strcmp(a, "--expr-file")) {
+            const char* v = value();
+            if (!v) return fail("missing value for --expr-file");
+            std::ifstream f(v);
+            if (!f) return fail("can't read %s", v);
+            std::stringstream ss;
+            ss << f.rdbuf();
+            o.script = ss.str();
+            o.hasScript = true;
+        } else if (!std::strcmp(a, "--interp")) {
+            const char* v = value();
+            if (!v) return fail("missing value for --interp");
+            if (!std::strcmp(v, "smooth")) o.interp = tc::graph::Interp::Smooth;
+            else if (!std::strcmp(v, "linear")) o.interp = tc::graph::Interp::Linear;
+            else if (!std::strcmp(v, "constant")) o.interp = tc::graph::Interp::Constant;
+            else return fail("--interp takes smooth, linear or constant, not %s", v);
+        } else if (!std::strcmp(a, "--param") || !std::strcmp(a, "--key")) {
+            const bool key = a[2] == 'k';
+            const char* v = value();
+            if (!v) return fail("missing value for %s", a);
+            const char* eq = std::strchr(v, '=');
+            if (!eq) return fail("expected NAME=V[,V...] or NAME@F=V[,V...], got %s", v);
+            ParamSet p;
+            p.key = key;
+            std::string lhs(v, eq);
+            if (key) {
+                const auto at = lhs.find('@');
+                if (at == std::string::npos) return fail("--key needs NAME@FRAME=..., got %s", v);
+                char* end = nullptr;
+                p.frame = std::strtod(lhs.c_str() + at + 1, &end);
+                if (end == lhs.c_str() + at + 1 || *end) return fail("bad frame in %s", v);
+                lhs.resize(at);
+            }
+            p.name = lhs;
+            if (!parseNumbers(eq + 1, p.values)) return fail("bad values in %s", v);
+            o.params.push_back(std::move(p));
         }
         else if (a[0] == '-' && a[1] == '-') return fail("unknown option %s", a);
         else o.positional.push_back(a);
@@ -143,7 +210,7 @@ int main(int argc, char** argv) {
     const tc::graph::RenderContext ctx{o.frame[0]};
     tc::graph::Graph g;
     const tc::graph::Node* source = nullptr;
-    char sourceDesc[512];
+    char sourceDesc[512] = "";
 
     if (o.read) {
 #ifdef TC_HAVE_IO
@@ -153,25 +220,35 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "tc-sample: %s\n", hdr->error.c_str());
             return 1;
         }
-        std::snprintf(sourceDesc, sizeof sourceDesc, "Read %s (format %dx%d)", hdr->path.c_str(), hdr->format.width(),
+        std::snprintf(sourceDesc, sizeof sourceDesc, "Read %s (format %dx%d) -> ", hdr->path.c_str(), hdr->format.width(),
                       hdr->format.height());
         source = &read;
 #else
         return fail("built without TC_ENABLE_IO; --read is unavailable");
 #endif
-    } else {
-        source = &g.create<tc::nodes::Constant>(Box2i{0, 0, o.format[0], o.format[1]}, o.color);
-        std::snprintf(sourceDesc, sizeof sourceDesc, "Constant %dx%d (%g,%g,%g,%g)", o.format[0], o.format[1],
-                      o.color[0], o.color[1], o.color[2], o.color[3]);
+    }
+    if (!o.hasScript) o.script = o.read ? "out = in;" : "out = vec4(0.18, 0.18, 0.18, 1.0);";
+
+    auto& expr = g.create<tc::nodes::Expression>(1);
+    expr.setInput(0, source);
+    expr.setFormat(Box2i{0, 0, o.format[0], o.format[1]});
+    const auto& diags = expr.setSource(o.script);
+    for (const auto& d : diags)
+        std::fprintf(stderr, "%d:%d: %s: %s\n", d.line, d.column,
+                     d.severity == tc::expr::Diagnostic::Severity::Error ? "error" : "warning", d.message.c_str());
+    if (!expr.ok()) return 1;
+    try {
+        for (const ParamSet& p : o.params) {
+            if (p.key) expr.setParamKey(p.name, p.frame, p.values, o.interp);
+            else expr.setParam(p.name, p.values);
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "tc-sample: %s\n", e.what());
+        return 1;
     }
 
-    auto& multiply = g.create<tc::nodes::Multiply>(o.gain[0]);
-    auto& translate = g.create<tc::nodes::Translate>(o.translate[0], o.translate[1]);
-    multiply.setInput(0, source);
-    translate.setInput(0, &multiply);
-
-    const Box2i rod = translate.getRegionOfDefinition(ctx);
-    const tc::image::ChannelSet channels = translate.getChannels(ctx);
+    const Box2i rod = expr.getRegionOfDefinition(ctx);
+    const tc::image::ChannelSet channels = expr.getChannels(ctx);
     if (channelFilter && !channels.contains(channelFilter)) {
         std::fprintf(stderr, "tc-sample: unknown channel '%s'. Available:", channelFilter);
         for (const auto& c : channels) std::fprintf(stderr, " %s", c.c_str());
@@ -179,9 +256,12 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::printf("graph   %s -> Multiply x%g%s -> Translate (%d,%d)%s\n", sourceDesc, o.gain[0],
-                multiply.isIdentity(ctx) ? " [identity]" : "", o.translate[0], o.translate[1],
-                translate.isIdentity(ctx) ? " [identity]" : "");
+    std::printf("graph   %sExpression (%s)\n", sourceDesc, expr.isScatter() ? "scatter" : "gather");
+    for (const auto& k : expr.knobs()) {
+        std::printf("param   %s =", k->name().c_str());
+        for (int c = 0; c < k->components() && c < 8; ++c) std::printf(" %g", k->value(ctx.frame, c));
+        std::printf("%s%s\n", k->components() > 8 ? " ..." : "", k->animated() ? "   (animated)" : "");
+    }
     std::printf("chans  ");
     for (const auto& c : channels) std::printf(" %s", c.c_str());
     std::printf("\n");
@@ -197,7 +277,7 @@ int main(int argc, char** argv) {
     tc::image::ImageBuffer result;
     for (int r = 0; r < o.repeat[0]; ++r) {
         const auto t0 = std::chrono::steady_clock::now();
-        result = ev.readRegion(&translate, ctx, roi);
+        result = ev.readRegion(&expr, ctx, roi);
         const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - t0;
         std::printf("read %d  %9.3f ms   cache: %zu tiles, %.1f MB%s\n", r + 1, ms.count(), cache.size(),
                     double(cache.bytesUsed()) / (1 << 20), r == 0 ? "  (cold)" : "  (cached)");

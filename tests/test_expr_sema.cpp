@@ -293,7 +293,7 @@ std::string splatErrors(const std::string& src) {
 }  // namespace
 
 TEST_CASE("Sema: splat kernels", "[expr][sema][splat]") {
-    Checked c = runSplat("float u = float(x) + 0.5;\nsplat(u, double(y) + 0.5, A(x, y).rgba);\nsplat(u, 3.5, vec4(1.0), 0.5, parzen);");
+    Checked c = runSplat("float u = float(x) + 0.5;\nwrite(u, double(y) + 0.5, A(x, y).rgba);\nwrite(u, 3.5, vec4(1.0), 0.5, parzen);");
     INFO(formatDiagnostics(c.src, c.diags));
     REQUIRE(c.diags.empty());  // no return needed
     CHECK(dump(*c.ast.root->body[1], true) ==
@@ -301,31 +301,30 @@ TEST_CASE("Sema: splat kernels", "[expr][sema][splat]") {
           "(conv:dvec4 (sample A rgba.red,rgba.green,rgba.blue,rgba.alpha:vec4 x:int y:int)) 1.0:double)");
     CHECK(dump(*c.ast.root->body[2]).rfind("(splat parzen u 3.5", 0) == 0);  // weight and filter taken
 
-    CHECK(splatErrors("if (x > 3) return;\nsplat(1.5, 1.5, vec4(1.0));").empty());
+    CHECK(splatErrors("if (x > 3) return;\nwrite(1.5, 1.5, vec4(1.0));").empty());
     CHECK(splatErrors("return vec4(1.0);") ==
-          "a Splat kernel doesn't return a colour: write with splat(...), and use 'return;' to stop early\n");
-    CHECK(splatErrors("splat(x, 1.5, vec4(1.0));") ==
-          "splat positions are pixel coordinates (centres at i + 0.5); use float(x) + 0.5\n");
-    CHECK(splatErrors("splat(1.5, 1.5, vec4(1.0), 1.0, keys);") ==
-          "'keys' can't splat (negative weights or no footprint); use impulse, bilinear or parzen\n");
-    CHECK(splatErrors("splat(1.5, 1.5, vec3(1.0));") ==
-          "splat writes a vec4 (r, g, b, a), found vec3; for a depth-tested splat, the depth goes before it: splat(px, py, z, value)\n");
+          "this script writes pixels with write(...), so it doesn't return a colour; use 'return;' to stop early\n");
+    CHECK(splatErrors("write(x, 1.5, vec4(1.0));") ==
+          "write positions must both be whole pixels (ints) or both real (pixel centres at i + 0.5)\n");
+    CHECK(splatErrors("write(x, y, vec4(1.0), 1.0, cubic);") ==
+          "a filter needs real positions, e.g. write(float(x) + 0.5, float(y) + 0.5, v, cubic)\n");
+    CHECK(splatErrors("write(1.5, 1.5, vec4(1.0), 1.0, keys);").empty());  // negative lobes are fine
+    CHECK(splatErrors("write(1.5, 1.5, vec3(1.0));") ==
+          "write takes a vec4 value (r, g, b, a), found vec3; for a depth-tested write, the depth goes before it: write(px, py, z, value)\n");
     const std::string usage =
-        "splat takes a position, optionally a depth, a vec4 value, optionally a weight and a filter: "
-        "splat(px, py, value), splat(px, py, z, value), splat(px, py, z, value, weight, parzen)\n";
-    CHECK(splatErrors("splat(1.5, 1.5);") == usage);
-    CHECK(splatErrors("splat(1.5, 1.5, 2.0);") == usage);                                 // depth, no value
-    CHECK(splatErrors("splat(1.5, 1.5, 2.0, vec4(1.0), 1.0, 1.0);") == usage);            // too many
-    CHECK(splatErrors("splat(1.5, 1.5, vec4(1.0), 1.0, 2.0);") == usage);                 // no-depth form: 4 at most
-    CHECK(splatErrors("splat(1.5, 1.5, 2.0, 3.0);") == "splat writes a vec4 (r, g, b, a), found float\n");
+        "write takes a position, optionally a depth, a vec4 value, optionally a weight and a filter: "
+        "write(px, py, value), write(px, py, z, value), write(px, py, z, value, weight, cubic)\n";
+    CHECK(splatErrors("write(1.5, 1.5);") == usage);
+    CHECK(splatErrors("write(1.5, 1.5, 2.0);") == usage);                                 // depth, no value
+    CHECK(splatErrors("write(1.5, 1.5, 2.0, vec4(1.0), 1.0, 1.0);") == usage);            // too many
+    CHECK(splatErrors("write(1.5, 1.5, vec4(1.0), 1.0, 2.0);") == usage);                 // no-depth form: 4 at most
+    CHECK(splatErrors("write(1.5, 1.5, 2.0, 3.0);") == "write takes a vec4 value (r, g, b, a), found float\n");
     // The depth form, typed: z moves to the end.
-    Checked d = runSplat("splat(1.5, 2.5, 3, vec4(1.0), 0.5, parzen);");
+    Checked d = runSplat("write(1.5, 2.5, 3, vec4(1.0), 0.5, parzen);");
     REQUIRE(d.diags.empty());
     CHECK(dump(*d.ast.root->body[0]) == "(splat parzen 1.5 2.5 (conv (conv 1.0)) 0.5 (conv 3))");
-    CHECK(splatErrors("splat(1.5, 1.5, vec4(1.0), vec2(1.0));") == "a splat weight must be a number, found vec2\n");
-    CHECK(splatErrors("float w = splat(1.5, 1.5, vec4(1.0));") ==
-          "splat(...) is a statement: write it on its own, not inside an expression\n");
-    CHECK(splatErrors("float splat = 1.0;") == "'splat' is a function; pick another name\n");
-    // In an Expression (gather) kernel:
-    CHECK(firstError("splat(1.5, 1.5, vec4(1.0));") == "splat(...) only works in a Splat node; an Expression node returns its colour");
+    CHECK(splatErrors("write(1.5, 1.5, vec4(1.0), vec2(1.0));") == "a write weight must be a number, found vec2\n");
+    CHECK(splatErrors("float w = write(1.5, 1.5, vec4(1.0));") ==
+          "write(...) is a statement: put it on its own, not inside an expression\n");
+    CHECK(splatErrors("float write = 1.0;") == "'write' is a function; pick another name\n");
 }

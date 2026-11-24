@@ -1,12 +1,272 @@
 #include "tc/nodes/expression.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cstring>
+#include <limits>
+#include <cctype>
+#include <cmath>
+#include <stdexcept>
+
+#include "tc/expr/host.h"
 
 namespace tc::nodes {
 
+namespace {
+
+bool isIdentifier(std::string_view s) {
+    if (s.empty() || std::isdigit(static_cast<unsigned char>(s[0]))) return false;
+    return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+}
+
+bool reservedName(std::string_view s, int numInputs) {
+    static constexpr std::string_view keywords[] = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param"};
+    for (std::string_view k : keywords)
+        if (s == k) return true;
+    for (std::string_view k : expr::kBuiltinVarNames)
+        if (s == k) return true;
+    for (std::string_view k : expr::kBuiltinFnNames)
+        if (s == k) return true;
+    if (expr::parseTypeName(s)) return true;
+    if (expr::parseFilter(s)) return true;
+    if (s == "write") return true;
+    for (int i = 0; i < numInputs; ++i)
+        if (s == expr::inputName(i)) return true;
+    return false;
+}
+
+std::size_t valueCount(const expr::UniformDecl& d) {
+    return static_cast<std::size_t>(d.type.components()) * static_cast<std::size_t>(std::max(d.arrayLength, 1));
+}
+
+}  // namespace
+
+int Expression::kernelFrame(const graph::RenderContext& ctx) { return static_cast<int>(std::lround(ctx.frame)); }
+
+Expression::Expression(int numInputs) : ViewNode(numInputs) { host_.numInputs = numInputs; }
+
+void Expression::setDepthTolerance(double tolerance) {
+    if (!(tolerance >= 0.0) || !std::isfinite(tolerance))
+        throw std::invalid_argument("Expression: the depth tolerance must be a finite number >= 0");
+    depthTolerance_ = tolerance;
+}
+
+void Expression::declareUniform(const std::string& name, expr::Type type, int arrayLength) {
+    if (!isIdentifier(name) || reservedName(name, host_.numInputs))
+        throw std::invalid_argument("Kernel node: '" + name + "' can't be used as a uniform name");
+    if (type.isVoid() || type.scalar == expr::Scalar::UntypedReal || arrayLength < 0)
+        throw std::invalid_argument("Kernel node: invalid type for uniform '" + name + "'");
+    const expr::UniformDecl decl{name, type, arrayLength};
+    auto it = std::find_if(host_.uniforms.begin(), host_.uniforms.end(), [&](const auto& u) { return u.name == name; });
+    if (it == host_.uniforms.end()) {
+        host_.uniforms.push_back(decl);
+        uniforms_.emplace_back(valueCount(decl), 0.0);
+    } else {
+        *it = decl;
+        uniforms_[static_cast<std::size_t>(it - host_.uniforms.begin())].assign(valueCount(decl), 0.0);
+    }
+    if (!source_.empty()) recompile();
+}
+
+void Expression::setUniform(std::string_view name, std::vector<double> values) {
+    auto it = std::find_if(host_.uniforms.begin(), host_.uniforms.end(), [&](const auto& u) { return u.name == name; });
+    if (it == host_.uniforms.end())
+        throw std::invalid_argument("Kernel node: no uniform '" + std::string(name) + "' is declared");
+    if (values.size() != valueCount(*it))
+        throw std::invalid_argument("Kernel node: uniform '" + std::string(name) + "' needs " +
+                                    std::to_string(valueCount(*it)) + " values, got " + std::to_string(values.size()));
+    uniforms_[static_cast<std::size_t>(it - host_.uniforms.begin())] = std::move(values);
+}
+
+const expr::Diagnostics& Expression::setSource(std::string source) {
+    source_ = std::move(source);
+    recompile();
+    return diags_;
+}
+
+void Expression::setFrameWindow(int first, int last) {
+    windowSet_ = true;
+    windowFirst_ = std::min(first, last);
+    windowLast_ = std::max(first, last);
+    if (!source_.empty()) recompile();  // the frame-window warning depends on it
+}
+
+graph::Knob* Expression::knob(std::string_view name) {
+    for (auto& k : knobs_)
+        if (k->name() == name) return k.get();
+    return nullptr;
+}
+
+const graph::Knob* Expression::knob(std::string_view name) const {
+    return const_cast<Expression*>(this)->knob(name);
+}
+
+graph::Knob& Expression::knobOrThrow(std::string_view name) {
+    if (graph::Knob* k = knob(name)) return *k;
+    std::string have;
+    for (const auto& k : knobs_) have += (have.empty() ? "" : ", ") + k->name();
+    throw std::invalid_argument("Kernel node: no param '" + std::string(name) + "'" +
+                                (have.empty() ? std::string(" (the script declares none)") : " (params: " + have + ")"));
+}
+
+void Expression::setParam(std::string_view name, const std::vector<double>& values) {
+    knobOrThrow(name).setValues(values);
+}
+
+void Expression::setParamKey(std::string_view name, double frame, const std::vector<double>& values, graph::Interp interp) {
+    knobOrThrow(name).setKeys(frame, values, interp);
+}
+
+void Expression::rebuildKnobs() {
+    std::vector<std::unique_ptr<graph::Knob>> next;
+    for (const expr::ParamInfo& p : program_->params) {
+        const graph::KnobKind kind = p.type.scalar == expr::Scalar::Bool  ? graph::KnobKind::Bool
+                                     : p.type.scalar == expr::Scalar::Int ? graph::KnobKind::Int
+                                                                          : graph::KnobKind::Real;
+        auto old = std::find_if(knobs_.begin(), knobs_.end(), [&](const auto& k) { return k && k->name() == p.name; });
+        // Keep what the artist set; an untouched knob follows the script's (possibly new) default.
+        if (old != knobs_.end() && (*old)->kind() == kind && static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
+            !(*old)->isDefault())
+            next.push_back(std::move(*old));
+        else
+            next.push_back(std::make_unique<graph::Knob>(p.name, kind, p.defaults));
+    }
+    knobs_ = std::move(next);
+}
+
+void Expression::recompile() {
+    expr::CompileResult r = expr::compile(source_, host_);
+    program_ = std::move(r.program);
+    diags_ = std::move(r.diagnostics);
+    if (program_) rebuildKnobs();
+    if (!program_ || windowSet_) return;
+    for (int i = 0; i < host_.numInputs; ++i) {
+        const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
+        if (a.read && !a.framesBounded)
+            diags_.warning(a.unboundedFrameAt, "the frame of this " + expr::inputName(i) +
+                                                   "(...) read is computed, so the node can't tell which frames to load; "
+                                                   "set a frame window, or frames other than the current one read 0");
+    }
+}
+
+std::vector<std::string> Expression::passThroughChannels(const graph::RenderContext& ctx) const {
+    std::vector<std::string> out;
+    if (!program_ || isScatter() || inputCount() == 0 || !input(0)) return out;
+    const auto& written = program_->function.outputs;
+    for (const std::string& c : input(0)->getChannels(ctx))
+        if (std::find(written.begin(), written.end(), c) == written.end()) out.push_back(c);
+    return out;
+}
+
+core::Box2i Expression::getRegionOfDefinition(const graph::RenderContext& ctx) const {
+    return input(0) ? input(0)->getRegionOfDefinition(ctx) : format_;
+}
+
+std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderContext& ctx,
+                                                          const core::Box2i& outRoi) const {
+    std::vector<core::Box2i> rois(static_cast<std::size_t>(inputCount()));
+    if (!program_) return rois;
+    // Pass-through channels are copied from A at each output pixel.
+    const bool passThrough = !passThroughChannels(ctx).empty();
+    for (int i = 0; i < inputCount(); ++i) {
+        const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
+        const bool copy = i == 0 && passThrough;
+        if (!input(i) || (!a.read && !copy)) continue;
+        const core::Box2i rod = input(i)->getRegionOfDefinition(ctx);
+        if (!a.read) {
+            rois[static_cast<std::size_t>(i)] = outRoi.intersect(rod);
+            continue;
+        }
+        if (!a.roiBounded || rod.empty()) {
+            rois[static_cast<std::size_t>(i)] = rod;
+            continue;
+        }
+        // Reads at x + dx, y + dy, each clamped into the RoD (the edge rule). Clamping is
+        // monotonic, so clamping the box's corners bounds every clamped read.
+        const core::Box2i r{outRoi.x1 + a.dxMin, outRoi.y1 + a.dyMin, outRoi.x2 + a.dxMax, outRoi.y2 + a.dyMax};
+        core::Box2i roi{std::clamp(r.x1, rod.x1, rod.x2 - 1), std::clamp(r.y1, rod.y1, rod.y2 - 1),
+                        std::clamp(r.x2 - 1, rod.x1, rod.x2 - 1) + 1, std::clamp(r.y2 - 1, rod.y1, rod.y2 - 1) + 1};
+        if (copy) roi = roi.unite(outRoi.intersect(rod));
+        rois[static_cast<std::size_t>(i)] = roi;
+    }
+    return rois;
+}
+
+std::vector<std::vector<int>> Expression::framesFor(const graph::RenderContext& ctx) const {
+    std::vector<std::vector<int>> frames(static_cast<std::size_t>(inputCount()));
+    if (!program_) return frames;
+    const int f0 = kernelFrame(ctx);
+    const bool passThrough = !passThroughChannels(ctx).empty();
+    for (int i = 0; i < inputCount(); ++i) {
+        const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
+        const bool copy = i == 0 && passThrough;
+        if (!a.read && !copy) continue;
+        std::vector<int> offsets = a.read ? a.frameOffsets : std::vector<int>{};
+        if (copy) offsets.push_back(0);
+        if (a.read && !a.framesBounded && windowSet_)
+            for (int o = windowFirst_; o <= windowLast_; ++o) offsets.push_back(o);
+        std::sort(offsets.begin(), offsets.end());
+        offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+        for (int o : offsets) frames[static_cast<std::size_t>(i)].push_back(f0 + o);
+    }
+    return frames;
+}
+
+std::optional<graph::FramesNeeded> Expression::getFramesNeeded(const graph::RenderContext& ctx) const {
+    graph::FramesNeeded out;
+    for (const auto& list : framesFor(ctx)) out.emplace_back(list.begin(), list.end());
+    return out;
+}
+
+void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
+    h.add(std::string_view(source_));
+    h.add(host_.uniforms.size());
+    for (std::size_t u = 0; u < host_.uniforms.size(); ++u) {
+        const expr::UniformDecl& d = host_.uniforms[u];
+        h.add(std::string_view(d.name)).add(d.type.scalar).add(d.type.rows).add(d.type.cols).add(d.arrayLength);
+        h.add(uniforms_[u].size());
+        if (!uniforms_[u].empty()) h.add(uniforms_[u].data(), uniforms_[u].size() * sizeof(double));
+    }
+    h.add(knobs_.size());
+    for (const auto& k : knobs_) {
+        h.add(std::string_view(k->name())).add(k->components());
+        for (int i = 0; i < k->components(); ++i) h.add(k->value(ctx.frame, i));
+    }
+    h.add(windowSet_).add(windowFirst_).add(windowLast_);
+    h.add(format_).add(mode_).add(depthTolerance_);
+}
+
+Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderContext& ctx,
+                                 std::span<const image::TileView> views)
+    : frames(node.framesFor(ctx)), inputs(frames.size()) {
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        inputs[i].views = views.subspan(next, frames[i].size());
+        inputs[i].frames = frames[i];
+        next += frames[i].size();
+    }
+    const core::Box2i rod = node.getRegionOfDefinition(ctx);
+    exec.frame = kernelFrame(ctx);
+    exec.width = rod.width();
+    exec.height = rod.height();
+    exec.inputs = inputs;
+    exec.uniforms = &node.uniforms_;
+    if (node.program_ && !node.program_->params.empty()) {
+        uniforms = node.uniforms_;
+        uniforms.resize(node.program_->host.uniforms.size());
+        for (std::size_t k = 0; k < node.program_->params.size() && k < node.knobs_.size(); ++k) {
+            const graph::Knob& knob = *node.knobs_[k];
+            std::vector<double>& dst = uniforms[static_cast<std::size_t>(node.program_->params[k].uniform)];
+            dst.resize(static_cast<std::size_t>(knob.components()));
+            knob.values(ctx.frame, dst);
+        }
+        exec.uniforms = &uniforms;
+    }
+}
+
 image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const {
     if (!program_) return image::rgbaChannels();  // a compile error renders black rgba
+    if (isScatter()) return {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "write.weight", "write.depth"};
     // Input A's channels (passed through or rewritten), then the new ones the script writes.
     image::ChannelSet out = input(0) ? input(0)->getChannels(ctx) : image::ChannelSet{};
     for (const std::string& c : program_->function.outputs) out.insert(c);
@@ -16,6 +276,16 @@ image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const
 void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                                  image::ImageBuffer& out, const core::Box2i& region) const {
     if (!program_) return;  // compile error: black (out starts zeroed)
+    if (isScatter()) {
+        assert(region == out.bounds());  // whole image
+        renderScatter(ctx, inputs, out);
+    } else {
+        renderGather(ctx, inputs, out, region);
+    }
+}
+
+void Expression::renderGather(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+                              image::ImageBuffer& out, const core::Box2i& region) const {
     const CallSetup call(*this, ctx, inputs);
     if (!program_->function.outputs.empty()) expr::execute(*program_, call.exec, region, out, backend_);
 
@@ -42,6 +312,42 @@ void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<cons
             }
         }
     }
+}
+
+void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+                               image::ImageBuffer& out) const {
+    const core::Box2i& box = out.bounds();  // the whole RoD (rendersWholeImage)
+    if (box.empty()) return;
+
+    // Accumulators: r, g, b, a, weight in double over the output.
+    const std::size_t n = static_cast<std::size_t>(box.area());
+    std::vector<std::vector<double>> acc(5, std::vector<double>(n, 0.0));
+    std::vector<double> zNear(n, std::numeric_limits<double>::infinity());
+    expr::SplatTarget target;
+    target.box = box;
+    target.stride = box.width();
+    for (int c = 0; c < 5; ++c) target.planes[c] = acc[static_cast<std::size_t>(c)].data();
+    target.zNear = zNear.data();
+    target.depthTolerance = depthTolerance_;
+
+    const CallSetup call(*this, ctx, inputs);
+    const core::Box2i source = input(0) ? input(0)->getRegionOfDefinition(ctx) : core::Box2i{};
+    expr::executeSplat(*program_, call.exec, source, target, backend_);
+
+    // Resolve.
+    for (int y = box.y1; y < box.y2; ++y)
+        for (int x = box.x1; x < box.x2; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y - box.y1) * static_cast<std::size_t>(box.width()) +
+                                  static_cast<std::size_t>(x - box.x1);
+            const double w = acc[4][i];
+            for (int c = 0; c < 4; ++c) {
+                const double v = acc[static_cast<std::size_t>(c)][i];
+                // Normalised: only where the weights add up to something (negative lobes can cancel).
+                out.at(c, x, y) = mode_ == Mode::Additive ? float(v) : (std::fabs(w) > 1e-6 ? float(v / w) : 0.0f);
+            }
+            out.at(4, x, y) = float(w);
+            out.at(5, x, y) = float(zNear[i]);
+        }
 }
 
 }  // namespace tc::nodes

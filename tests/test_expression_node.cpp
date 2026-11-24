@@ -5,7 +5,7 @@
 
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
-#include "tc/nodes/translate.h"
+#include "fixtures/translate.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
@@ -51,7 +51,7 @@ struct Scene {
 
 TEST_CASE("Expression reads neighbours across tile boundaries like Translate", "[expr][node]") {
     Scene s;
-    auto& move = s.g.create<tc::nodes::Translate>(-1, 2);  // out(x, y) = in(x + 1, y - 2)
+    auto& move = s.g.create<tc::fixtures::Translate>(-1, 2);  // out(x, y) = in(x + 1, y - 2)
     move.setInput(0, &s.ramp);
     REQUIRE(s.expr.setSource("return A(x + 1, y - 2).rgba;").empty());
 

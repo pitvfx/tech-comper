@@ -2,7 +2,7 @@
 
 #include "tc/graph/node.h"
 
-namespace tc::nodes {
+namespace tc::fixtures {
 
 // Multiplies every channel of input 0 by a scalar gain.
 class Multiply final : public graph::Node {
@@ -22,4 +22,4 @@ private:
     float gain_;
 };
 
-}  // namespace tc::nodes
+}  // namespace tc::fixtures

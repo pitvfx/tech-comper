@@ -1,4 +1,4 @@
-// Forward warp (Splat node) with a depth test: moves each pixel of this frame to where it appears
+// Forward warp (a scatter: it calls write) with a depth test: moves each pixel of this frame to where it appears
 // in the next frame of a static scene seen by a moving camera, using its depth. Splats carry their
 // depth in the next camera, so near surfaces hide far ones (compare forward_warp.tcx).
 //
@@ -21,4 +21,4 @@ if (q.z >= 0.0) return;  // behind the camera
 double z = -q.z;
 double px = ((q.x * camFocal[1] / z) / camSensorW[1] + 0.5) * width;
 double py = ((q.y * camFocal[1] / z) / camSensorH[1] + 0.5) * height;
-splat(px, py, z, A(x, y).rgba);
+write(px, py, z, A(x, y).rgba);
