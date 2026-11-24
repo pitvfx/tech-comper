@@ -1126,6 +1126,7 @@ private:
                 return;
             }
         if (auto fn = builtinFn(e->name)) return builtin(e, *fn);
+        if (e->name == "**") return builtin(e, BuiltinFn::Pow);  // the operator (parser)
         std::vector<std::string> fns(std::begin(kBuiltinFnNames), std::end(kBuiltinFnNames));
         fail(e, e->loc, "unknown function " + quoted(e->name) + didYouMean(e->name, fns));
     }

@@ -142,6 +142,14 @@ TEST_CASE("Sema: built-in functions", "[expr][sema]") {
     CHECK(firstError("vec3 a = vec3(0.0); vec3 b = cross(a, vec2(1.0));") == "'cross' needs two vec3");
 }
 
+TEST_CASE("Sema: ** types as pow", "[expr][sema]") {
+    CHECK(typedExpr("f ** 2.0") == typedExpr("pow(f, 2.0)").replace(6, 3, "**"));
+    CHECK(typedExpr("i ** 2") == typedExpr("pow(i, 2)").replace(6, 3, "**"));
+    CHECK(typedExpr("d ** f") == typedExpr("pow(d, f)").replace(6, 3, "**"));
+    CHECK(typedExpr("v3 ** 2.0") == typedExpr("pow(v3, 2.0)").replace(6, 3, "**"));
+    CHECK(firstError("float a = true ** 2.0;") == "'**' needs numbers, found bool");
+}
+
 TEST_CASE("Sema: input samples resolve channels", "[expr][sema]") {
     CHECK(typedExpr("A(x, y).depth.Z") == "(sample A depth.Z:float x:int y:int)");
     CHECK(typedExpr("A(x + 1, y, frame - 1).rgb") ==

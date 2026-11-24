@@ -2,6 +2,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <bit>
+#include <cstdint>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -176,6 +179,13 @@ TEST_CASE("Interpreter: arithmetic and built-ins match C++", "[expr][interp]") {
     CHECK(fx.at("return vec4(float(min(-2, 3) * max(5, 1)));") == -10.0f);
     CHECK(fx.at("return vec4(clamp(7.5, 0.0, 1.0) + clamp(-1.0, 0.0, 1.0));") == 1.0f);
     CHECK(fx.at("return vec4(pow(2.0, 10.0));") == 1024.0f);
+    CHECK(fx.at("return vec4(2.0 ** 10.0);") == 1024.0f);
+    CHECK(fx.at("return vec4(-2.0 ** 2.0);") == -4.0f);         // -(2 ** 2)
+    CHECK(fx.at("return vec4(2.0 ** 3.0 ** 2.0);") == 512.0f);   // 2 ** 9
+    CHECK(fx.at("return vec4(3.0 * 2.0 ** 2.0);") == 12.0f);
+    CHECK(fx.at("return vec4(2.0 ** -1.0);") == 0.5f);
+    CHECK(fx.at("return vec4(float(2 ** 3));") == 8.0f);         // ints become float, as in pow
+    CHECK(fx.at("return vec4(vec3(1.0, 2.0, 3.0) ** 2.0, 1.0);", 5, 7, 2) == 9.0f);
     CHECK(fx.at("return vec4(float(atan2(1.0, 1.0) * 4.0));") == float(std::atan2(1.0f, 1.0f) * 4.0f));
     CHECK(fx.at("return vec4(dot(vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0)));") == 32.0f);
     CHECK(fx.at("return vec4(length(vec2(3.0, 4.0)));") == 5.0f);
@@ -184,6 +194,21 @@ TEST_CASE("Interpreter: arithmetic and built-ins match C++", "[expr][interp]") {
     CHECK(fx.at("return vec4(sin(0.5) + cos(0.5) + tan(0.5) + exp(0.5) + log(0.5));") ==
           std::sin(0.5f) + std::cos(0.5f) + std::tan(0.5f) + std::exp(0.5f) + std::log(0.5f));
     CHECK(fx.at("bool b = x > 3 ? true : false; return vec4(b ? 1.0 : 2.0);") == 1.0f);
+}
+
+TEST_CASE("Interpreter: ** gives the same bits as pow", "[expr][interp]") {
+    Fixture fx;
+    const auto out = fx.run(
+        "float b = float(x) * 0.37 + 0.1;\n"
+        "float e = float(y) * 0.11 - 1.3;\n"
+        "double db = double(b);\n"
+        "return vec4(b ** e, pow(b, e), float(db ** 0.5d), float(pow(db, 0.5d)));\n",
+        Box2i{0, 0, 40, 30});
+    for (int y = 0; y < 30; ++y)
+        for (int x = 0; x < 40; ++x) {
+            REQUIRE(std::bit_cast<std::uint32_t>(out.at(0, x, y)) == std::bit_cast<std::uint32_t>(out.at(1, x, y)));
+            REQUIRE(std::bit_cast<std::uint32_t>(out.at(2, x, y)) == std::bit_cast<std::uint32_t>(out.at(3, x, y)));
+        }
 }
 
 TEST_CASE("Interpreter: vectors, swizzles and row-major matrices", "[expr][interp]") {

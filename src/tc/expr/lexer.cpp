@@ -40,6 +40,7 @@ std::string_view tokName(Tok t) {
     case Tok::Plus: return "'+'";
     case Tok::Minus: return "'-'";
     case Tok::Star: return "'*'";
+    case Tok::StarStar: return "'**'";
     case Tok::Slash: return "'/'";
     case Tok::Percent: return "'%'";
     case Tok::PlusPlus: return "'++'";
@@ -170,7 +171,9 @@ private:
         }
         case ':': return make(Tok::Colon, start, at);
         case '%': return make(Tok::Percent, start, at);
-        case '*': return two('=', Tok::StarAssign, Tok::Star);
+        case '*':
+            if (peek() == '*') return advance(), make(Tok::StarStar, start, at);
+            return two('=', Tok::StarAssign, Tok::Star);
         case '/': return two('=', Tok::SlashAssign, Tok::Slash);
         case '=': return two('=', Tok::Eq, Tok::Assign);
         case '!': return two('=', Tok::Ne, Tok::Not);

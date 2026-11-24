@@ -92,6 +92,19 @@ TEST_CASE("Parser: operator precedence and associativity", "[expr][parse]") {
     CHECK(expr("1 + 2.5 + 1e30 + true") == "(+ (+ (+ 1 2.5) 1e+30) true)");
 }
 
+TEST_CASE("Parser: ** is pow, above unary minus, right-associative", "[expr][parse]") {
+    CHECK(expr("a ** b") == "(call ** a b)");
+    CHECK(expr("a**b") == "(call ** a b)");
+    CHECK(expr("-a ** 2") == "(- (call ** a 2))");
+    CHECK(expr("2 ** 3 ** 2") == "(call ** 2 (call ** 3 2))");
+    CHECK(expr("a * b ** 2") == "(* a (call ** b 2))");
+    CHECK(expr("a ** 2 * b") == "(* (call ** a 2) b)");
+    CHECK(expr("2 ** -1") == "(call ** 2 (- 1))");
+    CHECK(expr("f(a).x ** v[1]") == "(call ** (. (call f a) x) (index v 1))");
+    CHECK(errors("return a * *b;").hasErrors());  // spaced apart it is two '*', not '**'
+    CHECK(errors("return a ** ;").hasErrors());
+}
+
 TEST_CASE("Parser: calls, members, indexing", "[expr][parse]") {
     CHECK(expr("A(x, y).depth.Z") == "(. (. (call A x y) depth) Z)");
     CHECK(expr("A(x + 1, y, frame - 1).rgb") == "(. (call A (+ x 1) y (- frame 1)) rgb)");

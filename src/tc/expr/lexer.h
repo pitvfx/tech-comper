@@ -19,7 +19,7 @@ enum class Tok {
     // punctuation
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semi, Dot, Question, Colon, At,
     // operators
-    Plus, Minus, Star, Slash, Percent, PlusPlus, MinusMinus,
+    Plus, Minus, Star, StarStar, Slash, Percent, PlusPlus, MinusMinus,
     Assign, PlusAssign, MinusAssign, StarAssign, SlashAssign,
     Eq, Ne, Lt, Le, Gt, Ge, AndAnd, OrOr, Not,
 };
