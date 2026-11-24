@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "tc/core/box.h"
@@ -54,14 +55,15 @@ struct InterpCode {
     std::uint32_t numSlots = 0;
     std::uint32_t maxCopyComps = 0;
     std::vector<ir::SampleRef> samples;
+    std::vector<std::string> outputs;  // gather kernels: the channels written, in Ret order
     std::vector<UniformDecl> uniforms;
     std::vector<double> constants;
 };
 
 InterpCode prepareInterpreter(const ir::Function& f, const HostInterface& host);
 
-// Runs the kernel for each pixel of `box`, writing channels 0-3 of `out` (rgba). `out` must
-// cover `box`. Defined behaviour everywhere: int division by zero gives 0, float -> int
+// Runs the kernel for each pixel of `box`, writing its output channels into the channels of `out`
+// with the same names. `out` must cover `box`. Defined behaviour everywhere: int division by zero gives 0, float -> int
 // conversion saturates (NaN -> 0), positions outside an input clamp to its edge, frames the
 // node didn't request and channels an input lacks read 0, array indices clamp.
 void interpret(const InterpCode& code, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out);

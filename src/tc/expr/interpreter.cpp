@@ -220,6 +220,7 @@ void byKind(Scalar k, F&& f) {
 InterpCode prepareInterpreter(const ir::Function& f, const HostInterface& host) {
     InterpCode c;
     c.samples = f.samples;
+    c.outputs = f.outputs;
     c.uniforms = host.uniforms;
     c.constants = f.constants;
 
@@ -311,17 +312,17 @@ public:
             for (int x = a_.x1; x < a_.x2; ++x) {
                 x_ = x;
                 y_ = y;
-                const Slot* rgba = pixel();
-                if (!rgba) continue;  // splat kernel: nothing to write
+                const InterpCode::Instr& ret = pixel();
+                if (ret.numOperands == 0) continue;  // splat kernel: nothing to write
                 const std::int64_t o = std::int64_t(y - a_.outY1) * a_.outStride + (x - a_.outX1);
-                for (int ch = 0; ch < 4; ++ch)
-                    if (a_.out[ch]) a_.out[ch][o] = rgba[ch].f;
+                for (std::uint32_t k = 0; k < ret.numOperands && k < std::uint32_t(a_.numOut); ++k)
+                    if (a_.out[k]) a_.out[k][o] = regs_[op(ret, k).slot].f;
             }
     }
 
 private:
-    // Runs the kernel for the current pixel; returns the slots of the returned vec4.
-    const Slot* pixel() {
+    // Runs the kernel for the current pixel; returns its Ret (operands: one float per output).
+    const InterpCode::Instr& pixel() {
         std::uint32_t b = 0;
         for (;;) {
             const InterpCode::BlockCode& bc = c_.blocks[b];
@@ -329,7 +330,7 @@ private:
             const InterpCode::Instr* end = in + bc.count - 1;  // the terminator
             for (; in != end; ++in) exec(*in);
             const InterpCode::Instr& t = *end;
-            if (t.op == Op::Ret) return t.numOperands ? &regs_[op(t, 0).slot] : nullptr;
+            if (t.op == Op::Ret) return t;
             const std::uint32_t k = (t.op == Op::CondBr && regs_[op(t, 0).slot].i == 0) ? 1 : 0;
             b = follow(c_.edges[t.edge[k]]);
         }
@@ -554,7 +555,7 @@ void interpret(const InterpCode& code, const KernelArgs& args) { Machine(code, a
 
 void interpret(const InterpCode& code, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out) {
     if (box.empty()) return;
-    const KernelCall call(code.samples, code.uniforms, ctx, box, &out);
+    const KernelCall call(code.samples, code.uniforms, ctx, box, code.outputs, &out);
     interpret(code, call.args());
 }
 

@@ -13,7 +13,7 @@ namespace {
 
 class Lowering {
 public:
-    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast), kind_(host.kind) {
+    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast), kind_(host.kind), numInputs_(host.numInputs) {
         for (const UniformDecl& u : host.uniforms) f_.uniformNames.push_back(u.name);
     }
 
@@ -21,11 +21,27 @@ public:
         entry_ = newBlock();
         seal(entry_);
         cur_ = entry_;
+        // Output channels start at input A's value at this pixel (0 without an input). Where
+        // every path overwrites a channel before reading it, DCE drops the read.
+        for (const Ast::OutputChannel& o : ast_.outputs) {
+            f_.outputs.push_back(o.name);
+            ValueId init;
+            if (numInputs_ > 0) {
+                const std::int32_t site = static_cast<std::int32_t>(f_.samples.size());
+                f_.samples.push_back({0, {o.name}, Filter::None});
+                init = emit(Op::Sample, Type::floatType(),
+                            {entryValue(Op::Builtin, Type::intType(), static_cast<std::int32_t>(BuiltinVar::X)),
+                             entryValue(Op::Builtin, Type::intType(), static_cast<std::int32_t>(BuiltinVar::Y))},
+                            {}, site);
+            } else {
+                init = constZero(Type::floatType());
+            }
+            writeVar(o.var, entry_, init);
+        }
         stmt(ast_.root);
-        // Sema guarantees every path returned, so this block is unreachable; it still needs a
-        // terminator until it is dropped.
+        // Falling off the end returns `out` as it is.
         if (kind_ == KernelKind::Splat) emit(Op::Ret, Type::voidType(), {}, {});
-        else emitRet(constZero(Type::vec(Scalar::Float, 4)), {});
+        else emitOutRet({});
         removeUnreachable();
         return compact();
     }
@@ -104,7 +120,41 @@ private:
         addPred(t, cur_);
         addPred(e, cur_);
     }
-    void emitRet(ValueId value, SourceLoc loc) { emit(Op::Ret, Type::voidType(), {value}, loc); }
+    // Gather kernels: Ret with each output channel's current value.
+    void emitOutRet(SourceLoc loc) {
+        std::vector<ValueId> outs;
+        for (const Ast::OutputChannel& o : ast_.outputs) outs.push_back(readVar(o.var, cur_));
+        emit(Op::Ret, Type::voidType(), std::move(outs), loc);
+    }
+
+    // Writes value v (float, or vecN with one component per variable) to output variables.
+    void writeOutputs(const std::vector<int>& vars, ValueId v, SourceLoc loc) {
+        if (vars.size() == 1) {
+            writeVar(vars[0], cur_, v);
+            return;
+        }
+        // vecN(a, b, ...) of scalars, or one scalar splatted: write the parts, no extracts.
+        const Inst& I = f_[v];
+        if (I.op == Op::Construct && I.operands.size() == vars.size()) {
+            const std::vector<ValueId> parts = I.operands;
+            for (std::size_t i = 0; i < vars.size(); ++i) writeVar(vars[i], cur_, parts[i]);
+            return;
+        }
+        if (I.op == Op::Convert && f_[I.operands[0]].type == Type::floatType()) {
+            const ValueId s = I.operands[0];
+            for (int var : vars) writeVar(var, cur_, s);
+            return;
+        }
+        for (std::size_t i = 0; i < vars.size(); ++i)
+            writeVar(vars[i], cur_, emit(Op::Extract, Type::floatType(), {v}, loc, packSwizzle({static_cast<int>(i)})));
+    }
+
+    int outVarOf(const std::string& name) const {
+        for (const Ast::OutputChannel& o : ast_.outputs)
+            if (o.name == name) return o.var;
+        assert(false && "output channel not registered by sema");
+        return -1;
+    }
 
     // After return/break/continue: following code goes to a fresh block with no predecessors,
     // dropped as unreachable at the end.
@@ -221,7 +271,9 @@ private:
         case StmtKind::Assign: {
             const ValueId v = expr(s->value);
             const Expr* t = s->target;
-            if (t->kind == ExprKind::Name) {
+            if (t->kind == ExprKind::Output) {
+                writeOutputs(t->components, v, s->loc);
+            } else if (t->kind == ExprKind::Name) {
                 writeVar(t->refIndex, cur_, v);
             } else {  // one component of a local vector
                 const Expr* base = t->operands[0];
@@ -285,8 +337,15 @@ private:
             startUnreachable();
             return;
         case StmtKind::Return:
-            if (s->value) emitRet(expr(s->value), s->loc);
-            else emit(Op::Ret, Type::voidType(), {}, s->loc);
+            if (kind_ == KernelKind::Splat) {
+                emit(Op::Ret, Type::voidType(), {}, s->loc);
+            } else {
+                // `return v;` = `out = v; return;` (sema made v a vec4)
+                if (s->value)
+                    writeOutputs({outVarOf("rgba.red"), outVarOf("rgba.green"), outVarOf("rgba.blue"), outVarOf("rgba.alpha")},
+                                 expr(s->value), s->loc);
+                emitOutRet(s->loc);
+            }
             startUnreachable();
             return;
         case StmtKind::Splat: {
@@ -351,6 +410,12 @@ private:
             std::vector<ValueId> args;
             for (const Expr* a : e->operands) args.push_back(expr(a));
             return emit(Op::Construct, e->type, std::move(args), e->loc);
+        }
+        case ExprKind::Output: {
+            if (e->components.size() == 1) return readVar(e->components[0], cur_);
+            std::vector<ValueId> parts;
+            for (int var : e->components) parts.push_back(readVar(var, cur_));
+            return emit(Op::Construct, e->type, std::move(parts), e->loc);
         }
         case ExprKind::Sample: {
             std::vector<ValueId> args;
@@ -521,8 +586,17 @@ private:
 
         Function out;
         out.constants = f_.constants;
-        out.samples = f_.samples;
+        // Only the sample sites live code uses (dead ones, like an output's unneeded initial
+        // read, would still cost tables per call), renumbered in order.
+        std::vector<std::int32_t> newSite(f_.samples.size(), -1);
+        for (BlockId b : order)
+            for (ValueId v : f_.blocks[b].insts)
+                if (f_[v].op == Op::Sample && newSite[static_cast<std::size_t>(f_[v].imm)] < 0) {
+                    newSite[static_cast<std::size_t>(f_[v].imm)] = static_cast<std::int32_t>(out.samples.size());
+                    out.samples.push_back(f_.samples[static_cast<std::size_t>(f_[v].imm)]);
+                }
         out.uniformNames = f_.uniformNames;
+        out.outputs = f_.outputs;
         std::vector<ValueId> newId(f_.insts.size(), kNone);
         for (BlockId b : order)
             for (ValueId v : f_.blocks[b].insts) newId[v] = counter_++;
@@ -540,6 +614,7 @@ private:
                 for (BlockId& t : I.target)
                     if (t != kNone) t = newBlockId[t];
                 I.block = newBlockId[b];
+                if (I.op == Op::Sample) I.imm = newSite[static_cast<std::size_t>(I.imm)];
                 out.insts[newId[v]] = std::move(I);
                 nb.insts.push_back(newId[v]);
             }
@@ -549,6 +624,7 @@ private:
 
     const Ast& ast_;
     KernelKind kind_;
+    int numInputs_ = 0;
     Function f_;
     BlockId entry_ = 0, cur_ = 0;
     std::vector<std::unordered_map<int, ValueId>> defs_;  // per block: variable -> current value

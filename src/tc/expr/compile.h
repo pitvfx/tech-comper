@@ -57,8 +57,8 @@ enum class Backend {
     Jit,          // machine code; throws std::runtime_error if the program has none
 };
 
-// Runs the program over `box`, writing rgba into channels 0-3 of `out` (which must cover `box` and
-// have at least 4 channels). Both backends give identical results.
+// Runs the program over `box`, writing the channels it writes (program.function.outputs) into the
+// channels of `out` with the same names (`out` must cover `box` and have every one of them). Both backends give identical results.
 void execute(const Program& program, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out,
              Backend backend = Backend::Auto);
 

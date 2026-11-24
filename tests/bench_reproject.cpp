@@ -34,9 +34,10 @@ Stats compare(const tc::image::ImageBuffer& out, const tc::render::TileView& src
     long valid = 0;
     double err = 0;
     const Box2i& b = out.bounds();
+    const int alpha = out.channels().indexOf("rgba.alpha");  // an Expression also passes depth.Z through
     for (int y = b.y1; y < b.y2; ++y)
         for (int x = b.x1; x < b.x2; ++x) {
-            if (out.at(3, x, y) <= 0) continue;
+            if (out.at(alpha, x, y) <= 0) continue;
             ++valid;
             for (int c = 0; c < 3; ++c) err += std::abs(double(out.at(c, x, y)) - src.at(c, x, y));
         }
@@ -294,7 +295,7 @@ TEST_CASE("Reprojection cleanup written in the DSL matches the hand-written kern
     float maxDiff = 0;
     for (int c = 0; c < 4; ++c)
         for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x) maxDiff = std::max(maxDiff, std::abs(viaDsl.at(c, x, y) - direct.at(c, x, y)));
+            for (int x = 0; x < W; ++x) maxDiff = std::max(maxDiff, std::abs(viaDsl.at(viaDsl.channels().indexOf(direct.channels()[std::size_t(c)]), x, y) - direct.at(c, x, y)));
     INFO("max difference " << maxDiff);
 #if defined(__FMA__)
     // -march=native lets GCC contract a*b + c into FMAs (in the C++ reference and in the
@@ -325,10 +326,34 @@ TEST_CASE("Reprojection cleanup with the built-in bilinear read matches the hand
     float maxDiff = 0;
     for (int c = 0; c < 4; ++c)
         for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x) maxDiff = std::max(maxDiff, std::abs(viaDsl.at(c, x, y) - direct.at(c, x, y)));
+            for (int x = 0; x < W; ++x) maxDiff = std::max(maxDiff, std::abs(viaDsl.at(viaDsl.channels().indexOf(direct.channels()[std::size_t(c)]), x, y) - direct.at(c, x, y)));
     INFO((backend == tc::expr::Backend::Jit ? "JIT" : "interpreter") << ", max difference " << maxDiff);
     // Same pixels and weights; the separable sum rounds differently from w00*p00 + ...
     CHECK(maxDiff < 1e-5f);
+}
+
+TEST_CASE("Reprojection cleanup written with in/out is bit-identical to the return form", "[render][reproject][expr][out]") {
+    constexpr int W = 160, H = 90, kOff = 3;
+    tc::graph::Graph g;
+    auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
+    auto& ret = makeDslCleanup(g, scene, kOff, "reproject_sample.tcx");
+    auto& io = makeDslCleanup(g, scene, kOff, "reproject_out.tcx");
+    const auto backend = tc::expr::kJitAvailable ? GENERATE(tc::expr::Backend::Interpreter, tc::expr::Backend::Jit)
+                                                 : tc::expr::Backend::Interpreter;
+    ret.setBackend(backend);
+    io.setBackend(backend);
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{double(kFrame)};
+    const auto a = ev.readRegion(&ret, ctx, Box2i{0, 0, W, H});
+    const auto b = ev.readRegion(&io, ctx, Box2i{0, 0, W, H});
+    REQUIRE(a.channels() == b.channels());
+    for (std::size_t c = 0; c < a.channels().size(); ++c)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const float u = a.at(int(c), x, y), v = b.at(int(c), x, y);
+                REQUIRE(std::memcmp(&u, &v, sizeof u) == 0);
+            }
 }
 
 TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark][render][reproject][expr]") {

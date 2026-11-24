@@ -46,17 +46,21 @@ TEST_CASE("IR: straight-line code, constants pooled in the entry block", "[expr]
     const auto l = lowered("float g = gain * 2.0;\nreturn vec4(A(x, y).rgb * g, 1.0);");
     CHECK(ir::print(l.f) ==
           "b0:\n"
-          "  %0:float = uniform gain\n"
-          "  %1:float = const 2\n"
-          "  %2:int = builtin x   ; varying\n"
-          "  %3:int = builtin y   ; varying\n"
+          "  %0:int = builtin x   ; varying\n"
+          "  %1:int = builtin y   ; varying\n"
+          "  %2:float = uniform gain\n"
+          "  %3:float = const 2\n"
           "  %4:float = const 1\n"
-          "  %5:float = mul %0, %1\n"
-          "  %6:vec3 = sample A[rgba.red,rgba.green,rgba.blue], %2, %3   ; varying\n"
+          "  %5:float = mul %2, %3\n"
+          "  %6:vec3 = sample A[rgba.red,rgba.green,rgba.blue], %0, %1   ; varying\n"
           "  %7:vec3 = convert %5\n"
           "  %8:vec3 = mul %6, %7   ; varying\n"
           "  %9:vec4 = construct %8, %4   ; varying\n"
-          "  ret %9\n");
+          "  %10:float = extract %9.x   ; varying\n"
+          "  %11:float = extract %9.y   ; varying\n"
+          "  %12:float = extract %9.z   ; varying\n"
+          "  %13:float = extract %9.w   ; varying\n"
+          "  ret %10, %11, %12, %13\n");  // one float per output channel
 }
 
 TEST_CASE("IR: if/else merges values with a phi; return drops dead code", "[expr][ir]") {
@@ -91,8 +95,7 @@ TEST_CASE("IR: if/else merges values with a phi; return drops dead code", "[expr
           "  br b5\n"
           "b5:  ; preds b4 b3\n"
           "  %17:float = phi [%4, b4], [%14, b3]   ; varying\n"
-          "  %18:vec4 = convert %17   ; varying\n"
-          "  ret %18\n");
+          "  ret %17, %17, %17, %17\n");
     // The inner phi (b3) joins on a uniform condition: uniform. The outer one (b5) is varying
     // although each incoming value is uniform: which one arrives depends on the varying branch in b0.
 }
@@ -116,26 +119,26 @@ TEST_CASE("IR: loops, continue and break; counter stays uniform", "[expr][ir]") 
         "return vec4(float(n));\n");
     CHECK(ir::print(l.f) ==
           "b0:\n"
-          "  %0:int = const 0\n"
-          "  %1:int = builtin frame\n"
-          "  %2:int = uniform offset\n"
-          "  %3:int = builtin x   ; varying\n"
-          "  %4:int = builtin y   ; varying\n"
+          "  %0:int = builtin x   ; varying\n"
+          "  %1:int = builtin y   ; varying\n"
+          "  %2:int = const 0\n"
+          "  %3:int = builtin frame\n"
+          "  %4:int = uniform offset\n"
           "  %5:float = const 0.5\n"
           "  %6:int = const 1\n"
-          "  %7:int = sub %1, %2\n"
+          "  %7:int = sub %3, %4\n"
           "  br b1\n"
           "b1:  ; preds b0 b8\n"
-          "  %9:int = phi [%0, b0], [%26, b8]   ; varying\n"
-          "  %10:int = phi [%7, b0], [%27, b8]\n"
-          "  %11:int = add %1, %2\n"
+          "  %9:int = phi [%2, b0], [%25, b8]   ; varying\n"
+          "  %10:int = phi [%7, b0], [%26, b8]\n"
+          "  %11:int = add %3, %4\n"
           "  %12:bool = le %10, %11\n"
           "  condbr %12, b2, b6\n"
           "b2:  ; preds b1\n"
-          "  %14:bool = eq %10, %1\n"
+          "  %14:bool = eq %10, %3\n"
           "  condbr %14, b7, b3\n"
           "b3:  ; preds b2\n"
-          "  %16:float = sample A[rgba.red], %3, %4, %10   ; varying\n"
+          "  %16:float = sample A[rgba.red], %0, %1, %10   ; varying\n"
           "  %17:bool = gt %16, %5   ; varying\n"
           "  condbr %17, b5, b4\n"
           "b4:  ; preds b3\n"
@@ -145,13 +148,12 @@ TEST_CASE("IR: loops, continue and break; counter stays uniform", "[expr][ir]") 
           "  br b6\n"
           "b6:  ; preds b1 b5\n"
           "  %22:float = convert %9   ; varying\n"
-          "  %23:vec4 = convert %22   ; varying\n"
-          "  ret %23\n"
+          "  ret %22, %22, %22, %22\n"
           "b7:  ; preds b2\n"
           "  br b8\n"
           "b8:  ; preds b7 b4\n"
-          "  %26:int = phi [%9, b7], [%19, b4]   ; varying\n"
-          "  %27:int = add %10, %6\n"
+          "  %25:int = phi [%9, b7], [%19, b4]   ; varying\n"
+          "  %26:int = add %10, %6\n"
           "  br b1\n");
     // %10 (the loop counter f) is uniform; %9 (n) is varying because some pixels skip n++.
 }

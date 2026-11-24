@@ -151,7 +151,8 @@ TEST_CASE("Sema: input samples resolve channels", "[expr][sema]") {
     CHECK(typedExpr("A(x, y).rgba.w") == "(.:float (sample A rgba.red,rgba.green,rgba.blue,rgba.alpha:vec4 x:int y:int) w)");
     CHECK(typedExpr("A(x, y).motion.u * 2.0") == "(*:float (sample A motion.u:float x:int y:int) 2.0:float)");
 
-    CHECK(firstError("float a = A(x, y);") == "'A'(...) needs a channel after it, e.g. A(x, y).rgb");
+    CHECK(typedExpr("A(x, y)") == "(sample A rgba.red,rgba.green,rgba.blue,rgba.alpha:vec4 x:int y:int)");  // bare: rgba
+    CHECK(firstError("float a = A(x, y);") == "the initial value of 'a' needs a float, found a vec4");
     CHECK(firstError("float a = A(x, y).depth;") == "'.depth' isn't a channel; use r, g, b, a (e.g. .rgb), or layer and channel like .depth.Z");
     CHECK(firstError("float a = A(x).r;") ==
           "'A' takes a position, optionally a frame and a filter: A(x, y), A(x, y, frame) or A(px, py, frame, cubic)");
@@ -229,16 +230,14 @@ TEST_CASE("Sema: return checks", "[expr][sema]") {
     };
     CHECK(errorsOf("return vec4(1.0);").empty());
     CHECK(errorsOf("if (x > 2) return vec4(1.0); else return vec4(0.0);").empty());
-    CHECK(errorsOf("float a = 1.0;") ==
-          "not every path returns a value; end the code with 'return vec4(...);'\n");
-    CHECK(errorsOf("if (x > 2) return vec4(1.0);") ==
-          "not every path returns a value; end the code with 'return vec4(...);'\n");
-    CHECK(errorsOf("for (;;) return vec4(1.0);") ==  // loops don't count: they may run zero times
-          "not every path returns a value; end the code with 'return vec4(...);'\n");
-    CHECK(errorsOf("return 1.0;") == "return needs a vec4 (r, g, b, a), found float\n");
-    CHECK(errorsOf("return vec3(1.0);") == "return needs a vec4 (r, g, b, a), found vec3\n");
+    // Falling off the end, or a plain `return;`, outputs `out` as it is (input A where unwritten).
+    CHECK(errorsOf("float a = 1.0;").empty());
+    CHECK(errorsOf("if (x > 2) return vec4(1.0);").empty());
+    CHECK(errorsOf("return;").empty());
+    CHECK(errorsOf("return 1.0;").empty());  // one number for all four
+    CHECK(errorsOf("return vec3(1.0);") == "return needs a vec4 (r, g, b, a) or one number, found vec3\n");
     CHECK(errorsOf("return dvec4(1.0);") == "'return' needs a vec4, found a dvec4; convert it with vec4(...)\n");
-    CHECK(errorsOf("return;") == "return needs the output colour, e.g. 'return vec4(r, g, b, a);'\n");
+    CHECK(errorsOf("return 1.0lf;").find("invalid number") != std::string::npos);
     CHECK(errorsOf("return vec4(1.0); float a = 2.0;") == "this code is never reached\n");  // a warning
 }
 

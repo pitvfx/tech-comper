@@ -99,11 +99,6 @@ public:
         ast_.varTypes.clear();
         params();
         block(ast_.root, false);
-        if (host_.kind == KernelKind::Gather && !terminates(ast_.root) && !d_.hasErrors()) {
-            SourceLoc end{1, 1};
-            if (!ast_.root->body.empty()) end = ast_.root->body.back()->loc;
-            d_.error(end, "not every path returns a value; end the code with 'return vec4(...);'");
-        }
     }
 
 private:
@@ -159,6 +154,8 @@ private:
         for (const auto& scope : scopes_)
             for (const auto& [n, id] : scope) names.emplace_back(n);
         for (std::string_view n : kBuiltinVarNames) names.emplace_back(n);
+        names.emplace_back("in");
+        if (host_.kind == KernelKind::Gather) names.emplace_back("out");
         for (const UniformDecl& u : host_.uniforms) names.push_back(u.name);
         for (int i = 0; i < host_.numInputs; ++i) names.push_back(inputName(i));
         return names;
@@ -281,15 +278,18 @@ private:
                 }
                 return;
             }
-            if (!s->value) {
-                d_.error(s->loc, "return needs the output colour, e.g. 'return vec4(r, g, b, a);'");
-                return;
-            }
+            if (!s->value) return;  // ends the code with `out` as it is
+            // `return v;` is `out = v; return;`: rgba from a vec4, or one number for all four.
             expr(s->value);
             if (isError(s->value->type)) return;
+            for (const char* c : {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"}) outVar(c);
+            if (s->value->type.isScalar() && s->value->type.isNumeric()) {
+                if (assignable(s->value, Type::floatType(), s->value->loc, "'return'")) coerce(s->value, Type::vec(Scalar::Float, 4));
+                return;
+            }
             if (!s->value->type.isVector() || s->value->type.rows != 4) {
                 finish(s->value);
-                d_.error(s->value->loc, "return needs a vec4 (r, g, b, a), found " + typeName(s->value->type));
+                d_.error(s->value->loc, "return needs a vec4 (r, g, b, a) or one number, found " + typeName(s->value->type));
                 return;
             }
             assignable(s->value, Type::vec(Scalar::Float, 4), s->value->loc, "'return'");
@@ -326,7 +326,7 @@ private:
         }
         // Names that would shadow something the artist can't get back.
         std::string clash;
-        if (builtinVar(s->name)) clash = "a built-in value";
+        if (builtinVar(s->name) || s->name == "in" || s->name == "out") clash = "a built-in value";
         else if (const int u = findUniform(s->name); u >= 0)
             clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         else if (findInput(s->name) >= 0) clash = "an input";
@@ -349,7 +349,7 @@ private:
         for (std::size_t k = 0; k < ast_.params.size(); ++k) {
             ParamDecl& p = ast_.params[k];
             std::string clash;
-            if (builtinVar(p.name)) clash = "a built-in value";
+            if (builtinVar(p.name) || p.name == "in" || p.name == "out") clash = "a built-in value";
             else if (findInput(p.name) >= 0) clash = "an input";
             else if (parseTypeName(p.name)) clash = "a type";
             else if (builtinFn(p.name)) clash = "a function";
@@ -380,6 +380,17 @@ private:
 
     // Checks that e is assignable (a local variable or one component of one) and types it.
     bool lvalue(Expr* e) {
+        if (isOutForm(e)) {
+            expr(e);
+            if (isError(e->type)) return false;
+            for (std::size_t i = 0; i < e->components.size(); ++i)
+                for (std::size_t j = 0; j < i; ++j)
+                    if (e->components[i] == e->components[j]) {
+                        d_.error(e->loc, "this writes the channel " + e->channels[i] + " twice");
+                        return false;
+                    }
+            return true;
+        }
         Expr* base = e->kind == ExprKind::Member ? e->operands[0] : e;
         if (base->kind != ExprKind::Name) {
             d_.error(e->loc, "can only assign to a variable or one component of it");
@@ -421,6 +432,16 @@ private:
             s->assignOp = AssignOp::Set;
         }
         if (isError(s->value->type) || isError(s->target->type)) return;
+        if (s->target->kind == ExprKind::Output) {
+            // One number fills every channel written: `out = 1.0`, `out.rgb = 0.5`.
+            const Type t = s->target->type;
+            if (!t.isScalar() && s->value->type.isScalar() && s->value->type.isNumeric()) {
+                if (assignable(s->value, Type::floatType(), s->value->loc, "assigning to 'out'")) coerce(s->value, t);
+                return;
+            }
+            assignable(s->value, t, s->value->loc, "assigning to 'out'");
+            return;
+        }
         const Expr* base = s->target->kind == ExprKind::Member ? s->target->operands[0] : s->target;
         assignable(s->value, s->target->type, s->value->loc, "assigning to " + quoted(base->name));
     }
@@ -437,7 +458,11 @@ private:
     void expr(Expr*& e) {
         switch (e->kind) {
         case ExprKind::IntLit: e->type = Type::intType(); return;
-        case ExprKind::RealLit: e->type = Type::untypedReal(); return;
+        case ExprKind::RealLit:
+            e->type = e->realSuffix == 'f'   ? Type::floatType()
+                      : e->realSuffix == 'd' ? Type::doubleType()
+                                             : Type::untypedReal();
+            return;
         case ExprKind::BoolLit: e->type = Type::boolType(); return;
         case ExprKind::Name: name(e); return;
         case ExprKind::Unary: unary(e); return;
@@ -452,11 +477,18 @@ private:
         case ExprKind::Index: index(e); return;
         case ExprKind::Convert:
         case ExprKind::Construct:
-        case ExprKind::Sample: return;  // created by sema, already typed
+        case ExprKind::Sample:
+        case ExprKind::Output: return;  // created by sema, already typed
         }
     }
 
     void name(Expr* e) {
+        if (desugarIn(e)) return call(e);
+        if (e->name == "in") {
+            fail(e, e->loc, "'in' is input A at (x, y), but this node has no inputs");
+            return;
+        }
+        if (isOutForm(e)) return output(e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});
         if (const int id = findLocal(e->name); id >= 0) {
             e->ref = NameRef::Local;
             e->refIndex = id;
@@ -689,12 +721,74 @@ private:
         e->type = base->type;
     }
 
+    // ---- in / out ---------------------------------------------------------------------------
+
+    static bool isOutName(const Expr* e) { return e->kind == ExprKind::Name && e->name == "out"; }
+
+    // `out`, `out.rgb`, `out.depth.Z` (`out` can't be a local: declare() rejects the name).
+    bool isOutForm(const Expr* e) const {
+        if (isOutName(e)) return true;
+        if (e->kind != ExprKind::Member) return false;
+        const Expr* o = e->operands[0];
+        if (isOutName(o)) return true;
+        return o->kind == ExprKind::Member && isOutName(o->operands[0]) && !shortcutChannels(o->name);
+    }
+
+    // The variable holding output channel `name`, created on first use.
+    int outVar(const std::string& name) {
+        for (const auto& o : ast_.outputs)
+            if (o.name == name) return o.var;
+        const int id = static_cast<int>(ast_.varTypes.size());
+        ast_.varTypes.push_back(Type::floatType());
+        ast_.outputs.push_back({name, id});
+        return id;
+    }
+
+    // Turn an out form into an Output node over `channels`.
+    void output(Expr* e, std::vector<std::string> channels) {
+        if (host_.kind == KernelKind::Splat) {
+            fail(e, e->loc, "'out' is the pixel a gather kernel computes; a Splat kernel writes with splat(...)");
+            return;
+        }
+        e->kind = ExprKind::Output;
+        e->name = "out";
+        e->operands.clear();
+        e->components.clear();
+        for (const std::string& c : channels) e->components.push_back(outVar(c));
+        e->channels = std::move(channels);
+        const int n = static_cast<int>(e->components.size());
+        e->type = n == 1 ? Type::floatType() : Type::vec(Scalar::Float, n);
+    }
+
+    // `in` is input A at this pixel: rewritten in place to the call A(x, y). False if e isn't `in`.
+    bool desugarIn(Expr* e) {
+        if (e->kind != ExprKind::Name || e->name != "in" || host_.numInputs == 0) return false;
+        Expr* px = ast_.newExpr(ExprKind::Name, e->loc);
+        px->name = "x";
+        Expr* py = ast_.newExpr(ExprKind::Name, e->loc);
+        py->name = "y";
+        e->kind = ExprKind::Call;
+        e->name = "A";
+        e->operands = {px, py};
+        return true;
+    }
+
     // ---- member access: swizzles and input samples ---------------------------------------
 
     bool isInputCall(const Expr* e) const { return e->kind == ExprKind::Call && findInput(e->name) >= 0 && findLocal(e->name) < 0; }
 
     void member(Expr* e) {
         Expr* obj = e->operands[0];
+        desugarIn(obj);
+        if (obj->kind == ExprKind::Member) desugarIn(obj->operands[0]);
+        if (isOutForm(e)) {
+            // out.layer.chan, or out.rgb / out.a ...
+            if (obj->kind == ExprKind::Member) return output(e, {std::string(obj->name) + "." + std::string(e->name)});
+            if (auto ch = shortcutChannels(e->name)) return output(e, std::move(*ch));
+            fail(e, e->loc, "'." + std::string(e->name) + "' isn't a channel; use r, g, b, a (e.g. out.rgb), or layer and channel like out." +
+                                std::string(e->name) + ".Z");
+            return;
+        }
         // A(x, y).layer.chan
         if (obj->kind == ExprKind::Member && isInputCall(obj->operands[0]) && !shortcutChannels(obj->name)) {
             sample(e, obj->operands[0], {std::string(obj->name) + "." + std::string(e->name)});
@@ -912,11 +1006,7 @@ private:
             fail(e, e->loc, "splat(...) is a statement: write it on its own, not inside an expression");
             return;
         }
-        if (isInputCall(e)) {
-            for (Expr*& a : e->operands) expr(a);
-            fail(e, e->loc, quoted(e->name) + "(...) needs a channel after it, e.g. " + std::string(e->name) + "(x, y).rgb");
-            return;
-        }
+        if (isInputCall(e)) return sample(e, e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});  // bare: rgba
         if (auto t = parseTypeName(e->name)) return construct(e, *t);
         for (Expr*& a : e->operands) expr(a);
         for (Expr* a : e->operands)

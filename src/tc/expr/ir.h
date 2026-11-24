@@ -40,7 +40,7 @@ enum class Op : std::uint8_t {
     Phi,                      // one operand per predecessor of the block, in Block::preds order
     Br,                       // -> target[0]
     CondBr,                   // [cond] -> target[0] if true, target[1] if false
-    Ret,                      // [vec4] in gather kernels, [] in splat kernels
+    Ret,                      // gather: one float per Function::outputs channel; splat: []
 };
 
 const char* opName(Op op);
@@ -84,6 +84,8 @@ struct Function {
     std::vector<double> constants;  // component values (ints and floats stored exactly)
     std::vector<SampleRef> samples;
     std::vector<std::string> uniformNames;  // for printing
+    // Gather kernels: the channels the kernel writes, in Ret operand order (one float each).
+    std::vector<std::string> outputs;
 
     const Inst& operator[](ValueId v) const { return insts[v]; }
     Inst& operator[](ValueId v) { return insts[v]; }
