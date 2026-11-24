@@ -67,12 +67,12 @@ TEST_CASE("Lexer: tokens, numbers and positions", "[expr][parse]") {
 
 TEST_CASE("Lexer reports bad characters and numbers", "[expr][parse]") {
     Diagnostics d;
-    (void)lex("a & b\n  c @ 1e+ 3abc /* open", d);
+    (void)lex("a & b\n  c $ 1e+ 3abc /* open", d);
     REQUIRE(d.size() == 5);
     CHECK(d[0].message == "'&' isn't supported; use '&&' for logical and");
     CHECK(d[1].line == 2);
     CHECK(d[1].column == 5);
-    CHECK(d[1].message == "unexpected character '@'");
+    CHECK(d[1].message == "unexpected character '$'");
     CHECK(d[2].message == "number has an exponent 'e' without digits after it");
     CHECK(d[3].message == "invalid number '3abc'");
     CHECK(d[4].message == "comment starting here is never closed with '*/'");

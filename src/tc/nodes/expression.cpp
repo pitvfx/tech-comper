@@ -188,6 +188,10 @@ void Expression::recompile() {
         rebuildInputs();
     }
     if (!program_ || windowSet_) return;
+    if (program_->paramFrames.computed)
+        diags_.warning(program_->paramFrames.computedAt,
+                       "this param@(...) frame is computed, so the node can't tell which frames to evaluate the param at; "
+                       "set a frame window, or other frames read the nearest one evaluated");
     for (int i = 0; i < program_->host.numInputs(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
         if (a.read && !a.framesBounded)
@@ -195,6 +199,18 @@ void Expression::recompile() {
                                                    "(...) read is computed, so the node can't tell which frames to load; "
                                                    "set a frame window, or frames other than the current one read 0");
     }
+}
+
+std::pair<int, int> Expression::paramFrameRange(const graph::RenderContext& ctx) const {
+    const expr::ParamFrames& pf = program_->paramFrames;
+    const int f0 = kernelFrame(ctx);
+    int lo = pf.exact ? pf.minOffset : 0, hi = pf.exact ? pf.maxOffset : 0;
+    if (pf.computed && windowSet_) {
+        lo = pf.exact ? std::min(lo, windowFirst_) : windowFirst_;
+        hi = pf.exact ? std::max(hi, windowLast_) : windowLast_;
+    }
+    hi = std::min(hi, lo + expr::kMaxParamFrames - 1);
+    return {f0 + lo, f0 + hi};
 }
 
 std::vector<std::string> Expression::passThroughChannels(const graph::RenderContext& ctx) const {
@@ -280,6 +296,16 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
         h.add(std::string_view(k->name())).add(k->components());
         for (int i = 0; i < k->components(); ++i) h.add(k->value(ctx.frame, i));
     }
+    // Params read at other frames: their values at every frame of the table.
+    if (program_ && program_->paramFrames.used() && knobs_.size() == program_->params.size()) {
+        const auto [first, last] = paramFrameRange(ctx);
+        h.add(first).add(last);
+        for (int p : program_->paramFrames.params) {
+            const graph::Knob& k = *knobs_[static_cast<std::size_t>(p)];
+            for (int f = first; f <= last; ++f)
+                for (int i = 0; i < k.components(); ++i) h.add(k.value(f, i));
+        }
+    }
     h.add(windowSet_).add(windowFirst_).add(windowLast_);
     h.add(format_).add(mode_).add(depthTolerance_);
 }
@@ -307,6 +333,20 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
             std::vector<double>& dst = uniforms[static_cast<std::size_t>(node.program_->params[k].uniform)];
             dst.resize(static_cast<std::size_t>(knob.components()));
             knob.values(ctx.frame, dst);
+        }
+        // Per-frame tables for param@(f).
+        const expr::ParamFrames& pf = node.program_->paramFrames;
+        if (pf.used() && node.knobs_.size() == node.program_->params.size()) {
+            const auto [first, last] = node.paramFrameRange(ctx);
+            uniforms[static_cast<std::size_t>(pf.frame0Uniform)] = {double(first)};
+            for (std::size_t k = 0; k < pf.params.size(); ++k) {
+                const graph::Knob& knob = *node.knobs_[static_cast<std::size_t>(pf.params[k])];
+                std::vector<double>& table = uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
+                const std::size_t comps = static_cast<std::size_t>(knob.components());
+                table.resize(comps * static_cast<std::size_t>(last - first + 1));
+                for (int f = first; f <= last; ++f)
+                    knob.values(f, std::span<double>(table.data() + comps * static_cast<std::size_t>(f - first), comps));
+            }
         }
         exec.uniforms = &uniforms;
     }

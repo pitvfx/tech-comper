@@ -35,6 +35,7 @@ std::string_view tokName(Tok t) {
     case Tok::Dot: return "'.'";
     case Tok::Question: return "'?'";
     case Tok::Colon: return "':'";
+    case Tok::At: return "'@'";
     case Tok::Plus: return "'+'";
     case Tok::Minus: return "'-'";
     case Tok::Star: return "'*'";
@@ -153,6 +154,7 @@ private:
         case ';': return make(Tok::Semi, start, at);
         case '.': return make(Tok::Dot, start, at);
         case '?': return make(Tok::Question, start, at);
+        case '@': return make(Tok::At, start, at);
         case ':': return make(Tok::Colon, start, at);
         case '%': return make(Tok::Percent, start, at);
         case '*': return two('=', Tok::StarAssign, Tok::Star);

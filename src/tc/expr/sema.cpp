@@ -505,6 +505,7 @@ private:
         case ExprKind::Index: index(e); return;
         case ExprKind::Convert:
         case ExprKind::Construct:
+        case ExprKind::AtFrame: atFrame(e); return;
         case ExprKind::Sample:
         case ExprKind::Output: return;  // created by sema, already typed
         }
@@ -746,6 +747,73 @@ private:
             fail(e, e->operands[1]->loc, "an array index must be an int, found " + typeName(e->operands[1]->type) + "; use int(...)");
             return;
         }
+        e->type = base->type;
+    }
+
+    // ---- param@(frame) ------------------------------------------------------------------------
+
+    // `gain@(f)` -> `gain@frames[f - @frame0]`: the hidden per-frame table compile() declared for
+    // the param, indexed from the table's first frame (the node fills both per call).
+    void atFrame(Expr* e) {
+        const std::string name(e->name);
+        const int u = findUniform(name);
+        Expr*& f = e->operands[0];
+        expr(f);
+        if (u < 0 || !host_.uniforms[static_cast<std::size_t>(u)].param) {
+            fail(e, e->loc, quoted(name) + "@(...) reads a param at another frame, but " + quoted(name) + " isn't a param");
+            return;
+        }
+        if (host_.uniforms[static_cast<std::size_t>(u)].arrayLength > 0) {
+            fail(e, e->loc, "array params can't be read at another frame (" + quoted(name) + " is an array)");
+            return;
+        }
+        if (isError(f->type)) {
+            e->type = kError;
+            return;
+        }
+        if (f->type != Type::intType()) {
+            finish(f);
+            fail(e, f->loc, "the frame in " + name + "@(...) must be an int, found " + typeName(f->type) + "; use int(...)");
+            return;
+        }
+        // Which frames: exact offsets from `frame`, or computed (the node's frame window).
+        auto isFrame = [](const Expr* x) { return x->kind == ExprKind::Name && x->ref == NameRef::Builtin && x->refIndex == int(BuiltinVar::Frame); };
+        std::optional<int> offset;
+        if (isFrame(f)) offset = 0;
+        else if (f->kind == ExprKind::Binary && (f->binaryOp == BinaryOp::Add || f->binaryOp == BinaryOp::Sub) && isFrame(f->operands[0]) &&
+                 f->operands[1]->kind == ExprKind::IntLit && f->operands[1]->intValue < (1 << 20))
+            offset = int(f->binaryOp == BinaryOp::Add ? f->operands[1]->intValue : -f->operands[1]->intValue);
+        else if (f->kind == ExprKind::Binary && f->binaryOp == BinaryOp::Add && isFrame(f->operands[1]) &&
+                 f->operands[0]->kind == ExprKind::IntLit && f->operands[0]->intValue < (1 << 20))
+            offset = int(f->operands[0]->intValue);
+        Ast::ParamFrames& pf = ast_.paramFrames;
+        if (offset) {
+            pf.minOffset = pf.exact ? std::min(pf.minOffset, *offset) : *offset;
+            pf.maxOffset = pf.exact ? std::max(pf.maxOffset, *offset) : *offset;
+            pf.exact = true;
+        } else if (!pf.computed) {
+            pf.computed = true;
+            pf.computedAt = f->loc;
+        }
+        pf.used = true;
+
+        const int table = findUniform(name + "@frames");
+        Expr* base = ast_.newExpr(ExprKind::Name, e->loc);
+        base->name = host_.uniforms[static_cast<std::size_t>(table)].name;
+        base->ref = NameRef::Uniform;
+        base->refIndex = table;
+        base->type = host_.uniforms[static_cast<std::size_t>(table)].type;
+        Expr* first = ast_.newExpr(ExprKind::Name, e->loc);
+        first->name = "@frame0";
+        expr(first);
+        Expr* idx = ast_.newExpr(ExprKind::Binary, f->loc);
+        idx->binaryOp = BinaryOp::Sub;
+        idx->operands = {f, first};
+        binaryTyped(idx);
+        e->kind = ExprKind::Index;
+        e->operands = {base, idx};
+        e->ref = NameRef::Uniform;
+        e->refIndex = table;
         e->type = base->type;
     }
 

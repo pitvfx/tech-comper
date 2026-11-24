@@ -5,6 +5,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <cstring>
+#include <stdexcept>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -357,6 +358,60 @@ TEST_CASE("Reprojection cleanup written with in/out is bit-identical to the retu
             }
 }
 
+// The cleanup with the cameras as knobs keyed per frame and read with param@(f)
+// (tests/data/reproject_params.tcx), as tc-render --keys-file would set them up.
+tc::nodes::Expression& makeParamCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset) {
+    auto& e = g.create<tc::nodes::Expression>();
+    std::ifstream f(std::string(TC_TEST_DATA_DIR) + "/reproject_params.tcx");
+    std::stringstream src;
+    src << f.rdbuf();
+    e.setFrameWindow(-offset, offset);
+    const auto& d = e.setSource(src.str());
+    if (!d.empty()) throw std::runtime_error("reproject_params.tcx: " + d[0].message);
+    e.setInput("plate", &scene);
+    e.setParam("offset", {double(offset)});
+    using tc::graph::Interp;
+    for (int fr = kFrame - offset; fr <= kFrame + offset; ++fr) {
+        const rp::Camera c = rp::cameraForFrame(fr, kFrame);
+        e.setParamKey("focal", fr, {c.focal}, Interp::Linear);
+        e.setParamKey("sensorW", fr, {c.sensorW}, Interp::Linear);
+        e.setParamKey("sensorH", fr, {c.sensorH}, Interp::Linear);
+        e.setParamKey("camPos", fr, {c.pos[0], c.pos[1], c.pos[2]}, Interp::Linear);
+        e.setParamKey("camR", fr, std::vector<double>(c.R.begin(), c.R.end()), Interp::Linear);
+    }
+    return e;
+}
+
+TEST_CASE("Reprojection with cameras as knobs read at other frames is bit-identical to host arrays", "[render][reproject][expr][params]") {
+    constexpr int W = 160, H = 90, kOff = 3;
+    tc::graph::Graph g;
+    auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
+    auto& arrays = makeDslCleanup(g, scene, kOff, "reproject_sample.tcx");
+    auto& knobs = makeParamCleanup(g, scene, kOff);
+    const auto backend = tc::expr::kJitAvailable ? GENERATE(tc::expr::Backend::Interpreter, tc::expr::Backend::Jit)
+                                                 : tc::expr::Backend::Interpreter;
+    arrays.setBackend(backend);
+    knobs.setBackend(backend);
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{double(kFrame)};
+    const auto a = ev.readRegion(&arrays, ctx, Box2i{0, 0, W, H});
+    const auto b = ev.readRegion(&knobs, ctx, Box2i{0, 0, W, H});
+    REQUIRE(a.channels() == b.channels());
+    for (std::size_t c = 0; c < a.channels().size(); ++c)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const float u = a.at(int(c), x, y), v = b.at(int(c), x, y);
+                REQUIRE(std::memcmp(&u, &v, sizeof u) == 0);
+            }
+    // A key change at a frame the script reads changes the cache key; one outside the window doesn't.
+    const auto key = ev.nodeHash(knobs, ctx);
+    knobs.setParamKey("focal", kFrame + kOff + 5, {50.0}, tc::graph::Interp::Linear);
+    CHECK(ev.nodeHash(knobs, ctx) == key);
+    knobs.setParamKey("focal", kFrame - 1, {36.0}, tc::graph::Interp::Linear);
+    CHECK(ev.nodeHash(knobs, ctx) != key);
+}
+
 TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark][render][reproject][expr]") {
     constexpr int W = 320, H = 180;
     tc::graph::Graph g;
@@ -476,6 +531,14 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
             BENCHMARK("Expression node (JIT, built-in bilinear read), " + label) {
                 builtin.setUniform("generation", {double(++generation)});
                 return evN.readRegion(&builtin, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+            };
+            // The same with the cameras as knobs read at other frames (reproject_params.tcx).
+            auto& knobs = makeParamCleanup(g, scene, kOffset);
+            knobs.setBackend(tc::expr::Backend::Jit);
+            knobs.declareUniform("generation", tc::expr::Type::intType());  // re-render without changing the result
+            BENCHMARK("Expression node (JIT, cameras as knobs: param@(f)), " + label) {
+                knobs.setUniform("generation", {double(++generation)});
+                return evN.readRegion(&knobs, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
             };
         }
     }

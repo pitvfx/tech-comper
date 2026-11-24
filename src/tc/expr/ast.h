@@ -11,13 +11,15 @@
 
 namespace tc::expr {
 
+// AtFrame (`gain@(f)`, from the parser): param `name` at frame operands[0]; sema rewrites it into
+// an Index of the param's hidden per-frame table (see compile.cpp).
 // Output (created by sema from `out`, `out.rgb`, `out.depth.Z`): the output channels whose
 // variables are listed in `components` (Ast::outputs var ids), float or vecN.
 // The three before it are created by sema too: Convert (implicit or explicit conversion, including
 // scalar -> vector splats), Construct (vecN/matN from components) and Sample (an input read with
 // its channels resolved, replacing the A(...).channel member chain).
 enum class ExprKind { IntLit, RealLit, BoolLit, Name, Unary, Binary, Ternary, Call, Member, Index,
-                      Convert, Construct, Sample, Output };
+                      Convert, Construct, Sample, Output, AtFrame };
 
 // What a Name refers to, resolved by sema.
 enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input };
@@ -144,6 +146,13 @@ struct Ast {
         int var = -1;
     };
     std::vector<OutputChannel> outputs;
+    // Filled in by sema: the frames `param@(f)` reads use, relative to `frame`. Exact offsets
+    // (`@(frame)`, `@(frame - 2)`) widen [minOffset, maxOffset]; anything else is `computed`.
+    struct ParamFrames {
+        bool used = false, computed = false, exact = false;  // exact: some read at frame + c
+        int minOffset = 0, maxOffset = 0;
+        SourceLoc computedAt;
+    } paramFrames;
 
     Expr* newExpr(ExprKind kind, SourceLoc loc) {
         Expr& e = exprs.emplace_back();

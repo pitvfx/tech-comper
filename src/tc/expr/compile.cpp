@@ -126,6 +126,21 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     full.kind = callsWrite(ast.root) ? KernelKind::Splat : KernelKind::Gather;
     for (const InputDecl& d : ast.inputs) full.inputs.emplace_back(d.name);
     for (const ParamDecl& d : ast.params) full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
+    // `gain@(f)`: per-frame tables of those params, plus the first frame of the tables. The names
+    // can't be written in a script ('@'), so they never clash.
+    std::vector<std::string> atParams;
+    for (const Expr& e : ast.exprs)
+        if (e.kind == ExprKind::AtFrame && std::find(atParams.begin(), atParams.end(), e.name) == atParams.end())
+            for (const ParamDecl& d : ast.params)
+                if (d.name == e.name && d.arrayLength == 0) atParams.emplace_back(e.name);
+    const int frame0Uniform = static_cast<int>(full.uniforms.size());
+    if (!atParams.empty()) {
+        full.uniforms.push_back({"@frame0", Type::intType(), 0, false});
+        for (const std::string& n : atParams) {
+            const auto d = std::find_if(ast.params.begin(), ast.params.end(), [&](const ParamDecl& p) { return p.name == n; });
+            full.uniforms.push_back({n + "@frames", d->type, kMaxParamFrames, false});
+        }
+    }
     check(ast, full, r.diagnostics);
     if (r.diagnostics.hasErrors()) return r;
     std::vector<ParamInfo> params = foldParams(ast, static_cast<int>(host.uniforms.size()), r.diagnostics);
@@ -134,6 +149,20 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     auto p = std::make_shared<Program>();
     p->host = full;
     p->params = std::move(params);
+    if (!atParams.empty()) {
+        ParamFrames& pf = p->paramFrames;
+        pf.frame0Uniform = frame0Uniform;
+        for (std::size_t k = 0; k < atParams.size(); ++k) {
+            const auto it = std::find_if(p->params.begin(), p->params.end(), [&](const ParamInfo& q) { return q.name == atParams[k]; });
+            pf.params.push_back(static_cast<int>(it - p->params.begin()));
+            pf.tableUniforms.push_back(frame0Uniform + 1 + static_cast<int>(k));
+        }
+        pf.minOffset = ast.paramFrames.minOffset;
+        pf.maxOffset = ast.paramFrames.maxOffset;
+        pf.exact = ast.paramFrames.exact;
+        pf.computed = ast.paramFrames.computed;
+        pf.computedAt = ast.paramFrames.computedAt;
+    }
     p->function = lower(ast, full);
     analyzeUniformity(p->function);
     p->access = analyzeAccess(p->function, full.numInputs());
