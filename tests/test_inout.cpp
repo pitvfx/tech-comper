@@ -171,7 +171,7 @@ TEST_CASE("in/out: errors", "[expr][out]") {
 }
 
 TEST_CASE("out: a channel overwritten on every path costs no read of A", "[expr][out]") {
-    tc::expr::HostInterface host{.inputs = {"A"}};
+    tc::expr::HostInterface host{.inputs = {"A"}, .uniforms = {}};
     const auto all = tc::expr::compile("out = vec4(1.0);", host, {.jit = false});
     REQUIRE(all.ok());
     for (const auto& I : all.program->function.insts) CHECK(I.op != tc::expr::ir::Op::Sample);

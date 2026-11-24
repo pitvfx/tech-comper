@@ -49,3 +49,7 @@ if(TC_ENABLE_IO)
 endif()
 
 catch_discover_tests(tc_tests)
+
+if(TC_BUILD_APP)
+  add_subdirectory(app)
+endif()

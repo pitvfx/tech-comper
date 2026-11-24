@@ -412,6 +412,9 @@ private:
             for (const Expr* a : e->operands) args.push_back(expr(a));
             return emit(Op::Construct, e->type, std::move(args), e->loc);
         }
+        case ExprKind::AtFrame:  // rewritten into an Index by sema
+            assert(false && "param@(f) after sema");
+            return kNone;
         case ExprKind::Output: {
             if (e->components.size() == 1) return readVar(e->components[0], cur_);
             std::vector<ValueId> parts;

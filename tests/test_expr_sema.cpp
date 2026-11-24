@@ -258,7 +258,7 @@ TEST_CASE("Sema: the reprojection kernel checks cleanly", "[expr][sema]") {
     std::stringstream ss;
     ss << in.rdbuf();
     const std::string src = ss.str();
-    HostInterface h{.inputs = {"A"}};
+    HostInterface h{.inputs = {"A"}, .uniforms = {}};
     const Type dbl = Type::doubleType();
     h.uniforms = {{"offset", Type::intType(), 0},          {"camFocal", dbl, 21},
                   {"camSensorW", dbl, 21},                 {"camSensorH", dbl, 21},
