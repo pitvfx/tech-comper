@@ -1,6 +1,8 @@
 #pragma once
 
+#include <functional>
 #include <optional>
+#include <string>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -28,6 +30,8 @@ using FramesNeeded = std::vector<std::vector<double>>;
 
 // Base class for every image-processing node. Nodes are evaluated by tc::render::Evaluator:
 // all methods must be const, deterministic given (params, inputs, frame), and thread-safe.
+class Graph;
+
 class Node {
 public:
     virtual ~Node() = default;
@@ -36,11 +40,18 @@ public:
 
     virtual std::string_view typeName() const = 0;
 
+    // Unique within its Graph ("Read1", "Expression2"); empty for nodes made outside one.
+    const std::string& name() const { return name_; }
+    // What to call input i in a UI ("plate", "matte"); empty by default.
+    virtual std::string inputLabel(int) const { return {}; }
+
     InputAccess inputAccess() const { return access_; }
 
     int inputCount() const { return static_cast<int>(inputs_.size()); }
     const Node* input(int i) const { return inputs_.at(static_cast<std::size_t>(i)); }
-    void setInput(int i, const Node* node) { inputs_.at(static_cast<std::size_t>(i)) = node; }
+    // Connects input i (no notification: Graph::connect is the observable way). Virtual: nodes
+    // that track their connections (Expression: by input name) see every change.
+    virtual void setInput(int i, const Node* node) { inputs_.at(static_cast<std::size_t>(i)) = node; }
 
     // Pixel bounds produced at ctx.frame. Pixels outside are zero.
     virtual core::Box2i getRegionOfDefinition(const RenderContext& ctx) const = 0;
@@ -86,9 +97,18 @@ protected:
     // slots are unconnected. Never while a render runs.
     void setInputCount(int n) { inputs_.resize(static_cast<std::size_t>(n), nullptr); }
 
+    // Tells the owning Graph (and its listeners) that something visible changed: the inputs, the
+    // kind, an error. Call it after the change; no-op outside a Graph.
+    void notifyChanged() {
+        if (onChanged_) onChanged_(*this);
+    }
+
 private:
+    friend class Graph;
     InputAccess access_;
     std::vector<const Node*> inputs_;
+    std::string name_;
+    std::function<void(Node&)> onChanged_;
 };
 
 // Base for nodes that read their inputs with random access instead of from assembled buffers:

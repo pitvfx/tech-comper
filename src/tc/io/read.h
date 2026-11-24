@@ -38,6 +38,8 @@ public:
     explicit Read(std::string path) : Node(0), path_(std::move(path)) {}
 
     const std::string& path() const { return path_; }
+    // A new file or pattern; notifies the graph.
+    void setPath(std::string path);
     std::string resolvePath(double frame) const;
     std::shared_ptr<const Header> header(double frame) const;
 

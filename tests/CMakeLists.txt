@@ -13,6 +13,7 @@ include(Catch)
 
 add_executable(tc_tests
   test_box.cpp
+  test_graph.cpp
   test_image_buffer.cpp
   test_tile_cache.cpp
   test_parallel.cpp

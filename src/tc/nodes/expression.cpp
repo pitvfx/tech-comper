@@ -60,6 +60,10 @@ void Expression::setInput(int i, const graph::Node* node) {
     ViewNode::setInput(i, node);
 }
 
+std::string Expression::inputLabel(int i) const {
+    return i >= 0 && static_cast<std::size_t>(i) < slots_.size() ? slots_[static_cast<std::size_t>(i)].name : std::string();
+}
+
 void Expression::setInput(std::string_view name, const graph::Node* node) {
     for (std::size_t i = 0; i < slots_.size(); ++i)
         if (slots_[i].name == name) return setInput(static_cast<int>(i), node);
@@ -179,7 +183,7 @@ void Expression::rebuildKnobs() {
     knobs_ = std::move(next);
 }
 
-void Expression::recompile() {
+void Expression::recompileImpl() {
     expr::CompileResult r = expr::compile(source_, host_);
     program_ = std::move(r.program);
     diags_ = std::move(r.diagnostics);
@@ -199,6 +203,12 @@ void Expression::recompile() {
                                                    "(...) read is computed, so the node can't tell which frames to load; "
                                                    "set a frame window, or frames other than the current one read 0");
     }
+}
+
+void Expression::recompile() {
+    recompileImpl();
+    notifyChanged();  // inputs, kind or errors may have changed
+
 }
 
 std::pair<int, int> Expression::paramFrameRange(const graph::RenderContext& ctx) const {
