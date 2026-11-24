@@ -168,7 +168,7 @@ TEST_CASE("Splat: interpreter and JIT give the same image", "[splat][node]") {
 }
 
 TEST_CASE("Scatter: calling write makes a script a scatter; gather otherwise", "[splat][node]") {
-    tc::expr::HostInterface host{.inputs = {"src"}};
+    tc::expr::HostInterface host{.inputs = {"src"}, .uniforms = {}};
     const auto gather = tc::expr::compile("out = in;", host, {.jit = false});
     REQUIRE(gather.ok());
     CHECK(gather.program->host.kind == tc::expr::KernelKind::Gather);

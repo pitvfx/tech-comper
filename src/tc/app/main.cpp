@@ -1,11 +1,13 @@
 #include <QApplication>
-#include <QLabel>
+
+#include "tc/app/main_window.h"
+#include "tc/app/theme.h"
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    QLabel window("tech-comper");
-    window.setAlignment(Qt::AlignCenter);
-    window.resize(1280, 720);
+    QApplication::setApplicationName("tech-comper");
+    tc::app::useDarkTheme(app);
+    tc::app::MainWindow window;
     window.show();
-    return app.exec();
+    return QApplication::exec();
 }

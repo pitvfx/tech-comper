@@ -1,0 +1,129 @@
+#include "tc/app/node_graph_view.h"
+
+#include <QAction>
+#include <QContextMenuEvent>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMenu>
+#include <QScrollBar>
+#include <QWheelEvent>
+#include <QWidgetAction>
+
+#include <algorithm>
+#include <cmath>
+
+#include "tc/app/node_graph_scene.h"
+#include "tc/app/node_item.h"
+
+namespace tc::app {
+
+NodeGraphView::NodeGraphView(NodeGraphScene* scene, QWidget* parent) : QGraphicsView(scene, parent), scene_(scene) {
+    setRenderHint(QPainter::Antialiasing);
+    setDragMode(QGraphicsView::RubberBandDrag);
+    setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setFocusPolicy(Qt::StrongFocus);
+}
+
+void NodeGraphView::frameNodes(bool selectedOnly) {
+    QRectF box;
+    for (QGraphicsItem* i : scene_->items())
+        if (i->type() == NodeItem::Type && (!selectedOnly || i->isSelected())) box |= i->sceneBoundingRect();
+    if (box.isNull()) {
+        if (selectedOnly) return frameNodes(false);
+        return;
+    }
+    fitInView(box.adjusted(-80, -80, 80, 80), Qt::KeepAspectRatio);
+    // Not closer than 1:1 when framing a single small node.
+    if (transform().m11() > 1.0) setTransform(QTransform());
+    centerOn(box.center());
+}
+
+void NodeGraphView::showCreateMenu(QPoint viewPos) {
+    const QPointF at = mapToScene(viewPos);
+    QMenu menu(this);
+    auto* filter = new QLineEdit(&menu);
+    filter->setPlaceholderText("node type");
+    auto* filterAction = new QWidgetAction(&menu);
+    filterAction->setDefaultWidget(filter);
+    menu.addAction(filterAction);
+    menu.addSeparator();
+    std::vector<QAction*> types;
+    for (const QString& t : NodeGraphScene::nodeTypes()) types.push_back(menu.addAction(t));
+    QObject::connect(filter, &QLineEdit::textChanged, &menu, [&](const QString& text) {
+        for (QAction* a : types) a->setVisible(a->text().contains(text, Qt::CaseInsensitive));
+    });
+    QAction* chosen = nullptr;
+    QObject::connect(filter, &QLineEdit::returnPressed, &menu, [&] {
+        for (QAction* a : types)
+            if (a->isVisible()) {
+                chosen = a;
+                menu.close();
+                return;
+            }
+    });
+    filter->setFocus();
+    if (QAction* a = menu.exec(mapToGlobal(viewPos))) chosen = a;
+    if (!chosen || chosen == filterAction) return;
+    if (graph::Node* n = scene_->createNode(chosen->text(), at - QPointF(NodeItem::kWidth / 2, NodeItem::kHeight / 2))) {
+        scene_->clearSelection();
+        if (NodeItem* item = scene_->itemFor(n)) item->setSelected(true);
+    }
+}
+
+void NodeGraphView::wheelEvent(QWheelEvent* event) {
+    const double factor = std::pow(1.0015, event->angleDelta().y());
+    const double now = transform().m11();
+    const double next = std::clamp(now * factor, 0.1, 4.0);
+    scale(next / now, next / now);
+    event->accept();
+}
+
+void NodeGraphView::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && (event->modifiers() & Qt::AltModifier))) {
+        panning_ = true;
+        lastPan_ = event->pos();
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
+    QGraphicsView::mousePressEvent(event);
+}
+
+void NodeGraphView::mouseMoveEvent(QMouseEvent* event) {
+    if (panning_) {
+        const QPoint d = event->pos() - lastPan_;
+        lastPan_ = event->pos();
+        horizontalScrollBar()->setValue(horizontalScrollBar()->value() - d.x());
+        verticalScrollBar()->setValue(verticalScrollBar()->value() - d.y());
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseMoveEvent(event);
+}
+
+void NodeGraphView::mouseReleaseEvent(QMouseEvent* event) {
+    if (panning_ && (event->button() == Qt::MiddleButton || event->button() == Qt::LeftButton)) {
+        panning_ = false;
+        unsetCursor();
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseReleaseEvent(event);
+}
+
+void NodeGraphView::keyPressEvent(QKeyEvent* event) {
+    switch (event->key()) {
+    case Qt::Key_Tab: showCreateMenu(mapFromGlobal(QCursor::pos())); return;
+    case Qt::Key_F: frameNodes(true); return;
+    case Qt::Key_Delete:
+    case Qt::Key_Backspace: scene_->deleteSelected(); return;
+    default: QGraphicsView::keyPressEvent(event);
+    }
+}
+
+void NodeGraphView::contextMenuEvent(QContextMenuEvent* event) { showCreateMenu(event->pos()); }
+
+}  // namespace tc::app

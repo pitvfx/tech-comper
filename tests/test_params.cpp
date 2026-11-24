@@ -126,7 +126,7 @@ TEST_CASE("Knob: constants, animation per component, typed reads", "[knob]") {
 
 namespace {
 
-tc::expr::CompileResult compileGather(const std::string& src, tc::expr::HostInterface host = {.inputs = {"A"}}) {
+tc::expr::CompileResult compileGather(const std::string& src, tc::expr::HostInterface host = {.inputs = {"A"}, .uniforms = {}}) {
     return tc::expr::compile(src, host, {.jit = false});
 }
 
@@ -142,7 +142,7 @@ std::string firstError(const tc::expr::CompileResult& r) {
 TEST_CASE("Params: declarations, defaults folded to numbers", "[expr][params]") {
     using tc::expr::Scalar;
     using tc::expr::Type;
-    tc::expr::HostInterface host{.inputs = {"A"}};
+    tc::expr::HostInterface host{.inputs = {"A"}, .uniforms = {}};
     host.uniforms = {{"cam", Type::doubleType(), 3}};
     const auto r = compileGather(
         "param float gain = 2;\n"
@@ -179,7 +179,7 @@ TEST_CASE("Params: declarations, defaults folded to numbers", "[expr][params]") 
 }
 
 TEST_CASE("Params: errors say where and why", "[expr][params]") {
-    tc::expr::HostInterface host{.inputs = {"A"}};
+    tc::expr::HostInterface host{.inputs = {"A"}, .uniforms = {}};
     host.uniforms = {{"cam", tc::expr::Type::doubleType(), 0}};
     auto err = [&](const std::string& src) { return firstError(compileGather(src, host)); };
     CHECK(err("return vec4(0.0);\nparam float g;") == "2:1 params go at the top of the script, before the code");
@@ -249,7 +249,7 @@ TEST_CASE("Params: an animated gain renders per frame on both backends; a key ed
     tc::render::Evaluator ev(cache);
     for (const auto backend : {tc::expr::Backend::Interpreter, tc::expr::Backend::Auto}) {
         e.setBackend(backend);
-        for (const auto [frame, gain] : {std::pair{1.0, 1.0f}, std::pair{1.5, 2.0f}, std::pair{2.0, 3.0f}, std::pair{7.0, 3.0f}}) {
+        for (const auto& [frame, gain] : {std::pair{1.0, 1.0f}, std::pair{1.5, 2.0f}, std::pair{2.0, 3.0f}, std::pair{7.0, 3.0f}}) {
             const auto out = ev.readRegion(&e, RenderContext{frame}, Box2i{250, 0, 262, 4});  // across x = 256
             for (int x = 250; x < 262; ++x) REQUIRE(out.at(0, x, 1) == float(x) * gain + 0.5f);
         }

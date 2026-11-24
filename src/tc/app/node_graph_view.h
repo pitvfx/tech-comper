@@ -1,0 +1,37 @@
+#pragma once
+
+#include <QGraphicsView>
+
+namespace tc::app {
+
+class NodeGraphScene;
+
+// The node graph's view: wheel zooms around the cursor, middle-drag or Alt+drag pans, F frames
+// the selection (or everything), Delete/Backspace removes the selected nodes, Tab or right-click
+// opens the create menu (type to filter, Enter picks) and puts the new node at the cursor.
+class NodeGraphView final : public QGraphicsView {
+    Q_OBJECT
+public:
+    explicit NodeGraphView(NodeGraphScene* scene, QWidget* parent = nullptr);
+    NodeGraphScene* graphScene() const { return scene_; }
+
+    void frameNodes(bool selectedOnly);
+    // The create menu at a view position (global screen position for the popup).
+    void showCreateMenu(QPoint viewPos);
+
+protected:
+    void wheelEvent(QWheelEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+    bool focusNextPrevChild(bool) override { return false; }  // Tab opens the create menu
+
+private:
+    NodeGraphScene* scene_;
+    bool panning_ = false;
+    QPoint lastPan_;
+};
+
+}  // namespace tc::app

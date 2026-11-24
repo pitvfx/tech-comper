@@ -17,7 +17,7 @@ using namespace tc::expr;
 TEST_CASE("Without the JIT, programs run on the interpreter", "[expr][jit]") {
     CompileOptions noJit;
     noJit.jit = false;
-    const CompileResult r = compile("return vec4(float(x));", HostInterface{.inputs = {"A"}}, noJit);
+    const CompileResult r = compile("return vec4(float(x));", HostInterface{.inputs = {"A"}, .uniforms = {}}, noJit);
     REQUIRE(r.ok());
     CHECK_FALSE(r.program->jit);
     tc::image::ImageBuffer out(tc::core::Box2i{0, 0, 4, 1}, tc::image::rgbaChannels());
@@ -39,20 +39,20 @@ TEST_CASE("JIT: LLVM compiles and runs code in this process", "[expr][jit]") {
 TEST_CASE("JIT: kernels are cached by source and host interface", "[expr][jit]") {
     const std::string src = "return vec4(float(x) * 0.25 + float(y) + 0.125);  // cache test " + std::to_string(__LINE__);
     const JitStats s0 = jitStats();
-    const CompileResult a = compile(src, HostInterface{.inputs = {"A"}});
+    const CompileResult a = compile(src, HostInterface{.inputs = {"A"}, .uniforms = {}});
     REQUIRE(a.ok());
     REQUIRE(a.program->jit);
     CHECK(a.program->jit->compileMs > 0.0);
     const JitStats s1 = jitStats();
     CHECK(s1.compiles == s0.compiles + 1);
 
-    const CompileResult again = compile(src, HostInterface{.inputs = {"A"}});
+    const CompileResult again = compile(src, HostInterface{.inputs = {"A"}, .uniforms = {}});
     CHECK(again.program->jit == a.program->jit);  // the same machine code
     CHECK(jitStats().cacheHits == s1.cacheHits + 1);
     CHECK(jitStats().compiles == s1.compiles);
 
     // A different host interface is a different kernel (uniform indices change), even if unused.
-    HostInterface withUniform{.inputs = {"A"}};
+    HostInterface withUniform{.inputs = {"A"}, .uniforms = {}};
     withUniform.uniforms = {{"gain", Type::floatType(), 0}};
     const CompileResult other = compile(src, withUniform);
     CHECK(other.program->jit != a.program->jit);
@@ -65,7 +65,7 @@ TEST_CASE("JIT: generated IR follows the interpreter's semantics", "[expr][jit]"
         "int i = int(d);\n"
         "int q = i / (y - 3);\n"
         "return vec4(float(d), float(i + q), A(x, y).r, 1.0);\n",
-        HostInterface{.inputs = {"A"}});
+        HostInterface{.inputs = {"A"}, .uniforms = {}});
     REQUIRE(r.ok());
     const std::string ll = jitDumpIR(r.program->function);
     INFO(ll);
@@ -81,7 +81,7 @@ TEST_CASE("Compile time of the reprojection kernel", "[!benchmark][expr][jit]") 
     std::stringstream ss;
     ss << file.rdbuf();
     const std::string src = ss.str();
-    HostInterface h{.inputs = {"A"}};
+    HostInterface h{.inputs = {"A"}, .uniforms = {}};
     const Type dbl = Type::doubleType();
     h.uniforms = {{"offset", Type::intType(), 0},        {"camFocal", dbl, 21},
                   {"camSensorW", dbl, 21},               {"camSensorH", dbl, 21},
