@@ -61,6 +61,11 @@ std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
 
 std::string Read::resolvePath(double frame) const { return resolveFramePath(path_, frame); }
 
+void Read::setPath(std::string path) {
+    path_ = std::move(path);
+    notifyChanged();
+}
+
 std::shared_ptr<const Read::Header> Read::header(double frame) const {
     const std::string path = resolvePath(frame);
     std::error_code ec;

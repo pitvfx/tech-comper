@@ -1,6 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -8,21 +11,73 @@
 
 namespace tc::graph {
 
-// Owns nodes. Connections are raw pointers between nodes owned by the same Graph.
+// Observes a Graph (a UI, a script binding). Called on the thread that changed the graph, after
+// the change (nodeRemoved: before the node is destroyed, once its connections are gone).
+class GraphListener {
+public:
+    virtual ~GraphListener() = default;
+    virtual void nodeAdded(Node&) {}
+    virtual void nodeRemoved(Node&) {}
+    virtual void nodeChanged(Node&) {}                // inputs, kind, errors: Node::notifyChanged
+    virtual void connectionChanged(Node&, int) {}     // input `int` of the node
+    virtual void nodeMoved(Node&) {}
+};
+
+// Owns nodes and their layout. Connections are raw pointers between nodes owned by the same
+// Graph. Qt-free, so it can be scripted and bound; edit it from one thread at a time, and not while
+// a render runs.
 class Graph {
 public:
+    Graph() = default;
+    Graph(const Graph&) = delete;
+    Graph& operator=(const Graph&) = delete;
+    ~Graph();
+
+    // Creates a node named after its type ("Read1", "Expression2", ...).
     template <class T, class... Args>
     T& create(Args&&... args) {
         auto node = std::make_unique<T>(std::forward<Args>(args)...);
         T& ref = *node;
-        nodes_.push_back(std::move(node));
+        adopt(std::move(node));
         return ref;
     }
 
     std::size_t size() const { return nodes_.size(); }
+    // In creation order.
+    std::vector<Node*> nodes() const;
+    Node* find(std::string_view name) const;
+    bool contains(const Node& node) const;
+
+    // False if the name is empty or taken.
+    bool rename(Node& node, std::string name);
+    // Disconnects every input that read it, then destroys it.
+    void remove(Node& node);
+
+    // Connects input `input` of `node` to `source` (null: disconnects). False, and nothing
+    // changes, if the input doesn't exist, `source` isn't in this graph, or the connection would
+    // make a cycle (source is downstream of node, or node itself).
+    bool connect(Node& node, int input, const Node* source);
+    void disconnect(Node& node, int input) { connect(node, input, nullptr); }
+    // True if `downstream` reads `upstream`, directly or through other nodes.
+    static bool dependsOn(const Node& downstream, const Node& upstream);
+
+    // Layout, for UIs and saved scenes: where the node sits (0, 0 until set).
+    struct Position {
+        double x = 0.0, y = 0.0;
+    };
+    Position position(const Node& node) const;
+    void setPosition(Node& node, double x, double y);
+
+    void addListener(GraphListener* listener);
+    void removeListener(GraphListener* listener);
 
 private:
+    void adopt(std::unique_ptr<Node> node);
+    std::string uniqueName(std::string_view base) const;
+
     std::vector<std::unique_ptr<Node>> nodes_;
+    std::unordered_map<const Node*, Position> positions_;
+    std::vector<GraphListener*> listeners_;
 };
 
 }  // namespace tc::graph

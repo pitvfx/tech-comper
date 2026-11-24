@@ -1,0 +1,101 @@
+#include "tc/graph/graph.h"
+
+#include <algorithm>
+
+namespace tc::graph {
+
+Graph::~Graph() {
+    for (auto& n : nodes_) n->onChanged_ = nullptr;
+}
+
+void Graph::adopt(std::unique_ptr<Node> node) {
+    Node& ref = *node;
+    ref.name_ = uniqueName(ref.typeName());
+    ref.onChanged_ = [this](Node& n) {
+        for (GraphListener* l : listeners_) l->nodeChanged(n);
+    };
+    nodes_.push_back(std::move(node));
+    for (GraphListener* l : listeners_) l->nodeAdded(ref);
+}
+
+std::string Graph::uniqueName(std::string_view base) const {
+    for (int i = 1;; ++i) {
+        std::string name = std::string(base) + std::to_string(i);
+        if (!find(name)) return name;
+    }
+}
+
+std::vector<Node*> Graph::nodes() const {
+    std::vector<Node*> out;
+    out.reserve(nodes_.size());
+    for (const auto& n : nodes_) out.push_back(n.get());
+    return out;
+}
+
+Node* Graph::find(std::string_view name) const {
+    for (const auto& n : nodes_)
+        if (n->name_ == name) return n.get();
+    return nullptr;
+}
+
+bool Graph::contains(const Node& node) const {
+    return std::any_of(nodes_.begin(), nodes_.end(), [&](const auto& n) { return n.get() == &node; });
+}
+
+bool Graph::rename(Node& node, std::string name) {
+    if (name.empty() || !contains(node)) return false;
+    if (Node* other = find(name); other && other != &node) return false;
+    node.name_ = std::move(name);
+    for (GraphListener* l : listeners_) l->nodeChanged(node);
+    return true;
+}
+
+void Graph::remove(Node& node) {
+    if (!contains(node)) return;
+    for (const auto& n : nodes_)
+        for (int i = 0; i < n->inputCount(); ++i)
+            if (n->input(i) == &node) {
+                n->setInput(i, nullptr);
+                for (GraphListener* l : listeners_) l->connectionChanged(*n, i);
+            }
+    for (GraphListener* l : listeners_) l->nodeRemoved(node);
+    positions_.erase(&node);
+    node.onChanged_ = nullptr;
+    nodes_.erase(std::find_if(nodes_.begin(), nodes_.end(), [&](const auto& n) { return n.get() == &node; }));
+}
+
+bool Graph::dependsOn(const Node& downstream, const Node& upstream) {
+    if (&downstream == &upstream) return true;
+    for (int i = 0; i < downstream.inputCount(); ++i)
+        if (const Node* in = downstream.input(i); in && dependsOn(*in, upstream)) return true;
+    return false;
+}
+
+bool Graph::connect(Node& node, int input, const Node* source) {
+    if (input < 0 || input >= node.inputCount() || !contains(node)) return false;
+    if (source && (!contains(*source) || dependsOn(*source, node))) return false;
+    if (node.input(input) == source) return true;
+    node.setInput(input, source);
+    for (GraphListener* l : listeners_) l->connectionChanged(node, input);
+    return true;
+}
+
+Graph::Position Graph::position(const Node& node) const {
+    const auto it = positions_.find(&node);
+    return it == positions_.end() ? Position{} : it->second;
+}
+
+void Graph::setPosition(Node& node, double x, double y) {
+    positions_[&node] = {x, y};
+    for (GraphListener* l : listeners_) l->nodeMoved(node);
+}
+
+void Graph::addListener(GraphListener* listener) {
+    if (std::find(listeners_.begin(), listeners_.end(), listener) == listeners_.end()) listeners_.push_back(listener);
+}
+
+void Graph::removeListener(GraphListener* listener) {
+    listeners_.erase(std::remove(listeners_.begin(), listeners_.end(), listener), listeners_.end());
+}
+
+}  // namespace tc::graph

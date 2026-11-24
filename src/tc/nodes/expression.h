@@ -64,8 +64,10 @@ public:
     // them, renaming or removing an input drops its connection). Before any script compiles, a
     // connection by name is remembered and made when the first script that compiles declares it.
     // Otherwise they throw for a slot or name the script doesn't declare.
-    void setInput(int i, const graph::Node* node);
+    void setInput(int i, const graph::Node* node) override;
     void setInput(std::string_view name, const graph::Node* node);
+    // The declared input's name.
+    std::string inputLabel(int i) const override;
 
     std::string_view typeName() const override { return "Expression"; }
 
@@ -152,6 +154,7 @@ private:
                        image::ImageBuffer& out) const;
     const graph::Node* firstInput() const { return inputCount() > 0 ? input(0) : nullptr; }
     void recompile();
+    void recompileImpl();
     void rebuildKnobs();
     void rebuildInputs();
     graph::Knob& knobOrThrow(std::string_view name);
