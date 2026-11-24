@@ -8,6 +8,7 @@ add_subdirectory(tc/nodes)
 if(TC_ENABLE_IO)
   add_subdirectory(tc/io)
 endif()
+add_subdirectory(tc/scene)
 
 if(TC_BUILD_TOOLS)
   add_subdirectory(tc/tools)

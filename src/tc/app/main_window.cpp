@@ -1,6 +1,10 @@
 #include "tc/app/main_window.h"
 
 #include <QAction>
+#include <QCloseEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
 #include <QDockWidget>
 #include <QKeySequence>
 #include <QLabel>
@@ -15,7 +19,11 @@
 #include "tc/app/node_item.h"
 #include "tc/app/properties_panel.h"
 #include "tc/app/viewer_panel.h"
+#include "tc/app/viewer_widget.h"
 #include "tc/nodes/expression.h"
+#include "tc/scene/scene_file.h"
+
+#include <cmath>
 
 namespace tc::app {
 
@@ -56,6 +64,7 @@ MainWindow::MainWindow(QWidget* parent)
     bar->setObjectName("frame");
     bar->addWidget(new QLabel(" Frame "));
     auto* frame = new QSpinBox;
+    frame_ = frame;
     frame->setRange(-100000, 100000);
     frame->setValue(1);
     bar->addWidget(frame);
@@ -66,7 +75,14 @@ MainWindow::MainWindow(QWidget* parent)
     });
 
     QMenu* file = menuBar()->addMenu("&File");
+    file->addAction("&New", this, &MainWindow::newScene, QKeySequence::New);
+    file->addAction("&Open...", this, &MainWindow::open, QKeySequence::Open);
+    file->addAction("&Save", this, &MainWindow::save, QKeySequence::Save);
+    file->addAction("Save &As...", this, &MainWindow::saveAs, QKeySequence::SaveAs);
+    file->addSeparator();
     file->addAction("&Quit", this, &QWidget::close, QKeySequence::Quit);
+    connect(scene_, &NodeGraphScene::graphChanged, this, [this] { setModified(true); });
+    connect(scene_, &NodeGraphScene::layoutChanged, this, [this] { setModified(true); });
     QMenu* edit = menuBar()->addMenu("&Edit");
     // No shortcut here: Delete in the graph view deletes nodes; elsewhere (text fields) it must not.
     edit->addAction("&Delete selected nodes", scene_, &NodeGraphScene::deleteSelected);
@@ -74,8 +90,111 @@ MainWindow::MainWindow(QWidget* parent)
     viewMenu->addAction("&Frame all", this, [this] { view_->frameNodes(false); });
     viewMenu->addAction(dock->toggleViewAction());
 
+    loading_ = true;
     buildStartGraph();
+    loading_ = false;
+    modified_ = false;
+    updateTitle();
     QTimer::singleShot(0, this, [this] { view_->frameNodes(false); });
+}
+
+void MainWindow::setModified(bool modified) {
+    if (loading_) return;
+    if (modified_ == modified && !windowTitle().isEmpty()) return;
+    modified_ = modified;
+    updateTitle();
+}
+
+void MainWindow::updateTitle() {
+    const QString name = file_.isEmpty() ? "untitled" : QFileInfo(file_).fileName();
+    setWindowTitle(QString("%1%2 - tech-comper").arg(name, modified_ ? "*" : ""));
+}
+
+void MainWindow::clearGraph() {
+    while (graph_->size()) graph_->remove(*graph_->nodes().front());
+}
+
+bool MainWindow::maybeSave() {
+    if (!modified_) return true;
+    const auto answer = QMessageBox::question(this, "tech-comper", QString("Save the changes to %1?").arg(file_.isEmpty() ? "untitled" : QFileInfo(file_).fileName()),
+                                              QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    if (answer == QMessageBox::Cancel) return false;
+    if (answer == QMessageBox::Save) return save();
+    return true;
+}
+
+void MainWindow::newScene() {
+    if (!maybeSave()) return;
+    loading_ = true;
+    clearGraph();
+    loading_ = false;
+    file_.clear();
+    setModified(false);
+    updateTitle();
+}
+
+void MainWindow::open() {
+    if (!maybeSave()) return;
+    const QString path = QFileDialog::getOpenFileName(this, "Open scene", file_.isEmpty() ? QString() : QFileInfo(file_).path(),
+                                                      "tech-comper scenes (*.tcs);;All files (*)");
+    if (!path.isEmpty()) openFile(path);
+}
+
+bool MainWindow::openFile(const QString& path, bool quiet) {
+    // Read into a separate graph first: a bad file leaves the current scene alone.
+    graph::Graph probe;
+    const auto check = scene::loadFile(path.toStdString(), probe);
+    if (!check.ok) {
+        if (!quiet) QMessageBox::critical(this, "Open scene", QString("Can't open %1:\n%2").arg(path, QString::fromStdString(check.error)));
+        return false;
+    }
+    loading_ = true;
+    clearGraph();
+    const auto r = scene::loadFile(path.toStdString(), *graph_);
+    loading_ = false;
+    file_ = path;
+    setModified(false);
+    updateTitle();
+    if (frame_) frame_->setValue(static_cast<int>(std::lround(r.ui.frame)));
+    scene_->clearSelection();
+    if (graph::Node* n = graph_->find(r.ui.viewed))
+        if (NodeItem* item = scene_->itemFor(n)) item->setSelected(true);
+    QTimer::singleShot(0, this, [this] { view_->frameNodes(false); });
+    if (!r.warnings.empty() && !quiet) {
+        QStringList lines;
+        for (const std::string& w : r.warnings) lines << QString::fromStdString(w);
+        QMessageBox::warning(this, "Open scene", QString("%1 opened, with problems:\n\n%2").arg(QFileInfo(path).fileName(), lines.join("\n")));
+    }
+    return true;
+}
+
+bool MainWindow::saveFile(const QString& path, bool quiet) {
+    scene::SceneUi ui;
+    ui.frame = frame_ ? frame_->value() : 1.0;
+    if (graph::Node* shown = viewer_->viewer()->node()) ui.viewed = shown->name();
+    const std::string err = scene::saveFile(path.toStdString(), *graph_, ui);
+    if (!err.empty()) {
+        if (!quiet) QMessageBox::critical(this, "Save scene", QString::fromStdString(err));
+        return false;
+    }
+    file_ = path;
+    setModified(false);
+    updateTitle();
+    return true;
+}
+
+bool MainWindow::save() { return file_.isEmpty() ? saveAs() : saveFile(file_); }
+
+bool MainWindow::saveAs() {
+    QString path = QFileDialog::getSaveFileName(this, "Save scene", file_.isEmpty() ? "untitled.tcs" : file_, "tech-comper scenes (*.tcs)");
+    if (path.isEmpty()) return false;
+    if (QFileInfo(path).suffix().isEmpty()) path += ".tcs";
+    return saveFile(path);
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (maybeSave()) event->accept();
+    else event->ignore();
 }
 
 MainWindow::~MainWindow() {

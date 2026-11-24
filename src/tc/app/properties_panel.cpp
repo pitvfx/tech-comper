@@ -100,6 +100,8 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
 
 void PropertiesPanel::showNode(graph::Node* node) {
     node_ = node;
+    // First, also for null: the rows point at the node's knobs, which may be about to go.
+    knobs_->setNode(dynamic_cast<nodes::Expression*>(node));
     name_->setEnabled(node != nullptr);
     if (!node) {
         type_->setText("-");
@@ -109,7 +111,6 @@ void PropertiesPanel::showNode(graph::Node* node) {
     }
     type_->setText(QString::fromUtf8(node->typeName().data(), static_cast<int>(node->typeName().size())));
     name_->setText(QString::fromStdString(node->name()));
-    knobs_->setNode(dynamic_cast<nodes::Expression*>(node));
     if (auto* e = dynamic_cast<nodes::Expression*>(node)) {
         script_->setPlainText(QString::fromStdString(e->source()));
         showDiagnostics();

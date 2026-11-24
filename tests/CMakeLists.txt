@@ -14,6 +14,7 @@ include(Catch)
 add_executable(tc_tests
   test_box.cpp
   test_graph.cpp
+  test_scene.cpp
   test_image_buffer.cpp
   test_tile_cache.cpp
   test_parallel.cpp
@@ -38,7 +39,7 @@ add_executable(tc_tests
   fixtures/translate.cpp)
 target_include_directories(tc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
-target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr Threads::Threads)
+target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr tc::scene Threads::Threads)
 tc_target_warnings(tc_tests)
 target_compile_definitions(tc_tests PRIVATE TC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 

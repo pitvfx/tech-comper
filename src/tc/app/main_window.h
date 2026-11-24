@@ -1,6 +1,9 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QString>
+
+class QSpinBox;
 
 #include <memory>
 
@@ -29,8 +32,27 @@ public:
     PropertiesPanel* properties() const { return properties_; }
     ViewerPanel* viewer() const { return viewer_; }
 
+    // Scene files (.tcs). openFile replaces the graph (false, with a message box unless quiet,
+    // if the file can't be read); saveFile writes the graph and the view state.
+    bool openFile(const QString& path, bool quiet = false);
+    bool saveFile(const QString& path, bool quiet = false);
+    const QString& currentFile() const { return file_; }
+    bool isModified() const { return modified_; }
+    // Removes every node (File > New does this after asking to save).
+    void clearGraph();
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
 private:
     void buildStartGraph();
+    void setModified(bool modified);
+    void updateTitle();
+    bool maybeSave();  // false: the user cancelled
+    void newScene();
+    void open();
+    bool save();
+    bool saveAs();
 
     std::unique_ptr<render::TileCache> cache_;
     std::unique_ptr<render::Evaluator> evaluator_;
@@ -39,6 +61,10 @@ private:
     NodeGraphView* view_ = nullptr;
     PropertiesPanel* properties_ = nullptr;
     ViewerPanel* viewer_ = nullptr;
+    QSpinBox* frame_ = nullptr;
+    QString file_;
+    bool modified_ = false;
+    bool loading_ = false;
 };
 
 }  // namespace tc::app

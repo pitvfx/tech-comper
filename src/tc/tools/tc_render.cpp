@@ -1,6 +1,7 @@
 // tc-render: run a script (Expression node) on named input files over a frame range and write
 // the results, through the tiled, cached, threaded evaluator.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -17,17 +18,22 @@
 #include "tc/io/read.h"
 #include "tc/io/write.h"
 #include "tc/nodes/expression.h"
+#include "tc/scene/scene_file.h"
 #include "tc/render/evaluator.h"
 
 namespace {
 
 constexpr const char* kUsage = R"(usage: tc-render --script FILE | --expr SCRIPT  --out PATTERN  [options]
+       tc-render --scene FILE.tcs [--node NAME]  --out PATTERN  [options]
 
 Runs a script on its inputs for each frame and writes the result (all its channels, or
 --channels) to PATTERN, e.g. out.####.exr. Inputs are the names the script declares
 (`input plate;`); each one is given a file with --input.
 
 options:
+  --scene FILE            A scene saved by the app (.tcs): renders --node NAME (default: the
+                          node the scene's viewer showed), with the scene's files and knobs
+  --node NAME             The Expression to render from --scene
   --script FILE           The script, from a file (e.g. myscript.tcx)
   --expr SCRIPT           The script, inline
   --input NAME=PATH       A file for the script's input NAME (frame patterns: plate.####.exr,
@@ -98,7 +104,7 @@ struct ParamSet {
 
 int main(int argc, char** argv) {
     using tc::core::Box2i;
-    std::string script, scriptName = "<--expr>", outPattern;
+    std::string script, scriptName = "<--expr>", outPattern, scenePath, nodeName;
     std::vector<std::pair<std::string, std::string>> inputs;
     std::vector<ParamSet> params;
     std::vector<KeysFile> keyFiles;
@@ -132,6 +138,10 @@ int main(int argc, char** argv) {
             scriptName = sv;
         } else if (a == "--expr") {
             script = sv;
+        } else if (a == "--scene") {
+            scenePath = sv;
+        } else if (a == "--node") {
+            nodeName = sv;
         } else if (a == "--input") {
             const auto eq = sv.find('=');
             if (eq == std::string::npos || eq == 0) return fail("--input takes NAME=PATH, got " + sv);
@@ -197,19 +207,49 @@ int main(int argc, char** argv) {
             return fail("unknown option " + a);
         }
     }
-    if (script.empty()) return fail("give a script with --script FILE or --expr");
+    if (!scenePath.empty() && (!script.empty() || !inputs.empty()))
+        return fail("--scene renders a node of a saved scene: don't combine it with --script, --expr or --input");
+    if (scenePath.empty() && script.empty()) return fail("give a script with --script FILE or --expr, or a scene with --scene");
     if (outPattern.empty()) return fail("give an output with --out PATTERN");
 
-    // --- Graph: one Read per input, the script ---
     tc::graph::Graph g;
-    auto& expr = g.create<tc::nodes::Expression>();
-    const auto& diags = expr.setSource(script);
-    for (const auto& d : diags)
-        std::fprintf(stderr, "%s:%d:%d: %s: %s\n", scriptName.c_str(), d.line, d.column,
-                     d.severity == tc::expr::Diagnostic::Severity::Error ? "error" : "warning", d.message.c_str());
-    if (!expr.ok()) return 1;
-    if (haveWindow) expr.setFrameWindow(windowA, windowB);
     std::vector<tc::io::Read*> reads;
+    tc::nodes::Expression* target = nullptr;
+    if (!scenePath.empty()) {
+        // --- Graph: a saved scene; render one of its Expressions ---
+        const auto loaded = tc::scene::loadFile(scenePath, g);
+        if (!loaded.ok) {
+            std::fprintf(stderr, "tc-render: %s: %s\n", scenePath.c_str(), loaded.error.c_str());
+            return 1;
+        }
+        for (const std::string& w : loaded.warnings) std::fprintf(stderr, "tc-render: warning: %s: %s\n", scenePath.c_str(), w.c_str());
+        const std::string want = nodeName.empty() ? loaded.ui.viewed : nodeName;
+        target = dynamic_cast<tc::nodes::Expression*>(g.find(want));
+        if (!target) {
+            std::string names;
+            for (const tc::graph::Node* n : g.nodes())
+                if (dynamic_cast<const tc::nodes::Expression*>(n)) names += (names.empty() ? "" : ", ") + n->name();
+            return fail(want.empty() ? "which node? give --node NAME (Expressions in the scene: " + names + ")"
+                                     : "the scene has no Expression named '" + want + "' (it has: " + names + ")");
+        }
+        for (tc::graph::Node* n : g.nodes())
+            if (auto* r = dynamic_cast<tc::io::Read*>(n)) reads.push_back(r);
+        scriptName = scenePath + ":" + target->name();
+        for (const auto& d : target->diagnostics())
+            std::fprintf(stderr, "%s:%d:%d: %s: %s\n", scriptName.c_str(), d.line, d.column,
+                         d.severity == tc::expr::Diagnostic::Severity::Error ? "error" : "warning", d.message.c_str());
+        if (!target->ok()) return 1;
+    } else {
+        // --- Graph: one Read per input, the script ---
+        target = &g.create<tc::nodes::Expression>();
+        const auto& diags = target->setSource(script);
+        for (const auto& d : diags)
+            std::fprintf(stderr, "%s:%d:%d: %s: %s\n", scriptName.c_str(), d.line, d.column,
+                         d.severity == tc::expr::Diagnostic::Severity::Error ? "error" : "warning", d.message.c_str());
+        if (!target->ok()) return 1;
+    }
+    tc::nodes::Expression& expr = *target;
+    if (haveWindow) expr.setFrameWindow(windowA, windowB);
     for (const auto& [name, path] : inputs) {
         auto& read = g.create<tc::io::Read>(path);
         try {
@@ -222,8 +262,8 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < expr.inputCount(); ++i)
         if (!expr.input(i))
-            std::fprintf(stderr, "tc-render: warning: input '%s' has no file (--input %s=PATH); it reads 0\n",
-                         expr.inputNames()[static_cast<std::size_t>(i)].c_str(), expr.inputNames()[static_cast<std::size_t>(i)].c_str());
+            std::fprintf(stderr, "tc-render: warning: input '%s' isn't connected%s; it reads 0\n", expr.inputNames()[static_cast<std::size_t>(i)].c_str(),
+                         scenePath.empty() ? (" (--input " + expr.inputNames()[static_cast<std::size_t>(i)] + "=PATH)").c_str() : "");
     try {
         for (const ParamSet& p : params) {
             if (p.key) expr.setParamKey(p.name, p.frame, p.values, interp);
@@ -260,9 +300,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // The image size: the first input's file format, else --format.
-    if (expr.inputCount() > 0 && expr.input(0)) {
-        const auto* read = dynamic_cast<const tc::io::Read*>(expr.input(0));
+    // The image size: --format, else a first-input Read's file format, else the node's own format
+    // (scenes keep it), else its image at the first frame.
+    if (const auto* read = expr.inputCount() > 0 ? dynamic_cast<const tc::io::Read*>(expr.input(0)) : nullptr) {
         const auto hdr = read->header(first);
         if (!hdr->error.empty()) {
             std::fprintf(stderr, "tc-render: %s\n", hdr->error.c_str());
@@ -270,8 +310,13 @@ int main(int argc, char** argv) {
         }
         if (format.empty()) format = hdr->format;
     }
+    if (format.empty()) format = expr.format();
+    if (format.empty()) {
+        const tc::core::Box2i rod = expr.getRegionOfDefinition(tc::graph::RenderContext{double(first)});
+        if (!rod.empty()) format = {0, 0, std::max(rod.x2, 1), std::max(rod.y2, 1)};
+    }
     if (format.empty()) return fail("the script has no inputs: give its image size with --format W,H");
-    expr.setFormat(format);
+    if (expr.format().empty() || !expr.inputCount()) expr.setFormat(format);
     writeOptions.format = format;
 
     // --- Render ---

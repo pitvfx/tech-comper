@@ -1,1 +1,1 @@
-tc_add_module(core)
+tc_add_module(core SOURCES json.cpp)
