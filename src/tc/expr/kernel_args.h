@@ -49,7 +49,12 @@ struct KernelArgs {
     // output k is out[k][(y - outY1) * outStride + (x - outX1)].
     float* const* out = nullptr;
     std::int32_t numOut = 0, pad3 = 0;
-    std::int64_t reservedOut[2] = {};
+    // Parallel to `channels`: the row table (TileView::rowTable) of each read channel, for JIT code.
+    // A channel the view lacks gets the table of the view's channel 0 (the value is then discarded);
+    // empty views and views without channels get null (they describe themselves as empty, so
+    // nothing is read).
+    const std::uintptr_t* const* rowTables = nullptr;
+    std::int64_t reservedOut = 0;
     std::int64_t outStride = 0;
     std::int32_t outX1 = 0, outY1 = 0;
     const KernelInput* inputs = nullptr;  // [numInputs]
@@ -121,6 +126,7 @@ private:
     std::vector<std::int32_t> uniformLength_;
     std::vector<std::int64_t> channelBase_;
     std::vector<std::int32_t> channels_;
+    std::vector<const std::uintptr_t*> rowTables_;
 };
 
 // The sample lookup, exactly as the JIT generates it. Writes `n` values to `dst` (0 where the
@@ -147,7 +153,8 @@ inline void sampleInput(const KernelArgs& a, std::int32_t site, std::int32_t inp
 }
 
 // Generated code depends on this layout.
-static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, out) == 32 && offsetof(KernelArgs, outStride) == 64 &&
+static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, out) == 32 && offsetof(KernelArgs, rowTables) == 48 &&
+              offsetof(KernelArgs, outStride) == 64 &&
               offsetof(KernelArgs, outX1) == 72 && offsetof(KernelArgs, inputs) == 80 && offsetof(KernelArgs, numInputs) == 88 &&
               offsetof(KernelArgs, uniforms) == 96 && offsetof(KernelArgs, uniformLength) == 104 &&
               offsetof(KernelArgs, channelBase) == 112 && offsetof(KernelArgs, channels) == 120 &&
