@@ -41,10 +41,10 @@ private:
 struct Scene {
     tc::graph::Graph g;
     RgbRamp& ramp = g.create<RgbRamp>(Box2i{-20, -10, 600, 300});  // spans several tiles, negative coords
-    Expression& expr = g.create<Expression>(1);
+    Expression& expr = g.create<Expression>();
     tc::render::TileCache cache{256ull << 20};
     tc::render::Evaluator ev{cache};
-    Scene() { expr.setInput(0, &ramp); }
+    Scene() { expr.setInput("A", &ramp); }
 };
 
 }  // namespace
@@ -53,7 +53,7 @@ TEST_CASE("Expression reads neighbours across tile boundaries like Translate", "
     Scene s;
     auto& move = s.g.create<tc::fixtures::Translate>(-1, 2);  // out(x, y) = in(x + 1, y - 2)
     move.setInput(0, &s.ramp);
-    REQUIRE(s.expr.setSource("return A(x + 1, y - 2).rgba;").empty());
+    REQUIRE(s.expr.setSource("input A;\nreturn A(x + 1, y - 2).rgba;").empty());
 
     const RenderContext ctx{5.0};
     const auto rois = s.expr.getRegionsOfInterest(ctx, Box2i{0, 0, 256, 256});
@@ -76,7 +76,7 @@ TEST_CASE("Expression reads neighbours across tile boundaries like Translate", "
 
 TEST_CASE("Expression reads other frames; requests follow the code", "[expr][node][frames]") {
     Scene s;
-    REQUIRE(s.expr.setSource("return vec4(A(x, y, frame - 2).b, A(x, y, frame + 1).b, A(x, y).b, 1.0);").empty());
+    REQUIRE(s.expr.setSource("input A;\nreturn vec4(A(x, y, frame - 2).b, A(x, y, frame + 1).b, A(x, y).b, 1.0);").empty());
     const RenderContext ctx{10.0};
     const auto frames = s.expr.getFramesNeeded(ctx);
     REQUIRE(frames);
@@ -89,6 +89,7 @@ TEST_CASE("Expression reads other frames; requests follow the code", "[expr][nod
 TEST_CASE("Expression: computed frames need a frame window", "[expr][node][frames]") {
     Scene s;
     const std::string src =
+        "input A;\n"
         "float sum = 0.0;\n"
         "for (int f = frame - 2; f <= frame + 2; f++) sum += A(x, y, f).b;\n"
         "return vec4(sum);\n";
@@ -96,7 +97,7 @@ TEST_CASE("Expression: computed frames need a frame window", "[expr][node][frame
     REQUIRE(s.expr.ok());
     REQUIRE(d.size() == 1);
     CHECK(d[0].severity == tc::expr::Diagnostic::Severity::Warning);
-    CHECK(d[0].line == 2);
+    CHECK(d[0].line == 3);
     CHECK(d[0].message.find("set a frame window") != std::string::npos);
     const RenderContext ctx{10.0};
     CHECK(s.ev.sample(s.expr, ctx, 3, 3, "rgba.red") == 0.0f);  // frames 8..12 aren't loaded
@@ -108,7 +109,7 @@ TEST_CASE("Expression: computed frames need a frame window", "[expr][node][frame
     // Only the frame is computed; positions are x, y: just the tile.
     CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{0, 0, 256, 256})[0] == Box2i{0, 0, 256, 256});
     // Data-dependent positions: the whole input RoD.
-    REQUIRE(s.expr.setSource("return A(int(A(x, y).r) * 2, y).rgba;").empty());
+    REQUIRE(s.expr.setSource("input A;\nreturn A(int(A(x, y).r) * 2, y).rgba;").empty());
     CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{0, 0, 256, 256})[0] == Box2i{-20, -10, 600, 300});
     CHECK(s.ev.sample(s.expr, ctx, 100, 3, "rgba.red") == 200.5f);  // reads x = 200, another tile
 }
@@ -117,7 +118,7 @@ TEST_CASE("Expression: uniforms, cache keys, compile errors", "[expr][node][cach
     Scene s;
     s.expr.declareUniform("gain", tc::expr::Type::floatType());
     s.expr.declareUniform("offsets", tc::expr::Type::vec(tc::expr::Scalar::Float, 2), 2);
-    REQUIRE(s.expr.setSource("return vec4(A(x, y).r * gain + offsets[1].y);").empty());
+    REQUIRE(s.expr.setSource("input A;\nreturn vec4(A(x, y).r * gain + offsets[1].y);").empty());
     const RenderContext ctx{1.0};
     CHECK(s.ev.sample(s.expr, ctx, 9, 9, "rgba.red") == 0.0f);  // uniforms start at 0
 
@@ -128,12 +129,12 @@ TEST_CASE("Expression: uniforms, cache keys, compile errors", "[expr][node][cach
     CHECK(key1 != key0);
     CHECK(s.ev.sample(s.expr, ctx, 9, 9, "rgba.red") == 9.5f * 2.0f + 100.0f);
 
-    s.expr.setSource("return vec4(A(x, y).r * gain + offsets[1].y + 1.0);");
+    s.expr.setSource("input A;\nreturn vec4(A(x, y).r * gain + offsets[1].y + 1.0);");
     CHECK(s.ev.nodeHash(s.expr, ctx) != key1);
     CHECK(s.ev.sample(s.expr, ctx, 9, 9, "rgba.red") == 9.5f * 2.0f + 101.0f);
 
     // A compile error renders black and keeps the diagnostics.
-    const auto& d = s.expr.setSource("return vec4(A(x, y).r * gian);");
+    const auto& d = s.expr.setSource("input A;\nreturn vec4(A(x, y).r * gian);");
     CHECK_FALSE(s.expr.ok());
     REQUIRE(d.errorCount() == 1);
     CHECK(d[0].message == "unknown name 'gian'; did you mean 'gain'?");
@@ -142,24 +143,82 @@ TEST_CASE("Expression: uniforms, cache keys, compile errors", "[expr][node][cach
     CHECK_THROWS_AS(s.expr.setUniform("nope", {1.0}), std::invalid_argument);
     CHECK_THROWS_AS(s.expr.setUniform("gain", {1.0, 2.0}), std::invalid_argument);
     CHECK_THROWS_AS(s.expr.declareUniform("x", tc::expr::Type::floatType()), std::invalid_argument);
-    CHECK_THROWS_AS(s.expr.declareUniform("A", tc::expr::Type::floatType()), std::invalid_argument);
     CHECK_THROWS_AS(s.expr.declareUniform("2b", tc::expr::Type::floatType()), std::invalid_argument);
+    // Inputs come from the script, so a clash with one is a compile error on the declaration.
+    s.expr.declareUniform("A", tc::expr::Type::floatType());
+    CHECK_FALSE(s.expr.ok());
+    REQUIRE(s.expr.diagnostics().errorCount() >= 1);
+    std::string all;
+    for (const auto& m : s.expr.diagnostics()) all += std::to_string(m.line) + ":" + std::to_string(m.column) + " " + m.message + "\n";
+    INFO(all);
+    CHECK(s.expr.diagnostics()[0].message == "'A' is a uniform the node provides; pick another name");
 }
 
 TEST_CASE("Expression: unconnected and unread inputs", "[expr][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<RgbRamp>(Box2i{0, 0, 100, 100});
-    auto& e = g.create<Expression>(2);
-    e.setInput(0, &ramp);  // B stays unconnected
-    REQUIRE(e.setSource("return vec4(A(x, y).r, B(x, y).r, 0.0, 1.0);").empty());
+    auto& e = g.create<Expression>();
+    e.setInput("A", &ramp);  // B stays unconnected
+    REQUIRE(e.setSource("input A, B;\nreturn vec4(A(x, y).r, B(x, y).r, 0.0, 1.0);").empty());
     tc::render::TileCache cache(64ull << 20);
     tc::render::Evaluator ev(cache);
     CHECK(ev.sample(e, {}, 7, 7, "rgba.red") == 7.5f);
     CHECK(ev.sample(e, {}, 7, 7, "rgba.green") == 0.0f);
 
-    REQUIRE(e.setSource("return vec4(1.0);").empty());  // reads nothing: requests nothing
+    REQUIRE(e.setSource("input A;\nreturn vec4(1.0);").empty());  // reads nothing: requests nothing
     const auto frames = e.getFramesNeeded({});
     CHECK((*frames)[0].empty());
     CHECK(e.getRegionsOfInterest({}, Box2i{0, 0, 10, 10})[0].empty());
     CHECK(ev.sample(e, {}, 7, 7, "rgba.alpha") == 1.0f);
+}
+
+TEST_CASE("Expression: the script declares its inputs; connections follow names", "[expr][node]") {
+    tc::graph::Graph g;
+    auto& a = g.create<RgbRamp>(Box2i{0, 0, 100, 100});
+    auto& b = g.create<RgbRamp>(Box2i{0, 0, 50, 50});
+    auto& e = g.create<Expression>();
+    CHECK(e.inputCount() == 0);
+    e.setInput("plate", &a);  // before any script: remembered by name
+    REQUIRE(e.setSource("input plate, matte;\nout = plate(x, y) * matte(x, y).r;").empty());
+    CHECK(e.inputNames() == std::vector<std::string>{"plate", "matte"});
+    REQUIRE(e.inputCount() == 2);
+    CHECK(e.input(0) == &a);
+    CHECK(e.input(1) == nullptr);
+    e.setInput("matte", &b);
+    CHECK_THROWS_AS(e.setInput("mate", &b), std::invalid_argument);
+    CHECK_THROWS_AS(e.setInput(2, &b), std::out_of_range);
+
+    // Reordered: the connections move with the names. Renamed: dropped.
+    REQUIRE(e.setSource("input matte;\ninput plate;\nout = in;").empty());
+    CHECK(e.input(0) == &b);
+    CHECK(e.input(1) == &a);
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    CHECK(ev.sample(e, {}, 7, 7, "rgba.red") == 7.5f);  // `in` = the first input: matte (b)
+    CHECK(e.getRegionOfDefinition({}) == Box2i{0, 0, 50, 50});
+    REQUIRE(e.setSource("input matte, background;\nout = background(x, y);").empty());
+    CHECK(e.input(0) == &b);
+    CHECK(e.input(1) == nullptr);
+    // A broken script keeps the slots and connections.
+    CHECK_FALSE(e.setSource("input matte;\nout = nope;").empty());
+    CHECK(e.inputCount() == 2);
+    CHECK(e.input(0) == &b);
+
+    // No inputs: a generator over the format.
+    REQUIRE(e.setSource("out = vec4(float(x), float(y), 0.0, 1.0);").empty());
+    CHECK(e.inputCount() == 0);
+    e.setFormat(Box2i{0, 0, 64, 32});
+    CHECK(ev.sample(e, {}, 10, 20, "rgba.green") == 20.0f);
+    CHECK(e.getChannels({}) == tc::image::rgbaChannels());
+
+    // Names must be free.
+    auto err = [&](const char* src) {
+        e.setSource(src);
+        return e.diagnostics().empty() ? std::string() : e.diagnostics()[0].message;
+    };
+    CHECK(err("input x;\nout = 1.0;") == "'x' is a built-in value; pick another name");
+    CHECK(err("input plate, plate;\nout = 1.0;") == "'plate' is already an input");
+    CHECK(err("input cubic;\nout = 1.0;") == "'cubic' is a filter; pick another name");
+    CHECK(err("input p;\nparam float p;\nout = 1.0;") == "'p' is an input; pick another name");
+    CHECK(err("out = 1.0;\ninput late;") == "inputs go at the top of the script, before the code");
 }

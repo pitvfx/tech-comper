@@ -111,7 +111,7 @@ std::string print(const Function& f) {
                 const SampleRef& s = f.samples[static_cast<std::size_t>(I.imm)];
                 std::string ch;
                 for (std::size_t i = 0; i < s.channels.size(); ++i) ch += (i ? "," : "") + s.channels[i];
-                arg(inputName(s.input) + "[" + ch + "]" + (s.filter == Filter::None ? "" : " " + std::string(filterName(s.filter))));
+                arg((static_cast<std::size_t>(s.input) < f.inputNames.size() ? f.inputNames[static_cast<std::size_t>(s.input)] : "input" + std::to_string(s.input)) + "[" + ch + "]" + (s.filter == Filter::None ? "" : " " + std::string(filterName(s.filter))));
                 for (ValueId o : I.operands) arg(val(o));
                 break;
             }

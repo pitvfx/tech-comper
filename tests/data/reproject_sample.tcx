@@ -10,6 +10,8 @@
 //   dvec3  camPos[]                                  (cm)
 //   dmat3  camR[]                                    camera -> world rotation, row-major
 
+input A;  // the scene: rgba + depth.Z
+
 double d = A(x, y).depth.Z;
 if (!(d > 0.0 && d < 1e30)) return vec4(0.0);
 

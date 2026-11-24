@@ -82,6 +82,10 @@ protected:
     explicit Node(int numInputs, InputAccess access = InputAccess::Buffers)
         : access_(access), inputs_(static_cast<std::size_t>(numInputs), nullptr) {}
 
+    // For nodes whose inputs follow their settings (an Expression's script declares them). New
+    // slots are unconnected. Never while a render runs.
+    void setInputCount(int n) { inputs_.resize(static_cast<std::size_t>(n), nullptr); }
+
 private:
     InputAccess access_;
     std::vector<const Node*> inputs_;

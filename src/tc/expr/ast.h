@@ -120,8 +120,16 @@ struct ParamDecl {
     Expr* init = nullptr;
 };
 
-// The parsed program: its params, then a Block of top-level statements (the kernel body).
+// `input plate;` at the top of a script: an image input the node gets a slot for, read as
+// plate(x, y), plate(px, py, frame, cubic).rgb, ...
+struct InputDecl {
+    std::string_view name;
+    SourceLoc loc;
+};
+
+// The parsed program: its inputs and params, then a Block of top-level statements (the body).
 struct Ast {
+    std::vector<InputDecl> inputs;
     std::vector<ParamDecl> params;
     std::deque<Expr> exprs;  // deque: stable addresses
     std::deque<Stmt> stmts;

@@ -50,9 +50,9 @@ struct Run {
 Run render(const std::string& src) {
     tc::graph::Graph g;
     auto& plate = g.create<Plate>();
-    auto& e = g.create<tc::nodes::Expression>(1);
-    e.setInput(0, &plate);
-    const auto& d = e.setSource(src);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setInput("A", &plate);
+    const auto& d = e.setSource("input A;\n" + src);
     INFO(src);
     for (const auto& m : d) INFO(m.line << ":" << m.column << " " << m.message);
     REQUIRE(d.empty());
@@ -85,7 +85,7 @@ float at(const Run& r, const char* channel, int x, int y) {
 
 std::string firstError(const std::string& src, int numInputs = 1) {
     tc::expr::HostInterface host;
-    host.numInputs = numInputs;
+    for (int i = 0; i < numInputs; ++i) host.inputs.push_back(std::string(1, char('A' + i)));
     const auto r = tc::expr::compile(src, host, {.jit = false});
     for (const auto& d : r.diagnostics)
         if (d.severity == tc::expr::Diagnostic::Severity::Error) return std::to_string(d.line) + ":" + std::to_string(d.column) + " " + d.message;
@@ -164,14 +164,14 @@ TEST_CASE("in/out: errors", "[expr][out]") {
     CHECK(firstError("out.rr = vec2(1.0);") == "1:5 this writes the channel rgba.red twice");
     CHECK(firstError("float out = 1.0;") == "1:7 'out' is a built-in value; pick another name");
     CHECK(firstError("float in = 1.0;") == "1:7 'in' is a built-in value; pick another name");
-    CHECK(firstError("out = in;", 0) == "1:7 'in' is input A at (x, y), but this node has no inputs");
+    CHECK(firstError("out = in;", 0) == "1:7 'in' is the first input at (x, y), but the script declares no inputs; declare one, e.g. 'input src;'");
     CHECK(firstError("out.rgb = vec4(1.0);") == "1:11 assigning to 'out' needs a vec3, found a vec4");
     CHECK(firstError("float v = A(x, y);") == "1:11 the initial value of 'v' needs a float, found a vec4");
     CHECK(firstError("write(0.5, 0.5, vec4(1.0));\nout = 1.0;") == "2:1 this script writes pixels with write(...), so it can't also set 'out'");
 }
 
 TEST_CASE("out: a channel overwritten on every path costs no read of A", "[expr][out]") {
-    tc::expr::HostInterface host;
+    tc::expr::HostInterface host{.inputs = {"A"}};
     const auto all = tc::expr::compile("out = vec4(1.0);", host, {.jit = false});
     REQUIRE(all.ok());
     for (const auto& I : all.program->function.insts) CHECK(I.op != tc::expr::ir::Op::Sample);

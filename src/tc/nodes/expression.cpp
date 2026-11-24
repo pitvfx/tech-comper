@@ -19,7 +19,7 @@ bool isIdentifier(std::string_view s) {
     return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
 }
 
-bool reservedName(std::string_view s, int numInputs) {
+bool reservedName(std::string_view s) {
     static constexpr std::string_view keywords[] = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param"};
     for (std::string_view k : keywords)
         if (s == k) return true;
@@ -30,8 +30,6 @@ bool reservedName(std::string_view s, int numInputs) {
     if (expr::parseTypeName(s)) return true;
     if (expr::parseFilter(s)) return true;
     if (s == "write") return true;
-    for (int i = 0; i < numInputs; ++i)
-        if (s == expr::inputName(i)) return true;
     return false;
 }
 
@@ -43,7 +41,51 @@ std::size_t valueCount(const expr::UniformDecl& d) {
 
 int Expression::kernelFrame(const graph::RenderContext& ctx) { return static_cast<int>(std::lround(ctx.frame)); }
 
-Expression::Expression(int numInputs) : ViewNode(numInputs) { host_.numInputs = numInputs; }
+Expression::Expression() : ViewNode(0) {}
+
+std::vector<std::string> Expression::inputNames() const {
+    std::vector<std::string> out;
+    for (const Slot& s : slots_) out.push_back(s.name);
+    return out;
+}
+
+void Expression::setInput(int i, const graph::Node* node) {
+    if (i < 0 || i >= inputCount())
+        throw std::out_of_range("Expression: no input " + std::to_string(i) + " (the script declares " +
+                                std::to_string(inputCount()) + ")");
+    slots_[static_cast<std::size_t>(i)].node = node;
+    ViewNode::setInput(i, node);
+}
+
+void Expression::setInput(std::string_view name, const graph::Node* node) {
+    for (std::size_t i = 0; i < slots_.size(); ++i)
+        if (slots_[i].name == name) return setInput(static_cast<int>(i), node);
+    if (!program_) {  // no script yet: remembered until one declares the input
+        pending_.emplace_back(std::string(name), node);
+        return;
+    }
+    std::string have;
+    for (const Slot& s : slots_) have += (have.empty() ? "" : ", ") + s.name;
+    throw std::invalid_argument("Expression: no input '" + std::string(name) + "'" +
+                                (have.empty() ? std::string(" (the script declares none)") : " (inputs: " + have + ")"));
+}
+
+void Expression::rebuildInputs() {
+    // Connections follow the input's name: reordering keeps them, renaming drops them.
+    std::vector<Slot> next;
+    for (const std::string& name : program_->host.inputs) {
+        Slot s{name, nullptr};
+        for (const auto& [n, node] : pending_)
+            if (n == name) s.node = node;
+        for (const Slot& old : slots_)
+            if (old.name == name) s.node = old.node;
+        next.push_back(std::move(s));
+    }
+    slots_ = std::move(next);
+    pending_.clear();
+    setInputCount(static_cast<int>(slots_.size()));
+    for (std::size_t i = 0; i < slots_.size(); ++i) ViewNode::setInput(static_cast<int>(i), slots_[i].node);
+}
 
 void Expression::setDepthTolerance(double tolerance) {
     if (!(tolerance >= 0.0) || !std::isfinite(tolerance))
@@ -52,7 +94,7 @@ void Expression::setDepthTolerance(double tolerance) {
 }
 
 void Expression::declareUniform(const std::string& name, expr::Type type, int arrayLength) {
-    if (!isIdentifier(name) || reservedName(name, host_.numInputs))
+    if (!isIdentifier(name) || reservedName(name))
         throw std::invalid_argument("Kernel node: '" + name + "' can't be used as a uniform name");
     if (type.isVoid() || type.scalar == expr::Scalar::UntypedReal || arrayLength < 0)
         throw std::invalid_argument("Kernel node: invalid type for uniform '" + name + "'");
@@ -138,12 +180,15 @@ void Expression::recompile() {
     expr::CompileResult r = expr::compile(source_, host_);
     program_ = std::move(r.program);
     diags_ = std::move(r.diagnostics);
-    if (program_) rebuildKnobs();
+    if (program_) {
+        rebuildKnobs();
+        rebuildInputs();
+    }
     if (!program_ || windowSet_) return;
-    for (int i = 0; i < host_.numInputs; ++i) {
+    for (int i = 0; i < program_->host.numInputs(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
         if (a.read && !a.framesBounded)
-            diags_.warning(a.unboundedFrameAt, "the frame of this " + expr::inputName(i) +
+            diags_.warning(a.unboundedFrameAt, "the frame of this " + program_->host.inputs[static_cast<std::size_t>(i)] +
                                                    "(...) read is computed, so the node can't tell which frames to load; "
                                                    "set a frame window, or frames other than the current one read 0");
     }
@@ -151,7 +196,7 @@ void Expression::recompile() {
 
 std::vector<std::string> Expression::passThroughChannels(const graph::RenderContext& ctx) const {
     std::vector<std::string> out;
-    if (!program_ || isScatter() || inputCount() == 0 || !input(0)) return out;
+    if (!program_ || isScatter() || !firstInput()) return out;
     const auto& written = program_->function.outputs;
     for (const std::string& c : input(0)->getChannels(ctx))
         if (std::find(written.begin(), written.end(), c) == written.end()) out.push_back(c);
@@ -159,7 +204,7 @@ std::vector<std::string> Expression::passThroughChannels(const graph::RenderCont
 }
 
 core::Box2i Expression::getRegionOfDefinition(const graph::RenderContext& ctx) const {
-    return input(0) ? input(0)->getRegionOfDefinition(ctx) : format_;
+    return firstInput() ? firstInput()->getRegionOfDefinition(ctx) : format_;
 }
 
 std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderContext& ctx,
@@ -267,8 +312,8 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
 image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const {
     if (!program_) return image::rgbaChannels();  // a compile error renders black rgba
     if (isScatter()) return {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "write.weight", "write.depth"};
-    // Input A's channels (passed through or rewritten), then the new ones the script writes.
-    image::ChannelSet out = input(0) ? input(0)->getChannels(ctx) : image::ChannelSet{};
+    // The first input's channels (passed through or rewritten), then the new ones the script writes.
+    image::ChannelSet out = firstInput() ? firstInput()->getChannels(ctx) : image::ChannelSet{};
     for (const std::string& c : program_->function.outputs) out.insert(c);
     return out;
 }
@@ -331,7 +376,7 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     target.depthTolerance = depthTolerance_;
 
     const CallSetup call(*this, ctx, inputs);
-    const core::Box2i source = input(0) ? input(0)->getRegionOfDefinition(ctx) : core::Box2i{};
+    const core::Box2i source = firstInput() ? firstInput()->getRegionOfDefinition(ctx) : core::Box2i{};
     expr::executeSplat(*program_, call.exec, source, target, backend_);
 
     // Resolve.
