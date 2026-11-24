@@ -34,5 +34,8 @@ Saved 2026-11-24, when the UI work started.
 - Multi-part EXR, deep data.
 
 ## UI (started 2026-11-24)
-- Node graph editor first, then a property panel (script editor with diagnostics, knobs), then
-  a viewer.
+- Done: node graph editor, properties panel (script editor with diagnostics), viewer (UI-thread
+  rendering, channels, exposure/gamma, pixel inspector).
+- Next: knob widgets (sliders, keyframes); a Write node in the graph; rendering in the background
+  with cancellation (needs evaluator support) so the UI never waits; OCIO display transforms;
+  viewer: region-of-interest rendering for large plates, a 1:1/zoom readout, wipes/compare.

@@ -128,7 +128,8 @@ TEST_CASE("Scene: drag pipes between ports; re-route, disconnect, refuse cycles"
 
 TEST_CASE("Main window: start graph, create menu types, properties panel applies scripts", "[app]") {
     tc::app::MainWindow window;
-    CHECK(window.graph().size() == static_cast<std::size_t>(NodeGraphScene::nodeTypes().size()));  // Read (with I/O) + Expression
+    // Read (with I/O) -> Expression, and a test pattern.
+    CHECK(window.graph().size() == static_cast<std::size_t>(NodeGraphScene::nodeTypes().size()) + 1);
     tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(200, 0));
     REQUIRE(n);
     auto* e = dynamic_cast<tc::nodes::Expression*>(n);
@@ -165,8 +166,9 @@ TEST_CASE("Screenshot of the main window", "[.][screenshot]") {
     for (tc::graph::Node* n : g.nodes())
         if (n->typeName() == "Read") g.connect(*comp, 0, n);
     g.connect(*broken, 0, comp);
-    window.scene()->itemFor(comp)->setSelected(true);
-    window.resize(1400, 800);
+    window.scene()->clearSelection();
+    window.scene()->itemFor(g.find("Expression2"))->setSelected(true);  // the start graph's test pattern
+    window.resize(1400, 900);
     window.show();
     window.view()->frameNodes(false);
     QCoreApplication::processEvents();

@@ -24,7 +24,17 @@ NodeGraphScene::NodeGraphScene(graph::Graph& graph, QObject* parent) : QGraphics
     connect(this, &QGraphicsScene::selectionChanged, this, [this] { Q_EMIT selectedNodeChanged(selectedNode()); });
 }
 
-NodeGraphScene::~NodeGraphScene() { graph_.removeListener(this); }
+NodeGraphScene::~NodeGraphScene() {
+    graph_.removeListener(this);
+    // Remove the items while this is still a NodeGraphScene: left to ~QGraphicsScene, removing a
+    // selected item emits selectionChanged into our handler on a half-destroyed object (UBSan).
+    blockSignals(true);
+    clear();
+    items_.clear();
+    edges_.clear();
+    dragPipe_ = nullptr;
+    fixed_ = hover_ = nullptr;
+}
 
 NodeItem* NodeGraphScene::itemFor(const graph::Node* node) const {
     const auto it = items_.find(node);
@@ -106,6 +116,7 @@ void NodeGraphScene::nodeAdded(graph::Node& node) {
     movingFromGraph_ = true;
     item->setPos(p.x, p.y);
     movingFromGraph_ = false;
+    Q_EMIT graphChanged();
 }
 
 void NodeGraphScene::nodeRemoved(graph::Node& node) {
@@ -123,6 +134,7 @@ void NodeGraphScene::nodeRemoved(graph::Node& node) {
         items_.erase(&node);
         delete item;
     }
+    Q_EMIT graphChanged();
 }
 
 void NodeGraphScene::nodeChanged(graph::Node& node) {
@@ -134,9 +146,13 @@ void NodeGraphScene::nodeChanged(graph::Node& node) {
     syncEdgesInto(node);
     updateEdgesOf(item);
     Q_EMIT nodeUpdated(&node);
+    Q_EMIT graphChanged();
 }
 
-void NodeGraphScene::connectionChanged(graph::Node& node, int) { syncEdgesInto(node); }
+void NodeGraphScene::connectionChanged(graph::Node& node, int) {
+    syncEdgesInto(node);
+    Q_EMIT graphChanged();
+}
 
 void NodeGraphScene::nodeMoved(graph::Node& node) {
     if (movingFromGraph_) return;
