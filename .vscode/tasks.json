@@ -1,0 +1,96 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "configure: dev",
+      "type": "shell",
+      "command": "cmake --preset dev",
+      "problemMatcher": []
+    },
+    {
+      "label": "build: dev",
+      "type": "shell",
+      "command": "cmake --build --preset dev -j",
+      "dependsOn": "configure: dev",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}/build/dev"] }
+    },
+    {
+      "label": "test: dev",
+      "type": "shell",
+      "command": "ctest --preset dev --output-on-failure",
+      "dependsOn": "build: dev",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "test: dev (filter)",
+      "detail": "Run tc_tests with a Catch2 test name or tag, e.g. [expr] or \"Reprojection*\"",
+      "type": "shell",
+      "command": "./build/dev/tests/tc_tests '${input:catchFilter}~[!benchmark]'",
+      "dependsOn": "build: dev",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "configure: dev-app",
+      "type": "shell",
+      "command": "cmake --preset dev-app",
+      "problemMatcher": []
+    },
+    {
+      "label": "build: dev-app",
+      "type": "shell",
+      "command": "cmake --build --preset dev-app -j",
+      "dependsOn": "configure: dev-app",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}/build/dev-app"] }
+    },
+    {
+      "label": "test: dev-app",
+      "detail": "Engine tests plus tc_app_tests (offscreen)",
+      "type": "shell",
+      "command": "ctest --preset dev-app --output-on-failure",
+      "dependsOn": "build: dev-app",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "run: app",
+      "type": "shell",
+      "command": "./build/dev-app/bin/tech-comper",
+      "dependsOn": "build: dev-app",
+      "problemMatcher": []
+    },
+    {
+      "label": "build: release-native",
+      "type": "shell",
+      "command": "cmake --preset release-native && cmake --build --preset release-native -j",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}/build/release-native"] }
+    },
+    {
+      "label": "bench: release-native",
+      "detail": "Hidden Catch2 benchmarks, optionally narrowed by name or tag",
+      "type": "shell",
+      "command": "./build/release-native/tests/tc_tests '[!benchmark]${input:benchFilter}'",
+      "dependsOn": "build: release-native",
+      "group": "test",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "catchFilter",
+      "type": "promptString",
+      "description": "Catch2 test name or tag (e.g. [expr], [threads], \"Read 1080p*\")",
+      "default": "[expr]"
+    },
+    {
+      "id": "benchFilter",
+      "type": "promptString",
+      "description": "Extra filter appended to [!benchmark] (e.g. [view]), or empty for all",
+      "default": ""
+    }
+  ]
+}
