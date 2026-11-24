@@ -142,7 +142,31 @@ private:
         }
     }
 
-    // param <type> name ['[' N ']'] ['=' expr] ';'
+    // A number for a param's range: an int or real literal, optionally signed.
+    double rangeNumber() {
+        double sign = 1.0;
+        if (accept(Tok::Minus)) sign = -1.0;
+        else accept(Tok::Plus);
+        const Token& t = cur();
+        if (!at(Tok::IntLit) && !at(Tok::RealLit)) error(t.loc, "a range takes numbers, like [0, 4], found " + found());
+        std::string_view digits = t.text;
+        if (digits.back() == 'f' || digits.back() == 'd') digits.remove_suffix(1);
+        double v = 0.0;
+        std::from_chars(digits.data(), digits.data() + digits.size(), v);
+        ++pos_;
+        return sign * v;
+    }
+    void paramRange(ParamDecl& p) {
+        p.rangeLoc = cur().loc;
+        expect(Tok::LBracket);
+        p.rangeLo = rangeNumber();
+        expect(Tok::Comma, "between the range's ends: [low, high]");
+        p.rangeHi = rangeNumber();
+        expect(Tok::RBracket, "to close the range");
+        p.hasRange = true;
+    }
+
+    // param <type> name ['[' N ']'] ['=' expr] ['[' lo ',' hi ']'] ["label"] ';'
     void paramOrRecover() {
         const std::size_t start = pos_;
         try {
@@ -159,7 +183,10 @@ private:
             if (!at(Tok::Ident)) error(cur().loc, "expected the param's name after its type, found " + found());
             p.name = cur().text;
             ++pos_;
-            if (accept(Tok::LBracket)) {
+            // name[N] is an array; name [lo, hi] (a comma inside) is a range without a default.
+            const bool array = at(Tok::LBracket) && peekTok(2).kind == Tok::RBracket;
+            if (at(Tok::LBracket) && !array) paramRange(p);
+            if (array && accept(Tok::LBracket)) {
                 const Token& n = cur();
                 if (!at(Tok::IntLit)) error(n.loc, "an array param needs a whole number of elements, found " + found());
                 long long v = 0;
@@ -171,6 +198,15 @@ private:
                 expect(Tok::RBracket, "to close the array length");
             }
             if (accept(Tok::Assign)) p.init = expression();
+            if (at(Tok::LBracket)) {
+                if (p.hasRange) error(cur().loc, "this param already has a range");
+                paramRange(p);
+            }
+            if (at(Tok::StringLit)) {
+                const std::string_view q = cur().text.substr(1, cur().text.size() - 2);
+                for (std::size_t i = 0; i < q.size(); ++i) p.label += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
+                ++pos_;
+            }
             expect(Tok::Semi);
             ast_.params.push_back(p);
         } catch (const ParseError&) {
@@ -439,8 +475,8 @@ private:
                 a->operands = {expression()};
                 expect(Tok::RParen, "to close the frame");
                 e = a;
-            } else if (at(Tok::LBracket)) {
-                ++pos_;
+            } else if (at(Tok::LBracket) && e->kind == ExprKind::Name) {  // only arrays (names) take an index, so
+                ++pos_;                                                     // `= 1.0 [0, 4]` leaves a param's range alone
                 Expr* ix = ast_.newExpr(ExprKind::Index, loc);
                 ix->operands = {e, expression()};
                 expect(Tok::RBracket, "to close the index");

@@ -14,6 +14,8 @@ class QStackedWidget;
 
 namespace tc::app {
 
+class KnobsWidget;
+
 // The selected node's settings. Expression: its script (Ctrl+Enter or Apply compiles it) and
 // the compiler's messages (click one to jump to its line). Read: the file path and what the file
 // holds. Any node: its name.
@@ -32,6 +34,7 @@ public:
     void setFrame(double frame);
 
     QPlainTextEdit* scriptEditor() const { return script_; }
+    KnobsWidget* knobs() const { return knobs_; }
     QListWidget* diagnostics() const { return diags_; }
     QLineEdit* pathField() const { return path_; }
     void applyScript();
@@ -50,6 +53,7 @@ private:
     QLabel* type_;
     QLineEdit* name_;
     QStackedWidget* stack_;
+    KnobsWidget* knobs_;
     QPlainTextEdit* script_;
     QPushButton* apply_;
     QListWidget* diags_;

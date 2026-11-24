@@ -21,6 +21,7 @@ std::string_view tokName(Tok t) {
     case Tok::Return: return "'return'";
     case Tok::Let: return "'let'";
     case Tok::Param: return "'param'";
+    case Tok::StringLit: return "a string";
     case Tok::Input: return "'input'";
     case Tok::True: return "'true'";
     case Tok::False: return "'false'";
@@ -155,6 +156,18 @@ private:
         case '.': return make(Tok::Dot, start, at);
         case '?': return make(Tok::Question, start, at);
         case '@': return make(Tok::At, start, at);
+        case '"': {  // "text" with \" and \\ escapes, on one line
+            while (pos_ < src_.size() && src_[pos_] != '"' && src_[pos_] != '\n') {
+                if (src_[pos_] == '\\' && pos_ + 1 < src_.size() && src_[pos_ + 1] != '\n') advance();
+                advance();
+            }
+            if (pos_ >= src_.size() || src_[pos_] != '"') {
+                diags_.error(at, "this string isn't closed with '\"' on its line");
+                return make(Tok::Error, start, at);
+            }
+            advance();
+            return make(Tok::StringLit, start, at);
+        }
         case ':': return make(Tok::Colon, start, at);
         case '%': return make(Tok::Percent, start, at);
         case '*': return two('=', Tok::StarAssign, Tok::Star);

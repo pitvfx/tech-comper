@@ -96,10 +96,13 @@ void MainWindow::buildStartGraph() {
     if (graph::Node* ramp = scene_->createNode("Expression", QPointF(220, 0))) {
         static_cast<nodes::Expression*>(ramp)->setSource(
             "// A test pattern: a colour ramp with a moving circle.\n"
-            "param float speed = 8.0;\n"
+            "param float speed = 8.0 [0, 40] \"Speed\";\n"
+            "param float radius = 200.0 [10, 500] \"Radius\";\n"
+            "param vec3 disc = vec3(0.4, 0.6, 1.0) [0, 1] \"Disc colour\";\n"
             "vec2 c = vec2(960.0 + float(frame) * speed, 540.0);\n"
             "float d = length(vec2(float(x), float(y)) - c);\n"
-            "out = vec4(float(x) / float(width), float(y) / float(height), d < 200.0 ? 1.0 : 0.25, 1.0);\n");
+            "out = vec4(float(x) / float(width), float(y) / float(height), 0.25, 1.0);\n"
+            "if (d < radius) out.rgb = disc;\n");
         scene_->clearSelection();
         scene_->itemFor(ramp)->setSelected(true);
     }

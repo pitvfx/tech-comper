@@ -4,6 +4,7 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 add_library(tc_app_ui STATIC
   edge_item.cpp
+  knobs_widget.cpp
   main_window.cpp
   node_graph_scene.cpp
   node_graph_view.cpp

@@ -13,6 +13,7 @@ enum class Tok {
     Ident,
     IntLit,
     RealLit,
+    StringLit,  // "text", for param labels; the token text keeps the quotes and escapes
     // keywords
     If, Else, For, While, Break, Continue, Return, Let, True, False, Param, Input,
     // punctuation

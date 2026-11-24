@@ -10,10 +10,12 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShortcut>
+#include <QScrollArea>
 #include <QStackedWidget>
 #include <QTextBlock>
 #include <QVBoxLayout>
 
+#include "tc/app/knobs_widget.h"
 #include "tc/nodes/expression.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
@@ -41,10 +43,16 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     nothing->setAlignment(Qt::AlignCenter);
     stack_->addWidget(nothing);
 
-    // Expression
+    // Expression: its knobs (scrolling), then the script and the compiler's messages.
     auto* exprPage = new QWidget;
     auto* el = new QVBoxLayout(exprPage);
     el->setContentsMargins(0, 0, 0, 0);
+    knobs_ = new KnobsWidget;
+    auto* knobScroll = new QScrollArea;
+    knobScroll->setWidget(knobs_);
+    knobScroll->setWidgetResizable(true);
+    knobScroll->setFrameShape(QFrame::NoFrame);
+    el->addWidget(knobScroll, 2);
     script_ = new QPlainTextEdit;
     script_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     script_->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -101,6 +109,7 @@ void PropertiesPanel::showNode(graph::Node* node) {
     }
     type_->setText(QString::fromUtf8(node->typeName().data(), static_cast<int>(node->typeName().size())));
     name_->setText(QString::fromStdString(node->name()));
+    knobs_->setNode(dynamic_cast<nodes::Expression*>(node));
     if (auto* e = dynamic_cast<nodes::Expression*>(node)) {
         script_->setPlainText(QString::fromStdString(e->source()));
         showDiagnostics();
@@ -121,7 +130,10 @@ void PropertiesPanel::showNode(graph::Node* node) {
 void PropertiesPanel::nodeUpdated(graph::Node* node) {
     if (node != node_ || !node) return;
     if (!name_->hasFocus()) name_->setText(QString::fromStdString(node->name()));
-    if (stack_->currentIndex() == kExpression) showDiagnostics();
+    if (stack_->currentIndex() == kExpression) {
+        showDiagnostics();
+        knobs_->refresh();
+    }
     if (stack_->currentIndex() == kRead) showReadInfo();
 }
 
@@ -131,6 +143,7 @@ void PropertiesPanel::nodeAboutToBeRemoved(graph::Node* node) {
 
 void PropertiesPanel::setFrame(double frame) {
     frame_ = frame;
+    knobs_->setFrame(frame);
     if (stack_->currentIndex() == kRead) showReadInfo();
 }
 

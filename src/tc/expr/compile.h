@@ -25,6 +25,10 @@ struct ParamInfo {
     std::vector<double> defaults;  // components * max(arrayLength, 1) numbers, row-major for matrices
     int uniform = 0;
     SourceLoc loc;  // the name in the source
+    // UI hints from the declaration: a slider range, a label (empty: none).
+    bool hasRange = false;
+    double rangeLo = 0.0, rangeHi = 1.0;
+    std::string label;
 };
 
 // `param@(f)` reads: the host fills, per call, the first frame of the tables (host uniform

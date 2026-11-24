@@ -160,10 +160,12 @@ graph::Knob& Expression::knobOrThrow(std::string_view name) {
 
 void Expression::setParam(std::string_view name, const std::vector<double>& values) {
     knobOrThrow(name).setValues(values);
+    notifyChanged();
 }
 
 void Expression::setParamKey(std::string_view name, double frame, const std::vector<double>& values, graph::Interp interp) {
     knobOrThrow(name).setKeys(frame, values, interp);
+    notifyChanged();
 }
 
 void Expression::rebuildKnobs() {
@@ -179,6 +181,16 @@ void Expression::rebuildKnobs() {
             next.push_back(std::move(*old));
         else
             next.push_back(std::make_unique<graph::Knob>(p.name, kind, p.defaults));
+        graph::Knob::UiHints hints;
+        hints.hasRange = p.hasRange;
+        hints.rangeLo = p.rangeLo;
+        hints.rangeHi = p.rangeHi;
+        hints.label = p.label;
+        hints.typeName = expr::typeName(p.type);
+        hints.rows = p.type.rows;
+        hints.cols = p.type.cols;
+        hints.arrayLength = p.arrayLength;
+        next.back()->setHints(std::move(hints));
     }
     knobs_ = std::move(next);
 }

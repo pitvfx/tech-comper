@@ -369,3 +369,46 @@ TEST_CASE("Params at other frames render per frame; computed frames use the fram
     CHECK(e.diagnostics().empty());
     CHECK(ev.sample(e, RenderContext{5.0}, 3, 3, "rgba.red") == 9.0f + 16.0f + 25.0f);
 }
+
+TEST_CASE("Params: UI hints (range, label) reach the knobs", "[expr][params]") {
+    const auto r = compileGather(
+        "param float gain = 1.0 [0, 4] \"Gain\";\n"
+        "param vec3 tint = vec3(1.0) [-1.5, 2.5f];\n"
+        "param int steps [1, 64] \"Steps \\\"n\\\"\";\n"
+        "param float t[3];\n"
+        "param bool flip \"Flip it\";\n"
+        "out = vec4(gain + float(steps) + t[0]) * vec4(tint, 1.0);");
+    INFO(firstError(r));
+    REQUIRE(r.ok());
+    const auto& p = r.program->params;
+    CHECK(p[0].hasRange);
+    CHECK(p[0].rangeLo == 0.0);
+    CHECK(p[0].rangeHi == 4.0);
+    CHECK(p[0].label == "Gain");
+    CHECK(p[1].rangeLo == -1.5);
+    CHECK(p[1].rangeHi == 2.5);
+    CHECK(p[2].hasRange);  // a range without a default
+    CHECK(p[2].defaults == std::vector<double>{0.0});
+    CHECK(p[2].label == "Steps \"n\"");
+    CHECK(p[3].arrayLength == 3);  // name[N] is still an array
+    CHECK_FALSE(p[3].hasRange);
+    CHECK(p[4].label == "Flip it");
+
+    auto err = [&](const std::string& src) { return firstError(compileGather(src)); };
+    CHECK(err("param float g [4, 0];\nout = vec4(g);") == "1:15 a range goes from low to high, like [0, 4]");
+    CHECK(err("param bool b [0, 1];\nout = vec4(0.0);") == "1:14 a bool param has no range");
+    CHECK(err("param float g [0, x];\nout = vec4(g);") == "1:19 a range takes numbers, like [0, 4], found 'x'");
+    CHECK(err("param float g = 1.0 \"open;\nout = vec4(g);") == "1:21 this string isn't closed with '\"' on its line");
+
+    // The node's knobs carry them.
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param vec3 tint = vec3(1.0) [0, 2] \"Tint\";\nout = vec4(tint, 1.0);").empty());
+    const auto& h = e.knob("tint")->hints();
+    CHECK(h.hasRange);
+    CHECK(h.rangeHi == 2.0);
+    CHECK(h.label == "Tint");
+    CHECK(h.typeName == "vec3");
+    CHECK(h.rows == 3);
+    CHECK(h.cols == 1);
+}

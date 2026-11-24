@@ -18,7 +18,22 @@ enum class KnobKind : std::uint8_t { Real, Int, Bool };
 // be scripted and bound later. Not thread-safe to change: change knobs only while no render runs.
 class Knob {
 public:
+    // How a UI shows the knob: an optional slider range, a label, and the value's shape.
+    struct UiHints {
+        bool hasRange = false;
+        double rangeLo = 0.0, rangeHi = 1.0;
+        std::string label;     // empty: use name()
+        std::string typeName;  // "float", "vec3", "dmat3", ...
+        int rows = 1, cols = 1;  // components = rows * cols * arrayLength
+        int arrayLength = 0;     // 0: not an array
+    };
+
     Knob(std::string name, KnobKind kind, std::vector<double> defaults);
+
+    const UiHints& hints() const { return hints_; }
+    void setHints(UiHints hints) { hints_ = std::move(hints); }
+    // Removes component i's key at `frame` (false if there was none).
+    bool removeKey(double frame, int i);
 
     const std::string& name() const { return name_; }
     KnobKind kind() const { return kind_; }
@@ -53,6 +68,7 @@ private:
 
     std::string name_;
     KnobKind kind_;
+    UiHints hints_;
     std::vector<double> defaults_;
     std::vector<double> constants_;
     std::vector<Curve> curves_;  // per component; empty = the constant

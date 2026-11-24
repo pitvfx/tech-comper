@@ -33,6 +33,8 @@ void Knob::setKeys(double frame, std::span<const double> values, Interp interp) 
     for (std::size_t i = 0; i < values.size(); ++i) setKey(frame, static_cast<int>(i), values[i], interp);
 }
 
+bool Knob::removeKey(double frame, int i) { return curves_.at(static_cast<std::size_t>(i)).removeKey(frame); }
+
 void Knob::reset() {
     constants_ = defaults_;
     for (Curve& c : curves_) c.clear();
