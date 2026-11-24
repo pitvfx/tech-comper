@@ -28,7 +28,7 @@ Saved 2026-11-24, when the UI work started.
   interactive viewer on large plates); `--threads 1` reads decompress on that one thread.
 
 ## Pipeline
-- Scene save/load (format to decide), undo.
+- Undo (scene save/load done: `.tcs` JSON).
 - Python bindings (nanobind) over graph/render.
 - OCIO in Read, Write and the viewer.
 - Multi-part EXR, deep data.

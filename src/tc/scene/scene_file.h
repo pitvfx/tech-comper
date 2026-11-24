@@ -1,0 +1,51 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "tc/core/json.h"
+#include "tc/graph/graph.h"
+
+namespace tc::scene {
+
+// What a UI wants back with the graph: the frame shown and the node in the viewer.
+struct SceneUi {
+    double frame = 1.0;
+    std::string viewed;  // a node name, or empty
+};
+
+// A scene file (.tcs) is JSON:
+//   { "tech-comper": 1, "ui": {"frame": 1001, "viewed": "comp"},
+//     "nodes": [ {"type": "Read", "name": "plate", "position": [0, 0], "path": "/shots/a.####.exr"},
+//                {"type": "Expression", "name": "comp", "position": [0, 140],
+//                 "script": "input plate;\n...", "format": [0, 0, 1920, 1080],
+//                 "frameWindow": [-10, 10], "mode": "normalized", "depthTolerance": 0.02,
+//                 "params": {"gain": {"value": [2], "keys": [[[1, 1, "linear"], [10, 3, "smooth"]]]}},
+//                 "inputs": [{"input": "plate", "from": "plate"}]} ] }
+// Params keep each component's constant ("value") and, for animated ones, its keys
+// ([frame, value, interpolation]; an empty list = not animated). Inputs are matched by name (or
+// by index for nodes without input names). Host-declared uniforms aren't saved (code sets them).
+core::Json toJson(const graph::Graph& graph, const SceneUi& ui = {});
+std::string save(const graph::Graph& graph, const SceneUi& ui = {});
+// Writes atomically (a temporary file, then rename). Returns an error message, empty on success.
+std::string saveFile(const std::string& path, const graph::Graph& graph, const SceneUi& ui = {});
+
+struct LoadResult {
+    bool ok = false;
+    std::string error;                  // why nothing was loaded (bad JSON, not a scene)
+    std::vector<std::string> warnings;  // what was skipped or changed ("node 3 (Foo): unknown type")
+    SceneUi ui;
+};
+
+// Adds the scene's nodes to `graph` (meant to be empty: saved names are kept where they are
+// free). Keeps going past problems it can report as warnings.
+LoadResult load(std::string_view text, graph::Graph& graph);
+LoadResult loadFile(const std::string& path, graph::Graph& graph);
+
+// The node types a scene can create.
+std::vector<std::string> nodeTypes();
+// Creates a node of a known type (null for an unknown one).
+graph::Node* createNode(graph::Graph& graph, std::string_view type);
+
+}  // namespace tc::scene

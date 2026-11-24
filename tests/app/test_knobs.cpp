@@ -115,3 +115,15 @@ TEST_CASE("Knobs in the window: an edit re-renders the viewer", "[app][knobs][vi
     QCoreApplication::processEvents();
     CHECK(qRed(v->image().pixel(5, 5)) == 255);
 }
+
+TEST_CASE("Knobs: removing the node shown empties the rows (no dangling knobs)", "[app][knobs]") {
+    tc::app::MainWindow window;
+    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
+    static_cast<tc::nodes::Expression*>(n)->setSource("param float gain = 1.0;\nout = vec4(gain);");
+    window.scene()->clearSelection();
+    window.scene()->itemFor(n)->setSelected(true);
+    REQUIRE(window.properties()->knobs()->rowCount() == 1);
+    window.graph().remove(*n);
+    CHECK(window.properties()->knobs()->rowCount() == 0);
+    window.properties()->setFrame(7);  // read the rows: a use-after-free before (ASan)
+}

@@ -1,0 +1,290 @@
+#include "tc/scene/scene_file.h"
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <system_error>
+
+#include "tc/graph/knob.h"
+#include "tc/nodes/expression.h"
+#ifdef TC_HAVE_IO
+#include "tc/io/read.h"
+#endif
+
+namespace tc::scene {
+
+namespace fs = std::filesystem;
+using core::Json;
+
+namespace {
+
+constexpr int kVersion = 1;
+
+const char* interpName(graph::Interp i) {
+    switch (i) {
+    case graph::Interp::Constant: return "constant";
+    case graph::Interp::Linear: return "linear";
+    case graph::Interp::Smooth: return "smooth";
+    }
+    return "smooth";
+}
+
+graph::Interp interpFrom(const std::string& s, bool& ok) {
+    ok = true;
+    if (s == "constant") return graph::Interp::Constant;
+    if (s == "linear") return graph::Interp::Linear;
+    if (s != "smooth") ok = false;
+    return graph::Interp::Smooth;
+}
+
+Json box(const core::Box2i& b) { return Json(Json::Array{b.x1, b.y1, b.x2, b.y2}); }
+
+Json knobJson(const graph::Knob& k) {
+    Json j = Json::object();
+    Json value = Json::array();
+    for (int i = 0; i < k.components(); ++i) value.push(k.animated(i) ? k.curve(i).keys().front().value : k.value(0.0, i));
+    // The constants: for animated components the stored constant isn't visible, so the first key's
+    // value stands in (it is overwritten by the keys on load anyway).
+    j.set("value", std::move(value));
+    if (k.animated()) {
+        Json keys = Json::array();
+        for (int i = 0; i < k.components(); ++i) {
+            Json list = Json::array();
+            for (const graph::Key& key : k.curve(i).keys()) list.push(Json(Json::Array{key.frame, key.value, interpName(key.interp)}));
+            keys.push(std::move(list));
+        }
+        j.set("keys", std::move(keys));
+    }
+    return j;
+}
+
+}  // namespace
+
+std::vector<std::string> nodeTypes() {
+    std::vector<std::string> t{"Expression"};
+#ifdef TC_HAVE_IO
+    t.push_back("Read");
+#endif
+    return t;
+}
+
+graph::Node* createNode(graph::Graph& graph, std::string_view type) {
+    if (type == "Expression") return &graph.create<nodes::Expression>();
+#ifdef TC_HAVE_IO
+    if (type == "Read") return &graph.create<io::Read>("");
+#endif
+    return nullptr;
+}
+
+Json toJson(const graph::Graph& graph, const SceneUi& ui) {
+    Json root = Json::object();
+    root.set("tech-comper", kVersion);
+    Json u = Json::object();
+    u.set("frame", ui.frame);
+    if (!ui.viewed.empty()) u.set("viewed", ui.viewed);
+    root.set("ui", std::move(u));
+    Json list = Json::array();
+    for (const graph::Node* n : graph.nodes()) {
+        Json j = Json::object();
+        j.set("type", std::string(n->typeName()));
+        j.set("name", n->name());
+        const auto p = graph.position(*n);
+        j.set("position", Json(Json::Array{p.x, p.y}));
+        if (const auto* e = dynamic_cast<const nodes::Expression*>(n)) {
+            j.set("script", e->source());
+            if (!e->format().empty()) j.set("format", box(e->format()));
+            if (const auto w = e->frameWindow()) j.set("frameWindow", Json(Json::Array{w->first, w->second}));
+            j.set("mode", e->mode() == nodes::Expression::Mode::Additive ? "additive" : "normalized");
+            j.set("depthTolerance", e->depthTolerance());
+            Json params = Json::object();
+            for (const auto& k : e->knobs()) params.set(k->name(), knobJson(*k));
+            if (params.size()) j.set("params", std::move(params));
+        }
+#ifdef TC_HAVE_IO
+        else if (const auto* r = dynamic_cast<const io::Read*>(n)) {
+            j.set("path", r->path());
+        }
+#endif
+        Json inputs = Json::array();
+        for (int i = 0; i < n->inputCount(); ++i) {
+            const graph::Node* src = n->input(i);
+            if (!src) continue;
+            Json c = Json::object();
+            const std::string label = n->inputLabel(i);
+            if (!label.empty()) c.set("input", label);
+            else c.set("input", i);
+            c.set("from", src->name());
+            inputs.push(std::move(c));
+        }
+        if (inputs.size()) j.set("inputs", std::move(inputs));
+        list.push(std::move(j));
+    }
+    root.set("nodes", std::move(list));
+    return root;
+}
+
+std::string save(const graph::Graph& graph, const SceneUi& ui) { return toJson(graph, ui).dump(2) + "\n"; }
+
+std::string saveFile(const std::string& path, const graph::Graph& graph, const SceneUi& ui) {
+    const fs::path dest(path);
+    const fs::path tmp = dest.parent_path() / ("." + dest.filename().string() + ".tmp");
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return "can't write " + path;
+        out << save(graph, ui);
+        if (!out) return "can't write " + path;
+    }
+    std::error_code ec;
+    fs::rename(tmp, dest, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return "can't write " + path + ": " + ec.message();
+    }
+    return {};
+}
+
+LoadResult load(std::string_view text, graph::Graph& graph) {
+    LoadResult r;
+    std::string parseError;
+    const Json root = Json::parse(text, parseError);
+    if (!parseError.empty()) {
+        r.error = "not a valid scene file: " + parseError;
+        return r;
+    }
+    if (!root.isObject() || !root["tech-comper"].isNumber() || !root["nodes"].isArray()) {
+        r.error = "not a tech-comper scene (no \"tech-comper\" version or \"nodes\" list)";
+        return r;
+    }
+    if (root["tech-comper"].asNumber() > kVersion)
+        r.warnings.push_back("written by a newer version (" + std::to_string(int(root["tech-comper"].asNumber())) + "); some settings may be lost");
+    r.ui.frame = root["ui"]["frame"].asNumber(1.0);
+    r.ui.viewed = root["ui"]["viewed"].asString();
+
+    // Pass 1: nodes and their settings. Pass 2: connections (every source exists by then).
+    struct Made {
+        graph::Node* node;
+        const Json* json;
+        std::string label;  // for messages
+    };
+    std::vector<Made> made;
+    int index = 0;
+    for (const Json& j : root["nodes"].asArray()) {
+        ++index;
+        const std::string type = j["type"].asString();
+        const std::string label = "node " + std::to_string(index) + (j["name"].isString() ? " (" + j["name"].asString() + ")" : "");
+        graph::Node* n = createNode(graph, type);
+        if (!n) {
+            r.warnings.push_back(label + ": unknown type '" + type + "', skipped");
+            continue;
+        }
+        const Json& pos = j["position"];
+        if (pos.size() == 2) graph.setPosition(*n, pos.asArray()[0].asNumber(), pos.asArray()[1].asNumber());
+        if (auto* e = dynamic_cast<nodes::Expression*>(n)) {
+            const Json& f = j["format"];
+            if (f.size() == 4)
+                e->setFormat(core::Box2i{int(f.asArray()[0].asNumber()), int(f.asArray()[1].asNumber()), int(f.asArray()[2].asNumber()),
+                                         int(f.asArray()[3].asNumber())});
+            const Json& w = j["frameWindow"];
+            if (w.size() == 2) e->setFrameWindow(int(w.asArray()[0].asNumber()), int(w.asArray()[1].asNumber()));
+            e->setMode(j["mode"].asString() == "additive" ? nodes::Expression::Mode::Additive : nodes::Expression::Mode::Normalized);
+            if (j["depthTolerance"].isNumber()) {
+                try {
+                    e->setDepthTolerance(j["depthTolerance"].asNumber());
+                } catch (const std::exception&) {
+                    r.warnings.push_back(label + ": invalid depthTolerance, kept the default");
+                }
+            }
+            e->setSource(j["script"].asString());
+            if (!e->ok()) r.warnings.push_back(label + ": the script doesn't compile (it renders black until fixed)");
+            for (const auto& [name, pj] : j["params"].asObject()) {
+                graph::Knob* k = e->knob(name);
+                if (!k) {
+                    r.warnings.push_back(label + ": param '" + name + "' isn't declared by the script, dropped");
+                    continue;
+                }
+                const Json::Array& value = pj["value"].asArray();
+                if (int(value.size()) != k->components()) {
+                    r.warnings.push_back(label + ": param '" + name + "' has " + std::to_string(value.size()) + " values, the script wants " +
+                                         std::to_string(k->components()) + "; kept the default");
+                    continue;
+                }
+                for (int i = 0; i < k->components(); ++i) k->setValue(i, value[std::size_t(i)].asNumber(k->value(0.0, i)));
+                const Json::Array& keys = pj["keys"].asArray();
+                for (int i = 0; i < k->components() && i < int(keys.size()); ++i)
+                    for (const Json& key : keys[std::size_t(i)].asArray()) {
+                        const Json::Array& kv = key.asArray();
+                        if (kv.size() < 2) continue;
+                        bool known = true;
+                        const graph::Interp interp = kv.size() > 2 ? interpFrom(kv[2].asString(), known) : graph::Interp::Smooth;
+                        if (!known) r.warnings.push_back(label + ": param '" + name + "': unknown interpolation '" + kv[2].asString() + "', smooth used");
+                        k->setKey(kv[0].asNumber(), i, kv[1].asNumber(), interp);
+                    }
+            }
+            if (j["params"].size()) e->notifyChanged();
+        }
+#ifdef TC_HAVE_IO
+        else if (auto* rd = dynamic_cast<io::Read*>(n)) {
+            rd->setPath(j["path"].asString());
+        }
+#endif
+        made.push_back({n, &j, label});
+    }
+
+    // Saved names: everything gets a temporary name first, so a saved name is never taken by
+    // another loaded node's generated one.
+    for (std::size_t k = 0; k < made.size(); ++k) graph.rename(*made[k].node, "\x01load" + std::to_string(k));
+    for (std::size_t k = 0; k < made.size(); ++k) {
+        const std::string want = (*made[k].json)["name"].asString();
+        if (want.empty() || !graph.rename(*made[k].node, want)) {
+            // Taken (a duplicate in the file, or the graph wasn't empty) or missing: a fresh name.
+            const std::string base = std::string(made[k].node->typeName());
+            for (int i = 1;; ++i)
+                if (graph.rename(*made[k].node, base + std::to_string(i))) break;
+            if (!want.empty()) r.warnings.push_back(made[k].label + ": the name '" + want + "' is taken, renamed " + made[k].node->name());
+        }
+    }
+    auto byName = [&](const std::string& name) -> graph::Node* {
+        for (const Made& m : made)
+            if ((*m.json)["name"].asString() == name) return m.node;
+        return nullptr;
+    };
+    for (const Made& m : made) {
+        for (const Json& c : (*m.json)["inputs"].asArray()) {
+            const Json& in = c["input"];
+            int input = -1;
+            if (in.isString()) {
+                for (int i = 0; i < m.node->inputCount(); ++i)
+                    if (m.node->inputLabel(i) == in.asString()) input = i;
+            } else if (in.isNumber()) {
+                input = int(in.asNumber());
+            }
+            graph::Node* src = byName(c["from"].asString());
+            const std::string what = in.isString() ? "'" + in.asString() + "'" : std::to_string(input);
+            if (input < 0 || input >= m.node->inputCount()) {
+                r.warnings.push_back(m.label + ": no input " + what + ", its connection dropped");
+                continue;
+            }
+            if (!src) {
+                r.warnings.push_back(m.label + ": input " + what + " came from '" + c["from"].asString() + "', which isn't in the scene");
+                continue;
+            }
+            if (!graph.connect(*m.node, input, src)) r.warnings.push_back(m.label + ": input " + what + " couldn't be connected (a cycle?)");
+        }
+    }
+    r.ok = true;
+    return r;
+}
+
+LoadResult loadFile(const std::string& path, graph::Graph& graph) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        LoadResult r;
+        r.error = "can't read " + path;
+        return r;
+    }
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return load(ss.str(), graph);
+}
+
+}  // namespace tc::scene

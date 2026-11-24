@@ -110,6 +110,11 @@ public:
     // Frames, relative to the current one, that reads with a computed frame may need
     // (e.g. -10, 10 for a loop over frame - 10 .. frame + 10).
     void setFrameWindow(int first, int last);
+    // The frame window, if one was set.
+    std::optional<std::pair<int, int>> frameWindow() const {
+        if (!windowSet_) return std::nullopt;
+        return std::make_pair(windowFirst_, windowLast_);
+    }
     // Which backend runs the kernel (default Auto: the JIT when available). Not part of the cache
     // key: both backends produce identical pixels. For tests and benchmarks.
     void setBackend(expr::Backend backend) { backend_ = backend; }

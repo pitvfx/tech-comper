@@ -103,6 +103,7 @@ graph::Node* NodeGraphScene::selectedNode() const {
 void NodeGraphScene::nodeItemMoved(NodeItem* item) {
     updateEdgesOf(item);
     if (movingFromGraph_) return;
+    Q_EMIT layoutChanged();
     movingFromGraph_ = true;  // the graph's nodeMoved echo must not move the item again
     graph_.setPosition(item->node(), item->pos().x(), item->pos().y());
     movingFromGraph_ = false;

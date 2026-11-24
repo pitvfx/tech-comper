@@ -65,6 +65,8 @@ Q_SIGNALS:
     void nodeUpdated(tc::graph::Node* node);
     // Something that can change pixels: a node added, removed, changed or (dis)connected.
     void graphChanged();
+    // A node moved (by hand or by the graph): the scene's layout changed, not its pixels.
+    void layoutChanged();
 
 protected:
     void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
