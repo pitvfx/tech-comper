@@ -102,7 +102,8 @@ namespace {
 // Exact identity of a compiled kernel: the IR is a pure function of the source and the host
 // interface. A string, not a hash: a collision would silently run the wrong kernel.
 std::string kernelKey(std::string_view source, const HostInterface& host) {
-    std::string key = "v2|inputs=" + std::to_string(host.numInputs);  // the kind follows from the source
+    std::string key = "v3|inputs=";  // the kind and the script's own inputs follow from the source
+    for (const std::string& in : host.inputs) key += in + ",";
     for (const UniformDecl& u : host.uniforms)
         key += "|" + u.name + ":" + typeName(u.type) + "[" + std::to_string(u.arrayLength) + "]";
     key += "|";
@@ -121,6 +122,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     // The script's params are uniforms after the host's: the rest of the pipeline sees no difference.
     HostInterface full = host;
     full.kind = callsWrite(ast.root) ? KernelKind::Splat : KernelKind::Gather;
+    for (const InputDecl& d : ast.inputs) full.inputs.emplace_back(d.name);
     for (const ParamDecl& d : ast.params) full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
     check(ast, full, r.diagnostics);
     if (r.diagnostics.hasErrors()) return r;
@@ -132,7 +134,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->params = std::move(params);
     p->function = lower(ast, full);
     analyzeUniformity(p->function);
-    p->access = analyzeAccess(p->function, full.numInputs);
+    p->access = analyzeAccess(p->function, full.numInputs());
     p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)
         if (I.op == ir::Op::Splat && I.operands.size() > 4) p->splatUsesDepth = true;

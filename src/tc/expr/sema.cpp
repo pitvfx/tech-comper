@@ -97,6 +97,7 @@ public:
 
     void run() {
         ast_.varTypes.clear();
+        inputs();
         params();
         block(ast_.root, false);
     }
@@ -157,7 +158,7 @@ private:
         names.emplace_back("in");
         if (host_.kind == KernelKind::Gather) names.emplace_back("out");
         for (const UniformDecl& u : host_.uniforms) names.push_back(u.name);
-        for (int i = 0; i < host_.numInputs; ++i) names.push_back(inputName(i));
+        for (const std::string& in : host_.inputs) names.push_back(in);
         return names;
     }
 
@@ -179,8 +180,9 @@ private:
         return -1;
     }
     int findInput(std::string_view name) const {
-        for (int i = 0; i < host_.numInputs; ++i)
-            if (inputName(i) == name) return i;
+        if (name == "in") return host_.numInputs() > 0 ? 0 : -1;  // `in` is the first input
+        for (int i = 0; i < host_.numInputs(); ++i)
+            if (host_.inputs[static_cast<std::size_t>(i)] == name) return i;
         return -1;
     }
 
@@ -344,6 +346,32 @@ private:
         scopes_.back()[s->name] = s->varId;
     }
 
+    // The script's inputs: the last ast_.inputs.size() of host_.inputs. Names must be free.
+    void inputs() {
+        const std::size_t first = host_.inputs.size() - ast_.inputs.size();
+        for (std::size_t k = 0; k < ast_.inputs.size(); ++k) {
+            const InputDecl& d = ast_.inputs[k];
+            std::string clash;
+            if (builtinVar(d.name) || d.name == "in" || d.name == "out") clash = "a built-in value";
+            else if (parseTypeName(d.name)) clash = "a type";
+            else if (builtinFn(d.name)) clash = "a function";
+            else if (parseFilter(d.name)) clash = "a filter";
+            else if (d.name == "write") clash = "a function";
+            else if (std::any_of(host_.uniforms.begin(), host_.uniforms.end(),
+                                 [&](const UniformDecl& u) { return !u.param && u.name == d.name; }))
+                clash = "a uniform the node provides";  // a param of that name is reported at the param
+            if (!clash.empty()) {
+                d_.error(d.loc, quoted(d.name) + " is " + clash + "; pick another name");
+                continue;
+            }
+            for (std::size_t j = 0; j < first + k; ++j)
+                if (host_.inputs[j] == d.name) {
+                    d_.error(d.loc, quoted(d.name) + " is already an input");
+                    break;
+                }
+        }
+    }
+
     // The script's params: names, and defaults typed as the param (compile folds them to numbers).
     void params() {
         for (std::size_t k = 0; k < ast_.params.size(); ++k) {
@@ -485,7 +513,7 @@ private:
     void name(Expr* e) {
         if (desugarIn(e)) return call(e);
         if (e->name == "in") {
-            fail(e, e->loc, "'in' is input A at (x, y), but this node has no inputs");
+            fail(e, e->loc, "'in' is the first input at (x, y), but the script declares no inputs; declare one, e.g. 'input src;'");
             return;
         }
         if (isOutForm(e)) return output(e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});
@@ -762,13 +790,12 @@ private:
 
     // `in` is input A at this pixel: rewritten in place to the call A(x, y). False if e isn't `in`.
     bool desugarIn(Expr* e) {
-        if (e->kind != ExprKind::Name || e->name != "in" || host_.numInputs == 0) return false;
+        if (e->kind != ExprKind::Name || e->name != "in" || host_.numInputs() == 0) return false;
         Expr* px = ast_.newExpr(ExprKind::Name, e->loc);
         px->name = "x";
         Expr* py = ast_.newExpr(ExprKind::Name, e->loc);
         py->name = "y";
-        e->kind = ExprKind::Call;
-        e->name = "A";
+        e->kind = ExprKind::Call;  // keeps the name `in`, which findInput() maps to input 0
         e->operands = {px, py};
         return true;
     }
@@ -834,6 +861,7 @@ private:
         const int in = findInput(c->name);
         std::vector<Expr*> args = c->operands;
         e->kind = ExprKind::Sample;
+        e->name = c->name;  // the input's name as written (for messages and dumps)
         e->refIndex = in;
         e->ref = NameRef::Input;
         e->channels = std::move(channels);

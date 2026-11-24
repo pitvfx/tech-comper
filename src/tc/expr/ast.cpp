@@ -83,7 +83,7 @@ std::string dump(const Expr& e, bool types) {
     case ExprKind::Convert: return list("conv", e.operands);
     case ExprKind::Construct: return list("make", e.operands);
     case ExprKind::Sample: {
-        std::string head = "sample " + std::string(1, static_cast<char>('A' + e.refIndex));
+        std::string head = "sample " + std::string(e.name);
         for (std::size_t i = 0; i < e.channels.size(); ++i) head += (i ? "," : " ") + e.channels[i];
         if (e.builtin > 0) head += " " + std::string(filterName(static_cast<Filter>(e.builtin)));
         return list(head, e.operands);

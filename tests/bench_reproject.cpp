@@ -52,8 +52,8 @@ tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender
                                       const char* kernel = "reproject.tcx") {
     using tc::expr::Scalar;
     using tc::expr::Type;
-    auto& e = g.create<tc::nodes::Expression>(1);
-    e.setInput(0, &scene);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setInput("A", &scene);
     const int n = 2 * offset + 1;
     e.declareUniform("offset", Type::intType());
     e.declareUniform("camFocal", Type::doubleType(), n);
@@ -92,8 +92,8 @@ tc::nodes::Expression& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRende
                                   const char* kernel = "forward_warp.tcx", int step = 1) {
     using tc::expr::Scalar;
     using tc::expr::Type;
-    auto& s = g.create<tc::nodes::Expression>(1);
-    s.setInput(0, &scene);
+    auto& s = g.create<tc::nodes::Expression>();
+    s.setInput("A", &scene);
     s.declareUniform("camFocal", Type::doubleType(), 2);
     s.declareUniform("camSensorW", Type::doubleType(), 2);
     s.declareUniform("camSensorH", Type::doubleType(), 2);

@@ -1,6 +1,8 @@
 // reproject_sample.tcx written with `in` and `out` instead of A(x, y) and return: must give the
 // same pixels bit for bit (tests/bench_reproject.cpp). Inputs and uniforms as there.
 
+input A;  // the scene: rgba + depth.Z
+
 double d = in.depth.Z;
 if (!(d > 0.0 && d < 1e30)) {
     out = 0.0;

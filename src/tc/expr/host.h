@@ -28,12 +28,12 @@ enum class KernelKind { Gather, Splat };
 // What the program can see besides its own variables and the built-ins.
 struct HostInterface {
     KernelKind kind = KernelKind::Gather;  // ignored by compile() (set from the code), used after it
-    int numInputs = 1;  // inputs are named A, B, C, ... by index
+    // Image inputs by name, in slot order. compile() appends the script's `input` declarations to
+    // these (the Expression node declares none itself: its inputs are exactly the script's).
+    std::vector<std::string> inputs;
+    int numInputs() const { return static_cast<int>(inputs.size()); }
     std::vector<UniformDecl> uniforms;
 };
-
-// "A" for 0, "B" for 1, ...
-inline std::string inputName(int index) { return std::string(1, static_cast<char>('A' + index)); }
 
 // Read-only int values every pixel sees.
 enum class BuiltinVar { X, Y, Frame, Width, Height };

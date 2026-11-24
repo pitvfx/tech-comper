@@ -55,7 +55,7 @@ struct Fixture {
     // Compile `src` (must succeed) and run it over `box` at `frame`, with input A = the ramp at
     // the given frames.
     tc::image::ImageBuffer run(const std::string& src, Box2i box, int frame = 10, std::vector<int> frames = {10},
-                               HostInterface host = {}, const UniformValues& uniforms = {}) {
+                               HostInterface host = {.inputs = {"A"}}, const UniformValues& uniforms = {}) {
         const CompileResult r = compile(src, host);
         INFO(formatDiagnostics(src, r.diagnostics));
         REQUIRE(r.ok());
@@ -91,7 +91,7 @@ struct Fixture {
     // the 5 planes (r, g, b, a, weight), row-major over `target`.
     // Planes: r, g, b, a, weight, zNear (the last is +inf unless the kernel splats with depth).
     std::vector<std::vector<double>> splat(const std::string& src, Box2i source, Box2i target,
-                                           HostInterface host = {}, const UniformValues& uniforms = {}, double tolerance = 0.01) {
+                                           HostInterface host = {.inputs = {"A"}}, const UniformValues& uniforms = {}, double tolerance = 0.01) {
         host.kind = KernelKind::Splat;
         const CompileResult r = compile(src, host);
         INFO(formatDiagnostics(src, r.diagnostics));
@@ -313,7 +313,7 @@ TEST_CASE("Splat kernels accumulate weighted values", "[expr][interp][splat]") {
     // Weight, several splats per pixel, impulse.
     const auto w = fx.splat("write(3.7, 2.2, vec4(1.0, 2.0, 3.0, 4.0), 0.5, impulse);\n"
                             "if (x == 0 && y == 0) write(3.1, 2.9, vec4(10.0), 2.0, impulse);",
-                            Box2i{0, 0, 4, 2}, Box2i{0, 0, 8, 8}, HostInterface{});
+                            Box2i{0, 0, 4, 2}, Box2i{0, 0, 8, 8}, HostInterface{.inputs = {"A"}});
     CHECK(at(w, 4, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 + 2.0);  // 8 source pixels at 0.5, plus one at 2
     CHECK(at(w, 0, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 * 1.0 + 2.0 * 10.0);
     CHECK(at(w, 3, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 * 4.0 + 2.0 * 10.0);
@@ -396,7 +396,7 @@ TEST_CASE("Splats across odd positions (JIT == interpreter)", "[expr][interp][sp
 
 TEST_CASE("Interpreter: uniforms and array indices clamp", "[expr][interp]") {
     Fixture fx;
-    HostInterface h;
+    HostInterface h{.inputs = {"A"}};
     h.uniforms = {{"gain", Type::floatType(), 0}, {"k", Type::doubleType(), 3}, {"R", Type::mat3(Scalar::Double), 1}};
     const UniformValues u{{2.5}, {10.0, 20.0, 30.0}, {0, 1, 0, 1, 0, 0, 0, 0, 1}};
     auto at = [&](const std::string& src) { return fx.run(src, Box2i{0, 0, 1, 1}, 10, {10}, h, u).at(0, 0, 0); };
@@ -440,7 +440,7 @@ TEST_CASE("Interpreter: loops, phis and short-circuit evaluation", "[expr][inter
 }
 
 TEST_CASE("Interpreter: uniform entry code runs once per call", "[expr][interp]") {
-    const CompileResult r = compile("float g = sqrt(2.0) * float(frame);\nreturn vec4(A(x, y).r * g);", HostInterface{});
+    const CompileResult r = compile("float g = sqrt(2.0) * float(frame);\nreturn vec4(A(x, y).r * g);", HostInterface{.inputs = {"A"}});
     REQUIRE(r.ok());
     const InterpCode& c = r.program->interp;
     CHECK(c.prologueCount >= 4);  // the constant, frame, the conversion, sqrt, the multiply
@@ -448,7 +448,7 @@ TEST_CASE("Interpreter: uniform entry code runs once per call", "[expr][interp]"
 }
 
 TEST_CASE("compile() reports syntax errors before type errors", "[expr][interp]") {
-    const CompileResult r = compile("float a = ofset\nreturn vec4(a);", HostInterface{});
+    const CompileResult r = compile("float a = ofset\nreturn vec4(a);", HostInterface{.inputs = {"A"}});
     CHECK_FALSE(r.ok());
     REQUIRE(r.diagnostics.errorCount() == 1);
     CHECK(r.diagnostics[0].message == "expected ';', found 'return'");
@@ -471,7 +471,7 @@ TEST_CASE("Filtered read cost per filter, 1M reads", "[!benchmark][expr][filters
         return "float u = float((x * 37 + y * 11) % 300) + 0.37; float v = float((y * 13 + x * 3) % 200) + 0.61;\n"
                "return vec4(A(u, v, frame, " + f + ").rgb, 1.0);";
     };
-    const CompileResult exact = compile("return vec4(A((x * 37 + y * 11) % 300, (y * 13 + x * 3) % 200).rgb, 1.0);", HostInterface{});
+    const CompileResult exact = compile("return vec4(A((x * 37 + y * 11) % 300, (y * 13 + x * 3) % 200).rgb, 1.0);", HostInterface{.inputs = {"A"}});
     REQUIRE(exact.ok());
     const Backend backend = kJitAvailable ? Backend::Jit : Backend::Interpreter;
     BENCHMARK("exact read A(ix, iy).rgb") {
@@ -479,7 +479,7 @@ TEST_CASE("Filtered read cost per filter, 1M reads", "[!benchmark][expr][filters
         return out.at(0, 500, 500);
     };
     for (std::string f : {"impulse", "bilinear", "cubic", "mitchell", "lanczos4", "lanczos6", "sinc4"}) {
-        const CompileResult r = compile(kernel(f), HostInterface{});
+        const CompileResult r = compile(kernel(f), HostInterface{.inputs = {"A"}});
         REQUIRE(r.ok());
         BENCHMARK("A(u, v, frame, " + f + ").rgb") {
             execute(*r.program, ctx, box, out, backend);

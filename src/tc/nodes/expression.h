@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 #include <span>
 #include <string>
 #include <string_view>
@@ -13,16 +14,17 @@
 
 namespace tc::nodes {
 
-// The node that runs an artist-written script (tc::expr DSL). Inputs are named A, B, ... and can be
-// read at any position and frame: `A(x + 1, y, frame - 1).rgb`, `A(px, py, frame, cubic).rgb`,
-// `in` (= A(x, y)).
+// The node that runs an artist-written script (tc::expr DSL). The script declares its inputs
+// (`input plate;`, `input depthPass;`) and reads them at any position and frame:
+// `plate(x + 1, y, frame - 1).rgb`, `plate(px, py, frame, cubic).rgb`, `in` (= the first input at
+// (x, y)). The first input sets the image size and the channels that pass through.
 //
 // Gather (the script sets `out`, or returns): runs per output pixel. `out` has any channels
-// (`out.rgb = ...`, `out.depth.Z = ...`); each starts at input A's value. The output channels are
-// input A's plus any new ones the script writes; unwritten ones pass through from A.
+// (`out.rgb = ...`, `out.depth.Z = ...`); each starts at the first input's value. The output channels are
+// the first input's plus any new ones the script writes; unwritten ones pass through from A.
 //
 // Scatter (the script calls write(px, py[, z], value[, weight][, filter])): runs per source pixel
-// (input A's RoD) and accumulates writes. Output: rgba plus "write.weight" (the summed weight, 0 =
+// (the first input's RoD) and accumulates writes. Output: rgba plus "write.weight" (the summed weight, 0 =
 // hole) and "write.depth" (nearest depth of depth-tested writes, +inf where none). Mode Normalized
 // gives sum(w * v) / sum(w) where |sum(w)| > 1e-6 (else 0); Additive gives sum(w * v). Filters
 // with negative lobes (cubic, lanczos...) are fine additively; normalised, they ring near holes.
@@ -42,7 +44,7 @@ namespace tc::nodes {
 // shape is still declared; untouched knobs take the new default. A script that fails to compile
 // leaves the knobs as they were.
 //
-// Without input A (unconnected), the image is the format box (setFormat): `out = 1.0` is a
+// Without the first input (unconnected), the image is the format box (setFormat): `out = 1.0` is a
 // constant colour.
 //
 // `frame` in the kernel is the rendered frame rounded to an int; `width`/`height` are the RoD's
@@ -52,11 +54,22 @@ class Expression final : public graph::ViewNode {
 public:
     enum class Mode { Normalized, Additive };
 
-    explicit Expression(int numInputs = 1);
+    // No inputs until a script declares them (`input plate;`): the node's input slots follow the
+    // script's declarations, in order, after each successful compile.
+    Expression();
+
+    // The declared inputs, in slot order.
+    std::vector<std::string> inputNames() const;
+    // Connect by slot or by name. Connections follow names across script edits (reordering keeps
+    // them, renaming or removing an input drops its connection). Before any script compiles, a
+    // connection by name is remembered and made when the first script that compiles declares it.
+    // Otherwise they throw for a slot or name the script doesn't declare.
+    void setInput(int i, const graph::Node* node);
+    void setInput(std::string_view name, const graph::Node* node);
 
     std::string_view typeName() const override { return "Expression"; }
 
-    // The image when input A isn't connected (default empty: nothing renders).
+    // The image when the first input isn't connected (default empty: nothing renders).
     void setFormat(core::Box2i format) { format_ = format; }
     core::Box2i format() const { return format_; }
 
@@ -103,7 +116,7 @@ public:
     bool ok() const { return program_ != nullptr; }
     const expr::Program* program() const { return program_.get(); }
 
-    // Input A's RoD (the format when A isn't connected).
+    // The first input's RoD (the format without a connected first input).
     core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;
     std::vector<core::Box2i> getRegionsOfInterest(const graph::RenderContext& ctx,
                                                   const core::Box2i& outRoi) const override;
@@ -127,7 +140,7 @@ private:
     };
 
     static int kernelFrame(const graph::RenderContext& ctx);
-    // Gather kernels: input A's channels the script doesn't write. They pass through unchanged
+    // Gather kernels: the first input's channels the script doesn't write. They pass through unchanged
     // (copied from A at the kernel's frame), so the node needs A there over the output region.
     std::vector<std::string> passThroughChannels(const graph::RenderContext& ctx) const;
 
@@ -135,8 +148,10 @@ private:
                       image::ImageBuffer& out, const core::Box2i& region) const;
     void renderScatter(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                        image::ImageBuffer& out) const;
+    const graph::Node* firstInput() const { return inputCount() > 0 ? input(0) : nullptr; }
     void recompile();
     void rebuildKnobs();
+    void rebuildInputs();
     graph::Knob& knobOrThrow(std::string_view name);
     // Frames (absolute) each input is read at, in the order the evaluator passes views.
     std::vector<std::vector<int>> framesFor(const graph::RenderContext& ctx) const;
@@ -144,6 +159,12 @@ private:
     std::string source_;
     expr::HostInterface host_;
     expr::UniformValues uniforms_;  // host-declared uniforms only
+    struct Slot {
+        std::string name;
+        const graph::Node* node = nullptr;
+    };
+    std::vector<Slot> slots_;  // the declared inputs and what they are connected to
+    std::vector<std::pair<std::string, const graph::Node*>> pending_;  // by name, before a compile
     std::vector<std::unique_ptr<graph::Knob>> knobs_;  // parallel to program_->params once compiled
     bool windowSet_ = false;
     int windowFirst_ = 0, windowLast_ = 0;

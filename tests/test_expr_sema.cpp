@@ -13,7 +13,7 @@ namespace {
 
 HostInterface host() {
     HostInterface h;
-    h.numInputs = 2;
+    h.inputs = {"A", "B"};
     h.uniforms = {{"offset", Type::intType(), 0},
                   {"gain", Type::floatType(), 0},
                   {"camR", Type::mat3(Scalar::Double), 5},
@@ -258,7 +258,7 @@ TEST_CASE("Sema: the reprojection kernel checks cleanly", "[expr][sema]") {
     std::stringstream ss;
     ss << in.rdbuf();
     const std::string src = ss.str();
-    HostInterface h;
+    HostInterface h{.inputs = {"A"}};
     const Type dbl = Type::doubleType();
     h.uniforms = {{"offset", Type::intType(), 0},          {"camFocal", dbl, 21},
                   {"camSensorW", dbl, 21},                 {"camSensorH", dbl, 21},

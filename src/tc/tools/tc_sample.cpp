@@ -31,9 +31,10 @@ cached evaluator (the same path as Evaluator::sample / readRegion).
 Coordinates are Nuke style: origin bottom-left of the format, y up.
 
 options:
-  --read PATH           Input A: an image file (EXR, TIFF, PNG, JPEG, ... via OIIO).
+  --read PATH           The script's first input: an image file (EXR, TIFF, PNG, JPEG, ... via OIIO).
                         Frame patterns: plate.####.exr, plate.%04d.exr
-  --expr SCRIPT         The script     (default: out = in; with --read, else a grey)
+  --expr SCRIPT         The script (default: input src; out = src(x, y); with --read,
+                        else a grey)
   --expr-file PATH      The script, from a file
   --format W,H          The image without --read             (default 1920,1080)
   --param NAME=V[,V..]  Set a param (knob) to a constant
@@ -227,16 +228,22 @@ int main(int argc, char** argv) {
         return fail("built without TC_ENABLE_IO; --read is unavailable");
 #endif
     }
-    if (!o.hasScript) o.script = o.read ? "out = in;" : "out = vec4(0.18, 0.18, 0.18, 1.0);";
+    if (!o.hasScript) o.script = o.read ? "input src;\nout = src(x, y);" : "out = vec4(0.18, 0.18, 0.18, 1.0);";
 
-    auto& expr = g.create<tc::nodes::Expression>(1);
-    expr.setInput(0, source);
+    auto& expr = g.create<tc::nodes::Expression>();
     expr.setFormat(Box2i{0, 0, o.format[0], o.format[1]});
     const auto& diags = expr.setSource(o.script);
     for (const auto& d : diags)
         std::fprintf(stderr, "%d:%d: %s: %s\n", d.line, d.column,
                      d.severity == tc::expr::Diagnostic::Severity::Error ? "error" : "warning", d.message.c_str());
     if (!expr.ok()) return 1;
+    if (source) {
+        if (expr.inputCount() == 0) {
+            std::fprintf(stderr, "tc-sample: the script declares no input to read %s into; add one, e.g. 'input src;'\n", o.read);
+            return 1;
+        }
+        expr.setInput(0, source);  // --read feeds the first declared input
+    }
     try {
         for (const ParamSet& p : o.params) {
             if (p.key) expr.setParamKey(p.name, p.frame, p.values, o.interp);

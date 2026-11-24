@@ -21,6 +21,7 @@ std::string_view tokName(Tok t) {
     case Tok::Return: return "'return'";
     case Tok::Let: return "'let'";
     case Tok::Param: return "'param'";
+    case Tok::Input: return "'input'";
     case Tok::True: return "'true'";
     case Tok::False: return "'false'";
     case Tok::LParen: return "'('";
@@ -227,6 +228,7 @@ private:
         if (s == "return") return Tok::Return;
         if (s == "let") return Tok::Let;
         if (s == "param") return Tok::Param;
+        if (s == "input") return Tok::Input;
         if (s == "true") return Tok::True;
         if (s == "false") return Tok::False;
         return Tok::Ident;

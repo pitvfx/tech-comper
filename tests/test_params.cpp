@@ -126,7 +126,7 @@ TEST_CASE("Knob: constants, animation per component, typed reads", "[knob]") {
 
 namespace {
 
-tc::expr::CompileResult compileGather(const std::string& src, tc::expr::HostInterface host = {}) {
+tc::expr::CompileResult compileGather(const std::string& src, tc::expr::HostInterface host = {.inputs = {"A"}}) {
     return tc::expr::compile(src, host, {.jit = false});
 }
 
@@ -142,7 +142,7 @@ std::string firstError(const tc::expr::CompileResult& r) {
 TEST_CASE("Params: declarations, defaults folded to numbers", "[expr][params]") {
     using tc::expr::Scalar;
     using tc::expr::Type;
-    tc::expr::HostInterface host;
+    tc::expr::HostInterface host{.inputs = {"A"}};
     host.uniforms = {{"cam", Type::doubleType(), 3}};
     const auto r = compileGather(
         "param float gain = 2;\n"
@@ -179,7 +179,7 @@ TEST_CASE("Params: declarations, defaults folded to numbers", "[expr][params]") 
 }
 
 TEST_CASE("Params: errors say where and why", "[expr][params]") {
-    tc::expr::HostInterface host;
+    tc::expr::HostInterface host{.inputs = {"A"}};
     host.uniforms = {{"cam", tc::expr::Type::doubleType(), 0}};
     auto err = [&](const std::string& src) { return firstError(compileGather(src, host)); };
     CHECK(err("return vec4(0.0);\nparam float g;") == "2:1 params go at the top of the script, before the code");
@@ -231,9 +231,9 @@ public:
 TEST_CASE("Params: an animated gain renders per frame on both backends; a key edit keeps other frames' tiles", "[expr][params][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>();
-    auto& e = g.create<tc::nodes::Expression>(1);
-    e.setInput(0, &ramp);
-    REQUIRE(e.setSource("param float gain = 1.0;\nparam vec2 offset;\nreturn vec4(A(x, y).r * gain + offset.y, A(x, y).g, 0.0, 1.0);").empty());
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setInput("A", &ramp);
+    REQUIRE(e.setSource("input A;\nparam float gain = 1.0;\nparam vec2 offset;\nreturn vec4(A(x, y).r * gain + offset.y, A(x, y).g, 0.0, 1.0);").empty());
     REQUIRE(e.knobs().size() == 2);
     CHECK(e.knob("gain")->value(0.0) == 1.0);
     CHECK(e.knob("nope") == nullptr);
@@ -265,15 +265,15 @@ TEST_CASE("Params: an animated gain renders per frame on both backends; a key ed
 TEST_CASE("Params: knobs survive recompiles; untouched ones follow the default", "[expr][params][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>();
-    auto& e = g.create<tc::nodes::Expression>(1);
-    e.setInput(0, &ramp);
-    REQUIRE(e.setSource("param float gain = 1.0;\nparam float lift = 0.0;\nparam int n = 2;\nreturn vec4(A(x, y).r * gain + lift);").empty());
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setInput("A", &ramp);
+    REQUIRE(e.setSource("input A;\nparam float gain = 1.0;\nparam float lift = 0.0;\nparam int n = 2;\nreturn vec4(A(x, y).r * gain + lift);").empty());
     e.setParam("gain", {4.0});
     e.setParamKey("lift", 1.0, {0.25});
 
     // Edited script: gain's default changed (the set value stays), lift unchanged (its animation
     // stays), n becomes a float (a new knob), and a new param appears.
-    REQUIRE(e.setSource("param float gain = 2.0;\nparam float lift = 0.0;\nparam float n = 5.0;\nparam float extra = 7.0;\n"
+    REQUIRE(e.setSource("input A;\nparam float gain = 2.0;\nparam float lift = 0.0;\nparam float n = 5.0;\nparam float extra = 7.0;\n"
                         "return vec4(A(x, y).r * gain + lift + extra * 0.0 + n * 0.0);").empty());
     REQUIRE(e.knobs().size() == 4);
     CHECK(e.knob("gain")->value(0.0) == 4.0);
@@ -282,14 +282,14 @@ TEST_CASE("Params: knobs survive recompiles; untouched ones follow the default",
     CHECK(e.knob("n")->value(0.0) == 5.0);
     CHECK(e.knob("extra")->value(0.0) == 7.0);
     // An untouched knob takes a new default.
-    REQUIRE(e.setSource("param float gain = 2.0;\nparam float lift = 0.0;\nparam float n = 5.0;\nparam float extra = 8.0;\n"
+    REQUIRE(e.setSource("input A;\nparam float gain = 2.0;\nparam float lift = 0.0;\nparam float n = 5.0;\nparam float extra = 8.0;\n"
                         "return vec4(A(x, y).r * gain + lift + extra * 0.0 + n * 0.0);").empty());
     CHECK(e.knob("extra")->value(0.0) == 8.0);
 
     // A broken script keeps the knobs; fixing it keeps the values.
-    CHECK_FALSE(e.setSource("param float gain = 2.0;\nreturn vec4(A(x, y).r * gian);").empty());
+    CHECK_FALSE(e.setSource("input A;\nparam float gain = 2.0;\nreturn vec4(A(x, y).r * gian);").empty());
     CHECK(e.knobs().size() == 4);
-    REQUIRE(e.setSource("param float gain = 2.0;\nreturn vec4(A(x, y).r * gain);").empty());
+    REQUIRE(e.setSource("input A;\nparam float gain = 2.0;\nreturn vec4(A(x, y).r * gain);").empty());
     CHECK(e.knobs().size() == 1);
     CHECK(e.knob("gain")->value(0.0) == 4.0);
 
@@ -301,11 +301,11 @@ TEST_CASE("Params: knobs survive recompiles; untouched ones follow the default",
 TEST_CASE("Params: int, bool and array params reach the kernel; host uniforms still work", "[expr][params][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>();
-    auto& e = g.create<tc::nodes::Expression>(1);
-    e.setInput(0, &ramp);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setInput("A", &ramp);
     e.declareUniform("hostGain", tc::expr::Type::floatType());
     e.setUniform("hostGain", {10.0});
-    REQUIRE(e.setSource("param int dx = 1;\nparam bool neg;\nparam vec2 table[3];\n"
+    REQUIRE(e.setSource("input A;\nparam int dx = 1;\nparam bool neg;\nparam vec2 table[3];\n"
                         "float v = A(x + dx, y).r * hostGain + table[2].y;\nif (neg) v = -v;\nreturn vec4(v);").empty());
     e.setParam("table", {0, 0, 0, 0, 0, 0.5});
     tc::render::TileCache cache(64ull << 20);

@@ -25,10 +25,12 @@ public:
                 ++pos_;
                 continue;
             }
-            if (at(Tok::Param)) {
+            if (at(Tok::Param) || at(Tok::Input)) {
                 if (!root->body.empty())
-                    diags_.error(cur().loc, "params go at the top of the script, before the code");
-                paramOrRecover();
+                    diags_.error(cur().loc, std::string(at(Tok::Param) ? "params" : "inputs") +
+                                                " go at the top of the script, before the code");
+                if (at(Tok::Param)) paramOrRecover();
+                else inputOrRecover();
                 continue;
             }
             if (Stmt* s = statementOrRecover()) root->body.push_back(s);
@@ -61,7 +63,7 @@ private:
     bool startsStatement() const {
         switch (cur().kind) {
         case Tok::If: case Tok::For: case Tok::While: case Tok::Return:
-        case Tok::Break: case Tok::Continue: case Tok::Let: case Tok::Param: return true;
+        case Tok::Break: case Tok::Continue: case Tok::Let: case Tok::Param: case Tok::Input: return true;
         case Tok::Ident: return parseTypeName(cur().text) && peekTok(1).kind == Tok::Ident;
         default: return false;
         }
@@ -120,6 +122,23 @@ private:
             if (pos_ == start && !at(Tok::End) && !at(Tok::RBrace)) ++pos_;  // always make progress
             synchronize();
             return nullptr;
+        }
+    }
+
+    // input name [, name ...] ';'
+    void inputOrRecover() {
+        const std::size_t start = pos_;
+        try {
+            expect(Tok::Input);
+            do {
+                if (!at(Tok::Ident)) error(cur().loc, "expected the input's name after 'input', found " + found());
+                ast_.inputs.push_back({cur().text, cur().loc});
+                ++pos_;
+            } while (accept(Tok::Comma));
+            expect(Tok::Semi);
+        } catch (const ParseError&) {
+            if (pos_ == start && !at(Tok::End)) ++pos_;
+            synchronize();
         }
     }
 
@@ -232,6 +251,7 @@ private:
             return ast_.newStmt(StmtKind::Block, loc);
         case Tok::Else: error(loc, "'else' without a matching 'if'");
         case Tok::Param: error(loc, "params go at the top of the script, not inside a block");
+        case Tok::Input: error(loc, "inputs go at the top of the script, not inside a block");
         default: {
             Stmt* s = simpleStatement();
             expect(Tok::Semi);

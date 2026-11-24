@@ -45,11 +45,11 @@ private:
 struct Scene {
     tc::graph::Graph g;
     RgbRamp& ramp = g.create<RgbRamp>(Box2i{-20, -10, 600, 300});  // 4 x 3 tiles, negative coordinates
-    Expression& splat = g.create<Expression>(1);
+    Expression& splat = g.create<Expression>();
     tc::render::TileCache cache{512ull << 20};
     tc::render::Evaluator ev{cache};
     const RenderContext ctx{5.0};
-    Scene() { splat.setInput(0, &ramp); }
+    Scene() { splat.setInput("A", &ramp); }
     tc::image::ImageBuffer all() { return ev.readRegion(&splat, ctx, Box2i{-20, -10, 600, 300}); }
 };
 
@@ -57,7 +57,7 @@ struct Scene {
 
 TEST_CASE("Splat: each pixel onto its own centre reproduces the input", "[splat][node]") {
     Scene s;
-    REQUIRE(s.splat.setSource("write(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);").empty());
+    REQUIRE(s.splat.setSource("input A;\nwrite(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);").empty());
     CHECK(s.splat.getChannels(s.ctx) ==
           tc::image::ChannelSet{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "write.weight", "write.depth"});
     const auto out = s.all();
@@ -74,7 +74,7 @@ TEST_CASE("Splat: an integer forward warp equals Translate; holes have weight 0"
     Scene s;
     auto& move = s.g.create<tc::fixtures::Translate>(3, -2);
     move.setInput(0, &s.ramp);
-    REQUIRE(s.splat.setSource("write(float(x) + 3.5, float(y) - 1.5, A(x, y).rgba);").empty());
+    REQUIRE(s.splat.setSource("input A;\nwrite(float(x) + 3.5, float(y) - 1.5, A(x, y).rgba);").empty());
     const auto out = s.all();
     const auto ref = s.ev.readRegion(&move, s.ctx, Box2i{-20, -10, 600, 300});
     for (int y = -10; y < 298; ++y)
@@ -90,7 +90,7 @@ TEST_CASE("Splat: an integer forward warp equals Translate; holes have weight 0"
 TEST_CASE("Splat: normalised averages overlaps, additive sums them", "[splat][node]") {
     Scene s;
     // Every pixel twice onto the same centre: once with weight 1, once with weight 3 and value * 2.
-    REQUIRE(s.splat.setSource("write(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);\n"
+    REQUIRE(s.splat.setSource("input A;\nwrite(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);\n"
                               "write(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba * 2.0, 3.0);")
                 .empty());
     auto out = s.all();
@@ -107,7 +107,7 @@ TEST_CASE("Splat: normalised averages overlaps, additive sums them", "[splat][no
 TEST_CASE("Splat: renders its whole image once; cache keys follow source and uniforms", "[splat][node][cache]") {
     Scene s;
     s.splat.declareUniform("shift", tc::expr::Type::floatType());
-    REQUIRE(s.splat.setSource("write(float(x) + 0.5 + shift, float(y) + 0.5, A(x, y).rgba);").empty());
+    REQUIRE(s.splat.setSource("input A;\nwrite(float(x) + 0.5 + shift, float(y) + 0.5, A(x, y).rgba);").empty());
     const std::size_t before = s.cache.size();
     CHECK(s.ev.sample(s.splat, s.ctx, 300, 100, "rgba.red") == 300.5f);
     // One request: the input's 12 tiles and all 12 of the splat's tiles are cached.
@@ -117,7 +117,7 @@ TEST_CASE("Splat: renders its whole image once; cache keys follow source and uni
     CHECK(s.ev.nodeHash(s.splat, s.ctx) != key);
     CHECK(s.ev.sample(s.splat, s.ctx, 301, 100, "rgba.red") == 300.5f);
     // Compile errors render black with weight 0.
-    const auto& d = s.splat.setSource("write(0.5, 0.5, vec4(1.0));\nreturn vec4(1.0);");
+    const auto& d = s.splat.setSource("input A;\nwrite(0.5, 0.5, vec4(1.0));\nreturn vec4(1.0);");
     REQUIRE(d.errorCount() == 1);
     CHECK(d[0].message == "this script writes pixels with write(...), so it doesn't return a colour; use 'return;' to stop early");
     CHECK(s.ev.sample(s.splat, s.ctx, 300, 100, "rgba.red") == 0.0f);
@@ -128,7 +128,7 @@ TEST_CASE("Splat: depth-tested splats hide what is behind; the tolerance is a pa
     Scene s;
     // Every pixel is also splatted 4 pixels to the right with a far depth: the near copy wins
     // wherever both land.
-    REQUIRE(s.splat.setSource("write(float(x) + 0.5, float(y) + 0.5, 10.0, A(x, y).rgba);\n"
+    REQUIRE(s.splat.setSource("input A;\nwrite(float(x) + 0.5, float(y) + 0.5, 10.0, A(x, y).rgba);\n"
                               "write(float(x) + 4.5, float(y) + 0.5, 20.0, vec4(-1.0));")
                 .empty());
     auto out = s.all();
@@ -143,13 +143,13 @@ TEST_CASE("Splat: depth-tested splats hide what is behind; the tolerance is a pa
     CHECK(out.at(0, 100, 50) == (100.5f - 1.0f) / 2.0f);
     CHECK_THROWS_AS(s.splat.setDepthTolerance(-0.1), std::invalid_argument);
     // Without depth-tested splats, splat.depth stays +inf.
-    REQUIRE(s.splat.setSource("write(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);").empty());
+    REQUIRE(s.splat.setSource("input A;\nwrite(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);").empty());
     CHECK(s.ev.sample(s.splat, s.ctx, 7, 7, "write.depth") == std::numeric_limits<float>::infinity());
 }
 
 TEST_CASE("Splat: interpreter and JIT give the same image", "[splat][node]") {
     Scene s;
-    REQUIRE(s.splat.setSource("write(float(x) * 0.93 + 7.25, float(y) * 1.11 - 3.6, A(x, y).rgba, 0.75, parzen);\n"
+    REQUIRE(s.splat.setSource("input A;\nwrite(float(x) * 0.93 + 7.25, float(y) * 1.11 - 3.6, A(x, y).rgba, 0.75, parzen);\n"
                               "if (x % 3 == 0) write(float(y), float(x) * 0.5, vec4(1.0, 0.0, 0.0, 1.0), 2.0, impulse);\n"
                               "write(float(x) * 0.5 + 3.0, float(y) + 0.25, 50.0 + float((x + y) % 7), A(x, y).rgba);")
                 .empty());
@@ -168,7 +168,7 @@ TEST_CASE("Splat: interpreter and JIT give the same image", "[splat][node]") {
 }
 
 TEST_CASE("Scatter: calling write makes a script a scatter; gather otherwise", "[splat][node]") {
-    tc::expr::HostInterface host;
+    tc::expr::HostInterface host{.inputs = {"src"}};
     const auto gather = tc::expr::compile("out = in;", host, {.jit = false});
     REQUIRE(gather.ok());
     CHECK(gather.program->host.kind == tc::expr::KernelKind::Gather);
@@ -176,11 +176,11 @@ TEST_CASE("Scatter: calling write makes a script a scatter; gather otherwise", "
     REQUIRE(scatter.ok());
     CHECK(scatter.program->host.kind == tc::expr::KernelKind::Splat);
     Scene s;
-    REQUIRE(s.splat.setSource("out = in * 2.0;").empty());
+    REQUIRE(s.splat.setSource("input A;\nout = in * 2.0;").empty());
     CHECK_FALSE(s.splat.isScatter());
     CHECK_FALSE(s.splat.rendersWholeImage());
     CHECK(s.ev.sample(s.splat, s.ctx, 300, 100, "rgba.red") == 601.0f);
-    REQUIRE(s.splat.setSource("write(x, y, in * 2.0);").empty());
+    REQUIRE(s.splat.setSource("input A;\nwrite(x, y, in * 2.0);").empty());
     CHECK(s.splat.isScatter());
     CHECK(s.splat.rendersWholeImage());
     CHECK(s.ev.sample(s.splat, s.ctx, 300, 100, "rgba.red") == 601.0f);
@@ -190,7 +190,7 @@ TEST_CASE("Scatter: calling write makes a script a scatter; gather otherwise", "
 TEST_CASE("Scatter: int positions write exact pixels; negative-lobe filters match the gather", "[splat][node]") {
     Scene s;
     // Whole pixels: a translate by (3, -1), exactly.
-    REQUIRE(s.splat.setSource("write(x + 3, y - 1, in);").empty());
+    REQUIRE(s.splat.setSource("input A;\nwrite(x + 3, y - 1, in);").empty());
     const auto moved = s.all();
     for (int y : {0, 100, 255, 256})
         for (int x : {0, 200, 255, 256, 400}) {
@@ -202,13 +202,13 @@ TEST_CASE("Scatter: int positions write exact pixels; negative-lobe filters matc
     // A fractional translate, scattered additively with a cubic, equals the gathered cubic inside
     // the image: the weights are the same, only the summation order (and precision) differs.
     tc::graph::Graph g;
-    auto& gather = g.create<Expression>(1);
-    gather.setInput(0, &s.ramp);
-    REQUIRE(gather.setSource("param vec2 pos = vec2(2.3, -1.6);\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, cubic);").empty());
+    auto& gather = g.create<Expression>();
+    gather.setInput("A", &s.ramp);
+    REQUIRE(gather.setSource("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, cubic);").empty());
     for (const char* f : {"cubic", "lanczos4", "keys"}) {
         const std::string filter(f);
-        REQUIRE(gather.setSource("param vec2 pos = vec2(2.3, -1.6);\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, " + filter + ");").empty());
-        REQUIRE(s.splat.setSource("param vec2 pos = vec2(2.3, -1.6);\nwrite(float(x) + 0.5 + pos.x, float(y) + 0.5 + pos.y, in, 1.0, " + filter + ");").empty());
+        REQUIRE(gather.setSource("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, " + filter + ");").empty());
+        REQUIRE(s.splat.setSource("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nwrite(float(x) + 0.5 + pos.x, float(y) + 0.5 + pos.y, in, 1.0, " + filter + ");").empty());
         for (const auto mode : {Expression::Mode::Additive, Expression::Mode::Normalized}) {
             s.splat.setMode(mode);
             const auto a = s.ev.readRegion(&gather, s.ctx, Box2i{20, 20, 560, 260});

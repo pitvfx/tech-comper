@@ -13,7 +13,8 @@ namespace {
 
 class Lowering {
 public:
-    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast), kind_(host.kind), numInputs_(host.numInputs) {
+    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast), kind_(host.kind), numInputs_(host.numInputs()) {
+        f_.inputNames = host.inputs;
         for (const UniformDecl& u : host.uniforms) f_.uniformNames.push_back(u.name);
     }
 
@@ -596,6 +597,7 @@ private:
                     out.samples.push_back(f_.samples[static_cast<std::size_t>(f_[v].imm)]);
                 }
         out.uniformNames = f_.uniformNames;
+        out.inputNames = f_.inputNames;
         out.outputs = f_.outputs;
         std::vector<ValueId> newId(f_.insts.size(), kNone);
         for (BlockId b : order)

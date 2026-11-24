@@ -19,7 +19,7 @@ struct Lowered {
 
 Lowered lowered(const std::string& src, int numInputs = 1) {
     HostInterface h;
-    h.numInputs = numInputs;
+    for (int i = 0; i < numInputs; ++i) h.inputs.push_back(std::string(1, char('A' + i)));
     h.uniforms = {{"offset", Type::intType(), 0}, {"gain", Type::floatType(), 0}, {"k", Type::doubleType(), 4}};
     Diagnostics d;
     Ast ast = parse(src, d);

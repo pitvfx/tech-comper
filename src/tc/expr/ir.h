@@ -84,6 +84,7 @@ struct Function {
     std::vector<double> constants;  // component values (ints and floats stored exactly)
     std::vector<SampleRef> samples;
     std::vector<std::string> uniformNames;  // for printing
+    std::vector<std::string> inputNames;    // for printing
     // Gather kernels: the channels the kernel writes, in Ret operand order (one float each).
     std::vector<std::string> outputs;
 

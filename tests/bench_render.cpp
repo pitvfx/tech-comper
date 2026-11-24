@@ -174,15 +174,15 @@ TEST_CASE("Expression 2K gain: host uniforms vs script params", "[!benchmark][re
     tc::graph::Graph g;
     const tc::core::Box2i full{0, 0, 2048, 1080};
     auto& constant = g.create<tc::fixtures::Constant>(full, std::array{0.5f, 0.5f, 0.5f, 1.0f});
-    auto& host = g.create<tc::nodes::Expression>(1);
-    host.setInput(0, &constant);
+    auto& host = g.create<tc::nodes::Expression>();
+    host.setInput("A", &constant);
     host.declareUniform("gain", tc::expr::Type::floatType());
     host.declareUniform("generation", tc::expr::Type::intType());
-    host.setSource("return A(x, y).rgba * gain;");
+    host.setSource("input A;\nreturn A(x, y).rgba * gain;");
     host.setUniform("gain", {1.5});
-    auto& script = g.create<tc::nodes::Expression>(1);
-    script.setInput(0, &constant);
-    script.setSource("param float gain = 1.5;\nparam int generation;\nreturn A(x, y).rgba * gain;");
+    auto& script = g.create<tc::nodes::Expression>();
+    script.setInput("A", &constant);
+    script.setSource("input A;\nparam float gain = 1.5;\nparam int generation;\nreturn A(x, y).rgba * gain;");
     script.setParamKey("gain", 0, {1.0});  // animated: evaluated per call
     script.setParamKey("gain", 100, {2.0});
 
@@ -214,14 +214,14 @@ TEST_CASE("Translate 2K: gather vs scatter, bilinear vs cubic", "[!benchmark][re
     (void)ev.readRegion(&src, ctx, full);
     int generation = 0;
     for (const char* filter : {"bilinear", "cubic"}) {
-        auto& gather = g.create<tc::nodes::Expression>(1);
-        gather.setInput(0, &src);
-        gather.setSource(std::string("param vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
+        auto& gather = g.create<tc::nodes::Expression>();
+        gather.setInput("A", &src);
+        gather.setSource(std::string("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
                                      "out = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, ") + filter + ");");
-        auto& scatter = g.create<tc::nodes::Expression>(1);
-        scatter.setInput(0, &src);
+        auto& scatter = g.create<tc::nodes::Expression>();
+        scatter.setInput("A", &src);
         scatter.setMode(tc::nodes::Expression::Mode::Additive);
-        scatter.setSource(std::string("param vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
+        scatter.setSource(std::string("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
                                       "write(float(x) + 0.5 + pos.x, float(y) + 0.5 + pos.y, in, 1.0, ") + filter + ");");
         BENCHMARK(std::string("gather, ") + filter + ", all threads") {
             gather.setParam("generation", {double(++generation)});
