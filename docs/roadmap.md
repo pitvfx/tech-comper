@@ -28,7 +28,12 @@ Saved 2026-11-24, when the UI work started.
   interactive viewer on large plates); `--threads 1` reads decompress on that one thread.
 
 ## Pipeline
-- Undo (scene save/load done: `.tcs` JSON).
+- Undo (scene save/load done: `.tcs` JSON). Comes with stable node IDs (decided 2026-11-24):
+  a random 64-bit ID per node, written as hex, made once and kept through renames and
+  save/load. Undo steps, later knob links and node references use the ID; the name stays a free
+  label. The `.tcs` keeps connections by name (readable, editable by hand) and saves `"id"` next
+  to each node; `tc-render --node` takes a name or an ID. Until then a rename breaks only
+  references from outside the file (`--node`).
 - Python bindings (nanobind) over graph/render.
 - OCIO in Read, Write and the viewer.
 - Multi-part EXR, deep data.
