@@ -45,8 +45,11 @@ struct KernelInput {
 struct KernelArgs {
     std::int32_t x1 = 0, y1 = 0, x2 = 0, y2 = 0;  // pixels to run
     std::int32_t frame = 0, width = 0, height = 0, pad0 = 0;
-    // Output planes (rgba): pixel (x, y) is out[c][(y - outY1) * outStride + (x - outX1)].
-    float* out[4] = {};
+    // Output planes, one per channel the kernel writes (Function::outputs order): pixel (x, y) of
+    // output k is out[k][(y - outY1) * outStride + (x - outX1)].
+    float* const* out = nullptr;
+    std::int32_t numOut = 0, pad3 = 0;
+    std::int64_t reservedOut[2] = {};
     std::int64_t outStride = 0;
     std::int32_t outX1 = 0, outY1 = 0;
     const KernelInput* inputs = nullptr;  // [numInputs]
@@ -96,9 +99,11 @@ struct SplatTarget {
 // Builds the KernelArgs of one call and owns the tables they point into.
 class KernelCall {
 public:
-    // Gather kernels write rgba into `out` (channels 0-3); splat kernels accumulate into `splat`.
+    // Gather kernels write their `outputs` channels into the channels of `out` with those names
+    // (std::invalid_argument if `out` lacks one); splat kernels accumulate into `splat`.
     KernelCall(std::span<const ir::SampleRef> samples, std::span<const UniformDecl> uniforms, const ExecContext& ctx,
-               const core::Box2i& box, image::ImageBuffer* out, const SplatTarget* splat = nullptr);
+               const core::Box2i& box, std::span<const std::string> outputs, image::ImageBuffer* out,
+               const SplatTarget* splat = nullptr);
     KernelCall(const KernelCall&) = delete;
     KernelCall& operator=(const KernelCall&) = delete;
 
@@ -107,6 +112,7 @@ public:
 
 private:
     KernelArgs args_;
+    std::vector<float*> outPlanes_;
     std::vector<KernelInput> inputs_;
     std::vector<std::vector<std::int32_t>> frameToView_;
     std::vector<std::vector<image::TileView::Desc>> views_;

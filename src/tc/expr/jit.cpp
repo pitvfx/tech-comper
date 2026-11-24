@@ -315,7 +315,12 @@ private:
         frame_ = field(i32, args_, off::frame);
         width_ = field(i32, args_, off::width);
         height_ = field(i32, args_, off::height);
-        for (int c = 0; c < 4; ++c) out_[c] = field(bytePtr, args_, off::out + 8 * c);
+        // Output planes: one pointer per channel the kernel writes (KernelCall guarantees each).
+        {
+            llvm::Value* table = field(bytePtr, args_, off::out);
+            out_.clear();
+            for (std::size_t k = 0; k < f_.outputs.size(); ++k) out_.push_back(field(bytePtr, table, static_cast<int64_t>(8 * k)));
+        }
         outStride_ = field(i64, args_, off::outStride);
         outX1_ = field(i32, args_, off::outX1);
         outY1_ = field(i32, args_, off::outY1);
@@ -1055,7 +1060,7 @@ private:
             }
             llvm::Value* o = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(y_, outY1_), i64), outStride_),
                                          b.CreateSExt(b.CreateSub(x_, outX1_), i64));
-            for (int c = 0; c < 4; ++c) b.CreateStore(operand(I, 0)[static_cast<std::size_t>(c)], elementPtr(f32, out_[c], o));
+            for (std::size_t k = 0; k < I.operands.size(); ++k) b.CreateStore(operand(I, k)[0], elementPtr(f32, out_[k], o));
             b.CreateBr(xLatch_);
             return;
         }
@@ -1078,7 +1083,7 @@ private:
     llvm::BasicBlock* xLatch_ = nullptr;
     llvm::PHINode *x_ = nullptr, *y_ = nullptr;
     llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *zeroPlaneField_;
-    llvm::Value* out_[4];
+    std::vector<llvm::Value*> out_;
     llvm::Value* accum_[5];
     llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_, *splatPass_, *zNear_, *depthTolerance_;
     std::vector<Input> inputs_;

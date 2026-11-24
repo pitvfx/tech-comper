@@ -144,9 +144,8 @@ void execute(const Program& program, const ExecContext& ctx, const core::Box2i& 
              Backend backend) {
     if (box.empty()) return;
     if (program.host.kind != KernelKind::Gather) throw std::invalid_argument("execute: a splat kernel needs executeSplat()");
-    if (out.channelCount() < 4) throw std::invalid_argument("execute: the output needs 4 channels (rgba)");
     if (backend == Backend::Jit && !program.jit) throw std::runtime_error("execute: this program has no machine code");
-    const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, &out);
+    const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, program.function.outputs, &out);
     if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
     else interpret(program.interp, call.args());
 }
@@ -158,7 +157,7 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
     for (double* p : target.planes)
         if (!p && !target.box.empty()) throw std::invalid_argument("executeSplat: the target needs 5 planes");
     if (backend == Backend::Jit && !program.jit) throw std::runtime_error("executeSplat: this program has no machine code");
-    KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, nullptr, &target);
+    KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, {}, nullptr, &target);
     auto run = [&] {
         if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
         else interpret(program.interp, call.args());

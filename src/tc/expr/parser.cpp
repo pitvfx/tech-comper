@@ -435,7 +435,12 @@ private:
         }
         case Tok::RealLit: {
             Expr* e = ast_.newExpr(ExprKind::RealLit, t.loc);
-            const auto r = std::from_chars(t.text.data(), t.text.data() + t.text.size(), e->realValue);
+            std::string_view digits = t.text;
+            if (digits.back() == 'f' || digits.back() == 'd') {
+                e->realSuffix = digits.back();
+                digits.remove_suffix(1);
+            }
+            const auto r = std::from_chars(digits.data(), digits.data() + digits.size(), e->realValue);
             if (r.ec == std::errc::result_out_of_range) error(t.loc, "number " + std::string(t.text) + " is out of range");
             ++pos_;
             return e;

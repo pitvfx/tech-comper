@@ -182,14 +182,16 @@ private:
         return make(Tok::Error, start, at);
     }
 
-    // 12, 1.5, .5, 1., 1e30, 2.5e-3. A '.', exponent, or both make it a real literal.
+    // 12, 1.5, .5, 1., 1e30, 2.5e-3. A '.', exponent, or both make it a real literal. A real can
+    // end in 'f' (float) or 'd' (double): 1.0f, 1.f, 2.5e-3d.
     Token number(std::size_t start, SourceLoc at) {
         bool real = false;
         while (isDigit(peek())) advance();
         // "1.x" is an int followed by a member access, but "1.e5" is a real.
         const bool exponentAfterDot = (peek(1) == 'e' || peek(1) == 'E') &&
                                       (isDigit(peek(2)) || ((peek(2) == '+' || peek(2) == '-') && isDigit(peek(3))));
-        if (peek() == '.' && (!isIdentStart(peek(1)) || exponentAfterDot)) {
+        const bool suffixAfterDot = (peek(1) == 'f' || peek(1) == 'd') && !isIdentChar(peek(2));
+        if (peek() == '.' && (!isIdentStart(peek(1)) || exponentAfterDot || suffixAfterDot)) {
             real = true;
             advance();
             while (isDigit(peek())) advance();
@@ -206,6 +208,7 @@ private:
                 return make(Tok::Error, start, at);
             }
         }
+        if (real && (peek() == 'f' || peek() == 'd') && !isIdentChar(peek(1))) advance();
         if (isIdentStart(peek())) {
             while (isIdentChar(peek())) advance();
             diags_.error(at, "invalid number '" + std::string(src_.substr(start, pos_ - start)) + "'");

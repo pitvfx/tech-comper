@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <stdexcept>
+#include <string>
 
 namespace tc::expr {
 
@@ -12,7 +14,8 @@ const float kZeroPlane[image::kTileSize * image::kTileSize] = {};
 }  // namespace
 
 KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const UniformDecl> uniforms,
-                       const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer* out, const SplatTarget* splat) {
+                       const ExecContext& ctx, const core::Box2i& box, std::span<const std::string> outputs,
+                       image::ImageBuffer* out, const SplatTarget* splat) {
     KernelArgs& a = args_;
     a.x1 = box.x1;
     a.y1 = box.y1;
@@ -23,7 +26,14 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.height = ctx.height;
     if (out) {
         const core::Box2i& ob = out->bounds();
-        for (int c = 0; c < 4 && c < out->channelCount(); ++c) a.out[c] = out->row(c, ob.y1);
+        outPlanes_.assign(outputs.size(), nullptr);
+        for (std::size_t k = 0; k < outputs.size(); ++k) {
+            const int c = out->channels().indexOf(outputs[k]);
+            if (c < 0) throw std::invalid_argument("kernel output '" + outputs[k] + "' isn't a channel of the output buffer");
+            outPlanes_[k] = out->row(c, ob.y1);
+        }
+        a.out = outPlanes_.data();
+        a.numOut = static_cast<std::int32_t>(outPlanes_.size());
         a.outStride = ob.width();
         a.outX1 = ob.x1;
         a.outY1 = ob.y1;

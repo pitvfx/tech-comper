@@ -143,6 +143,15 @@ void KernelNode::recompile() {
     }
 }
 
+std::vector<std::string> KernelNode::passThroughChannels(const graph::RenderContext& ctx) const {
+    std::vector<std::string> out;
+    if (!program_ || host_.kind != expr::KernelKind::Gather || inputCount() == 0 || !input(0)) return out;
+    const auto& written = program_->function.outputs;
+    for (const std::string& c : input(0)->getChannels(ctx))
+        if (std::find(written.begin(), written.end(), c) == written.end()) out.push_back(c);
+    return out;
+}
+
 core::Box2i KernelNode::getRegionOfDefinition(const graph::RenderContext& ctx) const {
     return input(0) ? input(0)->getRegionOfDefinition(ctx) : core::Box2i{};
 }
@@ -151,10 +160,17 @@ std::vector<core::Box2i> KernelNode::getRegionsOfInterest(const graph::RenderCon
                                                           const core::Box2i& outRoi) const {
     std::vector<core::Box2i> rois(static_cast<std::size_t>(inputCount()));
     if (!program_) return rois;
+    // Pass-through channels are copied from A at each output pixel.
+    const bool passThrough = !passThroughChannels(ctx).empty();
     for (int i = 0; i < inputCount(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
-        if (!input(i) || !a.read) continue;
+        const bool copy = i == 0 && passThrough;
+        if (!input(i) || (!a.read && !copy)) continue;
         const core::Box2i rod = input(i)->getRegionOfDefinition(ctx);
+        if (!a.read) {
+            rois[static_cast<std::size_t>(i)] = outRoi.intersect(rod);
+            continue;
+        }
         if (!a.roiBounded || rod.empty()) {
             rois[static_cast<std::size_t>(i)] = rod;
             continue;
@@ -162,9 +178,10 @@ std::vector<core::Box2i> KernelNode::getRegionsOfInterest(const graph::RenderCon
         // Reads at x + dx, y + dy, each clamped into the RoD (the edge rule). Clamping is
         // monotonic, so clamping the box's corners bounds every clamped read.
         const core::Box2i r{outRoi.x1 + a.dxMin, outRoi.y1 + a.dyMin, outRoi.x2 + a.dxMax, outRoi.y2 + a.dyMax};
-        rois[static_cast<std::size_t>(i)] = {std::clamp(r.x1, rod.x1, rod.x2 - 1), std::clamp(r.y1, rod.y1, rod.y2 - 1),
-                                             std::clamp(r.x2 - 1, rod.x1, rod.x2 - 1) + 1,
-                                             std::clamp(r.y2 - 1, rod.y1, rod.y2 - 1) + 1};
+        core::Box2i roi{std::clamp(r.x1, rod.x1, rod.x2 - 1), std::clamp(r.y1, rod.y1, rod.y2 - 1),
+                        std::clamp(r.x2 - 1, rod.x1, rod.x2 - 1) + 1, std::clamp(r.y2 - 1, rod.y1, rod.y2 - 1) + 1};
+        if (copy) roi = roi.unite(outRoi.intersect(rod));
+        rois[static_cast<std::size_t>(i)] = roi;
     }
     return rois;
 }
@@ -173,11 +190,14 @@ std::vector<std::vector<int>> KernelNode::framesFor(const graph::RenderContext& 
     std::vector<std::vector<int>> frames(static_cast<std::size_t>(inputCount()));
     if (!program_) return frames;
     const int f0 = kernelFrame(ctx);
+    const bool passThrough = !passThroughChannels(ctx).empty();
     for (int i = 0; i < inputCount(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
-        if (!a.read) continue;
-        std::vector<int> offsets = a.frameOffsets;
-        if (!a.framesBounded && windowSet_)
+        const bool copy = i == 0 && passThrough;
+        if (!a.read && !copy) continue;
+        std::vector<int> offsets = a.read ? a.frameOffsets : std::vector<int>{};
+        if (copy) offsets.push_back(0);
+        if (a.read && !a.framesBounded && windowSet_)
             for (int o = windowFirst_; o <= windowLast_; ++o) offsets.push_back(o);
         std::sort(offsets.begin(), offsets.end());
         offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());

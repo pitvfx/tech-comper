@@ -88,6 +88,9 @@ protected:
     };
 
     static int kernelFrame(const graph::RenderContext& ctx);
+    // Gather kernels: input A's channels the script doesn't write. They pass through unchanged
+    // (copied from A at the kernel's frame), so the node needs A there over the output region.
+    std::vector<std::string> passThroughChannels(const graph::RenderContext& ctx) const;
 
     expr::Backend backend_ = expr::Backend::Auto;
     std::shared_ptr<const expr::Program> program_;

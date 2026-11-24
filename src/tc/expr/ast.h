@@ -11,11 +11,13 @@
 
 namespace tc::expr {
 
-// The last three kinds are created by sema: Convert (implicit or explicit conversion, including
+// Output (created by sema from `out`, `out.rgb`, `out.depth.Z`): the output channels whose
+// variables are listed in `components` (Ast::outputs var ids), float or vecN.
+// The three before it are created by sema too: Convert (implicit or explicit conversion, including
 // scalar -> vector splats), Construct (vecN/matN from components) and Sample (an input read with
 // its channels resolved, replacing the A(...).channel member chain).
 enum class ExprKind { IntLit, RealLit, BoolLit, Name, Unary, Binary, Ternary, Call, Member, Index,
-                      Convert, Construct, Sample };
+                      Convert, Construct, Sample, Output };
 
 // What a Name refers to, resolved by sema.
 enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input };
@@ -38,6 +40,7 @@ struct Expr {
     // IntLit / RealLit / BoolLit
     std::int64_t intValue = 0;
     double realValue = 0.0;
+    char realSuffix = 0;  // RealLit: 'f' (float), 'd' (double) or 0 (untyped until it meets a type)
     bool boolValue = false;
 
     // Name: identifier. Call: callee name. Member: member name ("rgb", "x", "depth").
@@ -126,6 +129,13 @@ struct Ast {
 
     // Filled in by sema: type of each local variable, by id.
     std::vector<Type> varTypes;
+    // Gather kernels: the output channels the code writes (or returns), in order of first use,
+    // each held in a float variable (an id into varTypes) that starts at input A's value.
+    struct OutputChannel {
+        std::string name;  // "rgba.red", "depth.Z"
+        int var = -1;
+    };
+    std::vector<OutputChannel> outputs;
 
     Expr* newExpr(ExprKind kind, SourceLoc loc) {
         Expr& e = exprs.emplace_back();

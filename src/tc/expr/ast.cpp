@@ -88,6 +88,11 @@ std::string dump(const Expr& e, bool types) {
         if (e.builtin > 0) head += " " + std::string(filterName(static_cast<Filter>(e.builtin)));
         return list(head, e.operands);
     }
+    case ExprKind::Output: {
+        std::string head = "out";
+        for (std::size_t i = 0; i < e.channels.size(); ++i) head += (i ? "," : " ") + e.channels[i];
+        return list(head, e.operands);
+    }
     }
     return "?";
 }
