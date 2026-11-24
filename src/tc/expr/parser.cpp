@@ -436,12 +436,26 @@ private:
         case Tok::Minus: op = UnaryOp::Neg; break;
         case Tok::Plus: op = UnaryOp::Plus; break;
         case Tok::Not: op = UnaryOp::Not; break;
-        default: return postfix();
+        default: return power();
         }
         Expr* e = ast_.newExpr(ExprKind::Unary, cur().loc);
         ++pos_;
         e->unaryOp = op;
         e->operands = {unary()};
+        return e;
+    }
+
+    // a ** b = pow(a, b), as in Python: above unary minus on its left (-x**2 = -(x**2)), a unary
+    // operand on its right (2**-1), right-associative (2**3**2 = 2**9). A call named "**" that
+    // sema types as pow, so its messages say '**'.
+    Expr* power() {
+        Expr* base = postfix();
+        if (!at(Tok::StarStar)) return base;
+        DepthGuard guard(*this);
+        Expr* e = ast_.newExpr(ExprKind::Call, cur().loc);
+        ++pos_;
+        e->name = "**";
+        e->operands = {base, unary()};
         return e;
     }
 
