@@ -1,6 +1,9 @@
 #pragma once
 
+#include <memory>
+#include <mutex>
 #include <string_view>
+#include <unordered_map>
 
 #include "tc/core/box.h"
 #include "tc/core/hash.h"
@@ -13,10 +16,32 @@ namespace tc::render {
 
 using image::TileView;
 
-// Pull-based, ROI-driven, tiled evaluator. Single-threaded for now; tiles become TBB tasks later.
+namespace detail {
+class Arena;
+}
+
+struct EvaluatorOptions {
+    // Threads that render tiles: 0 = all logical CPUs, 1 = serial (results are identical; the
+    // order work happens in is not). Without TC_HAS_THREADS the evaluator is always serial.
+    int threads = 0;
+};
+
+// Pull-based, ROI-driven, tiled evaluator. Missing tiles render in parallel (oneTBB): a request
+// fetches its tiles as parallel tasks, each tile's render pulls its inputs the same way, and
+// threads that need a tile another thread is rendering help with that render instead of
+// rendering it again. Every tile renders once per key.
+//
+// The public calls may be made from several threads at once. Nodes must not be changed (setters,
+// inputs) while a call is running.
 class Evaluator {
 public:
-    explicit Evaluator(TileCache& cache) : cache_(cache) {}
+    explicit Evaluator(TileCache& cache, EvaluatorOptions options = {});
+    ~Evaluator();
+    Evaluator(const Evaluator&) = delete;
+    Evaluator& operator=(const Evaluator&) = delete;
+
+    // Threads used (1 without TC_HAS_THREADS).
+    int threads() const;
 
     // Pixels of `node` inside roi (zero outside its RoD). A null node yields a buffer with no channels.
     image::ImageBuffer readRegion(const graph::Node* node, const graph::RenderContext& ctx,
@@ -34,8 +59,14 @@ public:
     core::Hash nodeHash(const graph::Node& node, const graph::RenderContext& ctx) const;
 
 private:
+    struct InFlight;
+
     // Follows isIdentity() upstream to the node that actually renders (may return null).
     static const graph::Node* resolveIdentity(const graph::Node* node, const graph::RenderContext& ctx);
+
+    // The public calls without entering the arena (they are called from inside it).
+    image::ImageBuffer readRegionIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
+    TileView viewIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
 
     TilePtr getTile(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey,
                     image::TileCoord tile);
@@ -44,6 +75,10 @@ private:
                                                const core::Box2i& box);
 
     TileCache& cache_;
+    std::unique_ptr<detail::Arena> arena_;
+    // Renders in progress, by tile key (by node key for whole-image nodes).
+    std::mutex inFlightMutex_;
+    std::unordered_map<core::Hash, std::shared_ptr<InFlight>> inFlight_;
 };
 
 }  // namespace tc::render

@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -60,6 +61,31 @@ TEST_CASE("callOnce inside nested parallel loops can't wait on itself", "[render
         });
         REQUIRE(inner == 256);
         REQUIRE(outer == 64);
+    }
+}
+
+TEST_CASE("A throw in one loop never cuts short a loop nested in another item", "[render][threads]") {
+    // Item 0 throws while the others run a shared computation that is itself a loop. That
+    // computation must either be complete or not have run: never "done" with items skipped.
+    Arena arena(0);
+    for (int round = 0; round < 50; ++round) {
+        OnceFlag flag;
+        std::atomic<int> inner{0};
+        std::atomic<bool> done{false};
+        CHECK_THROWS_AS(arena.execute([&] {
+                            parallelFor(64, [&](int i) {
+                                if (i == 0) {
+                                    std::this_thread::sleep_for(std::chrono::microseconds(200));
+                                    throw std::runtime_error("one tile failed");
+                                }
+                                callOnce(flag, [&] {
+                                    parallelFor(2000, [&](int) { ++inner; });
+                                    done = true;
+                                });
+                            });
+                        }),
+                        std::runtime_error);
+        if (done) REQUIRE(inner == 2000);
     }
 }
 

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cmath>
 #include <map>
+#include <stdexcept>
 
 #include "tc/graph/graph.h"
 #include "tc/nodes/constant.h"
@@ -14,6 +15,12 @@ using tc::core::Box2i;
 using tc::graph::RenderContext;
 
 namespace {
+
+// Render code may run on any of the evaluator's threads, where Catch2 assertions aren't safe: a
+// failed check throws instead, and the exception reaches the test through the evaluator.
+void renderCheck(bool ok, const char* what) {
+    if (!ok) throw std::logic_error(what);
+}
 
 // Test node: channel "v" = x + 10000 * y, counts rendered tiles.
 class Ramp final : public tc::graph::Node {
@@ -73,7 +80,7 @@ public:
     }
     void renderTile(const RenderContext&, std::span<const tc::image::ImageBuffer> inputs,
                     tc::image::ImageBuffer& out) const override {
-        REQUIRE(inputs.size() == 2);
+        renderCheck(inputs.size() == 2, "FrameSum: two input frames");
         const Box2i& b = out.bounds();
         for (int y = b.y1; y < b.y2; ++y)
             for (int x = b.x1; x < b.x2; ++x) out.at(0, x, y) = inputs[0].at(0, x, y) + inputs[1].at(0, x, y);
@@ -93,7 +100,7 @@ public:
     }
     void renderTileViews(const RenderContext&, std::span<const tc::image::TileView> inputs,
                          tc::image::ImageBuffer& out) const override {
-        REQUIRE(inputs.size() == 1);
+        renderCheck(inputs.size() == 1, "ShiftBack: one input frame");
         ++renders;
         const auto& in = inputs[0];
         const int c = in.channelIndex("v");
@@ -288,12 +295,12 @@ public:
         ++renders;
         lastBox = out.bounds();
         const Box2i rod = getRegionOfDefinition(ctx);
-        REQUIRE(out.bounds() == rod);
-        REQUIRE(inputs[0].bounds() == rod);
+        renderCheck(out.bounds() == rod, "Mirror: renders the whole RoD");
+        renderCheck(inputs[0].bounds() == rod, "Mirror: gets the whole input");
         for (int y = rod.y1; y < rod.y2; ++y)
             for (int x = rod.x1; x < rod.x2; ++x) out.at(0, x, y) = inputs[0].at(0, rod.x1 + rod.x2 - 1 - x, y);
     }
-    mutable int renders = 0;
+    mutable std::atomic<int> renders{0};
     mutable Box2i lastBox;
 };
 

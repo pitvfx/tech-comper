@@ -24,12 +24,18 @@ void parallelFor(int n, const std::function<void(int)>& body) {
     }
     // simple_partitioner + grain 1: one task per item. The items are heavy and uneven (a tile at
     // the frame's edge, a strip of sky vs one of geometry), so chunking them would idle threads.
+    //
+    // An isolated context: by default a throw in one loop cancels every loop nested in it, also
+    // those running inside another item's tile render, and a cancelled loop returns normally with
+    // items skipped. That render would then finish with holes and be cached. Isolated, a loop
+    // either runs every item or throws; a failure only skips items that haven't started.
+    tbb::task_group_context context(tbb::task_group_context::isolated);
     tbb::parallel_for(
         tbb::blocked_range<int>(0, n, 1),
         [&](const tbb::blocked_range<int>& r) {
             for (int i = r.begin(); i != r.end(); ++i) body(i);
         },
-        tbb::simple_partitioner());
+        tbb::simple_partitioner(), context);
 }
 
 struct OnceFlag::Impl {
