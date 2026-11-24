@@ -9,7 +9,9 @@ add_library(tc_app_ui STATIC
   node_graph_view.cpp
   node_item.cpp
   properties_panel.cpp
-  theme.cpp)
+  theme.cpp
+  viewer_panel.cpp
+  viewer_widget.cpp)
 add_library(tc::app_ui ALIAS tc_app_ui)
 set_target_properties(tc_app_ui PROPERTIES AUTOMOC ON)
 # Qt's `slots`/`signals`/`emit` macros would clash with engine names (TileView::Desc::slots).

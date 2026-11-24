@@ -1,4 +1,4 @@
-add_executable(tc_app_tests main.cpp test_node_graph.cpp)
+add_executable(tc_app_tests main.cpp test_node_graph.cpp test_viewer.cpp)
 target_link_libraries(tc_app_tests PRIVATE Catch2::Catch2 tc::app_ui)
 tc_target_warnings(tc_app_tests)
 catch_discover_tests(tc_app_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
