@@ -88,6 +88,7 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     if (err.empty()) {
         fs::rename(tmp, dest, ec);
         if (ec) err = "can't write " + path + ": " + ec.message();
+        else bumpFileWriteGeneration();  // Reads of it in this process look again
     }
     if (!err.empty()) fs::remove(tmp, ec);
     return err;

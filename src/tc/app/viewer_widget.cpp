@@ -135,17 +135,30 @@ void ViewerWidget::rebuildDisplay() {
         if (!(s > 0.0f)) return lut_[0];  // also NaN
         return lut_[s >= 4096.0f ? 4096 : static_cast<std::size_t>(s)];
     };
-    for (int r = 0; r < h; ++r) {
-        const int y = box_.y2 - 1 - r;  // the top row is the highest y
-        auto* line = reinterpret_cast<std::uint32_t*>(image_.scanLine(r));
-        for (int i = 0; i < w; ++i) {
-            const image::TileView::Pixel p = view_.pixel(box_.x1 + i, y);
-            const std::uint32_t rv = ch[0] >= 0 ? display(p[ch[0]]) : 0;
-            const std::uint32_t gv = ch[1] >= 0 ? display(p[ch[1]]) : 0;
-            const std::uint32_t bv = ch[2] >= 0 ? display(p[ch[2]]) : 0;
-            line[i] = 0xff000000u | (rv << 16) | (gv << 8) | bv;
+    // Bands of rows in parallel; along a row, one tile lookup per tile, then plain pointers.
+    constexpr int kBand = 16;
+    const int bytesPerLine = static_cast<int>(image_.bytesPerLine());
+    std::uint8_t* bits = image_.bits();  // detaches once, here, not per thread
+    evaluator_.parallelFor((h + kBand - 1) / kBand, [&](int band) {
+        for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
+            const int y = box_.y2 - 1 - r;  // the top row is the highest y
+            auto* line = reinterpret_cast<std::uint32_t*>(bits + static_cast<std::ptrdiff_t>(r) * bytesPerLine);
+            for (int x = box_.x1; x < box_.x2;) {
+                const int end = std::min(box_.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
+                const image::TileView::Pixel p = view_.pixel(x, y);
+                const float* src[3];
+                for (int k = 0; k < 3; ++k) src[k] = ch[k] >= 0 && p.planes ? p.planes[ch[k]] + p.offset : nullptr;
+                std::uint32_t* dst = line + (x - box_.x1);
+                for (int i = 0; i < end - x; ++i) {
+                    const std::uint32_t rv = src[0] ? display(src[0][i]) : lut_[0];
+                    const std::uint32_t gv = src[1] ? display(src[1][i]) : lut_[0];
+                    const std::uint32_t bv = src[2] ? display(src[2][i]) : lut_[0];
+                    dst[i] = 0xff000000u | (rv << 16) | (gv << 8) | bv;
+                }
+                x = end;
+            }
         }
-    }
+    });
 }
 
 void ViewerWidget::fit() {

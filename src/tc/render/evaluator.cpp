@@ -47,6 +47,12 @@ std::vector<image::TileCoord> tilesOf(const core::Box2i& box) {
 
 core::Hash tileKey(core::Hash nodeKey, image::TileCoord c) { return core::Hasher().add(nodeKey).add(c.tx).add(c.ty).value(); }
 
+// The cache's owner of a node's tiles at a frame: a new key for it (a knob edit) supersedes the
+// old tiles (TileCache versions). By address: the node's identity while it lives.
+core::Hash ownerKey(const graph::Node& node, const graph::RenderContext& ctx) {
+    return core::Hasher().add(reinterpret_cast<std::uintptr_t>(&node)).add(ctx.frame).value();
+}
+
 }  // namespace
 
 // A render in progress. Threads that need it wait on (and help with) `once`; the result stays
@@ -62,6 +68,10 @@ Evaluator::Evaluator(TileCache& cache, EvaluatorOptions options)
 Evaluator::~Evaluator() = default;
 
 int Evaluator::threads() const { return arena_->concurrency(); }
+
+void Evaluator::parallelFor(int n, const std::function<void(int)>& body) {
+    arena_->execute([&] { detail::parallelFor(n, body); });
+}
 
 image::ImageBuffer Evaluator::readRegion(const graph::Node* node, const graph::RenderContext& ctx,
                                          const core::Box2i& roi) {
@@ -210,12 +220,12 @@ TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& 
                 cut[static_cast<std::size_t>(i)] = std::move(tile);
             });
             for (std::size_t i = 0; i < coords.size(); ++i) {
-                cache_.insert(tileKey(nodeKey, coords[i]), cut[i]);
+                cache_.insert(tileKey(nodeKey, coords[i]), cut[i], ownerKey(node, ctx), nodeKey);
                 flight->tiles.emplace_back(coords[i], std::move(cut[i]));
             }
         } else {
             TilePtr tile = render(node, ctx, image::tileBox(t).intersect(rod));
-            cache_.insert(key, tile);
+            cache_.insert(key, tile, ownerKey(node, ctx), nodeKey);
             flight->tiles.emplace_back(t, std::move(tile));
         }
     });
@@ -228,9 +238,11 @@ TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& 
 
 namespace {
 
-// A render's output, cleared (pixels a node doesn't write are 0). A whole image is cleared in
-// parallel: at 2K, 5 channels, that's ~40 MB (~19 ms on one thread).
+// A render's output, cleared (pixels a node doesn't write are 0) unless the node writes every
+// pixel. A whole image is cleared in parallel: at 2K, 5 channels, that's ~40 MB (~19 ms on one thread).
 std::shared_ptr<image::ImageBuffer> outputBuffer(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box) {
+    if (node.writesEveryPixel(ctx))
+        return std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx), image::ImageBuffer::Uninitialized{});
     if (!node.rendersWholeImage()) return std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
     auto out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx), image::ImageBuffer::Uninitialized{});
     constexpr int kRows = 64;

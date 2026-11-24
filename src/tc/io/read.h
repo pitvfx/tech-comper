@@ -3,7 +3,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <mutex>
+#include <chrono>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -19,7 +20,10 @@ namespace tc::io {
 //
 // The path may contain a frame pattern: "plate.####.exr" or "plate.%04d.exr".
 // A missing or unreadable file gives an empty RoD and no channels (header()->error says why).
-// Changing the file on disk (mtime/size) changes the cache key and re-reads it.
+// Changing the file on disk (mtime/size) changes the cache key and re-reads it. The file is
+// checked again at most every kRecheck (a header is asked for per strip of every render: ~3000
+// stat calls per 1080p frame cost ~13 ms), at once after this process writes any file
+// (writeImage), and on reload().
 class Read final : public graph::Node {
 public:
     struct Header {
@@ -35,6 +39,8 @@ public:
         int fileFlip = 0;  // file y = fileFlip - 1 - y
     };
 
+    static constexpr std::chrono::milliseconds kRecheck{500};
+
     explicit Read(std::string path) : Node(0), path_(std::move(path)) {}
 
     const std::string& path() const { return path_; }
@@ -42,6 +48,9 @@ public:
     void setPath(std::string path);
     std::string resolvePath(double frame) const;
     std::shared_ptr<const Header> header(double frame) const;
+    // Forget what is known about the files: the next request checks them on disk. Notifies the
+    // graph (pixels may change).
+    void reload();
 
     std::string_view typeName() const override { return "Read"; }
     // A frame is read in one go (see renderTile): the evaluator then cuts it into tiles.
@@ -56,8 +65,13 @@ public:
 
 private:
     std::string path_;
-    mutable std::mutex mutex_;
-    mutable std::unordered_map<std::string, std::shared_ptr<const Header>> headers_;
+    struct Entry {
+        std::shared_ptr<const Header> header;
+        std::chrono::steady_clock::time_point checked;
+        std::uint64_t generation = 0;  // fileWriteGeneration() when checked
+    };
+    mutable std::shared_mutex mutex_;
+    mutable std::unordered_map<std::string, Entry> headers_;
 };
 
 }  // namespace tc::io

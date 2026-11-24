@@ -1,0 +1,51 @@
+// Re-rendering after a knob edit: the interactive loop (the app's viewer does this per edit).
+//   ./build/release-native/tests/tc_tests "Expression 1080p re-render*"
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <vector>
+
+#include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
+
+using tc::core::Box2i;
+
+TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") {
+    const Box2i hd{0, 0, 1920, 1080};
+    const char* scripts[] = {
+        "input s; param float gain = 1.0; out.rgb = s(x, y).rgb * gain;",
+        "input s; param float gain = 1.0; out = s(x, y) * gain;",
+        "param float gain = 1.0; out = vec4(gain);",
+        "input s; param float gain = 1.0; vec3 a = vec3(0.0);\n"
+        "for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) a += s(x + i, y + j).rgb;\n"
+        "out.rgb = a / 81.0 * gain;",
+    };
+    for (int threads : {0, 1}) {
+        tc::render::TileCache cache(std::size_t{2} << 30);
+        tc::render::Evaluator ev(cache, {threads});
+        tc::graph::Graph g;
+        // The input: rgba + depth.Z, cached before timing (as a Read's frame would be).
+        auto& src = g.create<tc::nodes::Expression>();
+        src.setFormat(hd);
+        REQUIRE(src.setSource("out = vec4(float(x), float(y), 0.5, 1.0); out.depth.Z = 3.0;").empty());
+        (void)ev.view(&src, {1}, hd);
+        for (const char* s : scripts) {
+            auto& e = g.create<tc::nodes::Expression>();
+            e.setFormat(hd);
+            REQUIRE(e.setSource(s).empty());
+            if (e.inputCount()) REQUIRE(g.connect(e, 0, &src));
+            std::vector<double> t;
+            for (int i = 0; i < 9; ++i) {
+                e.setParam("gain", {1.0 + i * 0.01});
+                const auto t0 = std::chrono::steady_clock::now();
+                (void)ev.view(&e, {1}, hd);
+                t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+            std::sort(t.begin(), t.end());
+            std::printf("threads %2d  %7.2f ms  %s\n", ev.threads(), t[t.size() / 2], s);
+        }
+    }
+}

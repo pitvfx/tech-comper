@@ -86,6 +86,11 @@ public:
     // getRegionsOfInterest(ctx, RoD)) and caches every tile of the result.
     virtual bool rendersWholeImage() const { return false; }
 
+    // True if renderTile / renderTileViews writes every pixel of every channel of `out` (of its
+    // region, for ViewNodes): the evaluator then doesn't clear the buffer first. Clearing fresh
+    // tiles cost ~4 ms per 1080p frame of 5 channels on one thread. Default false (out starts at 0).
+    virtual bool writesEveryPixel(const RenderContext&) const { return false; }
+
     // If the output is exactly one input, return its index; the evaluator then skips this node.
     virtual std::optional<int> isIdentity(const RenderContext&) const { return std::nullopt; }
 

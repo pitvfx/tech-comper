@@ -15,6 +15,14 @@ Saved 2026-11-24, when the UI work started.
 - Knob expressions and links (`gain = other.gain * 2`).
 
 ## Speed
+- Done 2026-11-24: release app build, parallel viewer display, plane memory pool (huge pages,
+  reuse), no clearing of fully written outputs, superseded tiles dropped, Read rechecks files at
+  most every 500 ms, JIT at O3. Knob edit -> image at 1080p: 45 -> 8.5 ms (gain script).
+- Neighbourhood reads (`src(x + i, y + j)` in loops): each read redoes the edge clamp and the
+  row-table lookup. 9x9 box blur, 1080p, 12 threads: 73 ms. Ideas: hoist the row lookup per
+  row of taps, an interior fast path without clamps, SIMD across x for exact reads.
+- Viewer: render only what's visible (region of the RoD, and lower resolution when zoomed out).
+- Background rendering with cancellation (also in UI): heavy scripts shouldn't block knob drags.
 - Per-frame hoisting: compute values that depend only on the frame loop counter and uniforms
   (camera math inside `for (f ...)`) once per call, not per pixel.
 - Flat-frame caching for read-heavy scripts: measured target 1.55x on the reprojection

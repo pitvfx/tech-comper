@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -47,6 +48,11 @@ public:
 
     // Threads used (1 without TC_HAS_THREADS).
     int threads() const;
+
+    // Calls body(i) for i in [0, n) on the evaluator's threads, in any order (serial without
+    // threads), for work next to rendering: e.g. a viewer converting pixels for display. Items
+    // should be coarse (rows or bands, not pixels).
+    void parallelFor(int n, const std::function<void(int)>& body);
 
     // Pixels of `node` inside roi (zero outside its RoD). A null node yields a buffer with no channels.
     image::ImageBuffer readRegion(const graph::Node* node, const graph::RenderContext& ctx,

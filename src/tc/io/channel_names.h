@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -21,5 +22,10 @@ std::string fileChannelName(std::string_view tcName);
 // "plate.0007.exr" (the frame is rounded; negative frames get a '-'). Paths without one are
 // returned as they are.
 std::string resolveFramePath(const std::string& pattern, double frame);
+
+// Counts files written by this process (writeImage). Reads check their file again when it moves,
+// so a file written here is seen at once; changes from other programs within Read's recheck interval.
+std::uint64_t fileWriteGeneration();
+void bumpFileWriteGeneration();
 
 }  // namespace tc::io
