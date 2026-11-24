@@ -27,10 +27,27 @@ struct ParamInfo {
     SourceLoc loc;  // the name in the source
 };
 
+// `param@(f)` reads: the host fills, per call, the first frame of the tables (host uniform
+// frame0Uniform, an int) and one table per param over consecutive frames from it (tableUniforms[k]
+// for params[k], an index into Program::params). Frames outside the table read its nearest end.
+// Exact offsets from `frame` span [minOffset, maxOffset]; `computed` frames need the node's frame
+// window.
+inline constexpr int kMaxParamFrames = 65536;
+struct ParamFrames {
+    std::vector<int> params;
+    std::vector<int> tableUniforms;
+    int frame0Uniform = -1;
+    int minOffset = 0, maxOffset = 0;  // valid when `exact`
+    bool exact = false, computed = false;
+    SourceLoc computedAt;
+    bool used() const { return !params.empty(); }
+};
+
 // A compiled kernel. Immutable and thread-safe: share it between tiles and threads.
 struct Program {
     HostInterface host;             // the host's uniforms, then one per param
     std::vector<ParamInfo> params;  // in declaration order
+    ParamFrames paramFrames;
     ir::Function function;
     std::vector<InputAccess> access;  // per input
     InterpCode interp;

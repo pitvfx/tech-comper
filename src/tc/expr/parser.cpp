@@ -430,6 +430,15 @@ private:
                 m->operands = {e};
                 ++pos_;
                 e = m;
+            } else if (at(Tok::At)) {  // gain@(frame - 1): a param at another frame
+                if (e->kind != ExprKind::Name) error(loc, "'@(...)' reads a param at another frame; put it after the param's name");
+                ++pos_;
+                Expr* a = ast_.newExpr(ExprKind::AtFrame, e->loc);
+                a->name = e->name;
+                expect(Tok::LParen, "after '@' (the frame: name@(frame - 1))");
+                a->operands = {expression()};
+                expect(Tok::RParen, "to close the frame");
+                e = a;
             } else if (at(Tok::LBracket)) {
                 ++pos_;
                 Expr* ix = ast_.newExpr(ExprKind::Index, loc);

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "tc/graph/graph.h"
+#include "tc/io/chan.h"
 #include "tc/io/channel_names.h"
 #include "tc/io/read.h"
 #include "tc/io/write.h"
@@ -35,6 +36,9 @@ options:
   --frames A[-B]          Frame or range                               (default 1)
   --param NAME=V[,V..]    Set a param (knob) to a constant
   --key NAME@F=V[,V..]    Key a param at frame F (repeat for more keys)
+  --keys-file NAMES=PATH  Keys from a column file (frame, then values; '#' comments; Nuke .chan
+                          exports work): the values go to the listed params in order, as many
+                          as each has components, e.g. camPos,camRot,focal=shot.chan
   --interp MODE           Interpolation of keys: smooth, linear, constant (default smooth)
   --format W,H            The image size for scripts without inputs; with inputs, the first
                           input's file format is used (and written as the display window)
@@ -78,6 +82,11 @@ std::vector<std::string> splitComma(const std::string& s) {
     return out;
 }
 
+struct KeysFile {
+    std::vector<std::string> params;
+    std::string path;
+};
+
 struct ParamSet {
     std::string name;
     bool key = false;
@@ -92,6 +101,7 @@ int main(int argc, char** argv) {
     std::string script, scriptName = "<--expr>", outPattern;
     std::vector<std::pair<std::string, std::string>> inputs;
     std::vector<ParamSet> params;
+    std::vector<KeysFile> keyFiles;
     tc::graph::Interp interp = tc::graph::Interp::Smooth;
     int first = 1, last = 1, threads = 0, cacheMb = 4096;
     Box2i format;
@@ -156,6 +166,10 @@ int main(int argc, char** argv) {
             p.name = lhs;
             if (!parseNumbers(sv.c_str() + eq + 1, p.values)) return fail("bad values in " + sv);
             params.push_back(std::move(p));
+        } else if (a == "--keys-file") {
+            const auto eq = sv.find('=');
+            if (eq == std::string::npos || eq == 0) return fail("--keys-file takes NAME[,NAME...]=PATH, got " + sv);
+            keyFiles.push_back({splitComma(sv.substr(0, eq)), sv.substr(eq + 1)});
         } else if (a == "--interp") {
             if (sv == "smooth") interp = tc::graph::Interp::Smooth;
             else if (sv == "linear") interp = tc::graph::Interp::Linear;
@@ -214,6 +228,32 @@ int main(int argc, char** argv) {
         for (const ParamSet& p : params) {
             if (p.key) expr.setParamKey(p.name, p.frame, p.values, interp);
             else expr.setParam(p.name, p.values);
+        }
+        for (const KeysFile& kf : keyFiles) {
+            tc::io::ChanTable table;
+            if (const std::string err = tc::io::readChanFile(kf.path, table); !err.empty()) {
+                std::fprintf(stderr, "tc-render: %s\n", err.c_str());
+                return 1;
+            }
+            std::size_t need = 0;
+            for (const std::string& name : kf.params) {
+                const tc::graph::Knob* k = expr.knob(name);
+                if (!k) throw std::invalid_argument("--keys-file: the script has no param '" + name + "'");
+                need += static_cast<std::size_t>(k->components());
+            }
+            if (table.values.front().size() != need)
+                throw std::invalid_argument("--keys-file " + kf.path + ": the params need " + std::to_string(need) + " values per row, the file has " +
+                                            std::to_string(table.values.front().size()));
+            for (std::size_t r = 0; r < table.frames.size(); ++r) {
+                std::size_t col = 0;
+                for (const std::string& name : kf.params) {
+                    const std::size_t n = static_cast<std::size_t>(expr.knob(name)->components());
+                    expr.setParamKey(name, table.frames[r], std::vector<double>(table.values[r].begin() + std::ptrdiff_t(col),
+                                                                                table.values[r].begin() + std::ptrdiff_t(col + n)), interp);
+                    col += n;
+                }
+            }
+            std::printf("keys    %zu rows from %s\n", table.frames.size(), kf.path.c_str());
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "tc-render: %s\n", e.what());

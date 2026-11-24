@@ -4,10 +4,12 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 
 #include "tc/graph/graph.h"
+#include "tc/io/chan.h"
 #include "tc/io/channel_names.h"
 #include "tc/io/read.h"
 #include "tc/io/write.h"
@@ -127,4 +129,28 @@ TEST_CASE("writeFrame renders a script per frame into a pattern", "[io][write]")
         CHECK(ev.sample(read, RenderContext{double(f)}, 7, 150, "rgba.green") == 150.0f * float(f));  // gain = frame here
         CHECK(ev.sample(read, RenderContext{double(f)}, 7, 150, "rgba.blue") == float(f) * float(f));
     }
+}
+
+TEST_CASE("Column (.chan) files of keys", "[io][write]") {
+    TempDir dir;
+    const std::string path = dir.file("cam.chan");
+    {
+        std::ofstream f(path);
+        f << "# frame tx ty tz rx ry rz\n1001 1.5 2 3 0 90 0\n\n1002\t1.75 2 3.5 0 91 0\n";
+    }
+    tc::io::ChanTable t;
+    REQUIRE(tc::io::readChanFile(path, t).empty());
+    CHECK(t.frames == std::vector<double>{1001, 1002});
+    CHECK(t.values[1] == std::vector<double>{1.75, 2, 3.5, 0, 91, 0});
+    {
+        std::ofstream f(path);
+        f << "1 2 3\n4 5\n";
+    }
+    CHECK(tc::io::readChanFile(path, t) == path + ":2: 2 columns, but the first row has 3");
+    {
+        std::ofstream f(path);
+        f << "1 2 x\n";
+    }
+    CHECK(tc::io::readChanFile(path, t).find(":1: expected a number") != std::string::npos);
+    CHECK(tc::io::readChanFile(dir.file("none.chan"), t).find("can't read") == 0);
 }

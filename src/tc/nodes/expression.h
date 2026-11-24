@@ -143,6 +143,8 @@ private:
     // Gather kernels: the first input's channels the script doesn't write. They pass through unchanged
     // (copied from A at the kernel's frame), so the node needs A there over the output region.
     std::vector<std::string> passThroughChannels(const graph::RenderContext& ctx) const;
+    // Absolute frames [first, last] the param@(f) tables cover at ctx (program_ must use them).
+    std::pair<int, int> paramFrameRange(const graph::RenderContext& ctx) const;
 
     void renderGather(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                       image::ImageBuffer& out, const core::Box2i& region) const;

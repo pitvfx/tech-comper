@@ -321,3 +321,51 @@ TEST_CASE("Params: int, bool and array params reach the kernel; host uniforms st
         e.setParam("dx", {1.0});
     }
 }
+
+TEST_CASE("Params at other frames: param@(f)", "[expr][params]") {
+    auto err = [&](const std::string& src) { return firstError(compileGather(src)); };
+    CHECK(err("out = vec4(gain@(frame));") == "1:12 'gain'@(...) reads a param at another frame, but 'gain' isn't a param");
+    CHECK(err("param float t[3];\nout = vec4(t@(frame));") == "2:12 array params can't be read at another frame ('t' is an array)");
+    CHECK(err("param float g;\nout = vec4(g@(1.5));") == "2:15 the frame in g@(...) must be an int, found float; use int(...)");
+    CHECK(err("param float g;\nout = vec4(in@(frame));").find("'in'@(...) reads a param") != std::string::npos);
+
+    // Exact offsets give the table's frames; computed ones need the frame window.
+    const auto exact = compileGather("param float g;\nparam vec2 p;\nout = vec4(g@(frame - 2) + g@(frame + 3) + p@(1 + frame).x + g);");
+    REQUIRE(exact.ok());
+    const auto& pf = exact.program->paramFrames;
+    CHECK(pf.used());
+    CHECK(pf.exact);
+    CHECK_FALSE(pf.computed);
+    CHECK(pf.minOffset == -2);
+    CHECK(pf.maxOffset == 3);
+    CHECK(pf.params.size() == 2);
+    const auto computed = compileGather("param float g;\nfloat s = 0.0;\nfor (int f = frame - 4; f <= frame; f++) s += g@(f);\nout = vec4(s);");
+    REQUIRE(computed.ok());
+    CHECK(computed.program->paramFrames.computed);
+    CHECK_FALSE(computed.program->paramFrames.exact);
+}
+
+TEST_CASE("Params at other frames render per frame; computed frames use the frame window", "[expr][params][node]") {
+    tc::graph::Graph g;
+    auto& ramp = g.create<Ramp>();
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setInput("A", &ramp);
+    REQUIRE(e.setSource("input A;\nparam float g;\nout = vec4(g@(frame - 1), g, g@(frame + 2), 1.0);").empty());
+    for (int f = 0; f <= 20; ++f) e.setParamKey("g", f, {double(f * f)}, Interp::Linear);
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    for (const auto backend : {tc::expr::Backend::Interpreter, tc::expr::Backend::Auto}) {
+        e.setBackend(backend);
+        CHECK(ev.sample(e, RenderContext{5.0}, 3, 3, "rgba.red") == 16.0f);
+        CHECK(ev.sample(e, RenderContext{5.0}, 3, 3, "rgba.green") == 25.0f);
+        CHECK(ev.sample(e, RenderContext{5.0}, 3, 3, "rgba.blue") == 49.0f);
+    }
+    // A sum over computed frames: the window decides which frames are evaluated.
+    const auto& d = e.setSource("input A;\nparam float g;\nfloat s = 0.0;\nfor (int f = frame - 2; f <= frame; f++) s += g@(f);\nout = vec4(s);");
+    REQUIRE(d.size() == 1);
+    CHECK(d[0].severity == tc::expr::Diagnostic::Severity::Warning);
+    CHECK(d[0].line == 4);
+    e.setFrameWindow(-2, 0);
+    CHECK(e.diagnostics().empty());
+    CHECK(ev.sample(e, RenderContext{5.0}, 3, 3, "rgba.red") == 9.0f + 16.0f + 25.0f);
+}

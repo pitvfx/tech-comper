@@ -41,5 +41,13 @@ if(TC_BUILD_TESTS)
     set_tests_properties(tc-render.readback PROPERTIES FIXTURES_REQUIRED tc_render_out PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.75\n")
     add_test(NAME tc-render.no-format COMMAND tc-render --expr "out = 1.0;" --out ${_out})
     set_tests_properties(tc-render.no-format PROPERTIES WILL_FAIL TRUE)
+    # Keys from a column file: gain 0.5 at frame 1, 0.75 at frame 2.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_keys.chan" "# frame gain\n1 0.5\n2 0.75\n")
+    set(_keys_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_keys.####.exr")
+    add_test(NAME tc-render.keys-file COMMAND tc-render --expr "param float gain; out = vec4(gain);" --format 64,32
+             --keys-file "gain=${CMAKE_CURRENT_BINARY_DIR}/tc_render_keys.chan" --frames 1-2 --out ${_keys_out})
+    set_tests_properties(tc-render.keys-file PROPERTIES FIXTURES_SETUP tc_render_keys PASS_REGULAR_EXPRESSION "keys +2 rows")
+    add_test(NAME tc-render.keys-readback COMMAND tc-sample --read ${_keys_out} --frame 2 --expr "input k; out = k(x, y);" 10 10 rgba.red)
+    set_tests_properties(tc-render.keys-readback PROPERTIES FIXTURES_REQUIRED tc_render_keys PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.75\n")
   endif()
 endif()

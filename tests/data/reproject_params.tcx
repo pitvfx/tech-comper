@@ -1,0 +1,46 @@
+// Reprojection cleanup with the cameras as animated params (keyed per frame, e.g. from a .chan
+// file), read at other frames with param@(f). Same algorithm and pixels as reproject_sample.tcx,
+// which gets the cameras as host arrays instead. Needs a frame window of [-offset, offset].
+//
+// Input plate: rgba + depth.Z (camera-space depth in cm).
+
+input plate;
+param int offset = 10;
+param double focal;      // mm
+param double sensorW;    // mm
+param double sensorH;    // mm
+param dvec3 camPos;      // cm
+param dmat3 camR;        // camera -> world rotation, row-major
+
+double d = plate(x, y).depth.Z;
+if (!(d > 0.0 && d < 1e30)) return vec4(0.0);
+
+// Pixel -> camera space (camera looks down -Z) -> world, with this frame's camera.
+double vx = ((double(x) + 0.5) / width - 0.5) * sensorW / focal * d;
+double vy = ((double(y) + 0.5) / height - 0.5) * sensorH / focal * d;
+dvec3 w = camR * dvec3(vx, vy, -d) + camPos;
+
+dvec3 sum = dvec3(0.0);
+int n = 0;
+for (int f = frame - offset; f <= frame + offset; f++) {
+    if (f == frame) continue;
+
+    // World -> camera space of frame f, then project.
+    dvec3 q = transpose(camR@(f)) * (w - camPos@(f));
+    if (q.z >= 0.0) continue;  // behind the camera
+    double z = -q.z;
+    double px = ((q.x * focal@(f) / z) / sensorW@(f) + 0.5) * width - 0.5;
+    double py = ((q.y * focal@(f) / z) / sensorH@(f) + 0.5) * height - 0.5;
+    if (px < 0.0 || py < 0.0 || px > width - 1 || py > height - 1) continue;
+
+    // Occlusion: the nearest depth sample must be within 1 % of the projected depth.
+    double dn = plate(int(floor(px + 0.5)), int(floor(py + 0.5)), f).depth.Z;
+    if (abs(dn - z) > 0.01 * z) continue;
+
+    sum += plate(px + 0.5, py + 0.5, f).rgb;
+    n++;
+}
+
+double alpha = double(n) / (2 * offset);
+if (n > 0) return vec4(sum / double(n), alpha);
+return vec4(0.0, 0.0, 0.0, alpha);
