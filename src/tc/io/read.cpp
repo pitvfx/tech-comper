@@ -28,12 +28,6 @@ OIIO::ImageCache& imageCache() {
     return *cache;
 }
 
-std::string padFrame(long frame, std::size_t width) {
-    std::string s = std::to_string(std::labs(frame));
-    if (s.size() < width) s.insert(0, width - s.size(), '0');
-    if (frame < 0) s.insert(0, "-");
-    return s;
-}
 
 std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
     auto h = std::make_shared<Read::Header>();
@@ -66,22 +60,7 @@ std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
 
 }  // namespace
 
-std::string Read::resolvePath(double frame) const {
-    const long f = std::lround(frame);
-
-    if (const auto hash = path_.find('#'); hash != std::string::npos) {
-        auto end = path_.find_first_not_of('#', hash);
-        if (end == std::string::npos) end = path_.size();
-        return path_.substr(0, hash) + padFrame(f, end - hash) + path_.substr(end);
-    }
-    if (const auto pct = path_.find('%'); pct != std::string::npos) {
-        std::size_t i = pct + 1, width = 0;
-        if (i < path_.size() && path_[i] == '0') ++i;
-        while (i < path_.size() && path_[i] >= '0' && path_[i] <= '9') width = width * 10 + std::size_t(path_[i++] - '0');
-        if (i < path_.size() && path_[i] == 'd') return path_.substr(0, pct) + padFrame(f, width) + path_.substr(i + 1);
-    }
-    return path_;
-}
+std::string Read::resolvePath(double frame) const { return resolveFramePath(path_, frame); }
 
 std::shared_ptr<const Read::Header> Read::header(double frame) const {
     const std::string path = resolvePath(frame);

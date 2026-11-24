@@ -42,7 +42,7 @@ tc_target_warnings(tc_tests)
 target_compile_definitions(tc_tests PRIVATE TC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 if(TC_ENABLE_IO)
-  target_sources(tc_tests PRIVATE test_read.cpp)
+  target_sources(tc_tests PRIVATE test_read.cpp test_write.cpp)
   # Tests write their own fixture images with OIIO.
   target_link_libraries(tc_tests PRIVATE tc::io OpenImageIO::OpenImageIO)
 endif()

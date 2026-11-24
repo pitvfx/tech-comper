@@ -1,0 +1,267 @@
+// tc-render: run a script (Expression node) on named input files over a frame range and write
+// the results, through the tiled, cached, threaded evaluator.
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "tc/graph/graph.h"
+#include "tc/io/channel_names.h"
+#include "tc/io/read.h"
+#include "tc/io/write.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
+
+namespace {
+
+constexpr const char* kUsage = R"(usage: tc-render --script FILE | --expr SCRIPT  --out PATTERN  [options]
+
+Runs a script on its inputs for each frame and writes the result (all its channels, or
+--channels) to PATTERN, e.g. out.####.exr. Inputs are the names the script declares
+(`input plate;`); each one is given a file with --input.
+
+options:
+  --script FILE           The script, from a file (e.g. myscript.tcx)
+  --expr SCRIPT           The script, inline
+  --input NAME=PATH       A file for the script's input NAME (frame patterns: plate.####.exr,
+                          plate.%04d.exr). Repeat for each input.
+  --out PATTERN           Where to write: out.####.exr (EXR keeps every channel as float)
+  --frames A[-B]          Frame or range                               (default 1)
+  --param NAME=V[,V..]    Set a param (knob) to a constant
+  --key NAME@F=V[,V..]    Key a param at frame F (repeat for more keys)
+  --interp MODE           Interpolation of keys: smooth, linear, constant (default smooth)
+  --format W,H            The image size for scripts without inputs; with inputs, the first
+                          input's file format is used (and written as the display window)
+  --channels A,B,...      Channels to write (default: all), e.g. rgba.red,rgba.green,depth.Z
+  --half                  Write 16-bit half floats instead of 32-bit
+  --frame-window A,B      Frames relative to the current one that computed-frame reads may use
+  --threads N             Render threads; 0 = all logical CPUs        (default 0)
+  --cache-mb N            Tile cache budget in MB                      (default 4096)
+  -h, --help              Show this help
+
+example:
+  tc-render --script grade.tcx --input plate=/shots/a/plate.####.exr --param gain=1.5 \
+            --frames 1001-1010 --out /tmp/graded.####.exr
+)";
+
+int fail(const std::string& msg) {
+    std::fprintf(stderr, "tc-render: %s\n\n%s", msg.c_str(), kUsage);
+    return 2;
+}
+
+bool parseNumbers(const char* text, std::vector<double>& out) {
+    out.clear();
+    const char* p = text;
+    for (;;) {
+        char* end = nullptr;
+        const double v = std::strtod(p, &end);
+        if (end == p) return false;
+        out.push_back(v);
+        p = end;
+        if (*p == '\0') return true;
+        if (*p != ',') return false;
+        ++p;
+    }
+}
+
+std::vector<std::string> splitComma(const std::string& s) {
+    std::vector<std::string> out;
+    std::stringstream ss(s);
+    for (std::string item; std::getline(ss, item, ',');)
+        if (!item.empty()) out.push_back(item);
+    return out;
+}
+
+struct ParamSet {
+    std::string name;
+    bool key = false;
+    double frame = 0.0;
+    std::vector<double> values;
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    using tc::core::Box2i;
+    std::string script, scriptName = "<--expr>", outPattern;
+    std::vector<std::pair<std::string, std::string>> inputs;
+    std::vector<ParamSet> params;
+    tc::graph::Interp interp = tc::graph::Interp::Smooth;
+    int first = 1, last = 1, threads = 0, cacheMb = 4096;
+    Box2i format;
+    bool haveWindow = false;
+    int windowA = 0, windowB = 0;
+    tc::io::WriteOptions writeOptions;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto value = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
+        if (a == "-h" || a == "--help") {
+            std::printf("%s", kUsage);
+            return 0;
+        }
+        if (a == "--half") {
+            writeOptions.half = true;
+            continue;
+        }
+        const char* v = value();
+        if (!v) return fail("missing value for " + a);
+        const std::string sv = v;
+        if (a == "--script") {
+            std::ifstream f(v);
+            if (!f) return fail("can't read " + sv);
+            std::stringstream ss;
+            ss << f.rdbuf();
+            script = ss.str();
+            scriptName = sv;
+        } else if (a == "--expr") {
+            script = sv;
+        } else if (a == "--input") {
+            const auto eq = sv.find('=');
+            if (eq == std::string::npos || eq == 0) return fail("--input takes NAME=PATH, got " + sv);
+            inputs.emplace_back(sv.substr(0, eq), sv.substr(eq + 1));
+        } else if (a == "--out") {
+            outPattern = sv;
+        } else if (a == "--frames") {
+            const auto dash = sv.find('-', 1);  // a leading '-' is a negative frame
+            char* end = nullptr;
+            first = int(std::strtol(sv.c_str(), &end, 10));
+            if (dash == std::string::npos) {
+                if (*end) return fail("bad --frames " + sv);
+                last = first;
+            } else {
+                last = int(std::strtol(sv.c_str() + dash + 1, &end, 10));
+                if (*end || last < first) return fail("bad --frames " + sv + " (want A-B with A <= B)");
+            }
+        } else if (a == "--param" || a == "--key") {
+            const auto eq = sv.find('=');
+            if (eq == std::string::npos) return fail("expected NAME=V[,V...] or NAME@F=V[,V...], got " + sv);
+            ParamSet p;
+            p.key = a == "--key";
+            std::string lhs = sv.substr(0, eq);
+            if (p.key) {
+                const auto at = lhs.find('@');
+                if (at == std::string::npos) return fail("--key needs NAME@FRAME=..., got " + sv);
+                char* end = nullptr;
+                p.frame = std::strtod(lhs.c_str() + at + 1, &end);
+                if (end == lhs.c_str() + at + 1 || *end) return fail("bad frame in " + sv);
+                lhs.resize(at);
+            }
+            p.name = lhs;
+            if (!parseNumbers(sv.c_str() + eq + 1, p.values)) return fail("bad values in " + sv);
+            params.push_back(std::move(p));
+        } else if (a == "--interp") {
+            if (sv == "smooth") interp = tc::graph::Interp::Smooth;
+            else if (sv == "linear") interp = tc::graph::Interp::Linear;
+            else if (sv == "constant") interp = tc::graph::Interp::Constant;
+            else return fail("--interp takes smooth, linear or constant, not " + sv);
+        } else if (a == "--format") {
+            std::vector<double> wh;
+            if (!parseNumbers(v, wh) || wh.size() != 2 || wh[0] < 1 || wh[1] < 1) return fail("--format takes W,H");
+            format = {0, 0, int(wh[0]), int(wh[1])};
+        } else if (a == "--channels") {
+            writeOptions.channels = splitComma(sv);
+        } else if (a == "--frame-window") {
+            std::vector<double> ab;
+            if (!parseNumbers(v, ab) || ab.size() != 2) return fail("--frame-window takes A,B");
+            haveWindow = true;
+            windowA = int(ab[0]);
+            windowB = int(ab[1]);
+        } else if (a == "--threads") {
+            threads = std::atoi(v);
+            if (threads < 0) return fail("--threads must be >= 0");
+        } else if (a == "--cache-mb") {
+            cacheMb = std::atoi(v);
+            if (cacheMb < 64) return fail("--cache-mb must be >= 64");
+        } else {
+            return fail("unknown option " + a);
+        }
+    }
+    if (script.empty()) return fail("give a script with --script FILE or --expr");
+    if (outPattern.empty()) return fail("give an output with --out PATTERN");
+
+    // --- Graph: one Read per input, the script ---
+    tc::graph::Graph g;
+    auto& expr = g.create<tc::nodes::Expression>();
+    const auto& diags = expr.setSource(script);
+    for (const auto& d : diags)
+        std::fprintf(stderr, "%s:%d:%d: %s: %s\n", scriptName.c_str(), d.line, d.column,
+                     d.severity == tc::expr::Diagnostic::Severity::Error ? "error" : "warning", d.message.c_str());
+    if (!expr.ok()) return 1;
+    if (haveWindow) expr.setFrameWindow(windowA, windowB);
+    std::vector<tc::io::Read*> reads;
+    for (const auto& [name, path] : inputs) {
+        auto& read = g.create<tc::io::Read>(path);
+        try {
+            expr.setInput(name, &read);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "tc-render: %s\n", e.what());
+            return 1;
+        }
+        reads.push_back(&read);
+    }
+    for (int i = 0; i < expr.inputCount(); ++i)
+        if (!expr.input(i))
+            std::fprintf(stderr, "tc-render: warning: input '%s' has no file (--input %s=PATH); it reads 0\n",
+                         expr.inputNames()[static_cast<std::size_t>(i)].c_str(), expr.inputNames()[static_cast<std::size_t>(i)].c_str());
+    try {
+        for (const ParamSet& p : params) {
+            if (p.key) expr.setParamKey(p.name, p.frame, p.values, interp);
+            else expr.setParam(p.name, p.values);
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "tc-render: %s\n", e.what());
+        return 1;
+    }
+
+    // The image size: the first input's file format, else --format.
+    if (expr.inputCount() > 0 && expr.input(0)) {
+        const auto* read = dynamic_cast<const tc::io::Read*>(expr.input(0));
+        const auto hdr = read->header(first);
+        if (!hdr->error.empty()) {
+            std::fprintf(stderr, "tc-render: %s\n", hdr->error.c_str());
+            return 1;
+        }
+        if (format.empty()) format = hdr->format;
+    }
+    if (format.empty()) return fail("the script has no inputs: give its image size with --format W,H");
+    expr.setFormat(format);
+    writeOptions.format = format;
+
+    // --- Render ---
+    tc::render::TileCache cache(static_cast<std::size_t>(cacheMb) << 20);
+    tc::render::Evaluator ev(cache, {threads});
+    std::printf("script  %s (%s), %d input(s), %d param(s)\n", scriptName.c_str(), expr.isScatter() ? "scatter" : "gather",
+                expr.inputCount(), int(expr.knobs().size()));
+    std::printf("format  %dx%d   frames %d-%d   threads %d\n", format.width(), format.height(), first, last, ev.threads());
+    const auto start = std::chrono::steady_clock::now();
+    for (int f = first; f <= last; ++f) {
+        for (tc::io::Read* r : reads) {
+            const auto hdr = r->header(f);
+            if (!hdr->error.empty()) std::fprintf(stderr, "tc-render: warning: frame %d: %s (reads 0)\n", f, hdr->error.c_str());
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string err;
+        try {
+            err = tc::io::writeFrame(ev, expr, f, outPattern, writeOptions);
+        } catch (const std::exception& e) {
+            err = e.what();
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (!err.empty()) {
+            std::fprintf(stderr, "tc-render: frame %d: %s\n", f, err.c_str());
+            return 1;
+        }
+        std::printf("frame %d  %8.1f ms  -> %s\n", f, ms, tc::io::resolveFramePath(outPattern, f).c_str());
+        std::fflush(stdout);
+    }
+    const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::printf("done    %d frame(s) in %.2f s\n", last - first + 1, total);
+    return 0;
+}
