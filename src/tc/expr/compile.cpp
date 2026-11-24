@@ -80,7 +80,8 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
     std::vector<ParamInfo> out;
     for (std::size_t k = 0; k < ast.params.size(); ++k) {
         const ParamDecl& d = ast.params[k];
-        ParamInfo p{std::string(d.name), d.type, d.arrayLength, {}, firstUniform + static_cast<int>(k), d.nameLoc};
+        ParamInfo p{std::string(d.name), d.type, d.arrayLength, {}, firstUniform + static_cast<int>(k), d.nameLoc,
+                    d.hasRange, d.hasRange ? d.rangeLo : 0.0, d.hasRange ? d.rangeHi : 1.0, d.label};
         const std::size_t n = static_cast<std::size_t>(d.type.components()) * static_cast<std::size_t>(std::max(d.arrayLength, 1));
         p.defaults.assign(n, 0.0);
         if (d.init) {

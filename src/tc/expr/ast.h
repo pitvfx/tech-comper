@@ -120,6 +120,11 @@ struct ParamDecl {
     SourceLoc nameLoc;
     int arrayLength = 0;  // 0 = not an array
     Expr* init = nullptr;
+    // UI hints: `[lo, hi]` (a slider's range) and `"Label"`, both optional, after the default.
+    bool hasRange = false;
+    double rangeLo = 0.0, rangeHi = 0.0;
+    SourceLoc rangeLoc;
+    std::string label;
 };
 
 // `input plate;` at the top of a script: an image input the node gets a slot for, read as

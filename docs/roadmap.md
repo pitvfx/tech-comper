@@ -8,7 +8,7 @@ Saved 2026-11-24, when the UI work started.
   camera's `rotate x y z` can be used directly), `mat4` / `dmat4`, `project` / `unproject`
   between world and pixel coordinates. Today camera scripts build these by hand with sin/cos.
 - `write()` into any channel (scatter motion vectors, AOVs); needs a syntax decision.
-- Param UI hints: range, label, tooltip, hidden.
+- Param UI hints beyond range and label (done): tooltip, hidden, colour pickers for vec3/vec4.
 - Input arrays (`input plates[];`, read as `plates[i](x, y)`), e.g. to average N plates.
 - Optional inputs (unconnected = 0 by declaration; required ones report an error).
 - User-defined functions.
@@ -36,6 +36,7 @@ Saved 2026-11-24, when the UI work started.
 ## UI (started 2026-11-24)
 - Done: node graph editor, properties panel (script editor with diagnostics), viewer (UI-thread
   rendering, channels, exposure/gamma, pixel inspector).
-- Next: knob widgets (sliders, keyframes); a Write node in the graph; rendering in the background
+- Done: knob widgets (sliders, fields, keys with auto-key).
+- Next: a curve editor for keys; a Write node in the graph; rendering in the background
   with cancellation (needs evaluator support) so the UI never waits; OCIO display transforms;
   viewer: region-of-interest rendering for large plates, a 1:1/zoom readout, wipes/compare.

@@ -1,0 +1,302 @@
+#include "tc/app/knobs_widget.h"
+
+#include <QCheckBox>
+#include <QContextMenuEvent>
+#include <QDoubleSpinBox>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMenu>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QSpinBox>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <cstdint>
+#include <cmath>
+#include <limits>
+
+#include "tc/graph/knob.h"
+#include "tc/nodes/expression.h"
+
+namespace tc::app {
+
+namespace {
+
+constexpr int kSliderSteps = 1000;
+
+void tint(QWidget* w, const QString& state) {
+    if (state == "key") w->setStyleSheet("background-color: #2f6f7d;");
+    else if (state == "animated") w->setStyleSheet("background-color: #2c3f6e;");
+    else w->setStyleSheet(QString());
+}
+
+}  // namespace
+
+KnobsWidget::KnobsWidget(QWidget* parent) : QWidget(parent) {
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    grid_ = new QGridLayout;
+    grid_->setHorizontalSpacing(6);
+    grid_->setVerticalSpacing(4);
+    grid_->setColumnStretch(2, 1);
+    outer->addLayout(grid_);
+    empty_ = new QLabel("No params. Declare some in the script: param float gain = 1.0 [0, 4];");
+    empty_->setWordWrap(true);
+    empty_->setStyleSheet("color: #8a8a90;");
+    outer->addWidget(empty_);
+    outer->addStretch(1);  // rows packed at the top
+}
+
+void KnobsWidget::setNode(nodes::Expression* node) {
+    node_ = node;
+    signature_.clear();
+    rebuild();
+}
+
+void KnobsWidget::setFrame(double frame) {
+    frame_ = frame;
+    updateValues();
+}
+
+std::string KnobsWidget::signature() const {
+    std::string s;
+    if (!node_) return s;
+    for (const auto& k : node_->knobs()) {
+        const auto& h = k->hints();
+        // The knob's address too: a recompile may replace a knob by an equal one.
+        s += std::to_string(reinterpret_cast<std::uintptr_t>(k.get())) + "@" + k->name() + ":" + h.typeName + ":" + std::to_string(h.arrayLength) + ":" + std::to_string(h.hasRange) +
+             std::to_string(h.rangeLo) + "," + std::to_string(h.rangeHi) + ":" + h.label + ";";
+    }
+    return s;
+}
+
+void KnobsWidget::refresh() {
+    if (signature() != signature_) rebuild();
+    else updateValues();
+}
+
+void KnobsWidget::rebuild() {
+    // Clear the grid.
+    while (QLayoutItem* item = grid_->takeAt(0)) {
+        delete item->widget();
+        delete item->layout();
+        delete item;
+    }
+    rows_.clear();
+    signature_ = signature();
+    empty_->setVisible(!node_ || node_->knobs().empty());
+    if (!node_) return;
+
+    int r = 0;
+    for (const auto& kp : node_->knobs()) {
+        graph::Knob& k = *kp;
+        const auto& h = k.hints();
+        Row row;
+        row.knob = &k;
+        row.label = new QLabel(QString::fromStdString(h.label.empty() ? k.name() : h.label));
+        row.label->setToolTip(QString("%1 %2").arg(QString::fromStdString(h.typeName), QString::fromStdString(k.name())));
+        row.label->setContextMenuPolicy(Qt::CustomContextMenu);
+        grid_->addWidget(row.label, r, 0, Qt::AlignVCenter | Qt::AlignRight);
+        row.key = new QToolButton;
+        row.key->setText(QString::fromUtf8("◆"));
+        row.key->setToolTip("Set a key at this frame (delete it on a key frame). Right-click: more.");
+        row.key->setAutoRaise(true);
+        row.key->setContextMenuPolicy(Qt::CustomContextMenu);
+        grid_->addWidget(row.key, r, 1, Qt::AlignVCenter);
+
+        auto* editors = new QWidget;
+        if (h.arrayLength > 0) {
+            auto* l = new QHBoxLayout(editors);
+            l->setContentsMargins(0, 0, 0, 0);
+            l->addWidget(new QLabel(QString("%1 x %2 (from key files or code)").arg(h.arrayLength).arg(QString::fromStdString(h.typeName))));
+            row.key->setEnabled(false);
+        } else {
+            auto* g = new QGridLayout(editors);
+            g->setContentsMargins(0, 0, 0, 0);
+            g->setHorizontalSpacing(4);
+            const bool scalar = k.components() == 1;
+            for (int i = 0; i < k.components(); ++i) {
+                QWidget* field = nullptr;
+                if (k.kind() == graph::KnobKind::Bool) {
+                    auto* c = new QCheckBox;
+                    connect(c, &QCheckBox::toggled, this, [this, i, name = QString::fromStdString(k.name())](bool on) {
+                        if (Row* rr = rowFor(name)) apply(*rr, i, on ? 1.0 : 0.0);
+                    });
+                    field = c;
+                } else if (k.kind() == graph::KnobKind::Int) {
+                    auto* s = new QSpinBox;
+                    s->setRange(std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
+                    s->setKeyboardTracking(false);
+                    connect(s, qOverload<int>(&QSpinBox::valueChanged), this, [this, i, name = QString::fromStdString(k.name())](int v) {
+                        if (Row* rr = rowFor(name)) apply(*rr, i, v);
+                    });
+                    field = s;
+                } else {
+                    auto* s = new QDoubleSpinBox;
+                    s->setRange(-1e12, 1e12);
+                    s->setDecimals(4);
+                    s->setKeyboardTracking(false);
+                    s->setSingleStep(h.hasRange ? (h.rangeHi - h.rangeLo) / 100.0 : 0.01);
+                    connect(s, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, i, name = QString::fromStdString(k.name())](double v) {
+                        if (Row* rr = rowFor(name)) apply(*rr, i, v);
+                    });
+                    field = s;
+                }
+                field->setMinimumWidth(70);
+                // Matrices: rows of fields; vectors and scalars: one line.
+                const int gr = h.cols > 1 ? i / h.cols : 0, gc = h.cols > 1 ? i % h.cols : i;
+                g->addWidget(field, gr, gc + (scalar ? 1 : 0));
+                row.fields.push_back(field);
+            }
+            if (scalar && k.kind() != graph::KnobKind::Bool) {
+                row.slider = new QSlider(Qt::Horizontal);
+                row.slider->setRange(0, kSliderSteps);
+                row.sliderLo = h.rangeLo;
+                row.sliderHi = h.rangeHi;
+                g->addWidget(row.slider, 0, 0);
+                g->setColumnStretch(0, 3);
+                g->setColumnStretch(1, 1);
+                connect(row.slider, &QSlider::valueChanged, this, [this, name = QString::fromStdString(k.name())](int s) {
+                    Row* rr = rowFor(name);
+                    if (!rr) return;
+                    double v = rr->sliderLo + (rr->sliderHi - rr->sliderLo) * s / kSliderSteps;
+                    if (rr->knob->kind() == graph::KnobKind::Int) v = std::round(v);
+                    apply(*rr, 0, v);
+                });
+            }
+        }
+        grid_->addWidget(editors, r, 2);
+        const QString name = QString::fromStdString(k.name());
+        connect(row.key, &QToolButton::clicked, this, [this, name] {
+            if (Row* rr = rowFor(name)) keyPressed(*rr);
+        });
+        auto popup = [this, name](QWidget* from) {
+            return [this, name, from](const QPoint& p) {
+                if (Row* rr = rowFor(name)) menu(*rr, from->mapToGlobal(p));
+            };
+        };
+        connect(row.label, &QLabel::customContextMenuRequested, this, popup(row.label));
+        connect(row.key, &QToolButton::customContextMenuRequested, this, popup(row.key));
+        rows_.push_back(row);
+        ++r;
+    }
+    updateValues();
+}
+
+bool KnobsWidget::onKey(const graph::Knob& k) const {
+    for (int i = 0; i < k.components(); ++i)
+        for (const graph::Key& key : k.curve(i).keys())
+            if (key.frame == frame_) return true;
+    return false;
+}
+
+void KnobsWidget::updateValues() {
+    for (Row& row : rows_) {
+        const graph::Knob& k = *row.knob;
+        const QString st = !k.animated() ? "constant" : onKey(k) ? "key" : "animated";
+        row.key->setStyleSheet(st == "key" ? "color: #6fd0e0;" : st == "animated" ? "color: #7f9be0;" : QString());
+        for (std::size_t i = 0; i < row.fields.size(); ++i) {
+            QWidget* f = row.fields[i];
+            const double v = k.value(frame_, static_cast<int>(i));
+            const QSignalBlocker block(f);
+            if (auto* c = qobject_cast<QCheckBox*>(f)) c->setChecked(v != 0.0);
+            else if (auto* s = qobject_cast<QSpinBox*>(f)) s->setValue(static_cast<int>(v));
+            else if (auto* d = qobject_cast<QDoubleSpinBox*>(f)) d->setValue(v);
+            if (!qobject_cast<QCheckBox*>(f)) tint(f, k.animated(static_cast<int>(i)) ? st : "constant");
+        }
+        if (row.slider) {
+            const double v = k.value(frame_, 0);
+            // Without a range hint: 0..1, widened to show the value.
+            if (!k.hints().hasRange) {
+                row.sliderLo = std::min(0.0, std::floor(v));
+                row.sliderHi = std::max({1.0, std::ceil(v), row.sliderLo + 1.0});
+            }
+            const QSignalBlocker block(row.slider);
+            row.slider->setValue(static_cast<int>(std::lround(std::clamp((v - row.sliderLo) / (row.sliderHi - row.sliderLo), 0.0, 1.0) * kSliderSteps)));
+        }
+    }
+}
+
+void KnobsWidget::apply(Row& row, int i, double v) {
+    graph::Knob& k = *row.knob;
+    if (k.animated()) k.setKey(frame_, i, v);  // auto-key, as in Nuke
+    else k.setValue(i, v);
+    node_->notifyChanged();  // re-renders; refresh() then shows the new state
+    updateValues();
+}
+
+void KnobsWidget::keyPressed(Row& row) {
+    graph::Knob& k = *row.knob;
+    if (onKey(k)) {
+        for (int i = 0; i < k.components(); ++i) k.removeKey(frame_, i);
+    } else {
+        for (int i = 0; i < k.components(); ++i) k.setKey(frame_, i, k.value(frame_, i));
+    }
+    node_->notifyChanged();
+    updateValues();
+}
+
+void KnobsWidget::menu(Row& row, const QPoint& globalPos) {
+    graph::Knob& k = *row.knob;
+    QMenu m(this);
+    QAction* set = m.addAction("Set key");
+    QAction* del = m.addAction("Delete key");
+    del->setEnabled(onKey(k));
+    QAction* clear = m.addAction("Remove animation");
+    clear->setEnabled(k.animated());
+    QAction* chosen = m.exec(globalPos);
+    if (!chosen) return;
+    if (chosen == set) {
+        for (int i = 0; i < k.components(); ++i) k.setKey(frame_, i, k.value(frame_, i));
+    } else if (chosen == del) {
+        for (int i = 0; i < k.components(); ++i) k.removeKey(frame_, i);
+    } else if (chosen == clear) {
+        std::vector<double> now(static_cast<std::size_t>(k.components()));
+        k.values(frame_, now);
+        k.setValues(now);  // constants at this frame's values
+    }
+    node_->notifyChanged();
+    updateValues();
+}
+
+KnobsWidget::Row* KnobsWidget::rowFor(const QString& name) {
+    for (Row& r : rows_)
+        if (QString::fromStdString(r.knob->name()) == name) return &r;
+    return nullptr;
+}
+
+bool KnobsWidget::edit(const QString& knob, int i, double v) {
+    Row* r = rowFor(knob);
+    if (!r || i < 0 || i >= static_cast<int>(r->fields.size())) return false;
+    apply(*r, i, v);
+    return true;
+}
+
+bool KnobsWidget::toggleKey(const QString& knob) {
+    Row* r = rowFor(knob);
+    if (!r) return false;
+    keyPressed(*r);
+    return true;
+}
+
+double KnobsWidget::shown(const QString& knob, int i) const {
+    for (const Row& r : rows_) {
+        if (QString::fromStdString(r.knob->name()) != knob || i < 0 || i >= static_cast<int>(r.fields.size())) continue;
+        QWidget* f = r.fields[static_cast<std::size_t>(i)];
+        if (auto* c = qobject_cast<QCheckBox*>(f)) return c->isChecked() ? 1.0 : 0.0;
+        if (auto* s = qobject_cast<QSpinBox*>(f)) return s->value();
+        if (auto* d = qobject_cast<QDoubleSpinBox*>(f)) return d->value();
+    }
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+QString KnobsWidget::state(const QString& knob) const {
+    for (const Row& r : rows_)
+        if (QString::fromStdString(r.knob->name()) == knob) return !r.knob->animated() ? "constant" : onKey(*r.knob) ? "key" : "animated";
+    return {};
+}
+
+}  // namespace tc::app

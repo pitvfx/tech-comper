@@ -1,0 +1,79 @@
+#pragma once
+
+#include <QString>
+#include <QWidget>
+
+#include <string>
+#include <vector>
+
+class QGridLayout;
+class QLabel;
+class QSlider;
+class QToolButton;
+
+namespace tc::graph {
+class Knob;
+}
+namespace tc::nodes {
+class Expression;
+}
+
+namespace tc::app {
+
+// One row per param of an Expression: its label, a key button, and editors. A scalar number
+// gets a slider (the param's range hint, else 0..1 widened to fit the value) and a field;
+// vectors and matrices one field per component; bools a checkbox; arrays a read-only summary
+// (they come from key files or code).
+//
+// Keys, as in Nuke: a param without animation is set to a constant; once it has keys, an edit
+// sets a key at the current frame. The key button sets (or, on a key frame, deletes) a key on
+// every component; right-click offers set key, delete key and remove animation. Fields are tinted
+// blue when animated, cyan on a key frame. Every edit notifies the node (the viewer re-renders).
+class KnobsWidget final : public QWidget {
+    Q_OBJECT
+public:
+    explicit KnobsWidget(QWidget* parent = nullptr);
+
+    void setNode(nodes::Expression* node);  // null: no rows
+    void setFrame(double frame);
+    // The node changed elsewhere (recompiled, keyed): rows rebuilt if its params changed, else
+    // values and tints refreshed.
+    void refresh();
+
+    int rowCount() const { return static_cast<int>(rows_.size()); }
+    // For tests and tools: as if the user typed `v` into component `i`, or pressed the key button.
+    bool edit(const QString& knob, int i, double v);
+    bool toggleKey(const QString& knob);
+    // What component i shows (NaN if there is no such field).
+    double shown(const QString& knob, int i) const;
+    // "constant", "animated" or "key" (at the current frame).
+    QString state(const QString& knob) const;
+
+private:
+    struct Row {
+        graph::Knob* knob = nullptr;
+        QLabel* label = nullptr;
+        QToolButton* key = nullptr;
+        QSlider* slider = nullptr;
+        std::vector<QWidget*> fields;  // QDoubleSpinBox / QSpinBox / QCheckBox, one per component
+        double sliderLo = 0.0, sliderHi = 1.0;
+    };
+
+    void rebuild();
+    void updateValues();
+    void apply(Row& row, int i, double v);
+    void keyPressed(Row& row);
+    void menu(Row& row, const QPoint& globalPos);
+    bool onKey(const graph::Knob& k) const;
+    Row* rowFor(const QString& name);
+    std::string signature() const;
+
+    nodes::Expression* node_ = nullptr;
+    double frame_ = 1.0;
+    std::string signature_;
+    std::vector<Row> rows_;
+    QGridLayout* grid_;
+    QLabel* empty_;
+};
+
+}  // namespace tc::app

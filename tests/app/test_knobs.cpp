@@ -1,0 +1,117 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <QCoreApplication>
+#include <QImage>
+
+#include <cmath>
+
+#include "tc/app/knobs_widget.h"
+#include "tc/app/main_window.h"
+#include "tc/app/node_graph_scene.h"
+#include "tc/app/node_item.h"
+#include "tc/app/properties_panel.h"
+#include "tc/app/viewer_panel.h"
+#include "tc/app/viewer_widget.h"
+#include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
+
+using tc::app::KnobsWidget;
+
+namespace {
+
+struct Changes final : tc::graph::GraphListener {
+    int changed = 0;
+    void nodeChanged(tc::graph::Node&) override { ++changed; }
+};
+
+}  // namespace
+
+TEST_CASE("Knobs: a row per param; edits set constants and notify", "[app][knobs]") {
+    tc::graph::Graph g;
+    Changes ch;
+    g.addListener(&ch);
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param float gain = 1.5 [0, 4] \"Gain\";\nparam vec3 tint = vec3(1.0, 0.5, 0.25);\n"
+                        "param int n = 3;\nparam bool flip;\nparam mat3 m;\nparam float t[4];\nout = vec4(gain);")
+                .empty());
+    KnobsWidget k;
+    k.setNode(&e);
+    CHECK(k.rowCount() == 6);
+    CHECK(k.shown("gain", 0) == 1.5);
+    CHECK(k.shown("tint", 1) == 0.5);
+    CHECK(k.shown("n", 0) == 3.0);
+    CHECK(k.shown("flip", 0) == 0.0);
+    CHECK(std::isnan(k.shown("t", 0)));  // arrays: no fields
+    CHECK(k.state("gain") == "constant");
+
+    const int before = ch.changed;
+    REQUIRE(k.edit("gain", 0, 2.25));
+    CHECK(e.knob("gain")->value(1.0) == 2.25);
+    CHECK(e.knob("gain")->value(500.0) == 2.25);  // a constant: every frame
+    CHECK(ch.changed == before + 1);
+    REQUIRE(k.edit("tint", 2, 0.75));
+    CHECK(e.knob("tint")->value(1.0, 2) == 0.75);
+    CHECK(k.edit("m", 4, 2.0));
+    CHECK(e.knob("m")->value(1.0, 4) == 2.0);
+    CHECK_FALSE(k.edit("nope", 0, 1.0));
+    g.removeListener(&ch);
+}
+
+TEST_CASE("Knobs: keys, auto-key at the current frame, tints follow the frame", "[app][knobs]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
+    KnobsWidget k;
+    k.setNode(&e);
+    k.setFrame(1);
+    REQUIRE(k.toggleKey("gain"));  // key at 1 with the current value
+    CHECK(k.state("gain") == "key");
+    k.setFrame(10);
+    CHECK(k.state("gain") == "animated");
+    REQUIRE(k.edit("gain", 0, 3.0));  // animated: a new key at 10
+    CHECK(k.state("gain") == "key");
+    CHECK(e.knob("gain")->value(10.0) == 3.0);
+    CHECK(e.knob("gain")->value(1.0) == 1.0);
+    k.setFrame(5.5);
+    CHECK(k.shown("gain", 0) > 1.0);
+    CHECK(k.shown("gain", 0) < 3.0);
+    k.setFrame(10);
+    REQUIRE(k.toggleKey("gain"));  // on a key: delete it
+    CHECK(e.knob("gain")->curve(0).keys().size() == 1);
+    CHECK(e.knob("gain")->value(10.0) == 1.0);
+}
+
+TEST_CASE("Knobs: recompiles rebuild rows safely, and set values stay", "[app][knobs]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    tc::app::PropertiesPanel panel(g);
+    REQUIRE(e.setSource("param float a = 1.0;\nparam float b = 2.0;\nout = vec4(a + b);").empty());
+    panel.showNode(&e);
+    KnobsWidget* k = panel.knobs();
+    REQUIRE(k->rowCount() == 2);
+    REQUIRE(k->edit("a", 0, 5.0));
+    // b is untouched: the recompile replaces its knob by a new one with the new default.
+    REQUIRE(e.setSource("param float a = 1.0;\nparam float b = 7.0;\nparam float c;\nout = vec4(a + b + c);").empty());
+    panel.nodeUpdated(&e);  // as the scene would
+    REQUIRE(k->rowCount() == 3);
+    CHECK(k->shown("a", 0) == 5.0);
+    CHECK(k->shown("b", 0) == 7.0);
+    REQUIRE(k->edit("b", 0, 8.0));  // a row bound to the replaced knob would be a use-after-free (ASan)
+    CHECK(e.knob("b")->value(1.0) == 8.0);
+}
+
+TEST_CASE("Knobs in the window: an edit re-renders the viewer", "[app][knobs][viewer]") {
+    tc::app::MainWindow window;
+    window.resize(1200, 800);
+    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
+    auto* e = static_cast<tc::nodes::Expression*>(n);
+    e->setSource("param float gain = 0.0 [0, 1];\nout = vec4(gain, 0.0, 0.0, 1.0);");
+    window.scene()->clearSelection();
+    window.scene()->itemFor(n)->setSelected(true);
+    tc::app::ViewerWidget* v = window.viewer()->viewer();
+    REQUIRE(v->node() == n);
+    CHECK(qRed(v->image().pixel(5, 5)) == 0);
+    REQUIRE(window.properties()->knobs()->edit("gain", 0, 1.0));
+    QCoreApplication::processEvents();
+    CHECK(qRed(v->image().pixel(5, 5)) == 255);
+}

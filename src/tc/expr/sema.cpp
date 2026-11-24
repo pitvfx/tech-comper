@@ -396,6 +396,10 @@ private:
                         break;
                     }
             }
+            if (p.hasRange) {
+                if (p.type.isBool()) d_.error(p.rangeLoc, "a bool param has no range");
+                else if (!(p.rangeLo < p.rangeHi)) d_.error(p.rangeLoc, "a range goes from low to high, like [0, 4]");
+            }
             if (!p.init) continue;
             if (p.arrayLength > 0) {
                 d_.error(p.init->loc, "an array param has no default: its elements start at 0");

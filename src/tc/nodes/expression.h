@@ -99,7 +99,8 @@ public:
     graph::Knob* knob(std::string_view name);
     const graph::Knob* knob(std::string_view name) const;
     // Sets every component of a param to a constant (removing its animation), or keys it at a
-    // frame. Throws std::invalid_argument for an unknown param or a wrong count.
+    // frame, and notifies the graph. Throws std::invalid_argument for an unknown param or a
+    // wrong count. (Editing a knob() directly doesn't notify: call notifyChanged() after.)
     void setParam(std::string_view name, const std::vector<double>& values);
     void setParamKey(std::string_view name, double frame, const std::vector<double>& values,
                      graph::Interp interp = graph::Interp::Smooth);

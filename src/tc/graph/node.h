@@ -45,6 +45,12 @@ public:
     // What to call input i in a UI ("plate", "matte"); empty by default.
     virtual std::string inputLabel(int) const { return {}; }
 
+    // Tells the owning Graph (and its listeners) that something visible changed: the inputs, the
+    // kind, an error, a knob edited directly. Call it after the change; no-op outside a Graph.
+    void notifyChanged() {
+        if (onChanged_) onChanged_(*this);
+    }
+
     InputAccess inputAccess() const { return access_; }
 
     int inputCount() const { return static_cast<int>(inputs_.size()); }
@@ -96,12 +102,6 @@ protected:
     // For nodes whose inputs follow their settings (an Expression's script declares them). New
     // slots are unconnected. Never while a render runs.
     void setInputCount(int n) { inputs_.resize(static_cast<std::size_t>(n), nullptr); }
-
-    // Tells the owning Graph (and its listeners) that something visible changed: the inputs, the
-    // kind, an error. Call it after the change; no-op outside a Graph.
-    void notifyChanged() {
-        if (onChanged_) onChanged_(*this);
-    }
 
 private:
     friend class Graph;
