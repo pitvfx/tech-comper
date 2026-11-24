@@ -1,5 +1,7 @@
 #include "tc/io/channel_names.h"
 
+#include <atomic>
+
 #include <cmath>
 #include <cstdlib>
 
@@ -67,5 +69,12 @@ std::string tcChannelName(std::string_view fileName) {
     const std::string_view mapped = rgbaSuffix(suffix);
     return std::string(layer) + "." + std::string(mapped.empty() ? suffix : mapped);
 }
+
+namespace {
+std::atomic<std::uint64_t> gWriteGeneration{0};
+}
+
+std::uint64_t fileWriteGeneration() { return gWriteGeneration.load(std::memory_order_acquire); }
+void bumpFileWriteGeneration() { gWriteGeneration.fetch_add(1, std::memory_order_acq_rel); }
 
 }  // namespace tc::io

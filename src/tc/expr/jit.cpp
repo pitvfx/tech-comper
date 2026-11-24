@@ -148,7 +148,11 @@ void optimize(llvm::Module& m, llvm::TargetMachine& tm) {
     pb.registerFunctionAnalyses(fam);
     pb.registerLoopAnalyses(lam);
     pb.crossRegisterProxies(lam, fam, cgam, mam);
-    llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O1);
+    // O3 (2026-11-24): its loop unrolling makes neighbourhood loops ~1.4x faster (9x9 box blur,
+    // 1080p, 12 threads: 104 -> 74 ms) for ~10-30 ms more compile time, paid once per script
+    // apply, while renders repeat on every knob edit. Compile, O1 / O3 (release-native): gain
+    // 12 / 23 ms, blur 15 / 44 ms, reprojection 48 / 72 ms (render 60 -> 57 ms).
+    llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
     mpm.run(m, mam);
 }
 

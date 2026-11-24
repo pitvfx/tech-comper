@@ -81,19 +81,28 @@ TEST_CASE("Compile time of the reprojection kernel", "[!benchmark][expr][jit]") 
     std::stringstream ss;
     ss << file.rdbuf();
     const std::string src = ss.str();
-    HostInterface h{.inputs = {"A"}, .uniforms = {}};
+    HostInterface h{.inputs = {}, .uniforms = {}};  // the script declares `input A;`
     const Type dbl = Type::doubleType();
     h.uniforms = {{"offset", Type::intType(), 0},        {"camFocal", dbl, 21},
                   {"camSensorW", dbl, 21},               {"camSensorH", dbl, 21},
                   {"camPos", Type::vec(Scalar::Double, 3), 21}, {"camR", Type::mat3(Scalar::Double), 21}};
     CompileOptions noJit;
     noJit.jit = false;
+    {
+        const auto check = compile(src, h);
+        INFO(formatDiagnostics(src, check.diagnostics));
+        REQUIRE(check.ok());  // or the benchmarks below time an error message
+    }
     int n = 0;
     BENCHMARK("front end only (parse, check, lower, analyse, interpreter code)") {
         return compile(src, h, noJit).ok();
     };
+    // The kernel cache keys on the generated code, not the text: a new host uniform makes every
+    // compile a new kernel (a changed comment would hit the cache).
     BENCHMARK("front end + JIT (new kernel every time: no cache)") {
-        return compile(src + "\n// " + std::to_string(++n), h).ok();
+        HostInterface unique = h;
+        unique.uniforms.push_back({"unique" + std::to_string(++n), Type::intType(), 0});
+        return compile(src, unique).ok();
     };
     BENCHMARK("front end + JIT, cached kernel") {
         return compile(src, h).ok();

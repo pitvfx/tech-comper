@@ -130,6 +130,9 @@ public:
                                                   const core::Box2i& outRoi) const override;
     std::optional<graph::FramesNeeded> getFramesNeeded(const graph::RenderContext& ctx) const override;
     image::ChannelSet getChannels(const graph::RenderContext& ctx) const override;
+    // Gathers that compiled write every output channel at every pixel (the kernel, or the
+    // pass-through copy, which clears what it can't copy).
+    bool writesEveryPixel(const graph::RenderContext&) const override { return program_ && !isScatter(); }
     // The first input's format, or setFormat's without one.
     core::Box2i getFormat(const graph::RenderContext& ctx) const override;
     bool rendersWholeImage() const override { return isScatter(); }

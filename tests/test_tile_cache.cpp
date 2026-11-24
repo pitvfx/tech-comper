@@ -46,3 +46,26 @@ TEST_CASE("TileCache replaces an existing key", "[render][cache]") {
     CHECK(cache.size() == 1);
     CHECK(cache.bytesUsed() == 1024);
 }
+
+TEST_CASE("TileCache: a new version of an owner drops the old version's tiles", "[render][cache]") {
+    TileCache cache(100 * 1024);
+    // Owner 7 (a node at a frame), version 100: two tiles.
+    cache.insert(1, makeTile(), 7, 100);
+    cache.insert(2, makeTile(), 7, 100);
+    cache.insert(3, makeTile(), 8, 500);  // another owner
+    cache.insert(4, makeTile());          // no owner
+    CHECK(cache.size() == 4);
+    TilePtr held = cache.find(2);
+    // Version 101 (a knob edit): its first tile drops 1 and 2.
+    cache.insert(11, makeTile(), 7, 101);
+    CHECK_FALSE(cache.find(1));
+    CHECK_FALSE(cache.find(2));
+    CHECK(held);  // a reader keeps its tile; only the cache let go
+    CHECK(cache.find(3));
+    CHECK(cache.find(4));
+    CHECK(cache.find(11));
+    cache.insert(12, makeTile(), 7, 101);  // same version: kept together
+    CHECK(cache.find(11));
+    CHECK(cache.size() == 4);
+    CHECK(cache.bytesUsed() == 4 * 1024);
+}

@@ -403,24 +403,31 @@ void Expression::renderGather(const graph::RenderContext& ctx, std::span<const i
     const CallSetup call(*this, ctx, inputs);
     if (!program_->function.outputs.empty()) expr::execute(*program_, call.exec, region, out, backend_);
 
-    // Channels of A the script doesn't write: copied from A at the kernel's frame.
+    // Channels of A the script doesn't write: copied from A at the kernel's frame. The output
+    // isn't cleared beforehand (writesEveryPixel), so whatever can't be copied is set to 0: the
+    // frame isn't one the script reads, or the view doesn't cover the region.
     const std::vector<std::string> pass = passThroughChannels(ctx);
-    if (pass.empty() || call.inputs.empty()) return;
-    const expr::InputFrames& a = call.inputs[0];
-    const auto f = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
-    if (f == a.frames.end()) return;
-    const image::TileView& view = a.views[static_cast<std::size_t>(f - a.frames.begin())];
-    const core::Box2i live = region.intersect(view.bounds());
+    if (pass.empty()) return;
+    const image::TileView* view = nullptr;
+    if (!call.inputs.empty()) {
+        const expr::InputFrames& a = call.inputs[0];
+        const auto f = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
+        if (f != a.frames.end()) view = &a.views[static_cast<std::size_t>(f - a.frames.begin())];
+    }
+    const core::Box2i live = view ? region.intersect(view->bounds()) : core::Box2i{};
     for (const std::string& name : pass) {
-        const int vc = view.channelIndex(name);
         const int oc = out.channels().indexOf(name);
-        if (vc < 0 || oc < 0) continue;
+        if (oc < 0) continue;
+        const int vc = view ? view->channelIndex(name) : -1;
+        if (vc < 0 || live != region)
+            for (int y = region.y1; y < region.y2; ++y) std::fill_n(out.row(oc, y) + (region.x1 - out.bounds().x1), region.width(), 0.0f);
+        if (vc < 0) continue;
         for (int y = live.y1; y < live.y2; ++y) {
             float* row = out.row(oc, y) - out.bounds().x1;
             // Row runs within one cached tile are contiguous: copy them whole.
             for (int x = live.x1; x < live.x2;) {
                 const int end = std::min(live.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
-                const image::TileView::Pixel p = view.pixel(x, y);
+                const image::TileView::Pixel p = view->pixel(x, y);
                 std::memcpy(row + x, p.planes[vc] + p.offset, sizeof(float) * static_cast<std::size_t>(end - x));
                 x = end;
             }

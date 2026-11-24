@@ -56,7 +56,29 @@
       "problemMatcher": []
     },
     {
+      "label": "configure: release-app",
+      "type": "shell",
+      "command": "cmake --preset release-app",
+      "problemMatcher": []
+    },
+    {
+      "label": "build: release-app",
+      "type": "shell",
+      "command": "cmake --build --preset release-app -j",
+      "dependsOn": "configure: release-app",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}/build/release-app"] }
+    },
+    {
       "label": "run: app",
+      "detail": "Release build: the Debug app (dev-app, with sanitizers) is ~10x slower",
+      "type": "shell",
+      "command": "./build/release-app/bin/tech-comper",
+      "dependsOn": "build: release-app",
+      "problemMatcher": []
+    },
+    {
+      "label": "run: app (debug)",
       "type": "shell",
       "command": "./build/dev-app/bin/tech-comper",
       "dependsOn": "build: dev-app",

@@ -12,11 +12,31 @@ TilePtr TileCache::find(core::Hash key) {
 
 void TileCache::insert(core::Hash key, TilePtr tile) {
     std::lock_guard lock(mutex_);
-    if (auto it = index_.find(key); it != index_.end()) {
-        bytes_ -= it->second->second->byteSize();
-        lru_.erase(it->second);
-        index_.erase(it);
+    insertLocked(key, std::move(tile));
+}
+
+void TileCache::insert(core::Hash key, TilePtr tile, core::Hash owner, core::Hash version) {
+    std::lock_guard lock(mutex_);
+    Owner& o = owners_[owner];
+    if (o.version != version) {
+        for (core::Hash k : o.keys) eraseLocked(k);  // superseded
+        o.version = version;
+        o.keys.clear();
     }
+    if (!index_.count(key)) o.keys.push_back(key);
+    insertLocked(key, std::move(tile));
+}
+
+void TileCache::eraseLocked(core::Hash key) {
+    const auto it = index_.find(key);
+    if (it == index_.end()) return;
+    bytes_ -= it->second->second->byteSize();
+    lru_.erase(it->second);
+    index_.erase(it);
+}
+
+void TileCache::insertLocked(core::Hash key, TilePtr tile) {
+    eraseLocked(key);
     bytes_ += tile->byteSize();
     lru_.emplace_front(key, std::move(tile));
     index_[key] = lru_.begin();
@@ -37,6 +57,7 @@ void TileCache::clear() {
     std::lock_guard lock(mutex_);
     lru_.clear();
     index_.clear();
+    owners_.clear();
     bytes_ = 0;
 }
 

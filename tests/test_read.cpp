@@ -1,4 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
+#include "tc/io/write.h"
+#include <thread>
 
 #include <OpenImageIO/imageio.h>
 
@@ -159,10 +161,27 @@ TEST_CASE("Read reports missing files and picks up files changed on disk", "[io]
     CHECK(read.getRegionOfDefinition(ctx).empty());
     CHECK(ev.sample(read, ctx, 0, 0, "rgba.red") == 0.0f);
 
+    // Written by "another program" (OIIO directly, not writeImage): seen after Read's recheck
+    // interval, or at once after reload().
     writeExr(path, rgbaSpec(8, 8), 0.0f);
+    CHECK_FALSE(read.header(0)->error.empty());  // still the remembered answer
+    read.reload();
     CHECK(ev.sample(read, ctx, 1, 7, "rgba.red") == encode(0, 1, 0));
 
     writeExr(path, rgbaSpec(8, 8), 0.25f);
     fs::last_write_time(path, fs::last_write_time(path) + std::chrono::seconds(2));  // guarantee a new mtime
+    read.reload();
     CHECK(ev.sample(read, ctx, 1, 7, "rgba.red") == encode(0, 1, 0) + 0.25f);
+
+    // Files this process writes (writeImage) are seen at once.
+    tc::image::ImageBuffer img(tc::core::Box2i{0, 0, 8, 8}, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});
+    img.fill(0, 0.75f);
+    REQUIRE(tc::io::writeImage(path, img).empty());
+    CHECK(ev.sample(read, ctx, 1, 7, "rgba.red") == 0.75f);
+
+    // An outside change without reload() shows within the recheck interval.
+    writeExr(path, rgbaSpec(8, 8), 0.5f);
+    fs::last_write_time(path, fs::last_write_time(path) + std::chrono::seconds(4));
+    std::this_thread::sleep_for(tc::io::Read::kRecheck + std::chrono::milliseconds(50));
+    CHECK(ev.sample(read, ctx, 1, 7, "rgba.red") == encode(0, 1, 0) + 0.5f);
 }

@@ -1,24 +1,44 @@
 #include "tc/image/image_buffer.h"
 
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 namespace tc::image {
 
+ImageBuffer::Plane::Plane(const Plane& o) : data(core::allocatePlane(o.size)), size(o.size) {
+    if (size) std::memcpy(data, o.data, size * sizeof(float));
+}
+
+ImageBuffer::Plane& ImageBuffer::Plane::operator=(const Plane& o) {
+    if (this != &o) *this = Plane(o);
+    return *this;
+}
+
+ImageBuffer::Plane& ImageBuffer::Plane::operator=(Plane&& o) noexcept {
+    if (this != &o) {
+        core::freePlane(data, size);
+        data = std::exchange(o.data, nullptr);
+        size = std::exchange(o.size, 0);
+    }
+    return *this;
+}
+
 ImageBuffer::ImageBuffer(core::Box2i bounds, ChannelSet channels)
-    : bounds_(bounds.empty() ? core::Box2i{} : bounds), channels_(std::move(channels)) {
-    planes_.resize(channels_.size());
-    for (auto& p : planes_) p.assign(static_cast<std::size_t>(bounds_.area()), 0.0f);
+    : ImageBuffer(bounds, std::move(channels), Uninitialized{}) {
+    for (Plane& p : planes_)
+        if (p.size) std::memset(p.data, 0, p.size * sizeof(float));
 }
 
 ImageBuffer::ImageBuffer(core::Box2i bounds, ChannelSet channels, Uninitialized)
     : bounds_(bounds.empty() ? core::Box2i{} : bounds), channels_(std::move(channels)) {
-    planes_.resize(channels_.size());
-    for (auto& p : planes_) p.resize(static_cast<std::size_t>(bounds_.area()));
+    planes_.reserve(channels_.size());
+    for (std::size_t c = 0; c < channels_.size(); ++c) planes_.emplace_back(static_cast<std::size_t>(bounds_.area()));
 }
 
 void ImageBuffer::fill(int c, float value) {
-    std::fill(planes_[c].begin(), planes_[c].end(), value);
+    Plane& p = planes_[static_cast<std::size_t>(c)];
+    std::fill(p.data, p.data + p.size, value);
 }
 
 void ImageBuffer::copyFrom(const ImageBuffer& src, const core::Box2i& region) {

@@ -222,3 +222,52 @@ TEST_CASE("Expression: the script declares its inputs; connections follow names"
     CHECK(err("input p;\nparam float p;\nout = 1.0;") == "'p' is an input; pick another name");
     CHECK(err("out = 1.0;\ninput late;") == "inputs go at the top of the script, before the code");
 }
+
+TEST_CASE("Expression: outputs aren't cleared first, and recycled memory never shows", "[expr][node][cache]") {
+    // Fill the plane pool with non-zero garbage: render big values, then supersede them.
+    tc::render::TileCache cache(512ull << 20);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    const Box2i box{-20, -10, 600, 300};  // several tiles, negative coordinates
+    auto& src = g.create<Expression>();
+    src.setFormat(box);
+    REQUIRE(src.setSource("param float k = 1.0; out = vec4(float(x) * k, float(y) * k, float(frame) * k, 7.0 * k); out.depth.Z = 3.0 * k;").empty());
+    for (int i = 0; i < 4; ++i) {
+        src.setParam("k", {1e6 + i});
+        (void)ev.view(&src, {5}, box);
+    }
+    src.setParam("k", {1.0});
+
+    const RenderContext ctx{5};
+    auto& e = g.create<Expression>();
+    REQUIRE(g.connect(e, 0, &src) == false);  // no inputs before a script declares them
+    // Writes red only: green, blue, alpha and depth.Z pass through.
+    REQUIRE(e.setSource("input s; out.r = s(x, y).r + 1.0;").empty());
+    REQUIRE(g.connect(e, 0, &src));
+    CHECK(e.writesEveryPixel(ctx));
+    for (int y : {-10, 0, 255, 256, 299})
+        for (int x : {-20, 0, 255, 256, 599}) {
+            CHECK(ev.sample(e, ctx, x, y, "rgba.red") == float(x) + 1.0f);
+            CHECK(ev.sample(e, ctx, x, y, "rgba.green") == float(y));
+            CHECK(ev.sample(e, ctx, x, y, "rgba.alpha") == 7.0f);
+            CHECK(ev.sample(e, ctx, x, y, "depth.Z") == 3.0f);
+        }
+    // Reads only another frame: pass-through still comes from this frame.
+    REQUIRE(e.setSource("input s; out.r = s(x, y, frame - 1).b;").empty());
+    CHECK(ev.sample(e, ctx, 300, 100, "rgba.red") == 4.0f);
+    CHECK(ev.sample(e, ctx, 300, 100, "rgba.blue") == 5.0f);
+    CHECK(ev.sample(e, ctx, 300, 100, "depth.Z") == 3.0f);
+    // Reads far away only: pass-through at (x, y) all the same.
+    REQUIRE(e.setSource("input s; out.r = s(x + 400, y).r;").empty());
+    CHECK(ev.sample(e, ctx, 10, 10, "rgba.red") == 410.0f);
+    CHECK(ev.sample(e, ctx, 10, 10, "rgba.green") == 10.0f);
+    CHECK(ev.sample(e, ctx, 590, 10, "rgba.red") == 599.0f);  // clamped to the edge
+    // A broken script renders black: its buffer is cleared.
+    (void)e.setSource("input s; out = gian;");
+    REQUIRE_FALSE(e.ok());
+    CHECK_FALSE(e.writesEveryPixel(ctx));
+    for (int x : {-20, 300, 599}) {
+        CHECK(ev.sample(e, ctx, x, 5, "rgba.red") == 0.0f);
+        CHECK(ev.sample(e, ctx, x, 5, "depth.Z") == 0.0f);
+    }
+}

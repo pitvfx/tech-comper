@@ -42,13 +42,22 @@
       "cacheVariables": {
         "TC_BUILD_APP": "ON"
       }
+    },
+    {
+      "name": "release-app",
+      "inherits": "release-native",
+      "displayName": "Qt app, Release tuned for this CPU (for using the app; its benchmarks)",
+      "cacheVariables": {
+        "TC_BUILD_APP": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
     { "name": "release", "configurePreset": "release" },
     { "name": "release-native", "configurePreset": "release-native" },
-    { "name": "dev-app", "configurePreset": "dev-app" }
+    { "name": "dev-app", "configurePreset": "dev-app" },
+    { "name": "release-app", "configurePreset": "release-app" }
   ],
   "testPresets": [
     {

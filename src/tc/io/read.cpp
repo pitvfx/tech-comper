@@ -66,26 +66,49 @@ void Read::setPath(std::string path) {
     notifyChanged();
 }
 
+void Read::reload() {
+    {
+        std::unique_lock lock(mutex_);
+        headers_.clear();
+    }
+    notifyChanged();
+}
+
 std::shared_ptr<const Read::Header> Read::header(double frame) const {
     const std::string path = resolvePath(frame);
+    const auto now = std::chrono::steady_clock::now();
+    const std::uint64_t generation = fileWriteGeneration();
+    {
+        std::shared_lock lock(mutex_);
+        const auto it = headers_.find(path);
+        if (it != headers_.end() && it->second.generation == generation && now - it->second.checked < kRecheck) return it->second.header;
+    }
+
     std::error_code ec;
     const auto mtime = fs::last_write_time(path, ec);
     const auto size = ec ? 0 : fs::file_size(path, ec);
-    if (ec) {
-        auto h = std::make_shared<Header>();
-        h->path = path;
-        h->error = "file not found: " + path;
-        return h;
+    std::shared_ptr<const Header> h;
+    {
+        std::shared_lock lock(mutex_);
+        const auto it = headers_.find(path);
+        if (!ec && it != headers_.end() && it->second.header->error.empty() && it->second.header->mtime == mtime && it->second.header->size == size)
+            h = it->second.header;  // unchanged
     }
-
-    std::lock_guard lock(mutex_);
-    auto it = headers_.find(path);
-    if (it != headers_.end() && it->second->mtime == mtime && it->second->size == size) return it->second;
-
-    auto h = loadHeader(path);
-    h->mtime = mtime;
-    h->size = size;
-    headers_[path] = h;
+    if (!h) {
+        if (ec) {
+            auto missing = std::make_shared<Header>();
+            missing->path = path;
+            missing->error = "file not found: " + path;
+            h = std::move(missing);
+        } else {
+            auto loaded = loadHeader(path);
+            loaded->mtime = mtime;
+            loaded->size = size;
+            h = std::move(loaded);
+        }
+    }
+    std::unique_lock lock(mutex_);
+    headers_[path] = Entry{h, now, generation};
     return h;
 }
 
