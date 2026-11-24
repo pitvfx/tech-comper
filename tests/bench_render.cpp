@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <random>
+#include <string>
 #include <vector>
 
 TEST_CASE("Render 2K RGBA Constant -> Multiply", "[!benchmark][render]") {
@@ -23,7 +24,16 @@ TEST_CASE("Render 2K RGBA Constant -> Multiply", "[!benchmark][render]") {
     const tc::graph::RenderContext ctx;
     const tc::core::Box2i full{0, 0, 2048, 1080};
 
-    BENCHMARK("cold (cache cleared)") {
+    tc::render::Evaluator serial(cache, {1}), six(cache, {6});
+    BENCHMARK("cold (cache cleared), 1 thread") {
+        cache.clear();
+        return serial.readRegion(&mult, ctx, full).byteSize();
+    };
+    BENCHMARK("cold (cache cleared), 6 threads") {
+        cache.clear();
+        return six.readRegion(&mult, ctx, full).byteSize();
+    };
+    BENCHMARK("cold (cache cleared), " + std::to_string(ev.threads()) + " threads") {
         cache.clear();
         return ev.readRegion(&mult, ctx, full).byteSize();
     };
@@ -52,7 +62,14 @@ TEST_CASE("Multi-frame gather: readRegion copy vs TileView", "[!benchmark][rende
     tc::render::Evaluator ev(cache);
     for (int f = 0; f < kFrames; ++f) (void)ev.readRegion(&mult, tc::graph::RenderContext{double(f)}, full);
 
-    BENCHMARK("acquire 20 frames: readRegion (warm)") {
+    tc::render::Evaluator serial(cache, {1});
+    BENCHMARK("acquire 20 frames: readRegion (warm), 1 thread") {
+        std::size_t bytes = 0;
+        for (int f = 0; f < kFrames; ++f)
+            bytes += serial.readRegion(&mult, tc::graph::RenderContext{double(f)}, full).byteSize();
+        return bytes;
+    };
+    BENCHMARK("acquire 20 frames: readRegion (warm), all threads") {
         std::size_t bytes = 0;
         for (int f = 0; f < kFrames; ++f)
             bytes += ev.readRegion(&mult, tc::graph::RenderContext{double(f)}, full).byteSize();

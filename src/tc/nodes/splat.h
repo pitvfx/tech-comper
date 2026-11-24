@@ -37,7 +37,7 @@ public:
     image::ChannelSet getChannels(const graph::RenderContext&) const override;
     void hashParams(core::Hasher& h, const graph::RenderContext& ctx) const override;
     void renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
-                         image::ImageBuffer& out) const override;
+                         image::ImageBuffer& out, const core::Box2i& region) const override;
 
 private:
     Mode mode_ = Mode::Normalized;

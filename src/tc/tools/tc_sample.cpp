@@ -41,6 +41,7 @@ options:
   --frame F             Frame number (part of the cache key) (default 1)
   --region X1,Y1,X2,Y2  Print min/max/mean per channel over a half-open region
   --repeat N            Read N times to compare cold vs cached (default 2)
+  --threads N           Render threads; 0 = all logical CPUs (default 0)
   -h, --help            Show this help
 )";
 
@@ -79,6 +80,7 @@ struct Options {
     std::array<int, 4> region{};
     bool hasRegion = false;
     std::array<int, 1> repeat{2};
+    std::array<int, 1> threads{0};
     const char* read = nullptr;
     std::vector<const char*> positional;
 };
@@ -108,6 +110,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--translate")) err = opt(a, o.translate);
         else if (!std::strcmp(a, "--frame")) err = opt(a, o.frame);
         else if (!std::strcmp(a, "--repeat")) err = opt(a, o.repeat);
+        else if (!std::strcmp(a, "--threads")) err = opt(a, o.threads);
         else if (!std::strcmp(a, "--region")) { err = opt(a, o.region); o.hasRegion = true; }
         else if (!std::strcmp(a, "--read")) {
             o.read = value();
@@ -188,7 +191,9 @@ int main(int argc, char** argv) {
 
     // --- Evaluate, repeatedly, to show cache effect ---
     tc::render::TileCache cache(std::size_t{1} << 30);
-    tc::render::Evaluator ev(cache);
+    if (o.threads[0] < 0) return fail("--threads must be >= 0");
+    tc::render::Evaluator ev(cache, {o.threads[0]});
+    std::printf("threads %d\n", ev.threads());
     tc::image::ImageBuffer result;
     for (int r = 0; r < o.repeat[0]; ++r) {
         const auto t0 = std::chrono::steady_clock::now();
