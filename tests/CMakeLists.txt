@@ -15,6 +15,7 @@ add_executable(tc_tests
   test_box.cpp
   test_image_buffer.cpp
   test_tile_cache.cpp
+  test_parallel.cpp
   test_evaluator.cpp
   test_expr_parse.cpp
   test_expr_sema.cpp
