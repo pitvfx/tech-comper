@@ -4,6 +4,7 @@
 
 #include "tc/graph/graph.h"
 #include "tc/nodes/constant.h"
+#include "tc/nodes/expression.h"
 #include "tc/nodes/multiply.h"
 #include "tc/render/evaluator.h"
 
@@ -164,5 +165,38 @@ TEST_CASE("Multi-frame gather: readRegion copy vs TileView", "[!benchmark][rende
                     sum += px[0] + px[1] + px[2];
                 }
         return sum;
+    };
+}
+
+// What script params cost per kernel call (once per 16-row strip, ~640 calls for 2K) against host
+// uniforms: the same cheap kernel, upstream cached, re-rendered by bumping `generation`.
+TEST_CASE("Expression 2K gain: host uniforms vs script params", "[!benchmark][render][params]") {
+    tc::graph::Graph g;
+    const tc::core::Box2i full{0, 0, 2048, 1080};
+    auto& constant = g.create<tc::nodes::Constant>(full, std::array{0.5f, 0.5f, 0.5f, 1.0f});
+    auto& host = g.create<tc::nodes::Expression>(1);
+    host.setInput(0, &constant);
+    host.declareUniform("gain", tc::expr::Type::floatType());
+    host.declareUniform("generation", tc::expr::Type::intType());
+    host.setSource("return A(x, y).rgba * gain;");
+    host.setUniform("gain", {1.5});
+    auto& script = g.create<tc::nodes::Expression>(1);
+    script.setInput(0, &constant);
+    script.setSource("param float gain = 1.5;\nparam int generation;\nreturn A(x, y).rgba * gain;");
+    script.setParamKey("gain", 0, {1.0});  // animated: evaluated per call
+    script.setParamKey("gain", 100, {2.0});
+
+    tc::render::TileCache cache(2ull << 30);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{50.0};
+    int generation = 0;
+    (void)ev.readRegion(&constant, ctx, full);
+    BENCHMARK("host uniforms, all threads") {
+        host.setUniform("generation", {double(++generation)});
+        return ev.readRegion(&host, ctx, full).byteSize();
+    };
+    BENCHMARK("script params (gain animated), all threads") {
+        script.setParam("generation", {double(++generation)});
+        return ev.readRegion(&script, ctx, full).byteSize();
     };
 }

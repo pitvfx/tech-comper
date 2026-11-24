@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "tc/expr/compile.h"
+#include "tc/graph/knob.h"
 #include "tc/graph/node.h"
 
 namespace tc::nodes {
@@ -21,6 +22,12 @@ namespace tc::nodes {
 // frame window (setFrameWindow). Reads outside what was requested follow the language's edge
 // rules: positions clamp to the input's edge, other frames read 0.
 //
+// Knobs: the script declares them (`param float gain = 1.0;`, `param vec2 pos;`), and the node
+// keeps one graph::Knob per param, constant or animated. Each render evaluates them at its frame.
+// Recompiling keeps a knob that was set (or animated) as long as a param with the same name and
+// shape is still declared; untouched knobs take the new default. A script that fails to compile
+// leaves the knobs as they were.
+//
 // `frame` in the kernel is the rendered frame rounded to an int; `width`/`height` are input A's
 // RoD size. Kernels run as machine code when the JIT is built in (TC_ENABLE_JIT), else on the
 // interpreter; both give identical pixels. Subclasses: Expression (gather), Splat (scatter).
@@ -33,6 +40,17 @@ public:
     // components * max(arrayLength, 1) numbers, row-major for matrices. Throws
     // std::invalid_argument for an undeclared name or a wrong count.
     void setUniform(std::string_view name, std::vector<double> values);
+
+    // The script's knobs, in declaration order (empty until a script compiles).
+    std::span<const std::unique_ptr<graph::Knob>> knobs() const { return knobs_; }
+    // The knob of param `name`, or null.
+    graph::Knob* knob(std::string_view name);
+    const graph::Knob* knob(std::string_view name) const;
+    // Sets every component of a param to a constant (removing its animation), or keys it at a
+    // frame. Throws std::invalid_argument for an unknown param or a wrong count.
+    void setParam(std::string_view name, const std::vector<double>& values);
+    void setParamKey(std::string_view name, double frame, const std::vector<double>& values,
+                     graph::Interp interp = graph::Interp::Smooth);
 
     // Compiles. On errors the node renders black; the diagnostics say why (line:col).
     const expr::Diagnostics& setSource(std::string source);
@@ -53,7 +71,8 @@ public:
     std::vector<core::Box2i> getRegionsOfInterest(const graph::RenderContext& ctx,
                                                   const core::Box2i& outRoi) const override;
     std::optional<graph::FramesNeeded> getFramesNeeded(const graph::RenderContext& ctx) const override;
-    // The kernel kind, source, every uniform declaration and value, and the frame window.
+    // The kernel kind, source, every uniform declaration and value, every knob's value at the
+    // frame, and the frame window.
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;
 
 protected:
@@ -64,6 +83,7 @@ protected:
         CallSetup(const KernelNode& node, const graph::RenderContext& ctx, std::span<const image::TileView> views);
         std::vector<std::vector<int>> frames;
         std::vector<expr::InputFrames> inputs;
+        expr::UniformValues uniforms;  // the host's values, then the knobs' at the frame (if any)
         expr::ExecContext exec;
     };
 
@@ -74,12 +94,15 @@ protected:
 
 private:
     void recompile();
+    void rebuildKnobs();
+    graph::Knob& knobOrThrow(std::string_view name);
     // Frames (absolute) each input is read at, in the order the evaluator passes views.
     std::vector<std::vector<int>> framesFor(const graph::RenderContext& ctx) const;
 
     std::string source_;
     expr::HostInterface host_;
-    expr::UniformValues uniforms_;
+    expr::UniformValues uniforms_;  // host-declared uniforms only
+    std::vector<std::unique_ptr<graph::Knob>> knobs_;  // parallel to program_->params once compiled
     bool windowSet_ = false;
     int windowFirst_ = 0, windowLast_ = 0;
     expr::Diagnostics diags_;

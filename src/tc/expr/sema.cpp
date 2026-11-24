@@ -97,6 +97,7 @@ public:
 
     void run() {
         ast_.varTypes.clear();
+        params();
         block(ast_.root, false);
         if (host_.kind == KernelKind::Gather && !terminates(ast_.root) && !d_.hasErrors()) {
             SourceLoc end{1, 1};
@@ -326,7 +327,8 @@ private:
         // Names that would shadow something the artist can't get back.
         std::string clash;
         if (builtinVar(s->name)) clash = "a built-in value";
-        else if (findUniform(s->name) >= 0) clash = "a uniform";
+        else if (const int u = findUniform(s->name); u >= 0)
+            clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         else if (findInput(s->name) >= 0) clash = "an input";
         else if (parseTypeName(s->name)) clash = "a type";
         else if (builtinFn(s->name)) clash = "a function";
@@ -340,6 +342,40 @@ private:
         s->varId = static_cast<int>(ast_.varTypes.size());
         ast_.varTypes.push_back(t);
         scopes_.back()[s->name] = s->varId;
+    }
+
+    // The script's params: names, and defaults typed as the param (compile folds them to numbers).
+    void params() {
+        for (std::size_t k = 0; k < ast_.params.size(); ++k) {
+            ParamDecl& p = ast_.params[k];
+            std::string clash;
+            if (builtinVar(p.name)) clash = "a built-in value";
+            else if (findInput(p.name) >= 0) clash = "an input";
+            else if (parseTypeName(p.name)) clash = "a type";
+            else if (builtinFn(p.name)) clash = "a function";
+            else if (parseFilter(p.name)) clash = "a filter";
+            else if (p.name == "splat") clash = "a function";
+            else if (std::any_of(host_.uniforms.begin(), host_.uniforms.end(),
+                                 [&](const UniformDecl& u) { return !u.param && u.name == p.name; }))
+                clash = "a uniform the node provides";
+            if (!clash.empty()) {
+                d_.error(p.nameLoc, quoted(p.name) + " is " + clash + "; pick another name");
+            } else {
+                for (std::size_t j = 0; j < k; ++j)
+                    if (ast_.params[j].name == p.name) {
+                        d_.error(p.nameLoc, quoted(p.name) + " is already a param (line " +
+                                                std::to_string(ast_.params[j].nameLoc.line) + ")");
+                        break;
+                    }
+            }
+            if (!p.init) continue;
+            if (p.arrayLength > 0) {
+                d_.error(p.init->loc, "an array param has no default: its elements start at 0");
+                continue;
+            }
+            expr(p.init);
+            assignable(p.init, p.type, p.init->loc, "the default of " + quoted(p.name));
+        }
     }
 
     // Checks that e is assignable (a local variable or one component of one) and types it.

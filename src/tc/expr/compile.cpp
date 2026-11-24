@@ -1,6 +1,9 @@
 #include "tc/expr/compile.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <optional>
 #include <limits>
 #include <stdexcept>
 
@@ -9,6 +12,79 @@
 #include "tc/expr/sema.h"
 
 namespace tc::expr {
+
+namespace {
+
+// A param's default as numbers, from its typed (sema) expression: literals, unary +/-/!,
+// conversions and constructors of them. std::nullopt if it uses anything else.
+std::optional<std::vector<double>> fold(const Expr& e) {
+    auto toKind = [](double v, Scalar k) {
+        switch (k) {
+        case Scalar::Bool: return v != 0.0 ? 1.0 : 0.0;
+        case Scalar::Int:  // as int() in the language: truncate, saturate, NaN -> 0
+            if (std::isnan(v)) return 0.0;
+            return std::trunc(std::clamp(v, -2147483648.0, 2147483647.0));
+        case Scalar::Float: return static_cast<double>(static_cast<float>(v));
+        default: return v;
+        }
+    };
+    switch (e.kind) {
+    case ExprKind::IntLit: return std::vector<double>{static_cast<double>(e.intValue)};
+    case ExprKind::RealLit: return std::vector<double>{toKind(e.realValue, e.type.scalar)};
+    case ExprKind::BoolLit: return std::vector<double>{e.boolValue ? 1.0 : 0.0};
+    case ExprKind::Unary: {
+        auto v = fold(*e.operands[0]);
+        if (!v) return std::nullopt;
+        for (double& c : *v) {
+            if (e.unaryOp == UnaryOp::Not) c = c != 0.0 ? 0.0 : 1.0;
+            else if (e.unaryOp == UnaryOp::Neg && e.type.scalar == Scalar::Int)  // wraps, as int arithmetic does
+                c = static_cast<double>(static_cast<std::int32_t>(0u - static_cast<std::uint32_t>(static_cast<std::int64_t>(c))));
+            else if (e.unaryOp == UnaryOp::Neg) c = -c;
+        }
+        return v;
+    }
+    case ExprKind::Convert: {
+        auto v = fold(*e.operands[0]);
+        if (!v) return std::nullopt;
+        if (v->size() == 1 && e.type.components() > 1) v->assign(static_cast<std::size_t>(e.type.components()), (*v)[0]);
+        for (double& c : *v) c = toKind(c, e.type.scalar);
+        return v;
+    }
+    case ExprKind::Construct: {
+        std::vector<double> out;
+        for (const Expr* o : e.operands) {
+            auto v = fold(*o);
+            if (!v) return std::nullopt;
+            out.insert(out.end(), v->begin(), v->end());
+        }
+        for (double& c : out) c = toKind(c, e.type.scalar);
+        return out;
+    }
+    default: return std::nullopt;
+    }
+}
+
+std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics& diags) {
+    std::vector<ParamInfo> out;
+    for (std::size_t k = 0; k < ast.params.size(); ++k) {
+        const ParamDecl& d = ast.params[k];
+        ParamInfo p{std::string(d.name), d.type, d.arrayLength, {}, firstUniform + static_cast<int>(k), d.nameLoc};
+        const std::size_t n = static_cast<std::size_t>(d.type.components()) * static_cast<std::size_t>(std::max(d.arrayLength, 1));
+        p.defaults.assign(n, 0.0);
+        if (d.init) {
+            auto v = fold(*d.init);
+            if (!v || v->size() != n)
+                diags.error(d.init->loc, "the default of '" + p.name + "' must be a constant: numbers, true/false, or a "
+                                         "constructor of them like vec2(1.0, 0.5)");
+            else
+                p.defaults = std::move(*v);
+        }
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+}  // namespace
 
 #if defined(TC_HAS_JIT)
 namespace {
@@ -32,15 +108,21 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     Ast ast = parse(source, r.diagnostics);
     // Type errors in a program with syntax errors are mostly noise; report the syntax first.
     if (r.diagnostics.hasErrors()) return r;
-    check(ast, host, r.diagnostics);
+    // The script's params are uniforms after the host's: the rest of the pipeline sees no difference.
+    HostInterface full = host;
+    for (const ParamDecl& d : ast.params) full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
+    check(ast, full, r.diagnostics);
+    if (r.diagnostics.hasErrors()) return r;
+    std::vector<ParamInfo> params = foldParams(ast, static_cast<int>(host.uniforms.size()), r.diagnostics);
     if (r.diagnostics.hasErrors()) return r;
 
     auto p = std::make_shared<Program>();
-    p->host = host;
-    p->function = lower(ast, host);
+    p->host = full;
+    p->params = std::move(params);
+    p->function = lower(ast, full);
     analyzeUniformity(p->function);
-    p->access = analyzeAccess(p->function, host.numInputs);
-    p->interp = prepareInterpreter(p->function, host);
+    p->access = analyzeAccess(p->function, full.numInputs);
+    p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)
         if (I.op == ir::Op::Splat && I.operands.size() > 4) p->splatUsesDepth = true;
 #if defined(TC_HAS_JIT)
