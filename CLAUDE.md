@@ -7,7 +7,7 @@ tech-comper is a node-based VFX compositor for very technical artists. It is **n
 1. **Speed**: interactive response on large multi-channel plates.
 2. **Pixel access**: any pixel of any node's output, at any frame, can be read on demand and processed with user-written math.
 
-Status: early stage. The sections below record the decisions already made. Follow them unless the user says otherwise. If the code and this file disagree, ask, then update this file.
+Status: early stage. The sections below record the decisions already made. Open work is listed in `docs/roadmap.md`. Follow them unless the user says otherwise. If the code and this file disagree, ask, then update this file.
 
 ## Stack
 - C++20, CMake (≥3.22, presets v3), vcpkg manifest mode (`vcpkg.json`). vcpkg is used automatically when `VCPKG_ROOT` is set. Without it, tests fetch Catch2 v3.7.1 via FetchContent, so the core builds with only a compiler and CMake.
