@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -14,9 +15,21 @@
 
 namespace tc::expr {
 
+// A knob the script declares: `param vec2 pos = vec2(1.0, 2.0);`. Its uniform is
+// host.uniforms[uniform] in the compiled program (after the host's own uniforms).
+struct ParamInfo {
+    std::string name;
+    Type type;
+    int arrayLength = 0;          // 0 = not an array
+    std::vector<double> defaults;  // components * max(arrayLength, 1) numbers, row-major for matrices
+    int uniform = 0;
+    SourceLoc loc;  // the name in the source
+};
+
 // A compiled kernel. Immutable and thread-safe: share it between tiles and threads.
 struct Program {
-    HostInterface host;
+    HostInterface host;             // the host's uniforms, then one per param
+    std::vector<ParamInfo> params;  // in declaration order
     ir::Function function;
     std::vector<InputAccess> access;  // per input
     InterpCode interp;

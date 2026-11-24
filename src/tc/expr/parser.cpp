@@ -25,6 +25,12 @@ public:
                 ++pos_;
                 continue;
             }
+            if (at(Tok::Param)) {
+                if (!root->body.empty())
+                    diags_.error(cur().loc, "params go at the top of the script, before the code");
+                paramOrRecover();
+                continue;
+            }
             if (Stmt* s = statementOrRecover()) root->body.push_back(s);
         }
         ast_.root = root;
@@ -32,7 +38,8 @@ public:
     }
 
 private:
-    static constexpr int kMaxDepth = 200;  // nesting limit, so absurd input can't overflow the stack
+    static constexpr int kMaxDepth = 200;
+    static constexpr long long kMaxParamArray = 65536;  // nesting limit, so absurd input can't overflow the stack
 
     const Token& cur() const { return toks_[pos_]; }
     const Token& peekTok(std::size_t ahead) const {
@@ -54,7 +61,7 @@ private:
     bool startsStatement() const {
         switch (cur().kind) {
         case Tok::If: case Tok::For: case Tok::While: case Tok::Return:
-        case Tok::Break: case Tok::Continue: case Tok::Let: return true;
+        case Tok::Break: case Tok::Continue: case Tok::Let: case Tok::Param: return true;
         case Tok::Ident: return parseTypeName(cur().text) && peekTok(1).kind == Tok::Ident;
         default: return false;
         }
@@ -113,6 +120,43 @@ private:
             if (pos_ == start && !at(Tok::End) && !at(Tok::RBrace)) ++pos_;  // always make progress
             synchronize();
             return nullptr;
+        }
+    }
+
+    // param <type> name ['[' N ']'] ['=' expr] ';'
+    void paramOrRecover() {
+        const std::size_t start = pos_;
+        try {
+            ParamDecl p;
+            p.loc = cur().loc;
+            expect(Tok::Param);
+            p.typeLoc = cur().loc;
+            if (!at(Tok::Ident)) error(cur().loc, "expected a type after 'param', found " + found());
+            const auto t = parseTypeName(cur().text);
+            if (!t) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
+            p.type = *t;
+            ++pos_;
+            p.nameLoc = cur().loc;
+            if (!at(Tok::Ident)) error(cur().loc, "expected the param's name after its type, found " + found());
+            p.name = cur().text;
+            ++pos_;
+            if (accept(Tok::LBracket)) {
+                const Token& n = cur();
+                if (!at(Tok::IntLit)) error(n.loc, "an array param needs a whole number of elements, found " + found());
+                long long v = 0;
+                const auto [ptr, ec] = std::from_chars(n.text.data(), n.text.data() + n.text.size(), v);
+                if (ec != std::errc() || ptr != n.text.data() + n.text.size() || v < 1 || v > kMaxParamArray)
+                    error(n.loc, "an array param has 1 to " + std::to_string(kMaxParamArray) + " elements");
+                p.arrayLength = static_cast<int>(v);
+                ++pos_;
+                expect(Tok::RBracket, "to close the array length");
+            }
+            if (accept(Tok::Assign)) p.init = expression();
+            expect(Tok::Semi);
+            ast_.params.push_back(p);
+        } catch (const ParseError&) {
+            if (pos_ == start && !at(Tok::End)) ++pos_;
+            synchronize();
         }
     }
 
@@ -187,6 +231,7 @@ private:
             ++pos_;
             return ast_.newStmt(StmtKind::Block, loc);
         case Tok::Else: error(loc, "'else' without a matching 'if'");
+        case Tok::Param: error(loc, "params go at the top of the script, not inside a block");
         default: {
             Stmt* s = simpleStatement();
             expect(Tok::Semi);

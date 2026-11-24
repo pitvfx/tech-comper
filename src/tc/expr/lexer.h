@@ -14,7 +14,7 @@ enum class Tok {
     IntLit,
     RealLit,
     // keywords
-    If, Else, For, While, Break, Continue, Return, Let, True, False,
+    If, Else, For, While, Break, Continue, Return, Let, True, False, Param,
     // punctuation
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semi, Dot, Question, Colon,
     // operators

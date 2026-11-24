@@ -17,7 +17,7 @@ bool isIdentifier(std::string_view s) {
 }
 
 bool reservedName(std::string_view s, int numInputs) {
-    static constexpr std::string_view keywords[] = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false"};
+    static constexpr std::string_view keywords[] = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param"};
     for (std::string_view k : keywords)
         if (s == k) return true;
     for (std::string_view k : expr::kBuiltinVarNames)
@@ -85,10 +85,54 @@ void KernelNode::setFrameWindow(int first, int last) {
     if (!source_.empty()) recompile();  // the frame-window warning depends on it
 }
 
+graph::Knob* KernelNode::knob(std::string_view name) {
+    for (auto& k : knobs_)
+        if (k->name() == name) return k.get();
+    return nullptr;
+}
+
+const graph::Knob* KernelNode::knob(std::string_view name) const {
+    return const_cast<KernelNode*>(this)->knob(name);
+}
+
+graph::Knob& KernelNode::knobOrThrow(std::string_view name) {
+    if (graph::Knob* k = knob(name)) return *k;
+    std::string have;
+    for (const auto& k : knobs_) have += (have.empty() ? "" : ", ") + k->name();
+    throw std::invalid_argument("Kernel node: no param '" + std::string(name) + "'" +
+                                (have.empty() ? std::string(" (the script declares none)") : " (params: " + have + ")"));
+}
+
+void KernelNode::setParam(std::string_view name, const std::vector<double>& values) {
+    knobOrThrow(name).setValues(values);
+}
+
+void KernelNode::setParamKey(std::string_view name, double frame, const std::vector<double>& values, graph::Interp interp) {
+    knobOrThrow(name).setKeys(frame, values, interp);
+}
+
+void KernelNode::rebuildKnobs() {
+    std::vector<std::unique_ptr<graph::Knob>> next;
+    for (const expr::ParamInfo& p : program_->params) {
+        const graph::KnobKind kind = p.type.scalar == expr::Scalar::Bool  ? graph::KnobKind::Bool
+                                     : p.type.scalar == expr::Scalar::Int ? graph::KnobKind::Int
+                                                                          : graph::KnobKind::Real;
+        auto old = std::find_if(knobs_.begin(), knobs_.end(), [&](const auto& k) { return k && k->name() == p.name; });
+        // Keep what the artist set; an untouched knob follows the script's (possibly new) default.
+        if (old != knobs_.end() && (*old)->kind() == kind && static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
+            !(*old)->isDefault())
+            next.push_back(std::move(*old));
+        else
+            next.push_back(std::make_unique<graph::Knob>(p.name, kind, p.defaults));
+    }
+    knobs_ = std::move(next);
+}
+
 void KernelNode::recompile() {
     expr::CompileResult r = expr::compile(source_, host_);
     program_ = std::move(r.program);
     diags_ = std::move(r.diagnostics);
+    if (program_) rebuildKnobs();
     if (!program_ || windowSet_) return;
     for (int i = 0; i < host_.numInputs; ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
@@ -148,7 +192,7 @@ std::optional<graph::FramesNeeded> KernelNode::getFramesNeeded(const graph::Rend
     return out;
 }
 
-void KernelNode::hashParams(core::Hasher& h, const graph::RenderContext&) const {
+void KernelNode::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
     h.add(host_.kind);
     h.add(std::string_view(source_));
     h.add(host_.uniforms.size());
@@ -157,6 +201,11 @@ void KernelNode::hashParams(core::Hasher& h, const graph::RenderContext&) const 
         h.add(std::string_view(d.name)).add(d.type.scalar).add(d.type.rows).add(d.type.cols).add(d.arrayLength);
         h.add(uniforms_[u].size());
         if (!uniforms_[u].empty()) h.add(uniforms_[u].data(), uniforms_[u].size() * sizeof(double));
+    }
+    h.add(knobs_.size());
+    for (const auto& k : knobs_) {
+        h.add(std::string_view(k->name())).add(k->components());
+        for (int i = 0; i < k->components(); ++i) h.add(k->value(ctx.frame, i));
     }
     h.add(windowSet_).add(windowFirst_).add(windowLast_);
 }
@@ -176,6 +225,17 @@ KernelNode::CallSetup::CallSetup(const KernelNode& node, const graph::RenderCont
     exec.height = rod.height();
     exec.inputs = inputs;
     exec.uniforms = &node.uniforms_;
+    if (node.program_ && !node.program_->params.empty()) {
+        uniforms = node.uniforms_;
+        uniforms.resize(node.program_->host.uniforms.size());
+        for (std::size_t k = 0; k < node.program_->params.size() && k < node.knobs_.size(); ++k) {
+            const graph::Knob& knob = *node.knobs_[k];
+            std::vector<double>& dst = uniforms[static_cast<std::size_t>(node.program_->params[k].uniform)];
+            dst.resize(static_cast<std::size_t>(knob.components()));
+            knob.values(ctx.frame, dst);
+        }
+        exec.uniforms = &uniforms;
+    }
 }
 
 }  // namespace tc::nodes

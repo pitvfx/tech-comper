@@ -15,6 +15,9 @@ struct UniformDecl {
     std::string name;
     Type type;
     int arrayLength = 0;
+    // Declared by the script (`param float gain = 1.0;`) rather than by the host. compile() appends
+    // the script's params after the host's uniforms; the backends treat both the same.
+    bool param = false;
 };
 
 // Gather: the kernel runs per output pixel and returns its rgba (Expression node).

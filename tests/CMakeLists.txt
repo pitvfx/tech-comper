@@ -23,6 +23,7 @@ add_executable(tc_tests
   test_expr_ir.cpp
   test_expr_interp.cpp
   test_expression_node.cpp
+  test_params.cpp
   test_expr_jit.cpp
   test_expr_filters.cpp
   test_splat_node.cpp

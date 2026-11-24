@@ -105,8 +105,21 @@ struct Stmt {
     int varId = -1;
 };
 
-// The parsed program: a Block of top-level statements (the kernel body).
+// `param <type> name[N] = <default>;` at the top of a script: a knob the node creates. `init` is
+// null when there is no default (0), and is only folded by compile (params.h), never lowered.
+struct ParamDecl {
+    SourceLoc loc;      // the 'param' keyword
+    Type type;
+    SourceLoc typeLoc;
+    std::string_view name;
+    SourceLoc nameLoc;
+    int arrayLength = 0;  // 0 = not an array
+    Expr* init = nullptr;
+};
+
+// The parsed program: its params, then a Block of top-level statements (the kernel body).
 struct Ast {
+    std::vector<ParamDecl> params;
     std::deque<Expr> exprs;  // deque: stable addresses
     std::deque<Stmt> stmts;
     Stmt* root = nullptr;
