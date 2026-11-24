@@ -1,6 +1,5 @@
 #include "tc/io/read.h"
 
-#include <OpenImageIO/imagecache.h>
 #include <OpenImageIO/imageio.h>
 
 #include <algorithm>
@@ -8,8 +7,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 
 #include "tc/io/channel_names.h"
+#include "tc/render/parallel.h"
 
 namespace tc::io {
 
@@ -17,17 +18,15 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Process-wide OIIO cache: thread-safe random access to file pixels, tiles scanline files.
-OIIO::ImageCache& imageCache() {
-    static OIIO::ImageCache* cache = [] {
-        OIIO::ImageCache* c = OIIO::ImageCache::create(/*shared=*/true);
-        c->attribute("max_memory_MB", 2048.0f);
-        c->attribute("autotile", 256);
-        return c;
-    }();
-    return *cache;
-}
 
+
+// OpenEXR's own thread pool off: Read decompresses on the evaluator's threads (see renderTile);
+// 1080p zip EXR, 5 channels, cold: 86 ms vs 108 ms with the pool. writeImage turns it on for its
+// own writes, which compress through it.
+const bool kExrThreadsOff = [] {
+    OIIO::attribute("exr_threads", -1);
+    return true;
+}();
 
 std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
     auto h = std::make_shared<Read::Header>();
@@ -77,7 +76,6 @@ std::shared_ptr<const Read::Header> Read::header(double frame) const {
     std::lock_guard lock(mutex_);
     auto it = headers_.find(path);
     if (it != headers_.end() && it->second->mtime == mtime && it->second->size == size) return it->second;
-    if (it != headers_.end()) imageCache().invalidate(OIIO::ustring(path));  // file changed on disk
 
     auto h = loadHeader(path);
     h->mtime = mtime;
@@ -104,6 +102,10 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
     const auto hdr = header(ctx.frame);
     if (!hdr->error.empty() || out.channelCount() == 0) return;
 
+    // The whole data window (rendersWholeImage), decompressed in parallel bands of scanlines on the
+    // evaluator's threads, one ImageInput per band (OpenEXR's own thread pool off for them: it
+    // competed with the evaluator's threads). Tile-by-tile reads through OIIO's ImageCache took
+    // ~250 ms for a 1080p zip EXR from the evaluator's threads, and cached the pixels a second time.
     const core::Box2i& b = out.bounds();
     const int w = b.width(), h = b.height();
     int chBegin = INT_MAX, chEnd = 0;
@@ -112,24 +114,46 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
         chEnd = std::max(chEnd, fc + 1);
     }
     const int nch = chEnd - chBegin;
-
+    const int fileY1 = hdr->fileFlip - b.y2;  // first file scanline
     // Interleaved file rows, top (highest y) first.
-    std::vector<float> buf(std::size_t(w) * std::size_t(h) * std::size_t(nch));
-    const int fx1 = b.x1 + hdr->fileX0, fy1 = hdr->fileFlip - b.y2;
-    if (!imageCache().get_pixels(OIIO::ustring(hdr->path), 0, 0, fx1, fx1 + w, fy1, fy1 + h, 0, 1, chBegin, chEnd,
-                                 OIIO::TypeDesc::FLOAT, buf.data())) {
-        std::fprintf(stderr, "tc::io::Read: %s\n", imageCache().geterror().c_str());
-        return;
-    }
-
-    for (int c = 0; c < out.channelCount(); ++c) {
-        const int off = hdr->fileChannels[std::size_t(c)] - chBegin;
-        for (int r = 0; r < h; ++r) {
-            const float* src = buf.data() + std::size_t(r) * std::size_t(w) * std::size_t(nch) + std::size_t(off);
-            float* dst = out.row(c, b.y2 - 1 - r);
-            for (int x = 0; x < w; ++x) dst[x] = src[std::size_t(x) * std::size_t(nch)];
+    const std::unique_ptr<float[]> buf(new float[std::size_t(w) * std::size_t(h) * std::size_t(nch)]);  // every value is read in
+    constexpr int kBandRows = 32;  // a multiple of EXR's zip (16) and piz/dwaa (32) blocks
+    const int bands = (h + kBandRows - 1) / kBandRows;
+    std::vector<std::string> errors(static_cast<std::size_t>(bands));
+    render::detail::parallelFor(bands, [&](int band) {
+        auto in = OIIO::ImageInput::open(hdr->path);
+        std::string& err = errors[static_cast<std::size_t>(band)];
+        if (!in) {
+            err = OIIO::geterror();
+            return;
         }
-    }
+        in->threads(1);
+        const OIIO::ImageSpec& spec = in->spec();
+        if (spec.width != w || spec.height != h || b.x1 + hdr->fileX0 != spec.x || fileY1 != spec.y) {
+            err = hdr->path + " changed while it was being read";
+            return;
+        }
+        const int r1 = band * kBandRows, r2 = std::min(h, r1 + kBandRows);
+        if (!in->read_scanlines(0, 0, fileY1 + r1, fileY1 + r2, 0, chBegin, chEnd, OIIO::TypeDesc::FLOAT,
+                                buf.get() + std::size_t(r1) * std::size_t(w) * std::size_t(nch)))
+            err = in->geterror();
+        in->close();
+    });
+    for (const std::string& e : errors)
+        if (!e.empty()) throw std::runtime_error("tc::io::Read: " + e);
+
+    // Flip and de-interleave, in parallel row bands.
+    constexpr int kRows = 32;
+    render::detail::parallelFor((h + kRows - 1) / kRows, [&](int band) {
+        for (int r = band * kRows; r < std::min(h, (band + 1) * kRows); ++r) {
+            const float* src = buf.get() + std::size_t(r) * std::size_t(w) * std::size_t(nch);
+            for (int c = 0; c < out.channelCount(); ++c) {
+                const std::size_t off = std::size_t(hdr->fileChannels[std::size_t(c)] - chBegin);
+                float* dst = out.row(c, b.y2 - 1 - r);
+                for (int x = 0; x < w; ++x) dst[x] = src[std::size_t(x) * std::size_t(nch) + off];
+            }
+        }
+    });
 }
 
 }  // namespace tc::io

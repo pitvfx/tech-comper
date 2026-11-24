@@ -42,6 +42,8 @@ public:
     std::shared_ptr<const Header> header(double frame) const;
 
     std::string_view typeName() const override { return "Read"; }
+    // A frame is read in one go (see renderTile): the evaluator then cuts it into tiles.
+    bool rendersWholeImage() const override { return true; }
     core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;
     image::ChannelSet getChannels(const graph::RenderContext& ctx) const override;
     void hashParams(core::Hasher& h, const graph::RenderContext& ctx) const override;

@@ -226,6 +226,24 @@ TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& 
     return nullptr;
 }
 
+namespace {
+
+// A render's output, cleared (pixels a node doesn't write are 0). A whole image is cleared in
+// parallel: at 2K, 5 channels, that's ~40 MB (~19 ms on one thread).
+std::shared_ptr<image::ImageBuffer> outputBuffer(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box) {
+    if (!node.rendersWholeImage()) return std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
+    auto out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx), image::ImageBuffer::Uninitialized{});
+    constexpr int kRows = 64;
+    const int bands = (box.height() + kRows - 1) / kRows;
+    detail::parallelFor(bands * out->channelCount(), [&](int i) {
+        const int c = i / bands, y1 = box.y1 + (i % bands) * kRows, y2 = std::min(y1 + kRows, box.y2);
+        std::fill(out->row(c, y1), out->row(c, y1) + std::size_t(y2 - y1) * std::size_t(box.width()), 0.0f);
+    });
+    return out;
+}
+
+}  // namespace
+
 std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, const graph::RenderContext& ctx,
                                                       const core::Box2i& box) {
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
@@ -253,7 +271,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
         detail::parallelFor(n, [&](int k) {
             views[static_cast<std::size_t>(k)] = viewIn(node.input(readAt(k).input), atFrame(ctx, readAt(k).frame), roiOf(readAt(k).input));
         });
-        out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
+        out = outputBuffer(node, ctx, box);
         const auto& viewNode = static_cast<const graph::ViewNode&>(node);
         if (node.rendersWholeImage()) {
             viewNode.renderTileViews(ctx, views, *out, box);
@@ -273,7 +291,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
             inputs[static_cast<std::size_t>(k)] =
                 readRegionIn(node.input(readAt(k).input), atFrame(ctx, readAt(k).frame), roiOf(readAt(k).input));
         });
-        out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
+        out = outputBuffer(node, ctx, box);
         node.renderTile(ctx, inputs, *out);
     }
     return out;

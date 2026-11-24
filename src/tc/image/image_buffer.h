@@ -15,6 +15,9 @@ class ImageBuffer {
 public:
     ImageBuffer() = default;
     ImageBuffer(core::Box2i bounds, ChannelSet channels);  // zero-initialised
+    // Without clearing: for code that writes every pixel (or clears in parallel itself).
+    struct Uninitialized {};
+    ImageBuffer(core::Box2i bounds, ChannelSet channels, Uninitialized);
 
     const core::Box2i& bounds() const { return bounds_; }
     const ChannelSet& channels() const { return channels_; }
