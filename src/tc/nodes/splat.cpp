@@ -1,3 +1,4 @@
+#include <cassert>
 #include "tc/nodes/splat.h"
 
 #include <cmath>
@@ -23,8 +24,9 @@ void Splat::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
 }
 
 void Splat::renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
-                            image::ImageBuffer& out) const {
+                            image::ImageBuffer& out, [[maybe_unused]] const core::Box2i& region) const {
     const core::Box2i& box = out.bounds();  // the whole RoD (rendersWholeImage)
+    assert(region == box);
     if (!program_ || box.empty()) {  // compile error: black, weight 0, no depth
         if (!box.empty()) out.fill(5, std::numeric_limits<float>::infinity());
         return;

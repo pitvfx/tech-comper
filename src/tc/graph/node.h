@@ -60,8 +60,8 @@ public:
 
     // True for nodes whose tiles can't be rendered independently, e.g. scatter (Splat): any output
     // pixel may depend on any input pixel. The evaluator then renders the whole RoD in one call
-    // (renderTile / renderTileViews with out covering the RoD and getRegionsOfInterest(ctx, RoD))
-    // and caches every tile of the result.
+    // (renderTile / renderTileViews with out and region covering the RoD, and
+    // getRegionsOfInterest(ctx, RoD)) and caches every tile of the result.
     virtual bool rendersWholeImage() const { return false; }
 
     // If the output is exactly one input, return its index; the evaluator then skips this node.
@@ -93,11 +93,16 @@ private:
 // anything larger) there when the reads can't be bounded; nothing is copied, so that is cheap.
 class ViewNode : public Node {
 public:
-    // Fill out (bounds = tile ∩ RoD, channels = getChannels()). inputs holds one view per input and
-    // needed frame, flattened in getFramesNeeded() order. A view is empty (no channels) if its input
-    // is unconnected. Views stay valid for the duration of the call; read pixels, don't keep them.
+    // Fill `region` of out, and nothing else. out.bounds() = tile ∩ RoD, channels = getChannels();
+    // region lies inside out.bounds(). The evaluator renders a tile as strips of rows
+    // (render::kStripRows) and may call this for several strips of the same `out` at once, on
+    // different threads, so a call must only write rows inside its region. inputs holds one view per
+    // input and needed frame (for the whole tile, shared by its strips), flattened in
+    // getFramesNeeded() order. A view is empty (no channels) if its input is unconnected. Views stay
+    // valid for the duration of the call; read pixels, don't keep them. Whole-image nodes get one
+    // call with region = out.bounds().
     virtual void renderTileViews(const RenderContext& ctx, std::span<const image::TileView> inputs,
-                                 image::ImageBuffer& out) const = 0;
+                                 image::ImageBuffer& out, const core::Box2i& region) const = 0;
 
 protected:
     explicit ViewNode(int numInputs) : Node(numInputs, InputAccess::Views) {}

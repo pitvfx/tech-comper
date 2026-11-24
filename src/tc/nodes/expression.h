@@ -13,7 +13,7 @@ public:
     std::string_view typeName() const override { return "Expression"; }
     image::ChannelSet getChannels(const graph::RenderContext&) const override { return image::rgbaChannels(); }
     void renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
-                         image::ImageBuffer& out) const override;
+                         image::ImageBuffer& out, const core::Box2i& region) const override;
 };
 
 }  // namespace tc::nodes

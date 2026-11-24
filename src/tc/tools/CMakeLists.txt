@@ -11,6 +11,8 @@ if(TC_BUILD_TESTS)
   # 0.18 * 2 = 0.36, read through Multiply and a tile-crossing Translate.
   add_test(NAME tc-sample.point COMMAND tc-sample --gain 2 --translate 300,40 400 100 rgba.red)
   set_tests_properties(tc-sample.point PROPERTIES PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.36\n")
+  add_test(NAME tc-sample.one-thread COMMAND tc-sample --threads 1 --gain 2 --region 0,0,1920,1080)
+  set_tests_properties(tc-sample.one-thread PROPERTIES PASS_REGULAR_EXPRESSION "threads 1\n.*rgba\\.red +0\\.36 +0\\.36 +0\\.36")
   add_test(NAME tc-sample.bad-args COMMAND tc-sample 1)
   set_tests_properties(tc-sample.bad-args PROPERTIES WILL_FAIL TRUE)
 endif()

@@ -20,6 +20,11 @@ namespace detail {
 class Arena;
 }
 
+// Rows per work item when a ViewNode renders a tile: the unit threads share, finer than the
+// 256-row tiles that are cached. 16 as in bench/'s threaded reprojection (171 -> 142 ms on 12
+// threads vs whole tiles); other sizes are unmeasured.
+inline constexpr int kStripRows = 16;
+
 struct EvaluatorOptions {
     // Threads that render tiles: 0 = all logical CPUs, 1 = serial (results are identical; the
     // order work happens in is not). Without TC_HAS_THREADS the evaluator is always serial.

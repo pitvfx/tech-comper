@@ -1,5 +1,6 @@
 #include "tc/render/evaluator.h"
 
+#include <algorithm>
 #include <cassert>
 #include <memory>
 #include <optional>
@@ -117,8 +118,13 @@ TileView Evaluator::viewIn(const graph::Node* node, const graph::RenderContext& 
     const core::Hash key = nodeHash(*node, ctx);
     const std::vector<image::TileCoord> coords = tilesOf(bounds);
     std::vector<TilePtr> tiles(coords.size());  // row-major, as TileView expects
-    detail::parallelFor(static_cast<int>(coords.size()), [&](int i) {
-        const auto k = static_cast<std::size_t>(i);
+    // Cached tiles first, on this thread: a view of cached tiles copies nothing, so handing the
+    // lookups to other threads costs more than they take (waking workers: ~40 us per 2K view).
+    std::vector<std::size_t> missing;
+    for (std::size_t k = 0; k < coords.size(); ++k)
+        if (!(tiles[k] = cache_.find(tileKey(key, coords[k])))) missing.push_back(k);
+    detail::parallelFor(static_cast<int>(missing.size()), [&](int i) {
+        const std::size_t k = missing[static_cast<std::size_t>(i)];
         tiles[k] = getTile(*node, ctx, key, coords[k]);
     });
     return TileView(bounds, std::move(channels), std::move(tiles));
@@ -242,7 +248,19 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
             views[static_cast<std::size_t>(k)] = viewIn(node.input(readAt(k).input), atFrame(ctx, readAt(k).frame), roiOf(readAt(k).input));
         });
         out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
-        static_cast<const graph::ViewNode&>(node).renderTileViews(ctx, views, *out);
+        const auto& viewNode = static_cast<const graph::ViewNode&>(node);
+        if (node.rendersWholeImage()) {
+            viewNode.renderTileViews(ctx, views, *out, box);
+        } else {
+            // Strips of rows, in parallel, sharing the tile's views and output buffer: heavy
+            // kernels (reprojection, warps) would leave threads idle with whole tiles (720p is
+            // 15 tiles for 12 threads).
+            const int strips = (box.height() + kStripRows - 1) / kStripRows;
+            detail::parallelFor(strips, [&](int i) {
+                const int y1 = box.y1 + i * kStripRows;
+                viewNode.renderTileViews(ctx, views, *out, core::Box2i{box.x1, y1, box.x2, std::min(y1 + kStripRows, box.y2)});
+            });
+        }
     } else {
         std::vector<image::ImageBuffer> inputs(reads.size());
         detail::parallelFor(n, [&](int k) {

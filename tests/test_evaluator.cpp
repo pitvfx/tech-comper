@@ -99,16 +99,18 @@ public:
         return {outRoi.translated(300, -1)};  // exact bound: views need not be the whole input
     }
     void renderTileViews(const RenderContext&, std::span<const tc::image::TileView> inputs,
-                         tc::image::ImageBuffer& out) const override {
+                         tc::image::ImageBuffer& out, const Box2i& region) const override {
         renderCheck(inputs.size() == 1, "ShiftBack: one input frame");
-        ++renders;
+        renderCheck(region.intersect(out.bounds()) == region, "ShiftBack: region inside out");
+        ++strips;
+        if (region.y1 == out.bounds().y1) ++renders;  // a tile's first strip
         const auto& in = inputs[0];
         const int c = in.channelIndex("v");
-        const Box2i& b = out.bounds();
+        const Box2i& b = region;
         for (int y = b.y1; y < b.y2; ++y)
             for (int x = b.x1; x < b.x2; ++x) out.at(0, x, y) = in.at(c, x + 300, y - 1);
     }
-    mutable std::atomic<int> renders{0};
+    mutable std::atomic<int> renders{0}, strips{0};  // tiles, and the calls rendering them
 };
 
 }  // namespace
@@ -358,6 +360,8 @@ TEST_CASE("View nodes read other frames across tile seams", "[render][frames][vi
     CHECK(out.at(0, 400, 10) == 0.0f);  // x + 300 = 700: outside the input
     CHECK(out.at(0, 10, 0) == 0.0f);    // y - 1 = -1: outside the input
     CHECK(shift.renders == 3 * 3);
+    // Tiles are 256, 256 and 88 rows high: 16 + 16 + 6 strips of at most 16 rows, per tile column.
+    CHECK(shift.strips == 3 * (16 + 16 + 6));
 }
 
 TEST_CASE("Cache keys cover every frame a node reads", "[render][frames][cache]") {

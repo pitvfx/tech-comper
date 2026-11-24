@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -185,7 +186,7 @@ TEST_CASE("Forward warp 1280x720 with a Splat node", "[!benchmark][render][repro
     auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
     auto& warp = makeForwardWarp(g, scene);
     tc::render::TileCache cache(1ull << 30);
-    tc::render::Evaluator ev(cache);
+    tc::render::Evaluator ev(cache, {1});
     const tc::graph::RenderContext ctx{double(kFrame)};
     (void)ev.readRegion(&scene, ctx, Box2i{0, 0, W, H});  // the scene stays cached
     int generation = 0;
@@ -336,7 +337,7 @@ TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark]
     auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
     auto& dsl = makeDslCleanup(g, scene, kOffset);
     tc::render::TileCache cache(512ull << 20);
-    tc::render::Evaluator ev(cache);
+    tc::render::Evaluator ev(cache, {1});
     const tc::graph::RenderContext ctx{double(kFrame)};
 
     const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOffset, kFrame);  // renders the scene once
@@ -371,7 +372,7 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
     tc::graph::Graph g;
     auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
     tc::render::TileCache cache(1ull << 30);  // 21 frames x 4 channels x 3.7 MB = 310 MB
-    tc::render::Evaluator ev(cache);
+    tc::render::Evaluator ev(cache, {1});
 
     const rp::Frames fr = rp::acquire(ev, scene, kFrame, kOffset, kFrame);  // renders the scene once
     const rp::Inputs& in = fr.in;
@@ -426,4 +427,53 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
         rp::reprojectCleanup<true>(in, W, H, threads, out);
         return out.at(0, 640, 360);
     };
+
+    // The evaluator's scheduler (tiles in parallel, ViewNode tiles as 16-row strips), sharing the
+    // cache: the scene stays cached, the output re-renders.
+    for (int n : {6, threads}) {
+        tc::render::Evaluator evN(cache, {n});
+        const std::string label = std::to_string(n) + " threads (scheduler)";
+        BENCHMARK("ReprojectCleanup node via Evaluator::readRegion, " + label) {
+            cleanup.bumpGeneration();
+            return evN.readRegion(&cleanup, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+        };
+        if (tc::expr::kJitAvailable) {
+            auto& dsl = makeDslCleanup(g, scene, kOffset);
+            auto& builtin = makeDslCleanup(g, scene, kOffset, "reproject_sample.tcx");
+            dsl.setBackend(tc::expr::Backend::Jit);
+            builtin.setBackend(tc::expr::Backend::Jit);
+            int generation = 1000 * n;
+            BENCHMARK("Expression node (JIT, reproject.tcx), " + label) {
+                dsl.setUniform("generation", {double(++generation)});
+                return evN.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+            };
+            BENCHMARK("Expression node (JIT, built-in bilinear read), " + label) {
+                builtin.setUniform("generation", {double(++generation)});
+                return evN.readRegion(&builtin, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+            };
+        }
+    }
+}
+
+TEST_CASE("Reprojection in the DSL: one thread and all threads give the same pixels", "[render][reproject][expr][threads]") {
+    // 320x180 is 2 tiles: with strips, 12 work items per tile, so threads really share tiles.
+    constexpr int W = 320, H = 180, kOff = 3;
+    tc::graph::Graph g;
+    auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
+    auto& dsl = makeDslCleanup(g, scene, kOff, "reproject_sample.tcx");
+    const auto backend = tc::expr::kJitAvailable ? GENERATE(tc::expr::Backend::Interpreter, tc::expr::Backend::Jit)
+                                                 : tc::expr::Backend::Interpreter;
+    dsl.setBackend(backend);
+    INFO((backend == tc::expr::Backend::Jit ? "JIT" : "interpreter"));
+    const tc::graph::RenderContext ctx{double(kFrame)};
+    tc::render::TileCache c1(256ull << 20), cN(256ull << 20);
+    tc::render::Evaluator serial(c1, {1}), parallel(cN);
+    const auto a = serial.readRegion(&dsl, ctx, Box2i{0, 0, W, H});
+    const auto b = parallel.readRegion(&dsl, ctx, Box2i{0, 0, W, H});
+    for (int c = 0; c < 4; ++c)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const float u = a.at(c, x, y), v = b.at(c, x, y);
+                REQUIRE(std::memcmp(&u, &v, sizeof(float)) == 0);
+            }
 }

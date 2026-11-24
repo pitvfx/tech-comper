@@ -110,8 +110,7 @@ public:
         return {getRegionOfDefinition(ctx)};  // as an unbounded gather would
     }
     void renderTileViews(const RenderContext&, std::span<const tc::image::TileView> in,
-                         tc::image::ImageBuffer& out) const override {
-        const Box2i& b = out.bounds();
+                         tc::image::ImageBuffer& out, const Box2i& b) const override {
         for (int y = b.y1; y < b.y2; ++y)
             for (int x = b.x1; x < b.x2; ++x) {
                 float s = 0;

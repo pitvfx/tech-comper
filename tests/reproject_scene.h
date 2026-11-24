@@ -324,10 +324,10 @@ public:
     }
 
     void renderTileViews(const RenderContext& ctx, std::span<const tc::image::TileView> inputs,
-                         tc::image::ImageBuffer& out) const override {
+                         tc::image::ImageBuffer& out, const Box2i& region) const override {
         const Box2i rod = getRegionOfDefinition(ctx);
         const Inputs in = makeInputs(inputs, static_cast<int>(std::lround(ctx.frame)), offset_, center_);
-        reprojectBox<true>(in, rod.width(), rod.height(), out.bounds(), out);
+        reprojectBox<true>(in, rod.width(), rod.height(), region, out);
     }
 
     // Benchmark helper: a new key without changing the result, so output tiles re-render while
