@@ -56,6 +56,13 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     // by it), then rename over the destination.
     const fs::path dest(path);
     const fs::path tmp = dest.parent_path() / ("." + dest.stem().string() + ".tmp" + dest.extension().string());
+    // OpenEXR compresses on its own thread pool, which Read keeps off (it decompresses on the
+    // evaluator's threads): on for this write. OIIO applies it when a file is opened, so a read
+    // opening meanwhile uses the pool too: slower, not wrong.
+    struct ExrPool {
+        ExrPool() { OIIO::attribute("exr_threads", 0); }
+        ~ExrPool() { OIIO::attribute("exr_threads", -1); }
+    } pool;
     auto out = OIIO::ImageOutput::create(tmp.string());
     if (!out) return "can't write " + path + ": " + OIIO::geterror();
     if (!out->open(tmp.string(), spec)) return "can't write " + path + ": " + out->geterror();
