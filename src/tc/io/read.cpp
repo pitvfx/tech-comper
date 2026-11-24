@@ -97,6 +97,8 @@ image::ChannelSet Read::getChannels(const graph::RenderContext& ctx) const {
     return header(ctx.frame)->channels;
 }
 
+core::Box2i Read::getFormat(const graph::RenderContext& ctx) const { return header(ctx.frame)->format; }
+
 void Read::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
     const auto hdr = header(ctx.frame);
     h.add(std::string_view(hdr->path)).add(hdr->mtime.time_since_epoch().count()).add(hdr->size);

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <system_error>
 
 #include "tc/io/channel_names.h"
@@ -96,6 +98,65 @@ std::string writeFrame(render::Evaluator& evaluator, const graph::Node& node, do
     const graph::RenderContext ctx{frame};
     const image::ImageBuffer image = evaluator.readRegion(&node, ctx, node.getRegionOfDefinition(ctx));
     return writeImage(resolveFramePath(pathPattern, frame), image, options);
+}
+
+void Write::setPath(std::string path) {
+    path_ = std::move(path);
+    notifyChanged();
+}
+
+void Write::setChannels(std::vector<std::string> channels) {
+    channels_ = std::move(channels);
+    notifyChanged();
+}
+
+void Write::setHalf(bool half) {
+    half_ = half;
+    notifyChanged();
+}
+
+void Write::setCompression(std::string compression) {
+    compression_ = std::move(compression);
+    notifyChanged();
+}
+
+void Write::setFrameRange(int first, int last) {
+    if (last < first) throw std::invalid_argument("Write: the last frame (" + std::to_string(last) + ") is before the first (" + std::to_string(first) + ")");
+    first_ = first;
+    last_ = last;
+    notifyChanged();
+}
+
+WriteOptions Write::options(double frame) const {
+    WriteOptions o;
+    o.format = input(0) ? input(0)->getFormat(graph::RenderContext{frame}) : core::Box2i{};
+    o.channels = channels_;
+    o.half = half_;
+    o.compression = compression_;
+    return o;
+}
+
+std::string Write::render(render::Evaluator& evaluator, double frame) const {
+    const std::string who = name().empty() ? std::string("Write") : name();
+    if (path_.empty()) return who + ": no file path";
+    if (!input(0)) return who + ": nothing connected to its input";
+    if (getRegionOfDefinition(graph::RenderContext{frame}).empty()) return who + ": its input has no image at frame " + std::to_string(frame);
+    return writeFrame(evaluator, *input(0), frame, path_, options(frame));
+}
+
+core::Box2i Write::getRegionOfDefinition(const graph::RenderContext& ctx) const {
+    return input(0) ? input(0)->getRegionOfDefinition(ctx) : core::Box2i{};
+}
+
+void Write::renderTile(const graph::RenderContext&, std::span<const image::ImageBuffer> inputs, image::ImageBuffer& out) const {
+    if (inputs.empty() || inputs[0].channelCount() == 0) return;
+    for (int c = 0; c < out.channelCount(); ++c) {
+        const int src = inputs[0].channels().indexOf(out.channels()[static_cast<std::size_t>(c)]);
+        if (src < 0) continue;
+        for (int y = out.bounds().y1; y < out.bounds().y2; ++y)
+            std::copy_n(inputs[0].row(src, y) + (out.bounds().x1 - inputs[0].bounds().x1), out.bounds().width(),
+                        out.row(c, y));
+    }
 }
 
 }  // namespace tc::io

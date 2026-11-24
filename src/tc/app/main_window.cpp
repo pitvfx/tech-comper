@@ -2,6 +2,7 @@
 
 #include <QAction>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
@@ -9,6 +10,8 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QMenuBar>
+#include <QProgressDialog>
+#include <QStatusBar>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTimer>
@@ -22,6 +25,12 @@
 #include "tc/app/viewer_widget.h"
 #include "tc/nodes/expression.h"
 #include "tc/scene/scene_file.h"
+#ifdef TC_HAVE_IO
+#include "tc/io/channel_names.h"
+#include "tc/io/write.h"
+#endif
+
+#include <chrono>
 
 #include <cmath>
 
@@ -59,12 +68,16 @@ MainWindow::MainWindow(QWidget* parent)
     connect(scene_, &NodeGraphScene::selectedNodeChanged, properties_, &PropertiesPanel::showNode);
     connect(scene_, &NodeGraphScene::nodeUpdated, properties_, &PropertiesPanel::nodeUpdated);
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, properties_, &PropertiesPanel::nodeAboutToBeRemoved);
+#ifdef TC_HAVE_IO
+    connect(properties_, &PropertiesPanel::renderRequested, this, [this](io::Write* w) { renderWrites({w}); });
+#endif
 
     auto* bar = addToolBar("Frame");
     bar->setObjectName("frame");
     bar->addWidget(new QLabel(" Frame "));
     auto* frame = new QSpinBox;
     frame_ = frame;
+    frame->setObjectName("frame");
     frame->setRange(-100000, 100000);
     frame->setValue(1);
     bar->addWidget(frame);
@@ -86,6 +99,11 @@ MainWindow::MainWindow(QWidget* parent)
     QMenu* edit = menuBar()->addMenu("&Edit");
     // No shortcut here: Delete in the graph view deletes nodes; elsewhere (text fields) it must not.
     edit->addAction("&Delete selected nodes", scene_, &NodeGraphScene::deleteSelected);
+#ifdef TC_HAVE_IO
+    QMenu* render = menuBar()->addMenu("&Render");
+    render->addAction("Render &selected Writes", this, &MainWindow::renderSelected, QKeySequence(Qt::Key_F7));
+    render->addAction("Render &all Writes", this, &MainWindow::renderAll, QKeySequence(Qt::SHIFT | Qt::Key_F7));
+#endif
     QMenu* viewMenu = menuBar()->addMenu("&View");
     viewMenu->addAction("&Frame all", this, [this] { view_->frameNodes(false); });
     viewMenu->addAction(dock->toggleViewAction());
@@ -190,6 +208,84 @@ bool MainWindow::saveAs() {
     if (path.isEmpty()) return false;
     if (QFileInfo(path).suffix().isEmpty()) path += ".tcs";
     return saveFile(path);
+}
+
+bool MainWindow::renderWrites(const std::vector<io::Write*>& writes, bool quiet, QString* error) {
+#ifdef TC_HAVE_IO
+    auto fail = [&](const QString& msg) {
+        if (error) *error = msg;
+        if (!quiet) QMessageBox::critical(this, "Render", msg);
+        statusBar()->showMessage(msg, 10000);
+        return false;
+    };
+    if (writes.empty()) return fail("Nothing to render: select a Write node, or add one (Tab > Write).");
+    int total = 0;
+    for (const io::Write* w : writes) total += w->lastFrame() - w->firstFrame() + 1;
+    // Modal: the graph must not change while frames render (the evaluator reads the nodes).
+    QProgressDialog progress("Rendering...", "Cancel", 0, total, this);
+    progress.setWindowTitle("Render");
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    const auto start = std::chrono::steady_clock::now();
+    int done = 0;
+    for (const io::Write* w : writes) {
+        for (int f = w->firstFrame(); f <= w->lastFrame(); ++f) {
+            progress.setLabelText(QString("%1: frame %2 (%3 of %4)\n%5")
+                                      .arg(QString::fromStdString(w->name()))
+                                      .arg(f)
+                                      .arg(done + 1)
+                                      .arg(total)
+                                      .arg(QString::fromStdString(io::resolveFramePath(w->path(), f))));
+            progress.setValue(done);
+            QCoreApplication::processEvents();
+            if (progress.wasCanceled()) {
+                statusBar()->showMessage(QString("Render cancelled after %1 of %2 frames.").arg(done).arg(total), 10000);
+                if (error) *error = "cancelled";
+                return false;
+            }
+            std::string err;
+            try {
+                err = w->render(*evaluator_, f);
+            } catch (const std::exception& e) {
+                err = e.what();
+            }
+            if (!err.empty()) {
+                progress.cancel();
+                return fail(QString("Frame %1: %2").arg(f).arg(QString::fromStdString(err)));
+            }
+            ++done;
+        }
+    }
+    progress.setValue(total);
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    statusBar()->showMessage(QString("Rendered %1 frame%2 in %3 s.").arg(total).arg(total == 1 ? "" : "s").arg(s, 0, 'f', 2), 10000);
+    if (error) error->clear();
+    return true;
+#else
+    (void)writes;
+    if (error) *error = "built without file I/O";
+    if (!quiet) QMessageBox::critical(this, "Render", "Built without file I/O (TC_ENABLE_IO).");
+    return false;
+#endif
+}
+
+void MainWindow::renderSelected() {
+#ifdef TC_HAVE_IO
+    std::vector<io::Write*> writes;
+    for (QGraphicsItem* i : scene_->selectedItems())
+        if (i->type() == NodeItem::Type)
+            if (auto* w = dynamic_cast<io::Write*>(&static_cast<NodeItem*>(i)->node())) writes.push_back(w);
+    renderWrites(writes);
+#endif
+}
+
+void MainWindow::renderAll() {
+#ifdef TC_HAVE_IO
+    std::vector<io::Write*> writes;
+    for (graph::Node* n : graph_->nodes())
+        if (auto* w = dynamic_cast<io::Write*>(n)) writes.push_back(w);
+    renderWrites(writes);
+#endif
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {

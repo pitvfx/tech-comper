@@ -1,5 +1,7 @@
 #include "tc/app/properties_panel.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QFormLayout>
@@ -9,7 +11,9 @@
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QShortcut>
+#include <QSpinBox>
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QTextBlock>
@@ -19,12 +23,18 @@
 #include "tc/nodes/expression.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
+#include "tc/io/channel_names.h"
+#include "tc/io/write.h"
 #endif
 
 namespace tc::app {
 
 namespace {
-enum Page { kNothing = 0, kExpression = 1, kRead = 2, kOther = 3 };
+enum Page { kNothing = 0, kExpression = 1, kRead = 2, kWrite = 3, kOther = 4 };
+
+[[maybe_unused]] QStringList splitChannels(const QString& text) {
+    return text.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
+}
 }
 
 PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget(parent), graph_(graph) {
@@ -94,6 +104,69 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     connect(path_, &QLineEdit::editingFinished, this, &PropertiesPanel::applyPath);
     connect(browse, &QPushButton::clicked, this, &PropertiesPanel::browse);
 
+    // Write
+    auto* writePage = new QWidget;
+    auto* wl = new QVBoxLayout(writePage);
+    wl->setContentsMargins(0, 0, 0, 0);
+    auto* form = new QFormLayout;
+    auto* wpathRow = new QHBoxLayout;
+    writePath_ = new QLineEdit;
+    writePath_->setPlaceholderText("/renders/comp.####.exr");
+    wpathRow->addWidget(writePath_, 1);
+    auto* wbrowse = new QPushButton("...");
+    wpathRow->addWidget(wbrowse);
+    form->addRow("File", wpathRow);
+    auto* framesRow = new QHBoxLayout;
+    first_ = new QSpinBox;
+    last_ = new QSpinBox;
+    for (QSpinBox* b : {first_, last_}) {
+        b->setRange(-100000, 100000);
+        b->setKeyboardTracking(false);
+        framesRow->addWidget(b);
+    }
+    framesRow->insertWidget(1, new QLabel("to"));
+    framesRow->addStretch();
+    form->addRow("Frames", framesRow);
+    channels_ = new QLineEdit;
+    channels_->setPlaceholderText("all (or e.g. rgba.red rgba.green depth.Z)");
+    form->addRow("Channels", channels_);
+    half_ = new QCheckBox("16-bit half float");
+    form->addRow("Data", half_);
+    compression_ = new QComboBox;
+    compression_->addItems({"none", "zip", "zips", "piz", "rle", "pxr24", "b44", "b44a", "dwaa", "dwab"});
+    form->addRow("Compression", compression_);
+    wl->addLayout(form);
+    auto* renderRow = new QHBoxLayout;
+    renderRow->addStretch();
+    render_ = new QPushButton("Render");
+    renderRow->addWidget(render_);
+    wl->addLayout(renderRow);
+    writeInfo_ = new QLabel;
+    writeInfo_->setWordWrap(true);
+    writeInfo_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    writeInfo_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    wl->addWidget(writeInfo_, 1);
+    stack_->addWidget(writePage);
+    connect(writePath_, &QLineEdit::editingFinished, this, &PropertiesPanel::applyWrite);
+    connect(wbrowse, &QPushButton::clicked, this, &PropertiesPanel::browseWrite);
+    connect(first_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int f) {
+        if (!fillingWrite_ && last_->value() < f) last_->setValue(f);  // keep first <= last
+        applyWrite();
+    });
+    connect(last_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int l) {
+        if (!fillingWrite_ && first_->value() > l) first_->setValue(l);
+        applyWrite();
+    });
+    connect(channels_, &QLineEdit::editingFinished, this, &PropertiesPanel::applyWrite);
+    connect(half_, &QCheckBox::toggled, this, &PropertiesPanel::applyWrite);
+    connect(compression_, &QComboBox::currentTextChanged, this, &PropertiesPanel::applyWrite);
+    connect(render_, &QPushButton::clicked, this, [this] {
+#ifdef TC_HAVE_IO
+        applyWrite();
+        if (auto* w = dynamic_cast<io::Write*>(node_)) Q_EMIT renderRequested(w);
+#endif
+    });
+
     stack_->addWidget(new QLabel("No settings."));
     showNode(nullptr);
 }
@@ -124,6 +197,11 @@ void PropertiesPanel::showNode(graph::Node* node) {
         stack_->setCurrentIndex(kRead);
         return;
     }
+    if (dynamic_cast<io::Write*>(node)) {
+        showWrite();
+        stack_->setCurrentIndex(kWrite);
+        return;
+    }
 #endif
     stack_->setCurrentIndex(kOther);
 }
@@ -136,6 +214,7 @@ void PropertiesPanel::nodeUpdated(graph::Node* node) {
         knobs_->refresh();
     }
     if (stack_->currentIndex() == kRead) showReadInfo();
+    if (stack_->currentIndex() == kWrite) showWrite();
 }
 
 void PropertiesPanel::nodeAboutToBeRemoved(graph::Node* node) {
@@ -146,6 +225,7 @@ void PropertiesPanel::setFrame(double frame) {
     frame_ = frame;
     knobs_->setFrame(frame);
     if (stack_->currentIndex() == kRead) showReadInfo();
+    if (stack_->currentIndex() == kWrite) showWriteInfo();
 }
 
 void PropertiesPanel::applyScript() {
@@ -176,6 +256,80 @@ void PropertiesPanel::browse() {
     if (file.isEmpty()) return;
     path_->setText(file);
     applyPath();
+}
+
+void PropertiesPanel::applyWrite() {
+#ifdef TC_HAVE_IO
+    auto* w = dynamic_cast<io::Write*>(node_);
+    if (!w || fillingWrite_) return;
+    // Each setter notifies (the graph, the node box, this panel): only changed settings.
+    const std::string path = writePath_->text().trimmed().toStdString();
+    if (path != w->path()) w->setPath(path);
+    if (first_->value() != w->firstFrame() || last_->value() != w->lastFrame())
+        w->setFrameRange(first_->value(), std::max(first_->value(), last_->value()));
+    std::vector<std::string> channels;
+    for (const QString& c : splitChannels(channels_->text())) channels.push_back(c.toStdString());
+    if (channels != w->channels()) w->setChannels(std::move(channels));
+    if (half_->isChecked() != w->half()) w->setHalf(half_->isChecked());
+    const std::string comp = compression_->currentText().toStdString();
+    if (comp != w->compression()) w->setCompression(comp);
+    showWriteInfo();
+#endif
+}
+
+void PropertiesPanel::showWrite() {
+#ifdef TC_HAVE_IO
+    auto* w = dynamic_cast<io::Write*>(node_);
+    if (!w) return;
+    fillingWrite_ = true;
+    if (!writePath_->hasFocus()) writePath_->setText(QString::fromStdString(w->path()));
+    first_->setValue(w->firstFrame());
+    last_->setValue(w->lastFrame());
+    if (!channels_->hasFocus()) {
+        QStringList ch;
+        for (const std::string& c : w->channels()) ch << QString::fromStdString(c);
+        channels_->setText(ch.join(' '));
+    }
+    half_->setChecked(w->half());
+    const QString comp = QString::fromStdString(w->compression());
+    if (compression_->findText(comp) < 0) compression_->addItem(comp);  // a name from a scene file
+    compression_->setCurrentText(comp);
+    fillingWrite_ = false;
+    showWriteInfo();
+#endif
+}
+
+void PropertiesPanel::showWriteInfo() {
+#ifdef TC_HAVE_IO
+    auto* w = dynamic_cast<io::Write*>(node_);
+    if (!w) return;
+    QStringList lines;
+    const graph::RenderContext ctx{frame_};
+    if (w->path().empty()) lines << "No file. Frame patterns: comp.####.exr, comp.%04d.exr";
+    else lines << QString("frame %1 -> %2").arg(frame_).arg(QString::fromStdString(io::resolveFramePath(w->path(), frame_)).toHtmlEscaped());
+    if (!w->input(0)) {
+        lines << "<span style='color:#eb645a'>Nothing connected to its input.</span>";
+    } else {
+        const core::Box2i rod = w->getRegionOfDefinition(ctx), fmt = w->getFormat(ctx);
+        if (rod.empty()) lines << "<span style='color:#eb645a'>Its input has no image at this frame.</span>";
+        else lines << QString("format %1 x %2, data window %3,%4 - %5,%6").arg(fmt.width()).arg(fmt.height()).arg(rod.x1).arg(rod.y1).arg(rod.x2).arg(rod.y2);
+        QStringList have;
+        for (const std::string& c : w->getChannels(ctx)) have << QString::fromStdString(c);
+        lines << QString("input channels: %1").arg(have.isEmpty() ? QString("none") : have.join(", ").toHtmlEscaped());
+        for (const std::string& c : w->channels())
+            if (!w->getChannels(ctx).contains(c))
+                lines << QString("<span style='color:#eb645a'>The input has no channel '%1'.</span>").arg(QString::fromStdString(c).toHtmlEscaped());
+    }
+    writeInfo_->setText(lines.join("<br>"));
+#endif
+}
+
+void PropertiesPanel::browseWrite() {
+    const QString file = QFileDialog::getSaveFileName(this, "Write", writePath_->text(), "OpenEXR (*.exr);;All files (*)", nullptr,
+                                                      QFileDialog::DontConfirmOverwrite);
+    if (file.isEmpty()) return;
+    writePath_->setText(file);
+    applyWrite();
 }
 
 void PropertiesPanel::showDiagnostics() {

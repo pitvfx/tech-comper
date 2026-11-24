@@ -58,6 +58,24 @@ if(TC_BUILD_TESTS)
     set_tests_properties(tc-render.scene PROPERTIES FIXTURES_SETUP tc_render_scene PASS_REGULAR_EXPRESSION "format +64x32")
     add_test(NAME tc-render.scene-readback COMMAND tc-sample --read ${_scene_out} --frame 3 --expr "input s; out = s(x, y);" 5 5 rgba.red)
     set_tests_properties(tc-render.scene-readback PROPERTIES FIXTURES_REQUIRED tc_render_scene PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.5\n")
+    # A scene with a Write node: its path and frames come from the scene; frame 2 has gain 2.
+    set(_write_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.####.exr")
+    string(REPLACE "@OUT@" "${_write_out}" _write_scene [=[{"tech-comper": 1, "nodes": [
+      {"type": "Expression", "name": "gen", "format": [0, 0, 48, 24],
+       "script": "param float gain = 1.0;\nout = vec4(0.25) * gain;",
+       "params": {"gain": {"value": [1], "keys": [[[1, 1, "linear"], [3, 3, "linear"]]]}}},
+      {"type": "Write", "name": "out", "path": "@OUT@", "frames": [1, 3], "inputs": [{"input": "in", "from": "gen"}]}]}]=])
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" "${_write_scene}")
+    add_test(NAME tc-render.scene-writes COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs")
+    set_tests_properties(tc-render.scene-writes PROPERTIES FIXTURES_SETUP tc_render_write
+                         PASS_REGULAR_EXPRESSION "format 48x24.*frame 3 .*tc_render_write\\.0003\\.exr.*done +3 frame")
+    add_test(NAME tc-render.scene-writes-readback COMMAND tc-sample --read ${_write_out} --frame 2 --expr "input s; out = s(x, y);" 5 5 rgba.red)
+    set_tests_properties(tc-render.scene-writes-readback PROPERTIES FIXTURES_REQUIRED tc_render_write PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.5\n")
+    # --node picks the Write; --frames overrides its range.
+    add_test(NAME tc-render.scene-write-frames COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" --node out --frames 2)
+    set_tests_properties(tc-render.scene-write-frames PROPERTIES FIXTURES_REQUIRED tc_render_write PASS_REGULAR_EXPRESSION "frames 2-2.*done +1 frame")
+    add_test(NAME tc-render.scene-write-param COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" --param gain=2)
+    set_tests_properties(tc-render.scene-write-param PROPERTIES WILL_FAIL TRUE)
     add_test(NAME tc-render.scene-bad-node COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_scene.tcs" --node nope --out ${_scene_out})
     set_tests_properties(tc-render.scene-bad-node PROPERTIES WILL_FAIL TRUE)
   endif()

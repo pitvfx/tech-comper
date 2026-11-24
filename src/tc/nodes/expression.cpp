@@ -374,6 +374,10 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
     }
 }
 
+core::Box2i Expression::getFormat(const graph::RenderContext& ctx) const {
+    return firstInput() ? firstInput()->getFormat(ctx) : format_;
+}
+
 image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const {
     if (!program_) return image::rgbaChannels();  // a compile error renders black rgba
     if (isScatter()) return {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "write.weight", "write.depth"};

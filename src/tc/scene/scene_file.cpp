@@ -9,6 +9,7 @@
 #include "tc/nodes/expression.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
+#include "tc/io/write.h"
 #endif
 
 namespace tc::scene {
@@ -64,6 +65,7 @@ std::vector<std::string> nodeTypes() {
     std::vector<std::string> t{"Expression"};
 #ifdef TC_HAVE_IO
     t.push_back("Read");
+    t.push_back("Write");
 #endif
     return t;
 }
@@ -72,6 +74,7 @@ graph::Node* createNode(graph::Graph& graph, std::string_view type) {
     if (type == "Expression") return &graph.create<nodes::Expression>();
 #ifdef TC_HAVE_IO
     if (type == "Read") return &graph.create<io::Read>("");
+    if (type == "Write") return &graph.create<io::Write>();
 #endif
     return nullptr;
 }
@@ -103,6 +106,16 @@ Json toJson(const graph::Graph& graph, const SceneUi& ui) {
 #ifdef TC_HAVE_IO
         else if (const auto* r = dynamic_cast<const io::Read*>(n)) {
             j.set("path", r->path());
+        } else if (const auto* w = dynamic_cast<const io::Write*>(n)) {
+            j.set("path", w->path());
+            j.set("frames", Json(Json::Array{w->firstFrame(), w->lastFrame()}));
+            if (!w->channels().empty()) {
+                Json ch = Json::array();
+                for (const std::string& c : w->channels()) ch.push(c);
+                j.set("channels", std::move(ch));
+            }
+            j.set("half", w->half());
+            j.set("compression", w->compression());
         }
 #endif
         Json inputs = Json::array();
@@ -225,6 +238,21 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
 #ifdef TC_HAVE_IO
         else if (auto* rd = dynamic_cast<io::Read*>(n)) {
             rd->setPath(j["path"].asString());
+        } else if (auto* w = dynamic_cast<io::Write*>(n)) {
+            w->setPath(j["path"].asString());
+            const Json& f = j["frames"];
+            if (f.size() == 2) {
+                try {
+                    w->setFrameRange(int(f.asArray()[0].asNumber()), int(f.asArray()[1].asNumber()));
+                } catch (const std::exception&) {
+                    r.warnings.push_back(label + ": invalid frame range, kept 1-1");
+                }
+            }
+            std::vector<std::string> channels;
+            for (const Json& c : j["channels"].asArray()) channels.push_back(c.asString());
+            w->setChannels(std::move(channels));
+            w->setHalf(j["half"].isBool() && j["half"].asBool());
+            if (j["compression"].isString()) w->setCompression(j["compression"].asString());
         }
 #endif
         made.push_back({n, &j, label});
