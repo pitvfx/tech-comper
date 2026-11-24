@@ -157,7 +157,7 @@ void optimize(llvm::Module& m, llvm::TargetMachine& tm) {
 // Byte offsets into the structs generated code reads (asserted in kernel_args.h / tile_view.h).
 namespace off {
 constexpr int64_t x1 = 0, y1 = 4, x2 = 8, y2 = 12, frame = 16, width = 20, height = 24;
-constexpr int64_t out = 32, outStride = 64, outX1 = 72, outY1 = 76, inputs = 80, numInputs = 88;
+constexpr int64_t out = 32, rowTables = 48, outStride = 64, outX1 = 72, outY1 = 76, inputs = 80, numInputs = 88;
 constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120, zeroPlane = 128;
 constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t accum = 152, accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
@@ -352,7 +352,7 @@ private:
         depthTolerance_ = field(f64, args_, off::depthTolerance);
         llvm::Value* channelBase = field(bytePtr, args_, off::channelBase);
         channels_ = field(bytePtr, args_, off::channels);
-        zeroPlaneField_ = at(args_, off::zeroPlane);  // the address: selected, then loaded
+        rowTables_ = field(bytePtr, args_, off::rowTables);
         for (std::size_t s = 0; s < f_.samples.size(); ++s)
             siteBase_.push_back(element(i64, channelBase, b.getInt64(static_cast<int64_t>(s))));
 
@@ -702,7 +702,8 @@ private:
     // invariant loads (5 reads per frame in the reprojection kernel).
     struct View {
         llvm::Value *bx1, *by1, *bx2, *by2, *tx1, *ty1, *tilesX, *slots, *planes, *nonEmpty;
-        std::vector<llvm::Value*> channel;  // per channel of the read: plane index in the view, or -1
+        std::vector<llvm::Value*> channel;   // per channel of the read: plane index in the view, or -1
+        std::vector<llvm::Value*> rowTable;  // per channel of the read: TileView::rowTable (see KernelArgs)
     };
     View viewLookup(int site, const Input& in, int n, llvm::Value* frame) {
         View v;
@@ -730,28 +731,22 @@ private:
         for (int c = 0; c < n; ++c) {
             llvm::Value* p = b.CreateBitCast(elementPtr(i32, channels_, b.CreateAdd(chBase, b.getInt64(c))), bytePtr);
             v.channel.push_back(load(i32, b.CreateSelect(haveView, p, zeros())));
+            llvm::Value* t = b.CreateBitCast(elementPtr(bytePtr, rowTables_, b.CreateAdd(chBase, b.getInt64(c))), bytePtr);
+            v.rowTable.push_back(load(bytePtr, b.CreateSelect(haveView, t, zeros())));
         }
         return v;
     }
 
-    // The tile slot holding (x, y), which must lie inside the view.
-    llvm::Value* slotAt(const View& v, llvm::Value* x, llvm::Value* y) {
-        llvm::Value* shift = b.getInt32(image::kTileShift);
-        llvm::Value* index = b.CreateAdd(b.CreateMul(b.CreateSub(b.CreateAShr(y, shift), v.ty1), v.tilesX),
-                                         b.CreateSub(b.CreateAShr(x, shift), v.tx1));
-        return b.CreateInBoundsGEP(i8, v.slots, b.CreateMul(b.CreateSExt(index, i64), b.getInt64(off::slotSize)));
+    // Pixel (x, y) of a channel through its row table: x, y inside the view, and rowIndex the
+    // index of (x, y)'s row in its tile column (rowIndexAt). One table load, one pixel load.
+    llvm::Value* rowIndexAt(const View& v, llvm::Value* x, llvm::Value* y) {
+        llvm::Value* col = b.CreateSub(b.CreateAShr(x, b.getInt32(image::kTileShift)), v.tx1);
+        return b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(y, v.by1), i64), b.CreateSExt(v.tilesX, i64)), b.CreateSExt(col, i64));
     }
-    // Offset of (x, y) within its slot's planes.
-    llvm::Value* offsetIn(llvm::Value* slot, llvm::Value* x, llvm::Value* y) {
-        return b.CreateAdd(
-            b.CreateMul(b.CreateSExt(b.CreateSub(y, field(i32, slot, off::slotY1)), i64), b.CreateSExt(field(i32, slot, off::slotStride), i64)),
-            b.CreateSExt(b.CreateSub(x, field(i32, slot, off::slotX1)), i64));
-    }
-    // Plane of channel c (index ci) in this slot; the zero plane for a missing channel (-1).
-    llvm::Value* planeFor(const View& v, llvm::Value* slot, llvm::Value* ci) {
-        llvm::Value* entry = b.CreateBitCast(
-            elementPtr(bytePtr, v.planes, b.CreateAdd(field(i64, slot, off::slotPlanes), b.CreateSExt(ci, i64))), bytePtr);
-        return load(bytePtr, b.CreateSelect(b.CreateICmpSGE(ci, b.getInt32(0)), entry, zeroPlaneField_));
+    llvm::Value* rowAddress(llvm::Value* table, llvm::Value* rowIndex) { return load(i64, b.CreateBitCast(elementPtr(i64, table, rowIndex), bytePtr)); }
+    llvm::Value* pixelAt(llvm::Value* rowAddr, llvm::Value* x) {
+        llvm::Value* addr = b.CreateAdd(rowAddr, b.CreateMul(b.CreateSExt(x, i64), b.getInt64(4)));
+        return load(f32, b.CreateIntToPtr(addr, bytePtr));
     }
 
     llvm::Value* realConst(llvm::Type* t, double v) {
@@ -833,26 +828,25 @@ private:
         llvm::Value* shift = b.getInt32(image::kTileShift);
         llvm::Value* inside = b.CreateAnd(b.CreateAnd(b.CreateICmpSGE(ix0, v.bx1), b.CreateICmpSLT(ix1, v.bx2)),
                                           b.CreateAnd(b.CreateICmpSGE(iy0, v.by1), b.CreateICmpSLT(iy1, v.by2)));
-        llvm::Value* oneTile = b.CreateAnd(b.CreateICmpEQ(b.CreateAShr(ix0, shift), b.CreateAShr(ix1, shift)),
-                                           b.CreateICmpEQ(b.CreateAShr(iy0, shift), b.CreateAShr(iy1, shift)));
+        // Rows are looked up one by one, so only the columns must share a tile.
+        llvm::Value* oneTile = b.CreateICmpEQ(b.CreateAShr(ix0, shift), b.CreateAShr(ix1, shift));
         auto* fast = llvm::BasicBlock::Create(C, "f.fast", fn_);
         auto* slow = llvm::BasicBlock::Create(C, "f.slow", fn_);
         auto* done = llvm::BasicBlock::Create(C, "f.done", fn_);
         b.CreateCondBr(b.CreateAnd(inside, oneTile), fast, slow);
 
         b.SetInsertPoint(fast);
-        llvm::Value* slot = slotAt(v, ix0, iy0);
-        llvm::Value* base = offsetIn(slot, ix0, iy0);
-        llvm::Value* stride = b.CreateSExt(field(i32, slot, off::slotStride), i64);
+        llvm::Value* firstRow = rowIndexAt(v, ix0, iy0);
+        llvm::Value* rowStep = b.CreateSExt(v.tilesX, i64);
         Comps fastValues;
         for (int c = 0; c < n; ++c) {
-            llvm::Value* plane = planeFor(v, slot, v.channel[static_cast<std::size_t>(c)]);
+            llvm::Value* table = v.rowTable[static_cast<std::size_t>(c)];
             llvm::Value* acc = nullptr;
             for (int j = 0; j < taps; ++j) {
-                llvm::Value* rowBase = b.CreateAdd(base, b.CreateMul(stride, b.getInt64(j)));
+                llvm::Value* rowAddr = rowAddress(table, b.CreateAdd(firstRow, b.CreateMul(rowStep, b.getInt64(j))));
                 llvm::Value* row = nullptr;
                 for (int i = 0; i < taps; ++i) {
-                    llvm::Value* p = element(f32, plane, b.CreateAdd(rowBase, b.getInt64(i)));
+                    llvm::Value* p = pixelAt(rowAddr, b.CreateAdd(ix0, b.getInt32(i)));
                     if (t == f64) p = b.CreateFPExt(p, f64);
                     llvm::Value* term = b.CreateFMul(wx[static_cast<std::size_t>(i)], p);
                     row = i == 0 ? term : b.CreateFAdd(row, term);
@@ -910,11 +904,12 @@ private:
         };
         llvm::Value* cx = clampTo(x, bx1, bx2);
         llvm::Value* cy = clampTo(y, by1, by2);
-        llvm::Value* slot = slotAt(view, cx, cy);
-        llvm::Value* offset = offsetIn(slot, cx, cy);
+        llvm::Value* rowIndex = rowIndexAt(view, cx, cy);
         Comps values;
-        for (int c = 0; c < n; ++c)  // a missing channel (-1) reads the zero plane: branch-free
-            values.push_back(element(f32, planeFor(view, slot, channelIndex[static_cast<std::size_t>(c)]), offset));
+        for (int c = 0; c < n; ++c) {  // a missing channel (-1) reads another channel's table, then 0
+            llvm::Value* p = pixelAt(rowAddress(view.rowTable[static_cast<std::size_t>(c)], rowIndex), cx);
+            values.push_back(b.CreateSelect(b.CreateICmpSGE(channelIndex[static_cast<std::size_t>(c)], b.getInt32(0)), p, zero));
+        }
         llvm::BasicBlock* last = b.GetInsertBlock();
         b.CreateBr(done);
 
@@ -1082,7 +1077,7 @@ private:
     std::vector<llvm::BasicBlock*> bb_, endBB_;
     llvm::BasicBlock* xLatch_ = nullptr;
     llvm::PHINode *x_ = nullptr, *y_ = nullptr;
-    llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *zeroPlaneField_;
+    llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *rowTables_;
     std::vector<llvm::Value*> out_;
     llvm::Value* accum_[5];
     llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_, *splatPass_, *zNear_, *depthTolerance_;

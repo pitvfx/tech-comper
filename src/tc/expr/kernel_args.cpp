@@ -113,10 +113,15 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
         const std::size_t in = static_cast<std::size_t>(samples[s].input);
         if (in >= numInputs) continue;
         for (const image::TileView& v : ctx.inputs[in].views)
-            for (const std::string& ch : samples[s].channels) channels_.push_back(v.channelIndex(ch));
+            for (const std::string& ch : samples[s].channels) {
+                const int c = v.channelIndex(ch);
+                channels_.push_back(c);
+                rowTables_.push_back(v.channels().empty() || v.bounds().empty() ? nullptr : v.rowTable(c >= 0 ? c : 0));
+            }
     }
     a.channelBase = channelBase_.data();
     a.channels = channels_.data();
+    a.rowTables = rowTables_.data();
     a.zeroPlane = kZeroPlane;
     a.sampleFilteredF = static_cast<decltype(a.sampleFilteredF)>(&sampleFiltered);
     a.sampleFilteredD = static_cast<decltype(a.sampleFilteredD)>(&sampleFiltered);
