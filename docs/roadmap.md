@@ -1,0 +1,38 @@
+# Roadmap
+
+Open work, in no fixed order unless noted. Measurements and decisions so far are in CLAUDE.md.
+Saved 2026-11-24, when the UI work started.
+
+## Language
+- **Camera helpers**: rotation matrices from Euler angles in Nuke's rotation orders (so a .chan
+  camera's `rotate x y z` can be used directly), `mat4` / `dmat4`, `project` / `unproject`
+  between world and pixel coordinates. Today camera scripts build these by hand with sin/cos.
+- `write()` into any channel (scatter motion vectors, AOVs); needs a syntax decision.
+- Param UI hints: range, label, tooltip, hidden.
+- Input arrays (`input plates[];`, read as `plates[i](x, y)`), e.g. to average N plates.
+- Optional inputs (unconnected = 0 by declaration; required ones report an error).
+- User-defined functions.
+- Knob expressions and links (`gain = other.gain * 2`).
+
+## Speed
+- Per-frame hoisting: compute values that depend only on the frame loop counter and uniforms
+  (camera math inside `for (f ...)`) once per call, not per pixel.
+- Flat-frame caching for read-heavy scripts: measured target 1.55x on the reprojection
+  (tiled reads 729 ms vs flat frames 469 ms, scalar, 1 thread); costs memory.
+- Prefetch the next frames (playback, renders) at lower priority than interactive requests.
+- Scatter: overlap one chunk's replay with the next chunk's recording; record from JIT code
+  without the call.
+- SIMD (8-wide SPMD JIT): deferred; ~1.1x on read-heavy kernels. Revisit for math-heavy float
+  kernels together with own vectorised math (own sin 8-wide 0.86 ns vs libm sinf 3.0 ns).
+- Reads: a request for a few tiles reads the whole frame (fine for renders, revisit for an
+  interactive viewer on large plates); `--threads 1` reads decompress on that one thread.
+
+## Pipeline
+- Scene save/load (format to decide), undo.
+- Python bindings (nanobind) over graph/render.
+- OCIO in Read, Write and the viewer.
+- Multi-part EXR, deep data.
+
+## UI (started 2026-11-24)
+- Node graph editor first, then a property panel (script editor with diagnostics, knobs), then
+  a viewer.
