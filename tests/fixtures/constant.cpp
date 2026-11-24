@@ -1,6 +1,6 @@
-#include "tc/nodes/constant.h"
+#include "fixtures/constant.h"
 
-namespace tc::nodes {
+namespace tc::fixtures {
 
 image::ChannelSet Constant::getChannels(const graph::RenderContext&) const {
     return image::rgbaChannels();
@@ -15,4 +15,4 @@ void Constant::renderTile(const graph::RenderContext&, std::span<const image::Im
     for (int c = 0; c < out.channelCount(); ++c) out.fill(c, rgba_[static_cast<std::size_t>(c)]);
 }
 
-}  // namespace tc::nodes
+}  // namespace tc::fixtures

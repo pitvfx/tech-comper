@@ -27,9 +27,15 @@ add_executable(tc_tests
   test_inout.cpp
   test_expr_jit.cpp
   test_expr_filters.cpp
-  test_splat_node.cpp
+  test_scatter.cpp
   bench_render.cpp
-  bench_reproject.cpp)
+  bench_reproject.cpp
+  # Small built-in nodes the engine tests need (cheap, known pixels). Artists write these as
+  # scripts (`out = in * gain`); they aren't part of the product.
+  fixtures/constant.cpp
+  fixtures/multiply.cpp
+  fixtures/translate.cpp)
+target_include_directories(tc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
 target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr Threads::Threads)
 tc_target_warnings(tc_tests)

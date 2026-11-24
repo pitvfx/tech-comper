@@ -11,7 +11,7 @@
 #include "tc/graph/graph.h"
 #include "tc/io/channel_names.h"
 #include "tc/io/read.h"
-#include "tc/nodes/translate.h"
+#include "fixtures/translate.h"
 #include "tc/render/evaluator.h"
 
 namespace fs = std::filesystem;
@@ -138,7 +138,7 @@ TEST_CASE("Read feeds downstream nodes and reads frame sequences", "[io][render]
 
     tc::graph::Graph g;
     auto& read = g.create<tc::io::Read>(dir.file("seq.####.exr"));
-    auto& move = g.create<tc::nodes::Translate>(10, 0);
+    auto& move = g.create<tc::fixtures::Translate>(10, 0);
     move.setInput(0, &read);
 
     tc::render::TileCache cache(64 << 20);

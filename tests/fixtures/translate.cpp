@@ -1,8 +1,8 @@
-#include "tc/nodes/translate.h"
+#include "fixtures/translate.h"
 
 #include <algorithm>
 
-namespace tc::nodes {
+namespace tc::fixtures {
 
 core::Box2i Translate::getRegionOfDefinition(const graph::RenderContext& ctx) const {
     return input(0) ? input(0)->getRegionOfDefinition(ctx).translated(dx_, dy_) : core::Box2i{};
@@ -29,4 +29,4 @@ void Translate::renderTile(const graph::RenderContext&, std::span<const image::I
     }
 }
 
-}  // namespace tc::nodes
+}  // namespace tc::fixtures

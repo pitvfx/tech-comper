@@ -1,4 +1,4 @@
-// Forward warp (Splat node): moves each pixel of this frame to where it appears in the next frame
+// Forward warp (a scatter: it calls write): moves each pixel of this frame to where it appears in the next frame
 // of a static scene seen by a moving camera, using its depth. No depth test: where several pixels
 // land on one, they blend (forward_warp_depth.tcx is the depth-tested version).
 //
@@ -21,4 +21,4 @@ if (q.z >= 0.0) return;  // behind the camera
 double z = -q.z;
 double px = ((q.x * camFocal[1] / z) / camSensorW[1] + 0.5) * width;
 double py = ((q.y * camFocal[1] / z) / camSensorH[1] + 0.5) * height;
-splat(px, py, A(x, y).rgba);
+write(px, py, A(x, y).rgba);

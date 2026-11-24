@@ -6,9 +6,9 @@
 #include <stdexcept>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/constant.h"
-#include "tc/nodes/multiply.h"
-#include "tc/nodes/translate.h"
+#include "fixtures/constant.h"
+#include "fixtures/multiply.h"
+#include "fixtures/translate.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
@@ -117,8 +117,8 @@ public:
 
 TEST_CASE("Evaluator samples through a node chain", "[render]") {
     tc::graph::Graph g;
-    auto& constant = g.create<tc::nodes::Constant>(Box2i{0, 0, 1920, 1080}, std::array{0.5f, 0.25f, 1.0f, 1.0f});
-    auto& mult = g.create<tc::nodes::Multiply>(2.0f);
+    auto& constant = g.create<tc::fixtures::Constant>(Box2i{0, 0, 1920, 1080}, std::array{0.5f, 0.25f, 1.0f, 1.0f});
+    auto& mult = g.create<tc::fixtures::Multiply>(2.0f);
     mult.setInput(0, &constant);
 
     tc::render::TileCache cache(64 << 20);
@@ -150,7 +150,7 @@ TEST_CASE("Evaluator renders only the tiles a request needs and reuses them", "[
 TEST_CASE("Translate maps ROI across tile boundaries", "[render]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>(Box2i{0, 0, 1000, 1000});
-    auto& move = g.create<tc::nodes::Translate>(300, -50);
+    auto& move = g.create<tc::fixtures::Translate>(300, -50);
     move.setInput(0, &ramp);
 
     tc::render::TileCache cache(256 << 20);
@@ -170,7 +170,7 @@ TEST_CASE("Translate maps ROI across tile boundaries", "[render]") {
 TEST_CASE("Changing a parameter changes the cache key; identity skips the node", "[render][cache]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>(Box2i{0, 0, 256, 256});
-    auto& mult = g.create<tc::nodes::Multiply>(1.0f);
+    auto& mult = g.create<tc::fixtures::Multiply>(1.0f);
     mult.setInput(0, &ramp);
 
     tc::render::TileCache cache(256 << 20);
@@ -191,7 +191,7 @@ TEST_CASE("Changing a parameter changes the cache key; identity skips the node",
 TEST_CASE("TileView reads the same pixels as readRegion, across tile boundaries", "[render][view]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>(Box2i{0, 0, 1000, 1000});
-    auto& move = g.create<tc::nodes::Translate>(-300, -50);  // RoD straddles negative tiles
+    auto& move = g.create<tc::fixtures::Translate>(-300, -50);  // RoD straddles negative tiles
     move.setInput(0, &ramp);
 
     tc::render::TileCache cache(256 << 20);
@@ -219,7 +219,7 @@ TEST_CASE("TileView reads the same pixels as readRegion, across tile boundaries"
 TEST_CASE("TileView pins its tiles against eviction and follows identity", "[render][view][cache]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>(Box2i{0, 0, 1024, 1024});
-    auto& mult = g.create<tc::nodes::Multiply>(1.0f);  // identity
+    auto& mult = g.create<tc::fixtures::Multiply>(1.0f);  // identity
     mult.setInput(0, &ramp);
 
     const std::size_t tileBytes = 256 * 256 * sizeof(float);
@@ -242,7 +242,7 @@ TEST_CASE("TileView pins its tiles against eviction and follows identity", "[ren
 
 TEST_CASE("TileView::pixel reads all channels of one location; copies stay valid", "[render][view]") {
     tc::graph::Graph g;
-    auto& constant = g.create<tc::nodes::Constant>(Box2i{0, 0, 600, 300}, std::array{0.1f, 0.2f, 0.3f, 1.0f});
+    auto& constant = g.create<tc::fixtures::Constant>(Box2i{0, 0, 600, 300}, std::array{0.1f, 0.2f, 0.3f, 1.0f});
     tc::render::TileCache cache(256 << 20);
     tc::render::Evaluator ev(cache);
 
@@ -261,7 +261,7 @@ TEST_CASE("TileView::pixel reads all channels of one location; copies stay valid
 TEST_CASE("TileView::Desc gives the same lookup as the view", "[render][view]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>(Box2i{0, 0, 1000, 1000});
-    auto& move = g.create<tc::nodes::Translate>(-300, -100);  // negative coordinates, partial tiles
+    auto& move = g.create<tc::fixtures::Translate>(-300, -100);  // negative coordinates, partial tiles
     move.setInput(0, &ramp);
     tc::render::TileCache cache(256 << 20);
     tc::render::Evaluator ev(cache);

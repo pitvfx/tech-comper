@@ -4,7 +4,7 @@
 
 #include "tc/graph/node.h"
 
-namespace tc::nodes {
+namespace tc::fixtures {
 
 // Solid RGBA colour over a fixed format box.
 class Constant final : public graph::Node {
@@ -23,4 +23,4 @@ private:
     std::array<float, 4> rgba_;
 };
 
-}  // namespace tc::nodes
+}  // namespace tc::fixtures

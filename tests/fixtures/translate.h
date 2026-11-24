@@ -2,7 +2,7 @@
 
 #include "tc/graph/node.h"
 
-namespace tc::nodes {
+namespace tc::fixtures {
 
 // Integer-pixel translation of input 0. Exercises ROI mapping across tile boundaries.
 class Translate final : public graph::Node {
@@ -22,4 +22,4 @@ private:
     int dx_, dy_;
 };
 
-}  // namespace tc::nodes
+}  // namespace tc::fixtures

@@ -64,6 +64,16 @@ std::optional<std::vector<double>> fold(const Expr& e) {
     }
 }
 
+// Does the code write pixels with write(...) anywhere? Then it is a scatter kernel.
+bool callsWrite(const Stmt* s) {
+    if (!s) return false;
+    if (s->kind == StmtKind::ExprStmt && s->value && s->value->kind == ExprKind::Call && s->value->name == "write") return true;
+    for (const Stmt* c : s->body)
+        if (callsWrite(c)) return true;
+    return callsWrite(s->thenStmt) || callsWrite(s->elseStmt) || callsWrite(s->initStmt) || callsWrite(s->stepStmt) ||
+           callsWrite(s->loopBody);
+}
+
 std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics& diags) {
     std::vector<ParamInfo> out;
     for (std::size_t k = 0; k < ast.params.size(); ++k) {
@@ -92,7 +102,7 @@ namespace {
 // Exact identity of a compiled kernel: the IR is a pure function of the source and the host
 // interface. A string, not a hash: a collision would silently run the wrong kernel.
 std::string kernelKey(std::string_view source, const HostInterface& host) {
-    std::string key = std::string(host.kind == KernelKind::Splat ? "v1|splat" : "v1|gather") + "|inputs=" + std::to_string(host.numInputs);
+    std::string key = "v2|inputs=" + std::to_string(host.numInputs);  // the kind follows from the source
     for (const UniformDecl& u : host.uniforms)
         key += "|" + u.name + ":" + typeName(u.type) + "[" + std::to_string(u.arrayLength) + "]";
     key += "|";
@@ -110,6 +120,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     if (r.diagnostics.hasErrors()) return r;
     // The script's params are uniforms after the host's: the rest of the pipeline sees no difference.
     HostInterface full = host;
+    full.kind = callsWrite(ast.root) ? KernelKind::Splat : KernelKind::Gather;
     for (const ParamDecl& d : ast.params) full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
     check(ast, full, r.diagnostics);
     if (r.diagnostics.hasErrors()) return r;

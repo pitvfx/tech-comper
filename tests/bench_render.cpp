@@ -3,9 +3,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/constant.h"
+#include "fixtures/constant.h"
 #include "tc/nodes/expression.h"
-#include "tc/nodes/multiply.h"
+#include "fixtures/multiply.h"
 #include "tc/render/evaluator.h"
 
 #include <algorithm>
@@ -15,9 +15,9 @@
 
 TEST_CASE("Render 2K RGBA Constant -> Multiply", "[!benchmark][render]") {
     tc::graph::Graph g;
-    auto& constant = g.create<tc::nodes::Constant>(tc::core::Box2i{0, 0, 2048, 1080},
+    auto& constant = g.create<tc::fixtures::Constant>(tc::core::Box2i{0, 0, 2048, 1080},
                                                    std::array{0.5f, 0.5f, 0.5f, 1.0f});
-    auto& mult = g.create<tc::nodes::Multiply>(1.5f);
+    auto& mult = g.create<tc::fixtures::Multiply>(1.5f);
     mult.setInput(0, &constant);
 
     tc::render::TileCache cache(1ull << 30);
@@ -54,8 +54,8 @@ TEST_CASE("Render 2K RGBA Constant -> Multiply", "[!benchmark][render]") {
 TEST_CASE("Multi-frame gather: readRegion copy vs TileView", "[!benchmark][render][view]") {
     tc::graph::Graph g;
     const tc::core::Box2i full{0, 0, 2048, 1080};
-    auto& constant = g.create<tc::nodes::Constant>(full, std::array{0.5f, 0.5f, 0.5f, 1.0f});
-    auto& mult = g.create<tc::nodes::Multiply>(1.5f);
+    auto& constant = g.create<tc::fixtures::Constant>(full, std::array{0.5f, 0.5f, 0.5f, 1.0f});
+    auto& mult = g.create<tc::fixtures::Multiply>(1.5f);
     mult.setInput(0, &constant);
 
     constexpr int kFrames = 20;
@@ -173,7 +173,7 @@ TEST_CASE("Multi-frame gather: readRegion copy vs TileView", "[!benchmark][rende
 TEST_CASE("Expression 2K gain: host uniforms vs script params", "[!benchmark][render][params]") {
     tc::graph::Graph g;
     const tc::core::Box2i full{0, 0, 2048, 1080};
-    auto& constant = g.create<tc::nodes::Constant>(full, std::array{0.5f, 0.5f, 0.5f, 1.0f});
+    auto& constant = g.create<tc::fixtures::Constant>(full, std::array{0.5f, 0.5f, 0.5f, 1.0f});
     auto& host = g.create<tc::nodes::Expression>(1);
     host.setInput(0, &constant);
     host.declareUniform("gain", tc::expr::Type::floatType());
@@ -199,4 +199,37 @@ TEST_CASE("Expression 2K gain: host uniforms vs script params", "[!benchmark][re
         script.setParam("generation", {double(++generation)});
         return ev.readRegion(&script, ctx, full).byteSize();
     };
+}
+
+// A translate by a fractional offset, written as a gather (filtered read) and as a scatter
+// (filtered write), bilinear and cubic. Upstream cached; re-rendered by bumping `generation`.
+// Scatters render the whole image on one thread (deterministic accumulation order).
+TEST_CASE("Translate 2K: gather vs scatter, bilinear vs cubic", "[!benchmark][render][scatter]") {
+    tc::graph::Graph g;
+    const tc::core::Box2i full{0, 0, 2048, 1080};
+    auto& src = g.create<tc::fixtures::Constant>(full, std::array{0.5f, 0.25f, 0.125f, 1.0f});
+    tc::render::TileCache cache(4ull << 30);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{1.0};
+    (void)ev.readRegion(&src, ctx, full);
+    int generation = 0;
+    for (const char* filter : {"bilinear", "cubic"}) {
+        auto& gather = g.create<tc::nodes::Expression>(1);
+        gather.setInput(0, &src);
+        gather.setSource(std::string("param vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
+                                     "out = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, ") + filter + ");");
+        auto& scatter = g.create<tc::nodes::Expression>(1);
+        scatter.setInput(0, &src);
+        scatter.setMode(tc::nodes::Expression::Mode::Additive);
+        scatter.setSource(std::string("param vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
+                                      "write(float(x) + 0.5 + pos.x, float(y) + 0.5 + pos.y, in, 1.0, ") + filter + ");");
+        BENCHMARK(std::string("gather, ") + filter + ", all threads") {
+            gather.setParam("generation", {double(++generation)});
+            return ev.readRegion(&gather, ctx, full).byteSize();
+        };
+        BENCHMARK(std::string("scatter (whole image, 1 thread), ") + filter) {
+            scatter.setParam("generation", {double(++generation)});
+            return ev.readRegion(&scatter, ctx, full).byteSize();
+        };
+    }
 }

@@ -298,7 +298,7 @@ TEST_CASE("Splat kernels accumulate weighted values", "[expr][interp][splat]") {
         return p[static_cast<std::size_t>(c)][static_cast<std::size_t>((y - t.y1) * t.width() + (x - t.x1))];
     };
     // Identity: each pixel lands on its own centre: weight 1, the pixel's value.
-    const auto id = fx.splat("splat(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);", box, box);
+    const auto id = fx.splat("write(float(x) + 0.5, float(y) + 0.5, A(x, y).rgba);", box, box);
     for (int y = 0; y < 30; ++y)
         for (int x = 0; x < 40; ++x) {
             REQUIRE(at(id, 0, x, y) == double(float(x) + 0.25f));
@@ -306,27 +306,27 @@ TEST_CASE("Splat kernels accumulate weighted values", "[expr][interp][splat]") {
             REQUIRE(at(id, 4, x, y) == 1.0);
         }
     // Half a pixel to the right: each output gets half of itself and half of its left neighbour.
-    const auto half = fx.splat("splat(float(x) + 1.0, float(y) + 0.5, A(x, y).rgba);", box, box);
+    const auto half = fx.splat("write(float(x) + 1.0, float(y) + 0.5, A(x, y).rgba);", box, box);
     CHECK(at(half, 4, 0, 5) == 0.5);  // nothing from the left at the edge
     CHECK(at(half, 4, 10, 5) == 1.0);
     CHECK(at(half, 0, 10, 5) == 0.5 * 9.25 + 0.5 * 10.25);
     // Weight, several splats per pixel, impulse.
-    const auto w = fx.splat("splat(3.7, 2.2, vec4(1.0, 2.0, 3.0, 4.0), 0.5, impulse);\n"
-                            "if (x == 0 && y == 0) splat(3.1, 2.9, vec4(10.0), 2.0, impulse);",
+    const auto w = fx.splat("write(3.7, 2.2, vec4(1.0, 2.0, 3.0, 4.0), 0.5, impulse);\n"
+                            "if (x == 0 && y == 0) write(3.1, 2.9, vec4(10.0), 2.0, impulse);",
                             Box2i{0, 0, 4, 2}, Box2i{0, 0, 8, 8}, HostInterface{});
     CHECK(at(w, 4, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 + 2.0);  // 8 source pixels at 0.5, plus one at 2
     CHECK(at(w, 0, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 * 1.0 + 2.0 * 10.0);
     CHECK(at(w, 3, 3, 2, Box2i{0, 0, 8, 8}) == 8 * 0.5 * 4.0 + 2.0 * 10.0);
     // Parzen spreads over 4x4 taps; inside the target the weights sum to 1 per splat.
-    const auto pz = fx.splat("splat(float(x) * 0.37 + 10.2, float(y) * 0.61 + 8.9, vec4(1.0), 1.0, parzen);", Box2i{0, 0, 20, 10}, box);
+    const auto pz = fx.splat("write(float(x) * 0.37 + 10.2, float(y) * 0.61 + 8.9, vec4(1.0), 1.0, parzen);", Box2i{0, 0, 20, 10}, box);
     double total = 0;
     for (double v : pz[4]) total += v;
     CHECK(total == Catch::Approx(200.0).epsilon(1e-6));  // float positions: weights in float
     // Taps outside the target are dropped; NaN and infinite positions too; early return.
     const auto off = fx.splat("if (x == 1) return;\n"
-                              "splat(-0.5 + float(x), 1.5, vec4(1.0));\n"
-                              "splat(sqrt(-1.0), 1.5, vec4(1.0));\n"
-                              "splat(1.0 / 0.0, 1.5, vec4(1.0));",
+                              "write(-0.5 + float(x), 1.5, vec4(1.0));\n"
+                              "write(sqrt(-1.0), 1.5, vec4(1.0));\n"
+                              "write(1.0 / 0.0, 1.5, vec4(1.0));",
                               Box2i{0, 0, 3, 1}, Box2i{0, 0, 4, 4});
     CHECK(at(off, 4, 0, 1, Box2i{0, 0, 4, 4}) == 0.0);  // x=0 splats at -0.5: pixel -1 only, dropped
     CHECK(at(off, 4, 1, 1, Box2i{0, 0, 4, 4}) == 1.0);  // x=2 splats at 1.5: the centre of pixel 1
@@ -342,26 +342,26 @@ TEST_CASE("Depth-tested splats: the nearest surface wins, close ones blend", "[e
         return p[static_cast<std::size_t>(c)][static_cast<std::size_t>(y * 8 + x)];
     };
     // Two source pixels land on pixel (3, 2): x = 0 is near (z 10, red), x = 1 is far (z 20, green).
-    const auto two = fx.splat("if (x == 0) splat(3.5, 2.5, 10.0, vec4(1.0, 0.0, 0.0, 1.0));\n"
-                              "else splat(3.5, 2.5, 20.0, vec4(0.0, 1.0, 0.0, 1.0));",
+    const auto two = fx.splat("if (x == 0) write(3.5, 2.5, 10.0, vec4(1.0, 0.0, 0.0, 1.0));\n"
+                              "else write(3.5, 2.5, 20.0, vec4(0.0, 1.0, 0.0, 1.0));",
                               Box2i{0, 0, 2, 1}, t);
     CHECK(at(two, 5, 3, 2) == 10.0);  // zNear
     CHECK(at(two, 0, 3, 2) == 1.0);   // only red accumulated
     CHECK(at(two, 1, 3, 2) == 0.0);
     CHECK(at(two, 4, 3, 2) == 1.0);
     // Within the tolerance (1%: 10.05 <= 10 + 0.1) both count.
-    const auto close = fx.splat("splat(3.5, 2.5, x == 0 ? 10.0 : 10.05, vec4(float(x + 1)));", Box2i{0, 0, 2, 1}, t);
+    const auto close = fx.splat("write(3.5, 2.5, x == 0 ? 10.0 : 10.05, vec4(float(x + 1)));", Box2i{0, 0, 2, 1}, t);
     CHECK(at(close, 4, 3, 2) == 2.0);
     CHECK(at(close, 0, 3, 2) == 3.0);  // 1 + 2
-    const auto tight = fx.splat("splat(3.5, 2.5, x == 0 ? 10.0 : 10.05, vec4(float(x + 1)));", Box2i{0, 0, 2, 1}, t, {}, {}, 0.001);
+    const auto tight = fx.splat("write(3.5, 2.5, x == 0 ? 10.0 : 10.05, vec4(float(x + 1)));", Box2i{0, 0, 2, 1}, t, {}, {}, 0.001);
     CHECK(at(tight, 4, 3, 2) == 1.0);
     // Splats without depth always accumulate and claim nothing; mixed in one kernel.
-    const auto mixed = fx.splat("splat(3.5, 2.5, 10.0, vec4(1.0));\nsplat(3.5, 2.5, vec4(5.0));", Box2i{0, 0, 1, 1}, t);
+    const auto mixed = fx.splat("write(3.5, 2.5, 10.0, vec4(1.0));\nwrite(3.5, 2.5, vec4(5.0));", Box2i{0, 0, 1, 1}, t);
     CHECK(at(mixed, 4, 3, 2) == 2.0);
     CHECK(at(mixed, 5, 3, 2) == 10.0);
     // NaN / infinite depth: dropped. A tap with weight 0 claims no depth (bilinear at a centre).
-    const auto odd = fx.splat("splat(3.5, 2.5, sqrt(-1.0), vec4(1.0));\nsplat(3.5, 2.5, 1.0 / 0.0, vec4(1.0));\n"
-                              "splat(5.5, 5.5, 4.0, vec4(1.0));",
+    const auto odd = fx.splat("write(3.5, 2.5, sqrt(-1.0), vec4(1.0));\nwrite(3.5, 2.5, 1.0 / 0.0, vec4(1.0));\n"
+                              "write(5.5, 5.5, 4.0, vec4(1.0));",
                               Box2i{0, 0, 1, 1}, t);
     CHECK(at(odd, 4, 3, 2) == 0.0);
     CHECK(at(odd, 5, 3, 2) == std::numeric_limits<double>::infinity());
@@ -369,8 +369,8 @@ TEST_CASE("Depth-tested splats: the nearest surface wins, close ones blend", "[e
     CHECK(at(odd, 5, 6, 5) == std::numeric_limits<double>::infinity());  // the zero-weight neighbour tap
     // The whole footprint claims depth: a near splat half way between pixels 2 and 3 hides a far
     // one landing on pixel 3's centre.
-    const auto leak = fx.splat("if (x == 0) splat(3.0, 2.5, 10.0, vec4(1.0, 0.0, 0.0, 1.0));\n"
-                               "else splat(3.5, 2.5, 50.0, vec4(0.0, 1.0, 0.0, 1.0));",
+    const auto leak = fx.splat("if (x == 0) write(3.0, 2.5, 10.0, vec4(1.0, 0.0, 0.0, 1.0));\n"
+                               "else write(3.5, 2.5, 50.0, vec4(0.0, 1.0, 0.0, 1.0));",
                                Box2i{0, 0, 2, 1}, t);
     CHECK(at(leak, 5, 3, 2) == 10.0);
     CHECK(at(leak, 1, 3, 2) == 0.0);
@@ -381,15 +381,15 @@ TEST_CASE("Splats across odd positions (JIT == interpreter)", "[expr][interp][sp
     Fixture fx;  // splat() compares the JIT's accumulators bit for bit
     for (std::string f : {"impulse", "bilinear", "parzen"}) {
         INFO(f);
-        fx.splat("splat(float(x) * 1.731 - 3.0, float(y) * 0.37 - 1.0, A(x, y).rgba, 0.7, " + f + ");",
+        fx.splat("write(float(x) * 1.731 - 3.0, float(y) * 0.37 - 1.0, A(x, y).rgba, 0.7, " + f + ");",
                  Box2i{0, 0, 60, 40}, Box2i{-2, -2, 50, 20});
-        fx.splat("double u = double(x) * 0.5 + 0.25; splat(u, double(y) + 0.75, dvec4(A(u, 3.5).rgba), 1.0, " + f + ");",
+        fx.splat("double u = double(x) * 0.5 + 0.25; write(u, double(y) + 0.75, dvec4(A(u, 3.5).rgba), 1.0, " + f + ");",
                  Box2i{0, 0, 30, 10}, Box2i{0, 0, 32, 12});
-        fx.splat("splat(1e30, -1e30, vec4(1.0), 1.0, " + f + "); splat(sqrt(-1.0), 2.5, vec4(1.0), 1.0, " + f + ");",
+        fx.splat("write(1e30, -1e30, vec4(1.0), 1.0, " + f + "); write(sqrt(-1.0), 2.5, vec4(1.0), 1.0, " + f + ");",
                  Box2i{0, 0, 2, 2}, Box2i{0, 0, 4, 4});
         // Depth-tested, both passes; depths that collide within and outside the tolerance.
-        fx.splat("splat(float(x) * 0.731 - 3.0, float(y) * 0.5 - 1.0, 100.0 + float((x * 7 + y * 3) % 11) * 0.4, A(x, y).rgba, 0.7, " +
-                     f + ");\nif (x % 4 == 0) splat(float(y), 2.5, vec4(1.0), 2.0, " + f + ");",
+        fx.splat("write(float(x) * 0.731 - 3.0, float(y) * 0.5 - 1.0, 100.0 + float((x * 7 + y * 3) % 11) * 0.4, A(x, y).rgba, 0.7, " +
+                     f + ");\nif (x % 4 == 0) write(float(y), 2.5, vec4(1.0), 2.0, " + f + ");",
                  Box2i{0, 0, 60, 40}, Box2i{-2, -2, 50, 20});
     }
 }

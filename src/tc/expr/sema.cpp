@@ -236,7 +236,7 @@ private:
             return;
         }
         case StmtKind::ExprStmt:
-            if (s->value->kind == ExprKind::Call && s->value->name == "splat") {
+            if (s->value->kind == ExprKind::Call && s->value->name == "write") {
                 splatStmt(s);
                 return;
             }
@@ -273,8 +273,8 @@ private:
             if (host_.kind == KernelKind::Splat) {
                 if (s->value) {
                     expr(s->value);
-                    d_.error(s->value->loc, "a Splat kernel doesn't return a colour: write with splat(...), and use "
-                                            "'return;' to stop early");
+                    d_.error(s->value->loc, "this script writes pixels with write(...), so it doesn't return a colour; "
+                                            "use 'return;' to stop early");
                 }
                 return;
             }
@@ -333,7 +333,7 @@ private:
         else if (parseTypeName(s->name)) clash = "a type";
         else if (builtinFn(s->name)) clash = "a function";
         else if (parseFilter(s->name)) clash = "a filter";
-        else if (s->name == "splat") clash = "a function";
+        else if (s->name == "write") clash = "a function";
         if (!clash.empty()) {
             d_.error(s->nameLoc, quoted(s->name) + " is " + clash + "; pick another name");
         } else if (scopes_.back().count(s->name)) {
@@ -354,7 +354,7 @@ private:
             else if (parseTypeName(p.name)) clash = "a type";
             else if (builtinFn(p.name)) clash = "a function";
             else if (parseFilter(p.name)) clash = "a filter";
-            else if (p.name == "splat") clash = "a function";
+            else if (p.name == "write") clash = "a function";
             else if (std::any_of(host_.uniforms.begin(), host_.uniforms.end(),
                                  [&](const UniformDecl& u) { return !u.param && u.name == p.name; }))
                 clash = "a uniform the node provides";
@@ -747,7 +747,7 @@ private:
     // Turn an out form into an Output node over `channels`.
     void output(Expr* e, std::vector<std::string> channels) {
         if (host_.kind == KernelKind::Splat) {
-            fail(e, e->loc, "'out' is the pixel a gather kernel computes; a Splat kernel writes with splat(...)");
+            fail(e, e->loc, "this script writes pixels with write(...), so it can't also set 'out'");
             return;
         }
         e->kind = ExprKind::Output;
@@ -910,25 +910,19 @@ private:
         return true;
     }
 
-    // splat(px, py[, z], value[, weight][, filter]) in a Splat kernel: a number in the third
-    // position is depth (depth-tested), a vec4 is the value (no depth). Rewritten to a Splat
+    // write(px, py[, z], value[, weight][, filter]): a number in the third position is depth
+    // (depth-tested), a vec4 (or one number for all four) is the value. Rewritten to a Splat
     // statement whose call has exactly [px, py, value as dvec4, weight as double] plus z (double)
-    // for the depth form, and builtin = the filter.
+    // for the depth form, and builtin = the filter. Int positions write that exact pixel (impulse
+    // at the pixel's centre, i + 0.5); real positions default to bilinear, and take any filter.
     void splatStmt(Stmt* s) {
         Expr* c = s->value;
         const SourceLoc loc = c->loc;
-        if (host_.kind != KernelKind::Splat) {
-            for (Expr*& a : c->operands) expr(a);
-            d_.error(loc, "splat(...) only works in a Splat node; an Expression node returns its colour");
-            return;
-        }
         std::vector<Expr*> args = c->operands;
         Filter filter = Filter::None;
         if (!trailingFilter(c, args, 4, filter)) return;
-        if (filter == Filter::None) filter = Filter::Bilinear;
         const auto usage = [&] {
-            d_.error(loc, "splat takes a position, optionally a depth, a vec4 value, optionally a weight and a filter: "
-                          "splat(px, py, value), splat(px, py, z, value), splat(px, py, z, value, weight, parzen)");
+            d_.error(loc, "write takes a position, optionally a depth, a vec4 value, optionally a weight and a filter: write(px, py, value), write(px, py, z, value), write(px, py, z, value, weight, cubic)");
         };
         if (args.size() < 3 || args.size() > 5) return usage();
         bool ok = true;
@@ -945,33 +939,50 @@ private:
             z = args[2];
             args.erase(args.begin() + 2);
         }
+        if (args.size() > 4) return usage();
         c->operands = args;
-        if (!splatFootprint(filter)) {
-            d_.error(loc, "'" + std::string(filterName(filter)) +
-                              "' can't splat (negative weights or no footprint); use impulse, bilinear or parzen");
-            return;
-        }
         Expr*& px = c->operands[0];
         Expr*& py = c->operands[1];
-        for (Expr* p : {px, py}) {
-            if (p->type == Type::intType()) {
-                d_.error(p->loc, "splat positions are pixel coordinates (centres at i + 0.5); use float(x) + 0.5");
-                return;
-            }
+        for (Expr* p : {px, py})
             if (!p->type.isScalar() || !p->type.isNumeric()) {
                 finish(p);
-                d_.error(p->loc, "a splat position must be a number, found " + typeName(p->type));
+                d_.error(p->loc, "a write position must be a number, found " + typeName(p->type));
                 return;
             }
+        const bool ix = px->type == Type::intType(), iy = py->type == Type::intType();
+        if (ix != iy) {
+            d_.error(loc, "write positions must both be whole pixels (ints) or both real (pixel centres at i + 0.5)");
+            return;
         }
+        if (ix) {
+            if (filter != Filter::None) {
+                d_.error(loc, "a filter needs real positions, e.g. write(float(x) + 0.5, float(y) + 0.5, v, " +
+                                  std::string(filterName(filter)) + ")");
+                return;
+            }
+            // The exact pixel: an impulse at its centre.
+            filter = Filter::Impulse;
+            for (Expr** p : {&px, &py}) {
+                coerce(*p, Type::doubleType());
+                Expr* half = ast_.newExpr(ExprKind::RealLit, (*p)->loc);
+                half->realValue = 0.5;
+                half->type = Type::doubleType();
+                Expr* sum = ast_.newExpr(ExprKind::Binary, (*p)->loc);
+                sum->binaryOp = BinaryOp::Add;
+                sum->operands = {*p, half};
+                sum->type = Type::doubleType();
+                *p = sum;
+            }
+        }
+        if (filter == Filter::None) filter = Filter::Bilinear;
         const Scalar kind = px->type.scalar == Scalar::Double || py->type.scalar == Scalar::Double ? Scalar::Double : Scalar::Float;
         coerce(px, Type{kind, 1, 1});
         coerce(py, Type{kind, 1, 1});
         Expr*& value = c->operands[2];
         if (!value->type.isVector() || value->type.rows != 4 || !value->type.isReal()) {
             finish(value);
-            d_.error(value->loc, "splat writes a vec4 (r, g, b, a), found " + typeName(value->type) +
-                                     (depth ? "" : "; for a depth-tested splat, the depth goes before it: splat(px, py, z, value)"));
+            d_.error(value->loc, "write takes a vec4 value (r, g, b, a), found " + typeName(value->type) +
+                                     (depth ? "" : "; for a depth-tested write, the depth goes before it: write(px, py, z, value)"));
             return;
         }
         coerce(value, Type::vec(Scalar::Double, 4));
@@ -984,7 +995,7 @@ private:
             Expr*& w = c->operands[3];
             if (!w->type.isScalar() || !w->type.isNumeric()) {
                 finish(w);
-                d_.error(w->loc, "a splat weight must be a number, found " + typeName(w->type));
+                d_.error(w->loc, "a write weight must be a number, found " + typeName(w->type));
                 return;
             }
             coerce(w, Type::doubleType());
@@ -1001,9 +1012,9 @@ private:
     // ---- calls: constructors, built-ins, inputs ------------------------------------------
 
     void call(Expr* e) {
-        if (e->name == "splat" && findLocal(e->name) < 0) {
+        if (e->name == "write" && findLocal(e->name) < 0) {
             for (Expr*& a : e->operands) expr(a);
-            fail(e, e->loc, "splat(...) is a statement: write it on its own, not inside an expression");
+            fail(e, e->loc, "write(...) is a statement: put it on its own, not inside an expression");
             return;
         }
         if (isInputCall(e)) return sample(e, e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});  // bare: rgba
