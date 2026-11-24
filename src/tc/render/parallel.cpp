@@ -38,6 +38,8 @@ void parallelFor(int n, const std::function<void(int)>& body) {
         tbb::simple_partitioner(), context);
 }
 
+int currentConcurrency() { return tbb::this_task_arena::max_concurrency(); }
+
 struct OnceFlag::Impl {
     tbb::collaborative_once_flag flag;
 };
@@ -58,6 +60,8 @@ int Arena::concurrency() const { return impl_->arena.max_concurrency(); }
 void parallelFor(int n, const std::function<void(int)>& body) {
     for (int i = 0; i < n; ++i) body(i);
 }
+
+int currentConcurrency() { return 1; }
 
 // Without TBB, callers are separate std::threads (or one), so blocking is fine.
 struct OnceFlag::Impl {

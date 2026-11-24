@@ -145,6 +145,14 @@ void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, c
     splatIntoT(*a, static_cast<Filter>(filter), px, py, value, weight, hasDepth != 0, z);
 }
 
+void replaySplat(const KernelArgs* a, const SplatRecord& r) {
+    if (r.isFloat)
+        splatIntoT(*a, static_cast<Filter>(r.filter), static_cast<float>(r.px), static_cast<float>(r.py), r.value, r.weight,
+                   r.hasDepth != 0, r.z);
+    else
+        splatIntoT(*a, static_cast<Filter>(r.filter), r.px, r.py, r.value, r.weight, r.hasDepth != 0, r.z);
+}
+
 void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, std::int32_t n, float px, float py,
                     std::int32_t frame, std::int32_t filter, float* dst) {
     sampleFilteredT(*a, site, input, n, px, py, frame, static_cast<Filter>(filter), dst);

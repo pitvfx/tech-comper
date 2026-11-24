@@ -181,35 +181,36 @@ TEST_CASE("Forward warp with a Splat node lands on the next frame", "[render][re
     }
 }
 
-TEST_CASE("Forward warp 1280x720 with a Splat node", "[!benchmark][render][reproject][splat]") {
+TEST_CASE("Forward warp 1280x720 (scatter script)", "[!benchmark][render][reproject][splat]") {
     constexpr int W = 1280, H = 720;
     tc::graph::Graph g;
     auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
     auto& warp = makeForwardWarp(g, scene);
     tc::render::TileCache cache(1ull << 30);
-    tc::render::Evaluator ev(cache, {1});
+    tc::render::Evaluator ev1(cache, {1}), ev6(cache, {6}), evAll(cache);
     const tc::graph::RenderContext ctx{double(kFrame)};
-    (void)ev.readRegion(&scene, ctx, Box2i{0, 0, W, H});  // the scene stays cached
+    (void)ev1.readRegion(&scene, ctx, Box2i{0, 0, W, H});  // the scene stays cached
     int generation = 0;
-    auto run = [&] {
-        warp.setUniform("generation", {double(++generation)});
-        return ev.readRegion(&warp, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
-    };
     auto& depth = makeForwardWarp(g, scene, "forward_warp_depth.tcx");
-    auto runDepth = [&] {
-        depth.setUniform("generation", {double(++generation)});
-        return ev.readRegion(&depth, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+    auto run = [&](tc::render::Evaluator& ev, tc::nodes::Expression& node) {
+        node.setUniform("generation", {double(++generation)});
+        return ev.readRegion(&node, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
     };
+    const std::string all = std::to_string(evAll.threads()) + " threads";
     if (tc::expr::kJitAvailable) {
         warp.setBackend(tc::expr::Backend::Jit);
         depth.setBackend(tc::expr::Backend::Jit);
-        BENCHMARK("Splat node, JIT, bilinear, 1 thread") { return run(); };
-        BENCHMARK("Splat node, JIT, bilinear, depth-tested (2 passes), 1 thread") { return runDepth(); };
+        BENCHMARK("JIT, bilinear, 1 thread") { return run(ev1, warp); };
+        BENCHMARK("JIT, bilinear, 6 threads") { return run(ev6, warp); };
+        BENCHMARK("JIT, bilinear, " + all) { return run(evAll, warp); };
+        BENCHMARK("JIT, bilinear, depth-tested (2 passes), 1 thread") { return run(ev1, depth); };
+        BENCHMARK("JIT, bilinear, depth-tested (2 passes), " + all) { return run(evAll, depth); };
     }
     warp.setBackend(tc::expr::Backend::Interpreter);
     depth.setBackend(tc::expr::Backend::Interpreter);
-    BENCHMARK("Splat node, interpreter, bilinear, 1 thread") { return run(); };
-    BENCHMARK("Splat node, interpreter, bilinear, depth-tested (2 passes), 1 thread") { return runDepth(); };
+    BENCHMARK("interpreter, bilinear, 1 thread") { return run(ev1, warp); };
+    BENCHMARK("interpreter, bilinear, " + all) { return run(evAll, warp); };
+    BENCHMARK("interpreter, bilinear, depth-tested (2 passes), 1 thread") { return run(ev1, depth); };
 }
 
 TEST_CASE("Reprojection cleanup matches ground truth and both variants agree", "[render][reproject]") {

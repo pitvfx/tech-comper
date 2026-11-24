@@ -1,6 +1,7 @@
 #include "tc/expr/compile.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -8,6 +9,7 @@
 #include <stdexcept>
 
 #include "tc/expr/lower.h"
+#include "tc/image/tile.h"
 #include "tc/expr/parser.h"
 #include "tc/expr/sema.h"
 
@@ -163,20 +165,99 @@ void execute(const Program& program, const ExecContext& ctx, const core::Box2i& 
     else interpret(program.interp, call.args());
 }
 
+namespace {
+
+}  // namespace
+
 void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
-                  Backend backend) {
+                  Backend backend, const ParallelFor& parallel) {
     if (box.empty()) return;
     if (program.host.kind != KernelKind::Splat) throw std::invalid_argument("executeSplat: not a splat kernel");
     for (double* p : target.planes)
         if (!p && !target.box.empty()) throw std::invalid_argument("executeSplat: the target needs 5 planes");
     if (backend == Backend::Jit && !program.jit) throw std::runtime_error("executeSplat: this program has no machine code");
-    KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, {}, nullptr, &target);
-    auto run = [&] {
+    if (program.splatUsesDepth && !target.zNear) throw std::invalid_argument("executeSplat: depth-tested splats need a zNear plane");
+    auto runCall = [&](const KernelCall& call) {
         if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
         else interpret(program.interp, call.args());
     };
+
+    if (parallel && !target.box.empty()) {
+        // Output bins of the target: the unit of replay work (finer than tiles, because one chunk of
+        // source rows often lands in a single row of tiles).
+        const int gx1 = image::floorDiv(target.box.x1, kSplatBin), gy1 = image::floorDiv(target.box.y1, kSplatBin);
+        const int gx2 = image::floorDiv(target.box.x2 - 1, kSplatBin), gy2 = image::floorDiv(target.box.y2 - 1, kSplatBin);
+        const int tilesX = gx2 - gx1 + 1, tilesY = gy2 - gy1 + 1, numTiles = tilesX * tilesY;
+        if (program.splatUsesDepth)
+            std::fill(target.zNear, target.zNear + target.box.area(), std::numeric_limits<double>::infinity());
+        struct Band {
+            SplatRecorder rec;
+            std::vector<std::uint32_t> binStart;  // [numTiles + 1]: bin b holds index[binStart[b] .. binStart[b + 1])
+            std::vector<std::uint32_t> index;     // record indices grouped by bin, in record order
+        };
+        const SplatTarget none;  // empty box: JIT code never accumulates inline, every write() calls out
+        for (int pass = program.splatUsesDepth ? 0 : 1; pass <= 1; ++pass)
+            for (int cy = box.y1; cy < box.y2; cy += kSplatChunkRows) {
+                const int cy2 = std::min(cy + kSplatChunkRows, box.y2);
+                const int numBands = (cy2 - cy + kSplatBandRows - 1) / kSplatBandRows;
+                std::vector<Band> bands(static_cast<std::size_t>(numBands));
+                parallel(numBands, [&](int bi) {
+                    Band& band = bands[static_cast<std::size_t>(bi)];
+                    const int y1 = cy + bi * kSplatBandRows;
+                    KernelCall call(program.interp.samples, program.interp.uniforms, ctx,
+                                    core::Box2i{box.x1, y1, box.x2, std::min(y1 + kSplatBandRows, cy2)}, {}, nullptr, &none);
+                    call.setSplatPass(pass);
+                    band.rec.target = target.box;
+                    band.rec.binSize = kSplatBin;
+                    band.rec.gx1 = gx1;
+                    band.rec.gy1 = gy1;
+                    band.rec.binsX = tilesX;
+                    band.rec.binCounts.assign(static_cast<std::size_t>(numTiles), 0);
+                    band.rec.records.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows);
+                    call.setRecorder(&band.rec);
+                    runCall(call);
+                    // Counting sort of the records into bins (stable: record order kept per bin); the
+                    // recorder already counted each bin.
+                    const std::vector<SplatRecord>& recs = band.rec.records;
+                    band.binStart.assign(static_cast<std::size_t>(numTiles) + 1, 0);
+                    for (int t = 0; t < numTiles; ++t)
+                        band.binStart[static_cast<std::size_t>(t) + 1] = band.binStart[static_cast<std::size_t>(t)] + band.rec.binCounts[static_cast<std::size_t>(t)];
+                    band.index.resize(band.binStart.back());
+                    std::vector<std::uint32_t> fill(band.binStart.begin(), band.binStart.end() - 1);
+                    for (std::size_t i = 0; i < recs.size(); ++i) {
+                        const SplatRecord& r = recs[i];
+                        for (int by = r.by1; by <= r.by2; ++by)
+                            for (int bx = r.bx1; bx <= r.bx2; ++bx) band.index[fill[static_cast<std::size_t>(by * tilesX + bx)]++] = static_cast<std::uint32_t>(i);
+                    }
+                });
+                parallel(numTiles, [&](int t) {
+                    const int tx = gx1 + t % tilesX, ty = gy1 + t / tilesX;
+                    const core::Box2i tile =
+                        core::Box2i{tx * kSplatBin, ty * kSplatBin, (tx + 1) * kSplatBin, (ty + 1) * kSplatBin}.intersect(target.box);
+                    // The target as seen from this tile: taps outside it are dropped.
+                    KernelArgs a{};
+                    const std::int64_t origin =
+                        std::int64_t(tile.y1 - target.box.y1) * target.stride + (tile.x1 - target.box.x1);
+                    for (int c = 0; c < 5; ++c) a.accum[c] = target.planes[c] + origin;
+                    a.accStride = target.stride;
+                    a.accX1 = tile.x1;
+                    a.accY1 = tile.y1;
+                    a.accX2 = tile.x2;
+                    a.accY2 = tile.y2;
+                    a.zNear = target.zNear ? target.zNear + origin : nullptr;
+                    a.depthTolerance = target.depthTolerance;
+                    a.splatPass = pass;
+                    for (const Band& band : bands)
+                        for (std::uint32_t k = band.binStart[static_cast<std::size_t>(t)]; k < band.binStart[static_cast<std::size_t>(t) + 1]; ++k)
+                            replaySplat(&a, band.rec.records[band.index[k]]);
+                });
+            }
+        return;
+    }
+
+    KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, {}, nullptr, &target);
+    auto run = [&] { runCall(call); };
     if (program.splatUsesDepth) {
-        if (!target.zNear) throw std::invalid_argument("executeSplat: depth-tested splats need a zNear plane");
         std::fill(target.zNear, target.zNear + target.box.area(), std::numeric_limits<double>::infinity());
         call.setSplatPass(0);
         run();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -62,11 +63,24 @@ enum class Backend {
 void execute(const Program& program, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out,
              Backend backend = Backend::Auto);
 
+// Runs `body(i)` for i in [0, n), possibly in parallel (the caller's thread pool).
+using ParallelFor = std::function<void(int n, const std::function<void(int)>& body)>;
+
 // Runs a splat kernel (HostInterface::kind == Splat) for each source pixel of `box`, in row-major
 // order, accumulating into `target`. Kernels with depth-tested splats run twice: a depth pass
 // filling target.zNear (which must then be given; it is reset to +inf here), then the accumulate
 // pass. Both backends give identical accumulators.
+//
+// With `parallel`, the work is spread over threads with the same result, bit for bit, for any
+// thread count: bands of kSplatBandRows source rows run the kernel in parallel and record their
+// writes (binned by kSplatBin-square output blocks), then each block replays the records that
+// touch it, band by band in source order, so every accumulator sees its contributions in the
+// serial order.
+// Sources are processed kSplatChunkRows rows at a time to bound the records' memory.
+inline constexpr int kSplatBandRows = 16;
+inline constexpr int kSplatBin = 64;  // replay unit: kSplatBin x kSplatBin output pixels
+inline constexpr int kSplatChunkRows = 256;
 void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
-                  Backend backend = Backend::Auto);
+                  Backend backend = Backend::Auto, const ParallelFor& parallel = {});
 
 }  // namespace tc::expr

@@ -1,8 +1,11 @@
 #include "tc/nodes/expression.h"
 
+#include "tc/render/parallel.h"
+
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <cctype>
 #include <cmath>
@@ -363,36 +366,59 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
                                image::ImageBuffer& out) const {
     const core::Box2i& box = out.bounds();  // the whole RoD (rendersWholeImage)
     if (box.empty()) return;
+    // Row bands, on the evaluator's threads when it has several (one thread: the serial path of
+    // executeSplat, same result without the recording overhead).
+    const bool threaded = render::detail::currentConcurrency() > 1;
+    auto forRows = [&](const std::function<void(int y1, int y2)>& body) {
+        constexpr int kRows = 16;
+        const int bands = (box.height() + kRows - 1) / kRows;
+        render::detail::parallelFor(bands, [&](int b) { body(box.y1 + b * kRows, std::min(box.y1 + (b + 1) * kRows, box.y2)); });
+    };
 
-    // Accumulators: r, g, b, a, weight in double over the output.
+    // Accumulators: r, g, b, a, weight in double over the output (plus the nearest depth for
+    // depth-tested writes), allocated uninitialised and cleared in parallel: ~100 MB at 2K.
+    const std::size_t w = static_cast<std::size_t>(box.width());
     const std::size_t n = static_cast<std::size_t>(box.area());
-    std::vector<std::vector<double>> acc(5, std::vector<double>(n, 0.0));
-    std::vector<double> zNear(n, std::numeric_limits<double>::infinity());
+    const bool depth = program_->splatUsesDepth;
+    std::unique_ptr<double[]> acc(new double[n * 5]);
+    std::unique_ptr<double[]> zNear(depth ? new double[n] : nullptr);
+    forRows([&](int y1, int y2) {
+        const std::size_t a = static_cast<std::size_t>(y1 - box.y1) * w, e = static_cast<std::size_t>(y2 - box.y1) * w;
+        for (int c = 0; c < 5; ++c) std::fill(acc.get() + c * n + a, acc.get() + c * n + e, 0.0);
+    });
     expr::SplatTarget target;
     target.box = box;
     target.stride = box.width();
-    for (int c = 0; c < 5; ++c) target.planes[c] = acc[static_cast<std::size_t>(c)].data();
-    target.zNear = zNear.data();
+    for (int c = 0; c < 5; ++c) target.planes[c] = acc.get() + static_cast<std::size_t>(c) * n;
+    target.zNear = zNear.get();  // executeSplat resets it
     target.depthTolerance = depthTolerance_;
 
     const CallSetup call(*this, ctx, inputs);
     const core::Box2i source = firstInput() ? firstInput()->getRegionOfDefinition(ctx) : core::Box2i{};
-    expr::executeSplat(*program_, call.exec, source, target, backend_);
+    expr::ParallelFor parallel;
+    if (threaded) parallel = [](int count, const std::function<void(int)>& body) { render::detail::parallelFor(count, body); };
+    expr::executeSplat(*program_, call.exec, source, target, backend_, parallel);
 
     // Resolve.
-    for (int y = box.y1; y < box.y2; ++y)
-        for (int x = box.x1; x < box.x2; ++x) {
-            const std::size_t i = static_cast<std::size_t>(y - box.y1) * static_cast<std::size_t>(box.width()) +
-                                  static_cast<std::size_t>(x - box.x1);
-            const double w = acc[4][i];
+    forRows([&](int y1, int y2) {
+        for (int y = y1; y < y2; ++y) {
+            const std::size_t row = static_cast<std::size_t>(y - box.y1) * w;
+            const double* wt = target.planes[4] + row;
             for (int c = 0; c < 4; ++c) {
-                const double v = acc[static_cast<std::size_t>(c)][i];
-                // Normalised: only where the weights add up to something (negative lobes can cancel).
-                out.at(c, x, y) = mode_ == Mode::Additive ? float(v) : (std::fabs(w) > 1e-6 ? float(v / w) : 0.0f);
+                const double* v = target.planes[c] + row;
+                float* o = out.row(c, y);
+                for (std::size_t x = 0; x < w; ++x)
+                    // Normalised: only where the weights add up to something (negative lobes can cancel).
+                    o[x] = mode_ == Mode::Additive ? float(v[x]) : (std::fabs(wt[x]) > 1e-6 ? float(v[x] / wt[x]) : 0.0f);
             }
-            out.at(4, x, y) = float(w);
-            out.at(5, x, y) = float(zNear[i]);
+            float* ow = out.row(4, y);
+            float* oz = out.row(5, y);
+            for (std::size_t x = 0; x < w; ++x) {
+                ow[x] = float(wt[x]);
+                oz[x] = depth ? float(zNear[row + x]) : std::numeric_limits<float>::infinity();
+            }
         }
+    });
 }
 
 }  // namespace tc::nodes

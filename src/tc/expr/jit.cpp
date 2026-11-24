@@ -945,10 +945,14 @@ private:
         } else {  // without depth there is nothing to do in the depth pass
             go = b.CreateAnd(go, b.CreateICmpNE(splatPass_, b.getInt32(0)));
         }
+        auto* check = llvm::BasicBlock::Create(C, "sp.check", fn_);
         auto* body = llvm::BasicBlock::Create(C, "sp.body", fn_);
         auto* slow = llvm::BasicBlock::Create(C, "sp.slow", fn_);
         auto* done = llvm::BasicBlock::Create(C, "sp.done", fn_);
-        b.CreateCondBr(go, body, done);
+        b.CreateCondBr(go, check, done);
+        // Recording (threaded scatter: an empty target): straight to the call, no weights.
+        b.SetInsertPoint(check);
+        b.CreateCondBr(b.CreateICmpSGE(accX1_, accX2_), slow, body);
 
         b.SetInsertPoint(body);
         std::vector<llvm::Value*> wx, wy;

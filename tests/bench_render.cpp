@@ -203,7 +203,7 @@ TEST_CASE("Expression 2K gain: host uniforms vs script params", "[!benchmark][re
 
 // A translate by a fractional offset, written as a gather (filtered read) and as a scatter
 // (filtered write), bilinear and cubic. Upstream cached; re-rendered by bumping `generation`.
-// Scatters render the whole image on one thread (deterministic accumulation order).
+// Scatters record their writes in parallel and replay them per output tile in source order.
 TEST_CASE("Translate 2K: gather vs scatter, bilinear vs cubic", "[!benchmark][render][scatter]") {
     tc::graph::Graph g;
     const tc::core::Box2i full{0, 0, 2048, 1080};
@@ -227,7 +227,7 @@ TEST_CASE("Translate 2K: gather vs scatter, bilinear vs cubic", "[!benchmark][re
             gather.setParam("generation", {double(++generation)});
             return ev.readRegion(&gather, ctx, full).byteSize();
         };
-        BENCHMARK(std::string("scatter (whole image, 1 thread), ") + filter) {
+        BENCHMARK(std::string("scatter, ") + filter + ", all threads") {
             scatter.setParam("generation", {double(++generation)});
             return ev.readRegion(&scatter, ctx, full).byteSize();
         };
