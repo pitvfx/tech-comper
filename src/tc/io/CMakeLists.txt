@@ -2,6 +2,6 @@
 # no OIIO types in tc/io headers.
 
 tc_add_module(io
-  SOURCES channel_names.cpp read.cpp
-  DEPS tc::graph)
+  SOURCES channel_names.cpp read.cpp write.cpp
+  DEPS tc::graph tc::render)
 target_link_libraries(tc_io PRIVATE OpenImageIO::OpenImageIO)
