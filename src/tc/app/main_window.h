@@ -6,10 +6,15 @@
 class QSpinBox;
 
 #include <memory>
+#include <vector>
 
 #include "tc/graph/graph.h"
 #include "tc/render/evaluator.h"
 #include "tc/render/tile_cache.h"
+
+namespace tc::io {
+class Write;
+}
 
 namespace tc::app {
 
@@ -40,6 +45,14 @@ public:
     bool isModified() const { return modified_; }
     // Removes every node (File > New does this after asking to save).
     void clearGraph();
+
+    // Renders Write nodes' frame ranges, one frame after another on the UI thread, behind a
+    // modal progress dialog (Cancel stops after the current frame). Returns false on the first
+    // error (shown in a message box unless quiet; also in *error) or when cancelled.
+    bool renderWrites(const std::vector<io::Write*>& writes, bool quiet = false, QString* error = nullptr);
+    // The Render menu's commands: the selected Write nodes, or every one in the graph.
+    void renderSelected();
+    void renderAll();
 
 protected:
     void closeEvent(QCloseEvent* event) override;

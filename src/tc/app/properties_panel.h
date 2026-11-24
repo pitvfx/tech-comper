@@ -4,7 +4,10 @@
 
 #include "tc/graph/graph.h"
 
+class QCheckBox;
+class QComboBox;
 class QLabel;
+class QSpinBox;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
@@ -12,13 +15,17 @@ class QPlainTextEdit;
 class QPushButton;
 class QStackedWidget;
 
+namespace tc::io {
+class Write;
+}
+
 namespace tc::app {
 
 class KnobsWidget;
 
 // The selected node's settings. Expression: its script (Ctrl+Enter or Apply compiles it) and
 // the compiler's messages (click one to jump to its line). Read: the file path and what the file
-// holds. Any node: its name.
+// holds. Write: where and how it writes, and a Render button (renderRequested). Any node: its name.
 class PropertiesPanel final : public QWidget {
     Q_OBJECT
 public:
@@ -37,7 +44,20 @@ public:
     KnobsWidget* knobs() const { return knobs_; }
     QListWidget* diagnostics() const { return diags_; }
     QLineEdit* pathField() const { return path_; }
+    // Write's settings.
+    QLineEdit* writePathField() const { return writePath_; }
+    QSpinBox* firstFrameBox() const { return first_; }
+    QSpinBox* lastFrameBox() const { return last_; }
+    QLineEdit* channelsField() const { return channels_; }
+    QCheckBox* halfBox() const { return half_; }
+    QComboBox* compressionBox() const { return compression_; }
+    QPushButton* renderButton() const { return render_; }
     void applyScript();
+    // Copies the Write page's fields into the node.
+    void applyWrite();
+
+Q_SIGNALS:
+    void renderRequested(tc::io::Write* write);
 
 private:
     void rename();
@@ -46,6 +66,9 @@ private:
     void jumpTo(QListWidgetItem* item);
     void showDiagnostics();
     void showReadInfo();
+    void showWrite();
+    void showWriteInfo();
+    void browseWrite();
 
     graph::Graph& graph_;
     graph::Node* node_ = nullptr;
@@ -59,6 +82,15 @@ private:
     QListWidget* diags_;
     QLineEdit* path_;
     QLabel* readInfo_;
+    QLineEdit* writePath_;
+    QSpinBox* first_;
+    QSpinBox* last_;
+    QLineEdit* channels_;
+    QCheckBox* half_;
+    QComboBox* compression_;
+    QPushButton* render_;
+    QLabel* writeInfo_;
+    bool fillingWrite_ = false;  // true while showWrite() sets the fields
 };
 
 }  // namespace tc::app

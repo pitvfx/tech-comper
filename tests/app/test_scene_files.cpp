@@ -33,7 +33,7 @@ TEST_CASE("App: modified state, save, open into a new window, bad files", "[app]
     a.graph().rename(*n, "graded");
     CHECK(a.isModified());
     CHECK(a.windowTitle() == "untitled* - tech-comper");
-    a.findChild<QSpinBox*>()->setValue(12);
+    a.findChild<QSpinBox*>("frame")->setValue(12);
     a.scene()->clearSelection();
     a.scene()->itemFor(n)->setSelected(true);
     REQUIRE(a.saveFile(path, true));
@@ -51,7 +51,7 @@ TEST_CASE("App: modified state, save, open into a new window, bad files", "[app]
     REQUIRE(e2);
     CHECK(e2->knob("gain")->curve(0).keys().size() == 2);
     CHECK(b.graph().position(*e2).x == 300);  // saved before the move
-    CHECK(b.findChild<QSpinBox*>()->value() == 12);
+    CHECK(b.findChild<QSpinBox*>("frame")->value() == 12);
     CHECK(b.viewer()->viewer()->node() == e2);  // the viewed node comes back
     // Every start-graph connection came back too.
     for (tc::graph::Node* orig : a.graph().nodes()) {

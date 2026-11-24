@@ -11,6 +11,7 @@
 #include "tc/nodes/expression.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
+#include "tc/io/write.h"
 #endif
 
 namespace tc::app {
@@ -69,6 +70,15 @@ void NodeItem::refresh() {
                 error_ = true;
                 status_ += " (missing)";
             }
+        }
+    } else if (auto* w = dynamic_cast<const io::Write*>(&node_)) {
+        color_ = QColor(128, 92, 58);
+        if (w->path().empty()) {
+            status_ = "(no file)";
+        } else {
+            status_ = QFileInfo(QString::fromStdString(w->path())).fileName();
+            status_ += w->firstFrame() == w->lastFrame() ? QString(" · %1").arg(w->firstFrame())
+                                                         : QString(" · %1-%2").arg(w->firstFrame()).arg(w->lastFrame());
         }
     }
 #endif

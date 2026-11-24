@@ -13,6 +13,9 @@
 #include "tc/app/properties_panel.h"
 #include "tc/app/theme.h"
 #include "tc/nodes/expression.h"
+#ifdef TC_HAVE_IO
+#include "tc/io/write.h"
+#endif
 
 using tc::app::EdgeItem;
 using tc::app::NodeGraphScene;
@@ -129,7 +132,7 @@ TEST_CASE("Scene: drag pipes between ports; re-route, disconnect, refuse cycles"
 TEST_CASE("Main window: start graph, create menu types, properties panel applies scripts", "[app]") {
     tc::app::MainWindow window;
     // Read (with I/O) -> Expression, and a test pattern.
-    CHECK(window.graph().size() == static_cast<std::size_t>(NodeGraphScene::nodeTypes().size()) + 1);
+    CHECK(window.graph().size() == (NodeGraphScene::nodeTypes().contains("Read") ? 3u : 2u));
     tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(200, 0));
     REQUIRE(n);
     auto* e = dynamic_cast<tc::nodes::Expression*>(n);
@@ -166,8 +169,22 @@ TEST_CASE("Screenshot of the main window", "[.][screenshot]") {
     for (tc::graph::Node* n : g.nodes())
         if (n->typeName() == "Read") g.connect(*comp, 0, n);
     g.connect(*broken, 0, comp);
+    if (tc::graph::Node* w = window.scene()->createNode("Write", QPointF(440, 140))) {
+        g.rename(*w, "out");
+        g.connect(*w, 0, g.find("Expression2"));
+#ifdef TC_HAVE_IO
+        if (auto* write = dynamic_cast<tc::io::Write*>(w)) {
+            write->setPath("/renders/pattern.####.exr");
+            write->setFrameRange(1, 48);
+        }
+#endif
+    }
     window.scene()->clearSelection();
-    window.scene()->itemFor(g.find("Expression2"))->setSelected(true);  // the start graph's test pattern
+    // The start graph's test pattern, or the node TC_SCREENSHOT_SELECT names.
+    const QByteArray select = qgetenv("TC_SCREENSHOT_SELECT");
+    tc::graph::Node* shown = g.find(select.isEmpty() ? "Expression2" : select.toStdString());
+    REQUIRE(shown);
+    window.scene()->itemFor(shown)->setSelected(true);
     window.resize(1400, 900);
     window.show();
     window.view()->frameNodes(false);

@@ -48,6 +48,8 @@ public:
     bool rendersWholeImage() const override { return true; }
     core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;
     image::ChannelSet getChannels(const graph::RenderContext& ctx) const override;
+    // The file's display window (empty when it can't be read).
+    core::Box2i getFormat(const graph::RenderContext& ctx) const override;
     void hashParams(core::Hasher& h, const graph::RenderContext& ctx) const override;
     void renderTile(const graph::RenderContext& ctx, std::span<const image::ImageBuffer>,
                     image::ImageBuffer& out) const override;

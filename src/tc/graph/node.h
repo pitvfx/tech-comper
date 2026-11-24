@@ -65,6 +65,11 @@ public:
     // Channels produced. Default: those of input 0.
     virtual image::ChannelSet getChannels(const RenderContext& ctx) const;
 
+    // The format (display window) at ctx.frame: the frame the image belongs to, from (0, 0), which
+    // the RoD may exceed or not fill. Written files take it as their display window. It doesn't
+    // change pixels, so it isn't hashed. Default: input 0's (empty without one).
+    virtual core::Box2i getFormat(const RenderContext& ctx) const;
+
     // Region needed from each input to render outRoi. Default: outRoi for every input.
     virtual std::vector<core::Box2i> getRegionsOfInterest(const RenderContext& ctx,
                                                           const core::Box2i& outRoi) const;

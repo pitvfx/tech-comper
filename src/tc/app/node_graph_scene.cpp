@@ -12,6 +12,7 @@
 #include "tc/nodes/expression.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
+#include "tc/io/write.h"
 #endif
 
 namespace tc::app {
@@ -54,7 +55,7 @@ void NodeGraphScene::setFrame(double frame) {
 QStringList NodeGraphScene::nodeTypes() {
     QStringList types{"Expression"};
 #ifdef TC_HAVE_IO
-    types << "Read";
+    types << "Read" << "Write";
 #endif
     return types;
 }
@@ -70,6 +71,8 @@ graph::Node* NodeGraphScene::createNode(const QString& type, QPointF pos) {
 #ifdef TC_HAVE_IO
     else if (type == "Read") {
         node = &graph_.create<io::Read>("");
+    } else if (type == "Write") {
+        node = &graph_.create<io::Write>();
     }
 #endif
     if (node) graph_.setPosition(*node, pos.x(), pos.y());

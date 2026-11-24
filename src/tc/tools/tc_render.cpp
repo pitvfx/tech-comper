@@ -24,16 +24,20 @@
 namespace {
 
 constexpr const char* kUsage = R"(usage: tc-render --script FILE | --expr SCRIPT  --out PATTERN  [options]
-       tc-render --scene FILE.tcs [--node NAME]  --out PATTERN  [options]
+       tc-render --scene FILE.tcs [--node NAME]  [--out PATTERN]  [options]
 
 Runs a script on its inputs for each frame and writes the result (all its channels, or
 --channels) to PATTERN, e.g. out.####.exr. Inputs are the names the script declares
 (`input plate;`); each one is given a file with --input.
 
+A scene's Write nodes write with their own path, frames, channels and settings; --out,
+--frames, --channels and --half override them.
+
 options:
-  --scene FILE            A scene saved by the app (.tcs): renders --node NAME (default: the
-                          node the scene's viewer showed), with the scene's files and knobs
-  --node NAME             The Expression to render from --scene
+  --scene FILE            A scene saved by the app (.tcs), with its files and knobs. Without
+                          --node and --out it renders every Write node in the scene; otherwise
+                          --node NAME (default: the node the scene's viewer showed)
+  --node NAME             The Write or Expression to render from --scene
   --script FILE           The script, from a file (e.g. myscript.tcx)
   --expr SCRIPT           The script, inline
   --input NAME=PATH       A file for the script's input NAME (frame patterns: plate.####.exr,
@@ -114,6 +118,7 @@ int main(int argc, char** argv) {
     bool haveWindow = false;
     int windowA = 0, windowB = 0;
     tc::io::WriteOptions writeOptions;
+    bool haveFrames = false, haveChannels = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -149,6 +154,7 @@ int main(int argc, char** argv) {
         } else if (a == "--out") {
             outPattern = sv;
         } else if (a == "--frames") {
+            haveFrames = true;
             const auto dash = sv.find('-', 1);  // a leading '-' is a negative frame
             char* end = nullptr;
             first = int(std::strtol(sv.c_str(), &end, 10));
@@ -191,6 +197,7 @@ int main(int argc, char** argv) {
             format = {0, 0, int(wh[0]), int(wh[1])};
         } else if (a == "--channels") {
             writeOptions.channels = splitComma(sv);
+            haveChannels = true;
         } else if (a == "--frame-window") {
             std::vector<double> ab;
             if (!parseNumbers(v, ab) || ab.size() != 2) return fail("--frame-window takes A,B");
@@ -210,27 +217,83 @@ int main(int argc, char** argv) {
     if (!scenePath.empty() && (!script.empty() || !inputs.empty()))
         return fail("--scene renders a node of a saved scene: don't combine it with --script, --expr or --input");
     if (scenePath.empty() && script.empty()) return fail("give a script with --script FILE or --expr, or a scene with --scene");
-    if (outPattern.empty()) return fail("give an output with --out PATTERN");
+    if (outPattern.empty() && scenePath.empty()) return fail("give an output with --out PATTERN");
 
     tc::graph::Graph g;
     std::vector<tc::io::Read*> reads;
     tc::nodes::Expression* target = nullptr;
     if (!scenePath.empty()) {
-        // --- Graph: a saved scene; render one of its Expressions ---
+        // --- Graph: a saved scene; render its Writes, or one Expression ---
         const auto loaded = tc::scene::loadFile(scenePath, g);
         if (!loaded.ok) {
             std::fprintf(stderr, "tc-render: %s: %s\n", scenePath.c_str(), loaded.error.c_str());
             return 1;
         }
         for (const std::string& w : loaded.warnings) std::fprintf(stderr, "tc-render: warning: %s: %s\n", scenePath.c_str(), w.c_str());
+        std::vector<tc::io::Write*> writes;
+        if (!nodeName.empty()) {
+            if (auto* w = dynamic_cast<tc::io::Write*>(g.find(nodeName))) writes.push_back(w);
+        } else if (outPattern.empty()) {
+            for (tc::graph::Node* n : g.nodes())
+                if (auto* w = dynamic_cast<tc::io::Write*>(n)) writes.push_back(w);
+            if (writes.empty()) return fail("the scene has no Write nodes: give --node NAME and --out PATTERN");
+        }
+        if (!writes.empty()) {
+            if (!params.empty() || !keyFiles.empty() || haveWindow || format.width() > 0)
+                return fail("--param, --key, --keys-file, --frame-window and --format set an Expression; a Write renders the scene as saved");
+            for (tc::graph::Node* n : g.nodes())
+                if (auto* r = dynamic_cast<tc::io::Read*>(n)) reads.push_back(r);
+            // Overrides from the command line.
+            for (tc::io::Write* w : writes) {
+                if (!outPattern.empty()) w->setPath(outPattern);
+                if (haveFrames) w->setFrameRange(first, last);
+                if (haveChannels) w->setChannels(writeOptions.channels);
+                if (writeOptions.half) w->setHalf(true);
+            }
+            tc::render::TileCache cache(static_cast<std::size_t>(cacheMb) << 20);
+            tc::render::Evaluator ev(cache, {threads});
+            const auto start = std::chrono::steady_clock::now();
+            int frames = 0;
+            for (const tc::io::Write* w : writes) {
+                const tc::core::Box2i fmt = w->options(w->firstFrame()).format;
+                std::printf("write   %s:%s -> %s   frames %d-%d   format %dx%d   threads %d\n", scenePath.c_str(), w->name().c_str(),
+                            w->path().c_str(), w->firstFrame(), w->lastFrame(), fmt.width(), fmt.height(), ev.threads());
+                for (int f = w->firstFrame(); f <= w->lastFrame(); ++f) {
+                    for (tc::io::Read* r : reads) {
+                        const auto hdr = r->header(f);
+                        if (!r->path().empty() && !hdr->error.empty())
+                            std::fprintf(stderr, "tc-render: warning: frame %d: %s (reads 0)\n", f, hdr->error.c_str());
+                    }
+                    const auto t0 = std::chrono::steady_clock::now();
+                    std::string err;
+                    try {
+                        err = w->render(ev, f);
+                    } catch (const std::exception& e) {
+                        err = e.what();
+                    }
+                    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    if (!err.empty()) {
+                        std::fprintf(stderr, "tc-render: frame %d: %s\n", f, err.c_str());
+                        return 1;
+                    }
+                    std::printf("frame %d  %8.1f ms  -> %s\n", f, ms, tc::io::resolveFramePath(w->path(), f).c_str());
+                    std::fflush(stdout);
+                    ++frames;
+                }
+            }
+            const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            std::printf("done    %d frame(s) in %.2f s\n", frames, total);
+            return 0;
+        }
+        if (outPattern.empty()) return fail("give an output with --out PATTERN");
         const std::string want = nodeName.empty() ? loaded.ui.viewed : nodeName;
         target = dynamic_cast<tc::nodes::Expression*>(g.find(want));
         if (!target) {
             std::string names;
             for (const tc::graph::Node* n : g.nodes())
-                if (dynamic_cast<const tc::nodes::Expression*>(n)) names += (names.empty() ? "" : ", ") + n->name();
-            return fail(want.empty() ? "which node? give --node NAME (Expressions in the scene: " + names + ")"
-                                     : "the scene has no Expression named '" + want + "' (it has: " + names + ")");
+                if (dynamic_cast<const tc::nodes::Expression*>(n) || dynamic_cast<const tc::io::Write*>(n)) names += (names.empty() ? "" : ", ") + n->name();
+            return fail(want.empty() ? "which node? give --node NAME (Writes and Expressions in the scene: " + names + ")"
+                                     : "the scene has no Write or Expression named '" + want + "' (it has: " + names + ")");
         }
         for (tc::graph::Node* n : g.nodes())
             if (auto* r = dynamic_cast<tc::io::Read*>(n)) reads.push_back(r);

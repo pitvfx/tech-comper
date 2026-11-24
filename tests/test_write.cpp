@@ -15,6 +15,7 @@
 #include "tc/io/write.h"
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
+#include "tc/scene/scene_file.h"
 
 namespace fs = std::filesystem;
 using tc::core::Box2i;
@@ -129,6 +130,142 @@ TEST_CASE("writeFrame renders a script per frame into a pattern", "[io][write]")
         CHECK(ev.sample(read, RenderContext{double(f)}, 7, 150, "rgba.green") == 150.0f * float(f));  // gain = frame here
         CHECK(ev.sample(read, RenderContext{double(f)}, 7, 150, "rgba.blue") == float(f) * float(f));
     }
+}
+
+TEST_CASE("Formats propagate from Read through Expressions", "[io][write]") {
+    TempDir dir;
+    // A file whose data window is a part of its 64x40 format.
+    tc::image::ImageBuffer img = makeImage(Box2i{5, 3, 50, 30}, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});
+    tc::io::WriteOptions opt;
+    opt.format = Box2i{0, 0, 64, 40};
+    const std::string path = dir.file("part.exr");
+    REQUIRE(tc::io::writeImage(path, img, opt).empty());
+    tc::graph::Graph g;
+    auto& read = g.create<tc::io::Read>(path);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 7, 9});  // only without a first input
+    REQUIRE(e.setSource("input plate;\nout = plate(x, y) * 2.0;").empty());
+    const RenderContext ctx{1};
+    CHECK(e.getFormat(ctx) == Box2i{0, 0, 7, 9});  // not connected
+    REQUIRE(g.connect(e, 0, &read));
+    CHECK(read.getFormat(ctx) == Box2i{0, 0, 64, 40});
+    CHECK(e.getFormat(ctx) == Box2i{0, 0, 64, 40});
+    CHECK(e.getRegionOfDefinition(ctx) == Box2i{5, 3, 50, 30});
+    auto& w = g.create<tc::io::Write>();
+    REQUIRE(g.connect(w, 0, &e));
+    CHECK(w.getFormat(ctx) == Box2i{0, 0, 64, 40});
+    // A generator: its own format.
+    auto& gen = g.create<tc::nodes::Expression>();
+    gen.setFormat(Box2i{0, 0, 32, 16});
+    REQUIRE(gen.setSource("out = 1.0;").empty());
+    CHECK(gen.getFormat(ctx) == Box2i{0, 0, 32, 16});
+    // A missing file: no format.
+    tc::io::Read missing(dir.file("nope.exr"));
+    CHECK(missing.getFormat(ctx).empty());
+}
+
+TEST_CASE("Write node: passes its input through and writes frames with its settings", "[io][write]") {
+    TempDir dir;
+    tc::image::ImageBuffer img = makeImage(Box2i{5, 3, 50, 30}, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"});
+    tc::io::WriteOptions fileOpt;
+    fileOpt.format = Box2i{0, 0, 64, 40};
+    const std::string src = dir.file("src.exr");
+    REQUIRE(tc::io::writeImage(src, img, fileOpt).empty());
+
+    tc::graph::Graph g;
+    auto& read = g.create<tc::io::Read>(src);
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("input plate;\nout.rgb = plate(x, y).rgb + vec3(float(frame));").empty());
+    REQUIRE(g.connect(e, 0, &read));
+    auto& w = g.create<tc::io::Write>();
+    CHECK(w.name() == "Write1");
+    CHECK(w.inputLabel(0) == "in");
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+
+    // Errors before it is set up.
+    CHECK(w.render(ev, 1).find("no file path") != std::string::npos);
+    const std::string pattern = (dir.path / "out.####.exr").string();
+    w.setPath(pattern);
+    CHECK(w.render(ev, 1).find("nothing connected") != std::string::npos);
+    REQUIRE(g.connect(w, 0, &e));
+    CHECK_THROWS_AS(w.setFrameRange(3, 2), std::invalid_argument);
+    w.setFrameRange(1, 2);
+    w.setChannels({"rgba.red", "depth.Z"});
+    w.setHalf(false);
+
+    // Viewing the Write shows its input, from the same cached tiles.
+    const RenderContext c2{2};
+    CHECK(w.isIdentity(c2) == 0);
+    CHECK(w.getRegionOfDefinition(c2) == e.getRegionOfDefinition(c2));
+    CHECK(ev.sample(w, c2, 10, 10, "rgba.red") == value(0, 10, 10) + 2.0f);
+
+    for (int f = w.firstFrame(); f <= w.lastFrame(); ++f) REQUIRE(w.render(ev, f).empty());
+    tc::io::Read back(pattern);
+    const auto h = back.header(2);
+    REQUIRE(h->error.empty());
+    CHECK(h->format == Box2i{0, 0, 64, 40});      // the input's format as the display window
+    CHECK(h->dataWindow == Box2i{5, 3, 50, 30});  // its RoD as the data window
+    CHECK(h->channels == tc::image::ChannelSet{"rgba.red", "depth.Z"});
+    for (int f = 1; f <= 2; ++f) {
+        CHECK(ev.sample(back, RenderContext{double(f)}, 10, 10, "rgba.red") == value(0, 10, 10) + float(f));
+        CHECK(ev.sample(back, RenderContext{double(f)}, 49, 29, "depth.Z") == value(4, 49, 29));  // passed through
+    }
+    CHECK_FALSE(fs::exists(tc::io::resolveFramePath(pattern, 3)));
+
+    // Settings changes notify the graph.
+    struct Count : tc::graph::GraphListener {
+        int changed = 0;
+        void nodeChanged(tc::graph::Node&) override { ++changed; }
+    } count;
+    g.addListener(&count);
+    w.setCompression("piz");
+    w.setHalf(true);
+    CHECK(count.changed == 2);
+    g.removeListener(&count);
+}
+
+TEST_CASE("Scene: Write nodes save and load with their settings", "[io][write][scene]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 16, 8});
+    REQUIRE(e.setSource("out = 0.5;").empty());
+    auto& w = g.create<tc::io::Write>();
+    g.rename(w, "final");
+    w.setPath("/out/comp.####.exr");
+    w.setFrameRange(1001, 1100);
+    w.setChannels({"rgba.red", "rgba.alpha"});
+    w.setHalf(true);
+    w.setCompression("dwaa");
+    REQUIRE(g.connect(w, 0, &e));
+    const std::string text = tc::scene::save(g);
+
+    tc::graph::Graph g2;
+    const auto r = tc::scene::load(text, g2);
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    auto* w2 = dynamic_cast<tc::io::Write*>(g2.find("final"));
+    REQUIRE(w2);
+    CHECK(w2->path() == "/out/comp.####.exr");
+    CHECK(w2->firstFrame() == 1001);
+    CHECK(w2->lastFrame() == 1100);
+    CHECK(w2->channels() == std::vector<std::string>{"rgba.red", "rgba.alpha"});
+    CHECK(w2->half());
+    CHECK(w2->compression() == "dwaa");
+    REQUIRE(w2->input(0));
+    CHECK(w2->input(0)->name() == e.name());
+    CHECK(tc::scene::save(g2) == text);
+
+    // A bad frame range is a warning; the rest loads.
+    tc::graph::Graph g3;
+    const auto bad = tc::scene::load(R"({"tech-comper": 1, "nodes": [{"type": "Write", "name": "w", "path": "a.exr", "frames": [5, 2]}]})", g3);
+    REQUIRE(bad.ok);
+    REQUIRE(bad.warnings.size() == 1);
+    CHECK(bad.warnings[0].find("frame range") != std::string::npos);
+    auto* w3 = dynamic_cast<tc::io::Write*>(g3.find("w"));
+    REQUIRE(w3);
+    CHECK(w3->path() == "a.exr");
+    CHECK(w3->firstFrame() == 1);
 }
 
 TEST_CASE("Column (.chan) files of keys", "[io][write]") {

@@ -22,7 +22,10 @@ struct SceneUi {
 //                 "script": "input plate;\n...", "format": [0, 0, 1920, 1080],
 //                 "frameWindow": [-10, 10], "mode": "normalized", "depthTolerance": 0.02,
 //                 "params": {"gain": {"value": [2], "keys": [[[1, 1, "linear"], [10, 3, "smooth"]]]}},
-//                 "inputs": [{"input": "plate", "from": "plate"}]} ] }
+//                 "inputs": [{"input": "plate", "from": "plate"}]},
+//                {"type": "Write", "name": "out", "path": "/out/comp.####.exr", "frames": [1001, 1100],
+//                 "channels": ["rgba.red", "rgba.green"], "half": false, "compression": "zip",
+//                 "inputs": [{"input": "in", "from": "comp"}]} ] }
 // Params keep each component's constant ("value") and, for animated ones, its keys
 // ([frame, value, interpolation]; an empty list = not animated). Inputs are matched by name (or
 // by index for nodes without input names). Host-declared uniforms aren't saved (code sets them).

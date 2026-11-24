@@ -130,6 +130,8 @@ public:
                                                   const core::Box2i& outRoi) const override;
     std::optional<graph::FramesNeeded> getFramesNeeded(const graph::RenderContext& ctx) const override;
     image::ChannelSet getChannels(const graph::RenderContext& ctx) const override;
+    // The first input's format, or setFormat's without one.
+    core::Box2i getFormat(const graph::RenderContext& ctx) const override;
     bool rendersWholeImage() const override { return isScatter(); }
     // The source, every uniform declaration and value, every knob's value at the frame, the frame
     // window, the format and the scatter settings.

@@ -42,6 +42,8 @@ Saved 2026-11-24, when the UI work started.
 - Done: node graph editor, properties panel (script editor with diagnostics), viewer (UI-thread
   rendering, channels, exposure/gamma, pixel inspector).
 - Done: knob widgets (sliders, fields, keys with auto-key).
-- Next: a curve editor for keys; a Write node in the graph; rendering in the background
+- Done: Write node in the graph (format propagation via `Node::getFormat`), rendered from the app
+  (modal progress, cancel between frames) and `tc-render --scene`.
+- Next: a curve editor for keys; rendering in the background
   with cancellation (needs evaluator support) so the UI never waits; OCIO display transforms;
   viewer: region-of-interest rendering for large plates, a 1:1/zoom readout, wipes/compare.
