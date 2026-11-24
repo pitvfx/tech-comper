@@ -54,7 +54,9 @@ struct KernelArgs {
     // empty views and views without channels get null (they describe themselves as empty, so
     // nothing is read).
     const std::uintptr_t* const* rowTables = nullptr;
-    std::int64_t reservedOut = 0;
+    // Threaded scatter: while recording, splatF/splatD append each write() to this SplatRecorder
+    // instead of accumulating (see executeSplat).
+    void* splatRecorder = nullptr;
     std::int64_t outStride = 0;
     std::int32_t outX1 = 0, outY1 = 0;
     const KernelInput* inputs = nullptr;  // [numInputs]
@@ -92,6 +94,28 @@ struct KernelArgs {
     std::int32_t pad2 = 0;
 };
 
+// One write() as recorded by a threaded scatter, replayed later per output tile with splatInto.
+// Positions are stored as double; isFloat says the kernel computed them (and their weights) in float.
+struct SplatRecord {
+    double px = 0.0, py = 0.0;
+    double value[4] = {};
+    double weight = 0.0, z = 0.0;
+    std::int32_t filter = 0;
+    std::int8_t hasDepth = 0, isFloat = 0;
+    // Output bins (SplatRecorder's grid) the footprint may touch, relative to the grid; bx2 < bx1
+    // when it touches none (off the target, or a NaN/infinite position).
+    std::int16_t bx1 = 0, by1 = 0, bx2 = -1, by2 = -1;
+};
+
+// Where a threaded scatter records: the records, and per output bin (a binSize-square grid over
+// `target`, binsX wide) how many records touch it.
+struct SplatRecorder {
+    core::Box2i target;
+    int binSize = 64, gx1 = 0, gy1 = 0, binsX = 0;
+    std::vector<SplatRecord> records;
+    std::vector<std::uint32_t> binCounts;
+};
+
 // Where a splat kernel accumulates: 5 double planes (r, g, b, a, weight) over `box`.
 struct SplatTarget {
     core::Box2i box;
@@ -114,6 +138,9 @@ public:
 
     const KernelArgs& args() const { return args_; }
     void setSplatPass(std::int32_t pass) { args_.splatPass = pass; }
+    // Record write()s into `recorder` instead of accumulating (the target box must be empty, so
+    // JIT code never takes its inline path).
+    void setRecorder(SplatRecorder* recorder);
 
 private:
     KernelArgs args_;
@@ -154,7 +181,7 @@ inline void sampleInput(const KernelArgs& a, std::int32_t site, std::int32_t inp
 
 // Generated code depends on this layout.
 static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, out) == 32 && offsetof(KernelArgs, rowTables) == 48 &&
-              offsetof(KernelArgs, outStride) == 64 &&
+              offsetof(KernelArgs, splatRecorder) == 56 && offsetof(KernelArgs, outStride) == 64 &&
               offsetof(KernelArgs, outX1) == 72 && offsetof(KernelArgs, inputs) == 80 && offsetof(KernelArgs, numInputs) == 88 &&
               offsetof(KernelArgs, uniforms) == 96 && offsetof(KernelArgs, uniformLength) == 104 &&
               offsetof(KernelArgs, channelBase) == 112 && offsetof(KernelArgs, channels) == 120 &&

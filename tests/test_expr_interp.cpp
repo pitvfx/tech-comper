@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -105,7 +106,7 @@ struct Fixture {
         ctx.height = 200;
         ctx.inputs = std::span<const InputFrames>(&in, 1);
         ctx.uniforms = &uniforms;
-        auto runOn = [&](Backend backend) {
+        auto runOn = [&](Backend backend, const ParallelFor& parallel = {}) {
             std::vector<std::vector<double>> planes(6, std::vector<double>(static_cast<std::size_t>(target.area()), 0.0));
             std::fill(planes[5].begin(), planes[5].end(), std::numeric_limits<double>::infinity());
             SplatTarget t;
@@ -114,18 +115,29 @@ struct Fixture {
             for (int c = 0; c < 5; ++c) t.planes[c] = planes[static_cast<std::size_t>(c)].data();
             t.zNear = planes[5].data();
             t.depthTolerance = tolerance;
-            executeSplat(*r.program, ctx, source, t, backend);
+            executeSplat(*r.program, ctx, source, t, backend, parallel);
             return planes;
         };
+        // The threaded path (record, then replay per output tile) must match the serial one bit for
+        // bit. This stand-in for a thread pool runs the items backwards, so nothing may depend on
+        // the order work happens in.
+        const ParallelFor backwards = [](int n, const std::function<void(int)>& body) {
+            for (int i = n - 1; i >= 0; --i) body(i);
+        };
+        auto requireSame = [](const std::vector<std::vector<double>>& a, const std::vector<std::vector<double>>& b, const char* what) {
+            for (std::size_t c = 0; c < 6; ++c) {
+                if (std::memcmp(a[c].data(), b[c].data(), a[c].size() * sizeof(double)) == 0) continue;
+                for (std::size_t i = 0; i < a[c].size(); ++i)
+                    if (std::memcmp(&a[c][i], &b[c][i], sizeof(double)) != 0)
+                        FAIL(what << ": plane " << c << " index " << i << ": " << a[c][i] << " vs " << b[c][i]);
+            }
+        };
         const auto interp = runOn(Backend::Interpreter);
+        requireSame(interp, runOn(Backend::Interpreter, backwards), "interpreter, serial vs threaded");
+        if (kJitAvailable) requireSame(interp, runOn(Backend::Jit, backwards), "interpreter serial vs JIT threaded");
         if (kJitAvailable) {
             REQUIRE(r.program->jit);
-            const auto jit = runOn(Backend::Jit);
-            for (std::size_t c = 0; c < 6; ++c)
-                for (std::size_t i = 0; i < interp[c].size(); ++i) {
-                    INFO("plane " << c << " index " << i << ": interpreter " << interp[c][i] << ", JIT " << jit[c][i]);
-                    REQUIRE(std::memcmp(&interp[c][i], &jit[c][i], sizeof(double)) == 0);
-                }
+            requireSame(interp, runOn(Backend::Jit), "interpreter vs JIT");
         }
         return interp;
     }
@@ -485,5 +497,24 @@ TEST_CASE("Filtered read cost per filter, 1M reads", "[!benchmark][expr][filters
             execute(*r.program, ctx, box, out, backend);
             return out.at(0, 500, 500);
         };
+    }
+}
+
+TEST_CASE("Threaded scatter matches serial across chunks, bands and tile seams", "[expr][interp][splat]") {
+    Fixture fx;  // splat() requires the threaded path to equal the serial one bit for bit
+    const Box2i source{0, 0, 120, 600};   // 3 chunks of 256 rows, 38 bands of 16
+    const Box2i target{-40, -30, 700, 620};  // several output tiles, negative coordinates
+    for (const std::string f : {"impulse", "bilinear", "cubic", "lanczos4"}) {
+        INFO(f);
+        // Spread over the target, crossing seams.
+        fx.splat("write(float(x) * 2.31 - 20.7, float(y) * 1.07 - 11.3, A(x, y).rgba, 0.75, " + f + ");", source, target);
+        // Many bands land on the same pixels: their order is what the replay must keep.
+        fx.splat("write(float(x % 37) + 250.5, float(y % 23) + 251.25, A(x, y).rgba * float(y + 1), 1.0 + float(x % 3), " + f +
+                     ");\nwrite(float(y) * 0.5 + 0.25, float(x) + 0.75, vec4(float(x * y % 13)), 1.0, " + f + ");",
+                 source, target);
+        // Depth-tested, two passes, with nearer and farther layers from different bands.
+        fx.splat("double z = 10.0 + double((x * 7 + y * 3) % 11);\n"
+                 "write(float(x % 64) + 255.5, float(y % 48) + 255.5, z, A(x, y).rgba, 1.0, " + f + ");",
+                 source, target);
     }
 }

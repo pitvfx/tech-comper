@@ -1,15 +1,50 @@
 #include "tc/expr/kernel_args.h"
 
 #include "tc/expr/filters.h"
+#include "tc/image/tile.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <type_traits>
 #include <string>
 
 namespace tc::expr {
 
 namespace {
+
+template <class T>
+void recordSplat(const KernelArgs* a, std::int32_t filter, T px, T py, const double* value, double weight, std::int32_t hasDepth,
+                 double z) {
+    SplatRecord r;
+    r.px = static_cast<double>(px);
+    r.py = static_cast<double>(py);
+    for (int c = 0; c < 4; ++c) r.value[c] = value[c];
+    r.weight = weight;
+    r.z = z;
+    r.filter = filter;
+    r.hasDepth = static_cast<std::int8_t>(hasDepth != 0);
+    r.isFloat = std::is_same_v<T, float> ? 1 : 0;
+    SplatRecorder& rec = *static_cast<SplatRecorder*>(a->splatRecorder);
+    // Bins the footprint may touch, conservatively (the replay clips taps exactly).
+    if (std::fabs(r.px) < 1e9 && std::fabs(r.py) < 1e9) {
+        const int reach = filterRadius(static_cast<Filter>(filter)) + 1;
+        const int fx = static_cast<int>(std::floor(r.px)), fy = static_cast<int>(std::floor(r.py));
+        const int x1 = std::max(fx - reach, rec.target.x1), y1 = std::max(fy - reach, rec.target.y1);
+        const int x2 = std::min(fx + reach, rec.target.x2 - 1), y2 = std::min(fy + reach, rec.target.y2 - 1);
+        if (x1 <= x2 && y1 <= y2) {
+            r.bx1 = static_cast<std::int16_t>(image::floorDiv(x1, rec.binSize) - rec.gx1);
+            r.by1 = static_cast<std::int16_t>(image::floorDiv(y1, rec.binSize) - rec.gy1);
+            r.bx2 = static_cast<std::int16_t>(image::floorDiv(x2, rec.binSize) - rec.gx1);
+            r.by2 = static_cast<std::int16_t>(image::floorDiv(y2, rec.binSize) - rec.gy1);
+            for (int by = r.by1; by <= r.by2; ++by)
+                for (int bx = r.bx1; bx <= r.bx2; ++bx) ++rec.binCounts[static_cast<std::size_t>(by * rec.binsX + bx)];
+        }
+    }
+    rec.records.push_back(r);
+}
+
 const float kZeroPlane[image::kTileSize * image::kTileSize] = {};
 }  // namespace
 
@@ -125,6 +160,12 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.zeroPlane = kZeroPlane;
     a.sampleFilteredF = static_cast<decltype(a.sampleFilteredF)>(&sampleFiltered);
     a.sampleFilteredD = static_cast<decltype(a.sampleFilteredD)>(&sampleFiltered);
+}
+
+void KernelCall::setRecorder(SplatRecorder* recorder) {
+    args_.splatRecorder = recorder;
+    args_.splatF = &recordSplat<float>;
+    args_.splatD = &recordSplat<double>;
 }
 
 }  // namespace tc::expr

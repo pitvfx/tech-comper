@@ -22,6 +22,8 @@ namespace detail {
 // Calls body(i) for i in [0, n), in parallel and in any order; every index is its own task (the
 // items are tiles or strips: few and heavy). Exceptions propagate to the caller.
 void parallelFor(int n, const std::function<void(int)>& body);
+// Threads parallelFor can use from here (the current arena's; 1 without TBB).
+int currentConcurrency();
 
 // Runs `body` once per flag, however many threads call. With threads, callers that find it running
 // help with the parallel work inside it instead of blocking, and it runs isolated: a thread waiting

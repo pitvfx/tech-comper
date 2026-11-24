@@ -200,13 +200,19 @@ TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& 
         if (whole) {
             // One render of the whole RoD, cut into tiles; all of them go into the cache.
             const std::shared_ptr<image::ImageBuffer> image = render(node, ctx, rod);
-            image::forEachTile(rod, [&](image::TileCoord c) {
-                const core::Box2i box = image::tileBox(c).intersect(rod);
+            // Cut in parallel: at 2K that's ~50 MB to allocate and copy.
+            const std::vector<image::TileCoord> coords = tilesOf(rod);
+            std::vector<TilePtr> cut(coords.size());
+            detail::parallelFor(static_cast<int>(coords.size()), [&](int i) {
+                const core::Box2i box = image::tileBox(coords[static_cast<std::size_t>(i)]).intersect(rod);
                 auto tile = std::make_shared<image::ImageBuffer>(box, image->channels());
                 tile->copyFrom(*image, box);
-                cache_.insert(tileKey(nodeKey, c), tile);
-                flight->tiles.emplace_back(c, std::move(tile));
+                cut[static_cast<std::size_t>(i)] = std::move(tile);
             });
+            for (std::size_t i = 0; i < coords.size(); ++i) {
+                cache_.insert(tileKey(nodeKey, coords[i]), cut[i]);
+                flight->tiles.emplace_back(coords[i], std::move(cut[i]));
+            }
         } else {
             TilePtr tile = render(node, ctx, image::tileBox(t).intersect(rod));
             cache_.insert(key, tile);

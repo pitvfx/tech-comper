@@ -512,8 +512,9 @@ private:
             const double weight = reg(op(in, 3))->d;
             const std::int32_t hasDepth = in.numOperands > 4 ? 1 : 0;
             const double z = hasDepth ? reg(op(in, 4))->d : 0.0;
-            if (p.kind == Scalar::Double) splatInto(&a_, in.imm, reg(p)->d, reg(op(in, 1))->d, value, weight, hasDepth, z);
-            else splatInto(&a_, in.imm, reg(p)->f, reg(op(in, 1))->f, value, weight, hasDepth, z);
+            // Through the pointers, as JIT code does: a threaded scatter swaps in its recorder.
+            if (p.kind == Scalar::Double) a_.splatD(&a_, in.imm, reg(p)->d, reg(op(in, 1))->d, value, weight, hasDepth, z);
+            else a_.splatF(&a_, in.imm, reg(p)->f, reg(op(in, 1))->f, value, weight, hasDepth, z);
             return;
         }
         case Op::Phi:
