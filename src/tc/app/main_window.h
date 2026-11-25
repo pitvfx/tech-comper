@@ -3,7 +3,6 @@
 #include <QMainWindow>
 #include <QString>
 
-class QSpinBox;
 
 #include <memory>
 #include <vector>
@@ -21,10 +20,11 @@ namespace tc::app {
 class NodeGraphScene;
 class NodeGraphView;
 class PropertiesBin;
+class Timeline;
 class ViewerPanel;
 
 // The application window: the viewer over the node graph, the properties bin (panels of the
-// nodes opened by double-clicking) docked on the right, the current frame in the toolbar.
+// nodes opened by double-clicking) docked on the right, the timeline under the viewer.
 class MainWindow final : public QMainWindow {
     Q_OBJECT
 public:
@@ -36,6 +36,7 @@ public:
     NodeGraphView* view() const { return view_; }
     PropertiesBin* properties() const { return properties_; }
     ViewerPanel* viewer() const { return viewer_; }
+    Timeline* timeline() const { return timeline_; }
 
     // Scene files (.tcs). openFile replaces the graph (false, with a message box unless quiet,
     // if the file can't be read); saveFile writes the graph and the view state.
@@ -76,7 +77,7 @@ private:
     NodeGraphView* view_ = nullptr;
     PropertiesBin* properties_ = nullptr;
     ViewerPanel* viewer_ = nullptr;
-    QSpinBox* frame_ = nullptr;
+    Timeline* timeline_ = nullptr;
     QString file_;
     bool modified_ = false;
     bool loading_ = false;

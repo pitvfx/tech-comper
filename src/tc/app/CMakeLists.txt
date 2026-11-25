@@ -13,6 +13,7 @@ add_library(tc_app_ui STATIC
   properties_panel.cpp
   script_editor.cpp
   theme.cpp
+  timeline.cpp
   viewer_panel.cpp
   viewer_widget.cpp)
 add_library(tc::app_ui ALIAS tc_app_ui)

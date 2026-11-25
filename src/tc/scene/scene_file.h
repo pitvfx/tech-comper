@@ -13,10 +13,14 @@ namespace tc::scene {
 struct SceneUi {
     double frame = 1.0;
     std::string viewed;  // a node name, or empty
+    // The timeline: frame range, playback speed, loop (missing in older files: these defaults).
+    int first = 1, last = 100;
+    double fps = 24.0;
+    bool loop = true;
 };
 
 // A scene file (.tcs) is JSON:
-//   { "tech-comper": 1, "ui": {"frame": 1001, "viewed": "comp"},
+//   { "tech-comper": 1, "ui": {"frame": 1001, "viewed": "comp", "range": [1001, 1100], "fps": 24, "loop": true},
 //     "nodes": [ {"type": "Read", "name": "plate", "position": [0, 0], "path": "/shots/a.####.exr"},
 //                {"type": "Expression", "name": "comp", "position": [0, 140],
 //                 "script": "input plate;\n...", "format": [0, 0, 1920, 1080],
