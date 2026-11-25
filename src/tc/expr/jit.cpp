@@ -40,6 +40,7 @@
 #endif
 
 #include "tc/expr/host.h"
+#include "tc/expr/noise.h"
 
 namespace tc::expr {
 
@@ -594,6 +595,50 @@ private:
         return b.CreateCall(fn, {a});
     }
 
+    // random(...): noise.h's hash, inline, in the same integer operations.
+    llvm::Value* hashMixIR(llvm::Value* h, llvm::Value* word) {
+        llvm::Value* x = b.CreateAdd(h, word);
+        x = b.CreateXor(x, b.CreateLShr(x, 16));
+        x = b.CreateMul(x, b.getInt32(0x7FEB352Du));
+        x = b.CreateXor(x, b.CreateLShr(x, 15));
+        x = b.CreateMul(x, b.getInt32(0x846CA68Bu));
+        return b.CreateXor(x, b.CreateLShr(x, 16));
+    }
+    llvm::Value* random(const ir::Inst& I) {
+        llvm::Value* h = b.getInt32(kHashSeed);
+        for (std::size_t k = 0; k < I.operands.size(); ++k) {
+            llvm::Value* v = operand(I, k)[0];
+            switch (kindOf(I.operands[k])) {
+            case Scalar::Float: h = hashMixIR(h, b.CreateBitCast(v, i32)); break;
+            case Scalar::Double: {
+                llvm::Value* bits = b.CreateBitCast(v, i64);
+                h = hashMixIR(h, b.CreateTrunc(bits, i32));
+                h = hashMixIR(h, b.CreateTrunc(b.CreateLShr(bits, 32), i32));
+                break;
+            }
+            default: h = hashMixIR(h, v); break;  // int (bools never reach here)
+            }
+        }
+        // hashToUnit: float(h >> 8) * 2^-24 (exact)
+        return b.CreateFMul(b.CreateUIToFP(b.CreateLShr(h, 8), f32), llvm::ConstantFP::get(f32, 1.0 / 16777216.0));
+    }
+    // noise / fbm: a call of noiseF / noiseD (noise.h) by address, the position in a stack array.
+    llvm::Value* noise(const ir::Inst& I, bool fbm) {
+        const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
+        llvm::Type* t = dbl ? f64 : f32;
+        const Comps& p = operand(I, 0);
+        llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+        llvm::Value* buf = entry.CreateAlloca(llvm::ArrayType::get(t, 3));
+        for (std::size_t c = 0; c < p.size(); ++c) b.CreateStore(p[c], b.CreateConstInBoundsGEP2_32(llvm::ArrayType::get(t, 3), buf, 0, unsigned(c)));
+        llvm::Value* first = b.CreateConstInBoundsGEP2_32(llvm::ArrayType::get(t, 3), buf, 0, 0);
+        auto* fnTy = llvm::FunctionType::get(t, {ptrTo(t), i32, i32, i32}, false);
+        const auto address = dbl ? reinterpret_cast<std::uint64_t>(&noiseD) : reinterpret_cast<std::uint64_t>(&noiseF);
+        llvm::Value* callee = b.CreateIntToPtr(b.getInt64(address), ptrTo(fnTy));
+        llvm::Value* octaves = fbm ? operand(I, 1)[0] : b.getInt32(0);
+        llvm::Value* seed = operand(I, I.operands.size() - 1)[0];
+        return b.CreateCall(fnTy, callee, {first, b.getInt32(int(p.size())), seed, octaves});
+    }
+
     llvm::Value* dot(const Comps& a, const Comps& c) {
         llvm::Value* s = b.CreateFMul(a[0], c[0]);
         for (std::size_t i = 1; i < a.size(); ++i) s = b.CreateFAdd(s, b.CreateFMul(a[i], c[i]));
@@ -736,6 +781,8 @@ private:
             return r;
         case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation:
         case BuiltinFn::Connected: break;  // expanded by lowering / rewritten by sema
+        case BuiltinFn::Random: return {random(I)};
+        case BuiltinFn::Noise: case BuiltinFn::Fbm: return {noise(I, fn == BuiltinFn::Fbm)};
         }
         throw std::logic_error("JIT: unknown built-in");
     }

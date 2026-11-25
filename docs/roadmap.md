@@ -26,6 +26,8 @@ The sections below hold everything open, in no fixed order.
   translate/scale, vertical or fill film fit, lens distortion.
 - `write()` into any channel (scatter motion vectors, AOVs); needs a syntax decision.
 - Param UI hints beyond range and label (done): tooltip, hidden, colour pickers for vec3/vec4.
+- Done 2026-11-25: `random(...)`, `noise(p[, seed])`, `fbm(p, octaves[, seed])` (deterministic
+  everywhere). Later: cellular/Worley noise, curl noise, noise inlined in the JIT.
 - Done 2026-11-25: optional inputs (`optional input matte;`, `connected(matte)`; plain inputs are
   required) and input arrays (`input plates[];`, `plates[i](x, y)`, `plates.length`; a port per
   connection). Later: several input arrays, or one not declared last; an array element's own

@@ -1737,6 +1737,54 @@ private:
         case BuiltinFn::Lerp5: return;  // never looked up by name (builtinFn finds Lerp)
         case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation: return;  // cameraCall
         case BuiltinFn::Connected: return;                                                    // connectedCall
+        case BuiltinFn::Random: {
+            if (n < 1 || n > 4) {
+                fail(e, e->loc, "'random' takes 1 to 4 numbers to hash, e.g. random(x, y) or random(x, y, frame, seed), got " +
+                                    std::to_string(n));
+                return;
+            }
+            for (Expr*& a : e->operands) {
+                finish(a);
+                if (!a->type.isScalar() || !a->type.isNumeric()) {
+                    fail(e, a->loc, "'random' hashes numbers (int, float or double), found " + withArticle(a->type));
+                    return;
+                }
+            }
+            e->type = Type::floatType();
+            return;
+        }
+        case BuiltinFn::Noise: case BuiltinFn::Fbm: {
+            const bool fbm = fn == BuiltinFn::Fbm;
+            const std::size_t lo = fbm ? 2 : 1;
+            if (n < lo || n > lo + 1) {
+                fail(e, e->loc, fbm ? "'fbm' takes a position, the octaves and optionally a seed: fbm(p, 4) or fbm(p, 4, seed)"
+                                    : "'noise' takes a position and optionally a seed: noise(p) or noise(p, seed)");
+                return;
+            }
+            Expr*& p = e->operands[0];
+            finish(p);
+            if (p->type == Type::intType()) coerce(p, Type::floatType());
+            if (!p->type.isReal() || p->type.isMatrix() || p->type.components() > 3) {
+                fail(e, p->loc, quoted(e->name) + " needs a position: a float, vec2 or vec3 (or double, dvec2, dvec3), found " +
+                                    withArticle(p->type));
+                return;
+            }
+            for (std::size_t i = 1; i < n; ++i)
+                if (e->operands[i]->type != Type::intType()) {
+                    finish(e->operands[i]);
+                    fail(e, e->operands[i]->loc, std::string(fbm && i == 1 ? "the octaves" : "the seed") + " of " + quoted(e->name) +
+                                                     " must be an int, found " + withArticle(e->operands[i]->type));
+                    return;
+                }
+            e->type = p->type.element();
+            // Lowering's operands: p, then (fbm) octaves, then the seed (0 when left out).
+            if (n == lo) {
+                Expr* zero = ast_.newExpr(ExprKind::IntLit, e->loc);
+                zero->type = Type::intType();
+                e->operands.push_back(zero);  // (invalidates p)
+            }
+            return;
+        }
         case BuiltinFn::Length: case BuiltinFn::Normalize:
             if (!arity(1) || !vectorArg(e->operands[0])) return;
             e->type = fn == BuiltinFn::Length ? e->operands[0]->type.element() : e->operands[0]->type;
