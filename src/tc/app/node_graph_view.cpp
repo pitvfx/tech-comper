@@ -70,6 +70,7 @@ void NodeGraphView::showCreateMenu(QPoint viewPos) {
     if (graph::Node* n = scene_->createNode(chosen->text(), at - QPointF(NodeItem::kWidth / 2, NodeItem::kHeight / 2))) {
         scene_->clearSelection();
         if (NodeItem* item = scene_->itemFor(n)) item->setSelected(true);
+        Q_EMIT nodeCreated(n);
     }
 }
 
@@ -118,6 +119,7 @@ void NodeGraphView::keyPressEvent(QKeyEvent* event) {
     switch (event->key()) {
     case Qt::Key_Tab: showCreateMenu(mapFromGlobal(QCursor::pos())); return;
     case Qt::Key_F: frameNodes(true); return;
+    case Qt::Key_1: Q_EMIT viewRequested(); return;
     case Qt::Key_Delete:
     case Qt::Key_Backspace: scene_->deleteSelected(); return;
     default: QGraphicsView::keyPressEvent(event);

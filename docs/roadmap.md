@@ -76,6 +76,8 @@ The sections below hold everything open, in no fixed order.
 - Done: knob widgets (sliders, fields, keys with auto-key).
 - Done: Write node in the graph (format propagation via `Node::getFormat`), rendered from the app
   (modal progress, cancel between frames) and `tc-render --scene`.
+- Done: properties bin (several panels, double-click opens, at most 10) and a viewer that
+  changes only with key 1, so upstream knobs can be edited while viewing downstream.
 - Done: script editor with highlighting, live checks and completion. Next there: signature
   help while typing a call's arguments, go to a param's knob, find/replace.
 - Next: a curve editor for keys; rendering in the background

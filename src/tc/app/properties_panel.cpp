@@ -39,16 +39,23 @@ enum Page { kNothing = 0, kExpression = 1, kRead = 2, kWrite = 3, kOther = 4 };
 
 PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget(parent), graph_(graph) {
     auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(4, 2, 4, 4);
     auto* head = new QFormLayout;
-    type_ = new QLabel;
+    type_ = new QLabel(this);  // the bin's header names the type; kept (hidden) for panels used on their own
+    type_->hide();
     name_ = new QLineEdit;
-    head->addRow("Node", type_);
     head->addRow("Name", name_);
     layout->addLayout(head);
     connect(name_, &QLineEdit::editingFinished, this, &PropertiesPanel::rename);
 
     stack_ = new QStackedWidget;
     layout->addWidget(stack_, 1);
+    // Panels stack in a scrolling bin: size to the page shown, not to the tallest page.
+    connect(stack_, &QStackedWidget::currentChanged, this, [this](int current) {
+        for (int i = 0; i < stack_->count(); ++i)
+            stack_->widget(i)->setSizePolicy(QSizePolicy::Preferred, i == current ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+        stack_->adjustSize();
+    });
     auto* nothing = new QLabel("Select a node.");
     nothing->setAlignment(Qt::AlignCenter);
     stack_->addWidget(nothing);
@@ -57,12 +64,8 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     auto* exprPage = new QWidget;
     auto* el = new QVBoxLayout(exprPage);
     el->setContentsMargins(0, 0, 0, 0);
-    knobs_ = new KnobsWidget;
-    auto* knobScroll = new QScrollArea;
-    knobScroll->setWidget(knobs_);
-    knobScroll->setWidgetResizable(true);
-    knobScroll->setFrameShape(QFrame::NoFrame);
-    el->addWidget(knobScroll, 2);
+    knobs_ = new KnobsWidget;  // full height: the bin scrolls
+    el->addWidget(knobs_);
     // Output clamps (the channels the script writes): black/white on rgb, alpha to [0, 1].
     auto* clampRow = new QHBoxLayout;
     clampRow->addWidget(new QLabel("Clamp"));
@@ -79,6 +82,7 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     clampRow->addStretch();
     el->addLayout(clampRow);
     script_ = new ScriptEditor;  // highlighting, live checks (underlined), completion
+    script_->setMinimumHeight(220);
     el->addWidget(script_, 3);
     connect(script_, &ScriptEditor::checked, this, &PropertiesPanel::showDiagnostics);
     auto* row = new QHBoxLayout;
@@ -88,6 +92,8 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     row->addWidget(apply_);
     el->addLayout(row);
     diags_ = new QListWidget;
+    diags_->setMinimumHeight(48);
+    diags_->setMaximumHeight(110);
     el->addWidget(diags_, 1);
     stack_->addWidget(exprPage);
     connect(apply_, &QPushButton::clicked, this, &PropertiesPanel::applyScript);

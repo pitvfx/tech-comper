@@ -67,8 +67,11 @@ Q_SIGNALS:
     void graphChanged();
     // A node moved (by hand or by the graph): the scene's layout changed, not its pixels.
     void layoutChanged();
+    // A node was double-clicked (open its properties).
+    void nodeDoubleClicked(tc::graph::Node* node);
 
 protected:
+    void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
     void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
     void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
     void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;

@@ -9,6 +9,7 @@ add_library(tc_app_ui STATIC
   node_graph_scene.cpp
   node_graph_view.cpp
   node_item.cpp
+  properties_bin.cpp
   properties_panel.cpp
   script_editor.cpp
   theme.cpp

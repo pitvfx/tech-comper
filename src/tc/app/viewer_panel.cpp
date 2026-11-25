@@ -1,6 +1,5 @@
 #include "tc/app/viewer_panel.h"
 
-#include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFontDatabase>
@@ -37,10 +36,6 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     gamma_->setSingleStep(0.1);
     gamma_->setValue(1.0);
     bar->addWidget(gamma_);
-    bar->addSpacing(12);
-    lock_ = new QCheckBox("Lock");
-    lock_->setToolTip("Keep showing this node when the selection changes");
-    bar->addWidget(lock_);
     bar->addStretch();
     status_ = new QLabel;
     bar->addWidget(status_);
@@ -68,16 +63,10 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     updateChannels();
 }
 
-bool ViewerPanel::locked() const { return lock_->isChecked(); }
-
-void ViewerPanel::nodeSelected(graph::Node* node) {
-    if (node && !locked()) viewer_->setNode(node);
-}
+void ViewerPanel::showNode(graph::Node* node) { viewer_->setNode(node); }
 
 void ViewerPanel::nodeAboutToBeRemoved(graph::Node* node) {
-    if (viewer_->node() != node) return;
-    lock_->setChecked(false);
-    viewer_->setNode(nullptr);
+    if (viewer_->node() == node) viewer_->setNode(nullptr);
 }
 
 void ViewerPanel::setFrame(double frame) { viewer_->setFrame(frame); }

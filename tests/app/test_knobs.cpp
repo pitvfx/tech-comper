@@ -10,6 +10,7 @@
 #include "tc/app/main_window.h"
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_item.h"
+#include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
@@ -109,10 +110,11 @@ TEST_CASE("Knobs in the window: an edit re-renders the viewer", "[app][knobs][vi
     e->setSource("param float gain = 0.0 [0, 1];\nout = vec4(gain, 0.0, 0.0, 1.0);");
     window.scene()->clearSelection();
     window.scene()->itemFor(n)->setSelected(true);
+    window.viewSelected();
     tc::app::ViewerWidget* v = window.viewer()->viewer();
     REQUIRE(v->node() == n);
     CHECK(qRed(v->image().pixel(5, 5)) == 0);
-    REQUIRE(window.properties()->knobs()->edit("gain", 0, 1.0));
+    REQUIRE(window.properties()->open(n)->knobs()->edit("gain", 0, 1.0));
     QCoreApplication::processEvents();
     CHECK(qRed(v->image().pixel(5, 5)) == 255);
 }
@@ -121,12 +123,10 @@ TEST_CASE("Knobs: removing the node shown empties the rows (no dangling knobs)",
     tc::app::MainWindow window;
     tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
     static_cast<tc::nodes::Expression*>(n)->setSource("param float gain = 1.0;\nout = vec4(gain);");
-    window.scene()->clearSelection();
-    window.scene()->itemFor(n)->setSelected(true);
-    REQUIRE(window.properties()->knobs()->rowCount() == 1);
+    REQUIRE(window.properties()->open(n)->knobs()->rowCount() == 1);
     window.graph().remove(*n);
-    CHECK(window.properties()->knobs()->rowCount() == 0);
-    window.properties()->setFrame(7);  // read the rows: a use-after-free before (ASan)
+    CHECK(window.properties()->panelFor(n) == nullptr);  // its panel closed with it
+    window.properties()->setFrame(7);  // the other panels read their rows: no dangling knobs (ASan)
 }
 
 TEST_CASE("Expression clamp checkboxes follow the node and set it", "[app][knobs]") {

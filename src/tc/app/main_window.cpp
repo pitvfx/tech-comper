@@ -20,6 +20,7 @@
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_graph_view.h"
 #include "tc/app/node_item.h"
+#include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
@@ -55,21 +56,25 @@ MainWindow::MainWindow(QWidget* parent)
     split->setStretchFactor(1, 2);
     split->setSizes({560, 360});
     setCentralWidget(split);
-    connect(scene_, &NodeGraphScene::selectedNodeChanged, viewer_, &ViewerPanel::nodeSelected);
+    // The viewer changes only when asked (key 1 / View selected node), never with the selection:
+    // edit any node while looking at another.
+    connect(view_, &NodeGraphView::viewRequested, this, &MainWindow::viewSelected);
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, viewer_, &ViewerPanel::nodeAboutToBeRemoved);
     connect(scene_, &NodeGraphScene::graphChanged, viewer_, &ViewerPanel::scheduleRefresh);
 
-    properties_ = new PropertiesPanel(*graph_, this);
+    properties_ = new PropertiesBin(*graph_, this);
     auto* dock = new QDockWidget("Properties", this);
     dock->setObjectName("properties");
     dock->setWidget(properties_);
     addDockWidget(Qt::RightDockWidgetArea, dock);
     resizeDocks({dock}, {460}, Qt::Horizontal);
-    connect(scene_, &NodeGraphScene::selectedNodeChanged, properties_, &PropertiesPanel::showNode);
-    connect(scene_, &NodeGraphScene::nodeUpdated, properties_, &PropertiesPanel::nodeUpdated);
-    connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, properties_, &PropertiesPanel::nodeAboutToBeRemoved);
+    // Panels open by double-clicking a node, and for nodes made from the create menu.
+    connect(scene_, &NodeGraphScene::nodeDoubleClicked, properties_, &PropertiesBin::open);
+    connect(view_, &NodeGraphView::nodeCreated, properties_, &PropertiesBin::open);
+    connect(scene_, &NodeGraphScene::nodeUpdated, properties_, &PropertiesBin::nodeUpdated);
+    connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, properties_, &PropertiesBin::nodeAboutToBeRemoved);
 #ifdef TC_HAVE_IO
-    connect(properties_, &PropertiesPanel::renderRequested, this, [this](io::Write* w) { renderWrites({w}); });
+    connect(properties_, &PropertiesBin::renderRequested, this, [this](io::Write* w) { renderWrites({w}); });
 #endif
 
     auto* bar = addToolBar("Frame");
@@ -105,6 +110,9 @@ MainWindow::MainWindow(QWidget* parent)
     render->addAction("Render &all Writes", this, &MainWindow::renderAll, QKeySequence(Qt::SHIFT | Qt::Key_F7));
 #endif
     QMenu* viewMenu = menuBar()->addMenu("&View");
+    viewMenu->addAction("&View selected node\t1", this, &MainWindow::viewSelected);  // the key: in the graph view
+    viewMenu->addAction("&Close all properties", properties_, &PropertiesBin::closeAll);
+    viewMenu->addSeparator();
     viewMenu->addAction("&Frame all", this, [this] { view_->frameNodes(false); });
     viewMenu->addAction(dock->toggleViewAction());
 
@@ -126,6 +134,10 @@ void MainWindow::setModified(bool modified) {
 void MainWindow::updateTitle() {
     const QString name = file_.isEmpty() ? "untitled" : QFileInfo(file_).fileName();
     setWindowTitle(QString("%1%2 - tech-comper").arg(name, modified_ ? "*" : ""));
+}
+
+void MainWindow::viewSelected() {
+    if (graph::Node* n = scene_->selectedNode()) viewer_->showNode(n);
 }
 
 void MainWindow::clearGraph() {
@@ -175,8 +187,12 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
     updateTitle();
     if (frame_) frame_->setValue(static_cast<int>(std::lround(r.ui.frame)));
     scene_->clearSelection();
-    if (graph::Node* n = graph_->find(r.ui.viewed))
+    viewer_->showNode(nullptr);
+    if (graph::Node* n = graph_->find(r.ui.viewed)) {
         if (NodeItem* item = scene_->itemFor(n)) item->setSelected(true);
+        viewer_->showNode(n);
+        properties_->open(n);
+    }
     QTimer::singleShot(0, this, [this] { view_->frameNodes(false); });
     if (!r.warnings.empty() && !quiet) {
         QStringList lines;
@@ -294,8 +310,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 MainWindow::~MainWindow() {
-    // Items and the viewer reference graph nodes (the viewer also pins cached tiles): both go
-    // before the graph and the cache.
+    // Items, panels and the viewer reference graph nodes (the viewer also pins cached tiles):
+    // they go before the graph and the cache.
+    properties_->closeAll();
     delete centralWidget();
     delete scene_;
     scene_ = nullptr;
@@ -320,6 +337,8 @@ void MainWindow::buildStartGraph() {
             "if (d < radius) out.rgb = disc;\n");
         scene_->clearSelection();
         scene_->itemFor(ramp)->setSelected(true);
+        viewer_->showNode(ramp);
+        properties_->open(ramp);
     }
 }
 
