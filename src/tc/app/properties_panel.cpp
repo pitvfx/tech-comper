@@ -12,7 +12,6 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
-#include <QShortcut>
 #include <QSpinBox>
 #include <QScrollArea>
 #include <QStackedWidget>
@@ -20,6 +19,7 @@
 #include <QVBoxLayout>
 
 #include "tc/app/knobs_widget.h"
+#include "tc/app/script_editor.h"
 #include "tc/nodes/expression.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
@@ -78,11 +78,9 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     }
     clampRow->addStretch();
     el->addLayout(clampRow);
-    script_ = new QPlainTextEdit;
-    script_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    script_->setLineWrapMode(QPlainTextEdit::NoWrap);
-    script_->setTabStopDistance(4 * script_->fontMetrics().horizontalAdvance(' '));
+    script_ = new ScriptEditor;  // highlighting, live checks (underlined), completion
     el->addWidget(script_, 3);
+    connect(script_, &ScriptEditor::checked, this, &PropertiesPanel::showDiagnostics);
     auto* row = new QHBoxLayout;
     row->addWidget(new QLabel("Ctrl+Enter applies"));
     row->addStretch();
@@ -93,9 +91,7 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     el->addWidget(diags_, 1);
     stack_->addWidget(exprPage);
     connect(apply_, &QPushButton::clicked, this, &PropertiesPanel::applyScript);
-    auto* shortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), script_);
-    shortcut->setContext(Qt::WidgetShortcut);
-    connect(shortcut, &QShortcut::activated, this, &PropertiesPanel::applyScript);
+    connect(script_, &ScriptEditor::applyRequested, this, &PropertiesPanel::applyScript);  // Ctrl+Enter
     connect(diags_, &QListWidget::itemActivated, this, &PropertiesPanel::jumpTo);
     connect(diags_, &QListWidget::itemClicked, this, &PropertiesPanel::jumpTo);
 
@@ -200,7 +196,11 @@ void PropertiesPanel::showNode(graph::Node* node) {
     type_->setText(QString::fromUtf8(node->typeName().data(), static_cast<int>(node->typeName().size())));
     name_->setText(QString::fromStdString(node->name()));
     if (auto* e = dynamic_cast<nodes::Expression*>(node)) {
-        script_->setPlainText(QString::fromStdString(e->source()));
+        {
+            const QSignalBlocker block(script_);  // one check, below
+            script_->setPlainText(QString::fromStdString(e->source()));
+        }
+        script_->setHost(e->hostInterface());  // checks the text
         showClamps();
         showDiagnostics();
         stack_->setCurrentIndex(kExpression);
@@ -249,7 +249,7 @@ void PropertiesPanel::applyScript() {
     auto* e = dynamic_cast<nodes::Expression*>(node_);
     if (!e) return;
     e->setSource(script_->toPlainText().toStdString());  // notifies: ports, status, our messages
-    showDiagnostics();
+    script_->checkNow();  // the messages of exactly this text (a live check may still be pending)
 }
 
 void PropertiesPanel::applyClamps() {
@@ -371,7 +371,15 @@ void PropertiesPanel::showDiagnostics() {
     diags_->clear();
     auto* e = dynamic_cast<nodes::Expression*>(node_);
     if (!e) return;
-    for (const auto& d : e->diagnostics()) {
+    // The editor's live check of the text as it is; the node runs the last applied script.
+    const bool applied = script_->toPlainText().toStdString() == e->source();
+    if (!applied) {
+        auto* item = new QListWidgetItem("Edited, not applied yet (Ctrl+Enter applies):");
+        item->setForeground(QColor(150, 155, 165));
+        diags_->addItem(item);
+    }
+    const expr::Diagnostics& diags = script_->diagnostics();
+    for (const auto& d : diags) {
         const bool err = d.severity == expr::Diagnostic::Severity::Error;
         auto* item = new QListWidgetItem(QString("%1:%2  %3%4").arg(d.line).arg(d.column).arg(err ? "error: " : "warning: ").arg(QString::fromStdString(d.message)));
         item->setData(Qt::UserRole, d.line);
@@ -379,7 +387,7 @@ void PropertiesPanel::showDiagnostics() {
         item->setForeground(err ? QColor(235, 100, 90) : QColor(230, 190, 90));
         diags_->addItem(item);
     }
-    if (e->diagnostics().empty()) diags_->addItem(e->isScatter() ? "Compiled: scatter (write)." : "Compiled: gather (out).");
+    if (diags.empty() && script_->compiles()) diags_->addItem(script_->isScatter() ? "Compiles: scatter (write)." : "Compiles: gather (out).");
 }
 
 void PropertiesPanel::showReadInfo() {

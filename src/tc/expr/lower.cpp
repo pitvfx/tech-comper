@@ -29,7 +29,9 @@ public:
             ValueId init;
             if (numInputs_ > 0) {
                 const std::int32_t site = static_cast<std::int32_t>(f_.samples.size());
-                f_.samples.push_back({0, {o.name}, Filter::None});
+                ir::SampleRef ref;
+                ref.channels = {o.name};
+                f_.samples.push_back(std::move(ref));
                 init = emit(Op::Sample, Type::floatType(),
                             {entryValue(Op::Builtin, Type::intType(), static_cast<std::int32_t>(BuiltinVar::X)),
                              entryValue(Op::Builtin, Type::intType(), static_cast<std::int32_t>(BuiltinVar::Y))},
@@ -425,7 +427,11 @@ private:
             std::vector<ValueId> args;
             for (const Expr* a : e->operands) args.push_back(expr(a));
             const std::int32_t s = static_cast<std::int32_t>(f_.samples.size());
-            f_.samples.push_back({e->refIndex, e->channels, static_cast<Filter>(e->builtin < 0 ? 0 : e->builtin)});
+            ir::SampleRef ref;
+            ref.input = e->refIndex;
+            ref.channels = e->channels;
+            ref.filter = static_cast<Filter>(e->builtin < 0 ? 0 : e->builtin);
+            f_.samples.push_back(std::move(ref));
             return emit(Op::Sample, e->type, std::move(args), e->loc, s);
         }
         }

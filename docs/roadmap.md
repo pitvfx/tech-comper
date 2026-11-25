@@ -9,8 +9,8 @@ work started.
 2. Done 2026-11-25: neighbourhood reads. Range analysis (loops over constants and knobs) gives
    exact ROIs, and the JIT reads proven sites from padded per-call windows: 9x9 blur at 1080p
    80 -> 20 ms on 12 threads (360 -> 137 on 1).
-3. Script editor help: syntax highlighting, inline error underlines, completion of functions,
-   inputs and params.
+3. Done 2026-11-25: script editor help: syntax highlighting, live checks with underlined
+   errors (messages as tooltips), completion with function signatures.
 4. Language: camera helpers, optional inputs and input arrays, user-defined functions.
 5. Background rendering with cancellation (needs evaluator support).
 6. Pipeline: undo with stable node IDs, OCIO, Python bindings.
@@ -76,7 +76,8 @@ The sections below hold everything open, in no fixed order.
 - Done: knob widgets (sliders, fields, keys with auto-key).
 - Done: Write node in the graph (format propagation via `Node::getFormat`), rendered from the app
   (modal progress, cancel between frames) and `tc-render --scene`.
-- Script editor: syntax highlighting, error underlines, completion.
+- Done: script editor with highlighting, live checks and completion. Next there: signature
+  help while typing a call's arguments, go to a param's knob, find/replace.
 - Next: a curve editor for keys; rendering in the background
   with cancellation (needs evaluator support) so the UI never waits; OCIO display transforms;
   viewer: a zoom readout, wipes/compare.
