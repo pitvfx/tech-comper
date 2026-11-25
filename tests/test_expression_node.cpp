@@ -231,6 +231,7 @@ TEST_CASE("Expression: outputs aren't cleared first, and recycled memory never s
     const Box2i box{-20, -10, 600, 300};  // several tiles, negative coordinates
     auto& src = g.create<Expression>();
     src.setFormat(box);
+    src.setClampAlpha(false);  // alpha 7 marks what passed through
     REQUIRE(src.setSource("param float k = 1.0; out = vec4(float(x) * k, float(y) * k, float(frame) * k, 7.0 * k); out.depth.Z = 3.0 * k;").empty());
     for (int i = 0; i < 4; ++i) {
         src.setParam("k", {1e6 + i});
@@ -270,4 +271,73 @@ TEST_CASE("Expression: outputs aren't cleared first, and recycled memory never s
         CHECK(ev.sample(e, ctx, x, 5, "rgba.red") == 0.0f);
         CHECK(ev.sample(e, ctx, x, 5, "depth.Z") == 0.0f);
     }
+}
+
+TEST_CASE("Expression clamps what the script writes: black, white, alpha", "[expr][node]") {
+    Scene s;  // A = (x + 0.5, y, frame, 1)
+    const RenderContext ctx{5.0};
+    auto px = [&](int x, int y, const char* c) { return s.ev.sample(s.expr, ctx, x, y, c); };
+
+    // Defaults: rgb unclamped, alpha clamped to [0, 1].
+    CHECK_FALSE(s.expr.clampBlack());
+    CHECK_FALSE(s.expr.clampWhite());
+    CHECK(s.expr.clampAlpha());
+    REQUIRE(s.expr.setSource("input A;\nout.r = float(x) * 0.01 - 1.0;\nout.g = -2.0;\nout.a = float(x) * 0.01 - 1.0;").empty());
+    CHECK(px(50, 3, "rgba.red") == -0.5f);
+    CHECK(px(350, 3, "rgba.red") == 2.5f);
+    CHECK(px(50, 3, "rgba.alpha") == 0.0f);
+    CHECK(px(150, 3, "rgba.alpha") == 0.5f);
+    CHECK(px(350, 3, "rgba.alpha") == 1.0f);
+    CHECK(px(350, 3, "rgba.blue") == 5.0f);  // passed through: never clamped
+
+    s.expr.setClampBlack(true);
+    CHECK(px(50, 3, "rgba.red") == 0.0f);
+    CHECK(px(350, 3, "rgba.red") == 2.5f);
+    CHECK(px(350, 3, "rgba.green") == 0.0f);
+    s.expr.setClampWhite(true);
+    CHECK(px(350, 3, "rgba.red") == 1.0f);
+    CHECK(px(150, 3, "rgba.red") == 0.5f);
+    CHECK(px(350, 3, "rgba.blue") == 5.0f);
+    s.expr.setClampAlpha(false);
+    CHECK(px(50, 3, "rgba.alpha") == -0.5f);
+    CHECK(px(350, 3, "rgba.alpha") == 2.5f);
+
+    // Other written channels are left alone.
+    REQUIRE(s.expr.setSource("input A;\nout.depth.Z = -3.0;\nout.rgb = vec3(9.0);").empty());
+    CHECK(px(10, 3, "depth.Z") == -3.0f);
+    CHECK(px(10, 3, "rgba.green") == 1.0f);
+}
+
+TEST_CASE("Expression clamps change the cache key and notify", "[expr][node]") {
+    Scene s;
+    REQUIRE(s.expr.setSource("input A;\nout.a = 2.0;").empty());
+    int changes = 0;
+    struct Counter final : tc::graph::GraphListener {
+        int* n;
+        explicit Counter(int* c) : n(c) {}
+        void nodeChanged(tc::graph::Node&) override { ++*n; }
+    } counter(&changes);
+    s.g.addListener(&counter);
+    const RenderContext ctx{1.0};
+    CHECK(s.ev.sample(s.expr, ctx, 0, 0, "rgba.alpha") == 1.0f);
+    s.expr.setClampAlpha(false);
+    CHECK(changes == 1);
+    CHECK(s.ev.sample(s.expr, ctx, 0, 0, "rgba.alpha") == 2.0f);  // not served from the cache
+    s.expr.setClampAlpha(false);
+    CHECK(changes == 1);  // unchanged: no notification
+    s.g.removeListener(&counter);
+}
+
+TEST_CASE("Scatter scripts clamp the resolved rgba", "[expr][node][splat]") {
+    Scene s;
+    REQUIRE(s.expr.setSource("input A;\nwrite(x, y, vec4(-1.0, 3.0, 0.5, 4.0));").empty());
+    const RenderContext ctx{1.0};
+    CHECK(s.ev.sample(s.expr, ctx, 5, 5, "rgba.alpha") == 1.0f);
+    CHECK(s.ev.sample(s.expr, ctx, 5, 5, "rgba.red") == -1.0f);
+    s.expr.setClampBlack(true);
+    s.expr.setClampWhite(true);
+    CHECK(s.ev.sample(s.expr, ctx, 5, 5, "rgba.red") == 0.0f);
+    CHECK(s.ev.sample(s.expr, ctx, 5, 5, "rgba.green") == 1.0f);
+    CHECK(s.ev.sample(s.expr, ctx, 5, 5, "rgba.blue") == 0.5f);
+    CHECK(s.ev.sample(s.expr, ctx, 5, 5, "write.weight") == 1.0f);  // not a colour: unclamped
 }

@@ -118,7 +118,7 @@ TEST_CASE("out: in * a param, partial writes keep the rest, reads see the curren
     CHECK(at(rw, "rgba.red", 300, 5) == 301.0f);
     CHECK(at(rw, "rgba.green", 300, 5) == 5.0f);
     CHECK(at(rw, "rgba.blue", 300, 5) == 10.0f);  // 5 + 5
-    CHECK(at(rw, "rgba.alpha", 300, 5) == 1.5f);
+    CHECK(at(rw, "rgba.alpha", 300, 5) == 1.0f);  // 1.5, clamped (clampAlpha is on by default)
 
     const Run cond = render("if (x >= 256) out.r = -1.0;\nelse return;\nout.g = 0.0;");
     CHECK(at(cond, "rgba.red", 255, 5) == 255.0f);
@@ -128,7 +128,7 @@ TEST_CASE("out: in * a param, partial writes keep the rest, reads see the curren
 
     const Run ret = render("if (x < 0) return vec4(9.0);\nout.a = 0.0;\nreturn;");
     CHECK(at(ret, "rgba.blue", -1, 5) == 9.0f);
-    CHECK(at(ret, "rgba.alpha", -1, 5) == 9.0f);
+    CHECK(at(ret, "rgba.alpha", -1, 5) == 1.0f);  // 9, clamped
     CHECK(at(ret, "rgba.blue", 0, 5) == 0.25f);
     CHECK(at(ret, "rgba.alpha", 0, 5) == 0.0f);
 }

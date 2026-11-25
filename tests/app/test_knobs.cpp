@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <QCheckBox>
 #include <QCoreApplication>
 #include <QImage>
 
@@ -126,4 +127,29 @@ TEST_CASE("Knobs: removing the node shown empties the rows (no dangling knobs)",
     window.graph().remove(*n);
     CHECK(window.properties()->knobs()->rowCount() == 0);
     window.properties()->setFrame(7);  // read the rows: a use-after-free before (ASan)
+}
+
+TEST_CASE("Expression clamp checkboxes follow the node and set it", "[app][knobs]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    auto& f = g.create<tc::nodes::Expression>();
+    f.setClampBlack(true);
+    f.setClampAlpha(false);
+    tc::app::PropertiesPanel panel(g);
+    panel.showNode(&e);
+    CHECK_FALSE(panel.clampBlackBox()->isChecked());
+    CHECK_FALSE(panel.clampWhiteBox()->isChecked());
+    CHECK(panel.clampAlphaBox()->isChecked());  // on by default
+    panel.clampWhiteBox()->setChecked(true);
+    panel.clampAlphaBox()->setChecked(false);
+    CHECK(e.clampWhite());
+    CHECK_FALSE(e.clampAlpha());
+    CHECK_FALSE(e.clampBlack());
+    // Showing another node shows its settings and doesn't write them into the first.
+    panel.showNode(&f);
+    CHECK(panel.clampBlackBox()->isChecked());
+    CHECK_FALSE(panel.clampWhiteBox()->isChecked());
+    CHECK_FALSE(panel.clampAlphaBox()->isChecked());
+    CHECK(e.clampWhite());
+    CHECK_FALSE(f.clampWhite());
 }

@@ -99,6 +99,9 @@ Json toJson(const graph::Graph& graph, const SceneUi& ui) {
             if (const auto w = e->frameWindow()) j.set("frameWindow", Json(Json::Array{w->first, w->second}));
             j.set("mode", e->mode() == nodes::Expression::Mode::Additive ? "additive" : "normalized");
             j.set("depthTolerance", e->depthTolerance());
+            j.set("clampBlack", e->clampBlack());
+            j.set("clampWhite", e->clampWhite());
+            j.set("clampAlpha", e->clampAlpha());
             Json params = Json::object();
             for (const auto& k : e->knobs()) params.set(k->name(), knobJson(*k));
             if (params.size()) j.set("params", std::move(params));
@@ -207,6 +210,10 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
                     r.warnings.push_back(label + ": invalid depthTolerance, kept the default");
                 }
             }
+            // Missing (scenes before 2026-11-25): the defaults, black and white off, alpha on.
+            e->setClampBlack(j["clampBlack"].asBool(false));
+            e->setClampWhite(j["clampWhite"].asBool(false));
+            e->setClampAlpha(j["clampAlpha"].asBool(true));
             e->setSource(j["script"].asString());
             if (!e->ok()) r.warnings.push_back(label + ": the script doesn't compile (it renders black until fixed)");
             for (const auto& [name, pj] : j["params"].asObject()) {

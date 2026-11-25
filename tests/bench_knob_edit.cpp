@@ -32,9 +32,21 @@ TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") 
         src.setFormat(hd);
         REQUIRE(src.setSource("out = vec4(float(x), float(y), 0.5, 1.0); out.depth.Z = 3.0;").empty());
         (void)ev.view(&src, {1}, hd);
-        for (const char* s : scripts) {
+        // The rgba gain again with each clamp setting (none, alpha = the default, all three).
+        struct Case {
+            const char* script;
+            int clamps;  // 0 none, 1 alpha, 2 black + white + alpha
+        };
+        std::vector<Case> cases;
+        for (const char* s : scripts) cases.push_back({s, 1});
+        cases.push_back({scripts[1], 0});
+        cases.push_back({scripts[1], 2});
+        for (const auto& [s, clamps] : cases) {
             auto& e = g.create<tc::nodes::Expression>();
             e.setFormat(hd);
+            e.setClampAlpha(clamps >= 1);
+            e.setClampBlack(clamps == 2);
+            e.setClampWhite(clamps == 2);
             REQUIRE(e.setSource(s).empty());
             if (e.inputCount()) REQUIRE(g.connect(e, 0, &src));
             std::vector<double> t;
@@ -45,7 +57,8 @@ TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") 
                 t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             }
             std::sort(t.begin(), t.end());
-            std::printf("threads %2d  %7.2f ms  %s\n", ev.threads(), t[t.size() / 2], s);
+            static const char* kClamps[] = {"no clamps", "clamp alpha", "clamp all"};
+            std::printf("threads %2d  %7.2f ms  %-11s  %s\n", ev.threads(), t[t.size() / 2], kClamps[clamps], s);
         }
     }
 }

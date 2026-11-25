@@ -23,8 +23,8 @@ namespace tc::app {
 
 class KnobsWidget;
 
-// The selected node's settings. Expression: its script (Ctrl+Enter or Apply compiles it) and
-// the compiler's messages (click one to jump to its line). Read: the file path and what the file
+// The selected node's settings. Expression: its knobs, output clamps, script (Ctrl+Enter or
+// Apply compiles it) and the compiler's messages (click one to jump to its line). Read: the file path and what the file
 // holds. Write: where and how it writes, and a Render button (renderRequested). Any node: its name.
 class PropertiesPanel final : public QWidget {
     Q_OBJECT
@@ -50,6 +50,10 @@ public:
     QSpinBox* lastFrameBox() const { return last_; }
     QLineEdit* channelsField() const { return channels_; }
     QCheckBox* halfBox() const { return half_; }
+    // Expression's output clamps.
+    QCheckBox* clampBlackBox() const { return clampBlack_; }
+    QCheckBox* clampWhiteBox() const { return clampWhite_; }
+    QCheckBox* clampAlphaBox() const { return clampAlpha_; }
     QComboBox* compressionBox() const { return compression_; }
     QPushButton* renderButton() const { return render_; }
     void applyScript();
@@ -65,6 +69,8 @@ private:
     void browse();
     void jumpTo(QListWidgetItem* item);
     void showDiagnostics();
+    void applyClamps();
+    void showClamps();
     void showReadInfo();
     void showWrite();
     void showWriteInfo();
@@ -79,6 +85,10 @@ private:
     KnobsWidget* knobs_;
     QPlainTextEdit* script_;
     QPushButton* apply_;
+    QCheckBox* clampBlack_;
+    QCheckBox* clampWhite_;
+    QCheckBox* clampAlpha_;
+    bool fillingClamps_ = false;  // true while showClamps() sets the boxes
     QListWidget* diags_;
     QLineEdit* path_;
     QLabel* readInfo_;

@@ -82,6 +82,17 @@ public:
     Mode mode() const { return mode_; }
     void setDepthTolerance(double tolerance);
     double depthTolerance() const { return depthTolerance_; }
+    // Output clamps, applied to the channels the script writes (channels passed through from the
+    // first input are left alone): black clamps rgb below at 0, white above at 1 (both off by
+    // default); alpha clamps rgba.alpha to [0, 1] (on by default: a matte outside 0..1 is rarely
+    // wanted). NaN stays NaN. Scatters clamp the resolved rgba (not write.weight / write.depth).
+    // Setters notify the graph when the value changes.
+    void setClampBlack(bool on);
+    void setClampWhite(bool on);
+    void setClampAlpha(bool on);
+    bool clampBlack() const { return clampBlack_; }
+    bool clampWhite() const { return clampWhite_; }
+    bool clampAlpha() const { return clampAlpha_; }
     // True when the compiled script writes with write().
     bool isScatter() const { return program_ && program_->host.kind == expr::KernelKind::Splat; }
 
@@ -137,7 +148,7 @@ public:
     core::Box2i getFormat(const graph::RenderContext& ctx) const override;
     bool rendersWholeImage() const override { return isScatter(); }
     // The source, every uniform declaration and value, every knob's value at the frame, the frame
-    // window, the format and the scatter settings.
+    // window, the format, the clamps and the scatter settings.
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;
     void renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                          image::ImageBuffer& out, const core::Box2i& region) const override;
@@ -153,6 +164,8 @@ private:
     };
 
     static int kernelFrame(const graph::RenderContext& ctx);
+    // The clamp for an output channel the script writes ([-inf, inf]: none).
+    std::pair<float, float> clampRange(std::string_view channel) const;
     // Gather kernels: the first input's channels the script doesn't write. They pass through unchanged
     // (copied from A at the kernel's frame), so the node needs A there over the output region.
     std::vector<std::string> passThroughChannels(const graph::RenderContext& ctx) const;
@@ -190,6 +203,9 @@ private:
     core::Box2i format_;
     Mode mode_ = Mode::Normalized;
     double depthTolerance_ = 0.02;
+    bool clampBlack_ = false;
+    bool clampWhite_ = false;
+    bool clampAlpha_ = true;
 };
 
 }  // namespace tc::nodes
