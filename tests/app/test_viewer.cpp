@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include <QCheckBox>
+#include <QApplication>
+#include <QKeyEvent>
 #include <QCoreApplication>
 #include <QImage>
 
@@ -8,6 +9,7 @@
 
 #include "tc/app/main_window.h"
 #include "tc/app/node_graph_scene.h"
+#include "tc/app/node_graph_view.h"
 #include "tc/app/node_item.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
@@ -85,40 +87,40 @@ TEST_CASE("Viewer: renders a node, y up, sRGB display, channels, exposure, inspe
     CHECK(v.message().contains("Select a node"));
 }
 
-TEST_CASE("Viewer in the window: follows the selection and edits, lock, removal", "[app][viewer]") {
+TEST_CASE("Viewer in the window: shows what key 1 asks for, follows edits, removal", "[app][viewer]") {
     tc::app::MainWindow window;
     window.resize(1200, 800);
     tc::app::ViewerWidget* v = window.viewer()->viewer();
     // The start graph shows its test pattern.
     REQUIRE(v->node());
     CHECK_FALSE(v->image().isNull());
+    tc::graph::Node* start = v->node();
 
     tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
     auto* e = static_cast<tc::nodes::Expression*>(n);
     e->setSource("out = vec4(1.0, 0.0, 0.0, 1.0);");
+    // Selecting doesn't change the viewer; key 1 in the graph shows the selected node.
     window.scene()->clearSelection();
     window.scene()->itemFor(n)->setSelected(true);
+    CHECK(v->node() == start);
+    QKeyEvent one(QEvent::KeyPress, Qt::Key_1, Qt::NoModifier, "1");
+    QApplication::sendEvent(window.view(), &one);
     CHECK(v->node() == n);
     CHECK(qRed(shown(*v, 5, 5)) == 255);
-    // An edit re-renders once the event loop runs.
+    // An edit re-renders once the event loop runs, also from another node's panel.
     e->setSource("out = vec4(0.0, 1.0, 0.0, 1.0);");
     QCoreApplication::processEvents();
     CHECK(qGreen(shown(*v, 5, 5)) == 255);
     CHECK(qRed(shown(*v, 5, 5)) == 0);
-    // Locked: selecting another node keeps this one.
+    // Selecting another node keeps this one shown.
     tc::graph::Node* other = window.scene()->createNode("Expression", QPointF(600, 0));
-    auto* lock = window.viewer()->findChild<QCheckBox*>();
-    REQUIRE(lock);
-    lock->setChecked(true);
     window.scene()->clearSelection();
     window.scene()->itemFor(other)->setSelected(true);
     CHECK(v->node() == n);
-    lock->setChecked(false);
     // Removing the viewed node clears the viewer.
     window.graph().remove(*n);
     CHECK(v->node() == nullptr);
-    window.scene()->clearSelection();
-    window.scene()->itemFor(other)->setSelected(true);
+    window.viewSelected();
     CHECK(v->node() == other);
 }
 

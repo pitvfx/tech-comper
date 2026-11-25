@@ -20,11 +20,11 @@ namespace tc::app {
 
 class NodeGraphScene;
 class NodeGraphView;
-class PropertiesPanel;
+class PropertiesBin;
 class ViewerPanel;
 
-// The application window: the node graph in the middle, the selected node's properties docked
-// on the right, the current frame in the toolbar.
+// The application window: the viewer over the node graph, the properties bin (panels of the
+// nodes opened by double-clicking) docked on the right, the current frame in the toolbar.
 class MainWindow final : public QMainWindow {
     Q_OBJECT
 public:
@@ -34,7 +34,7 @@ public:
     graph::Graph& graph() { return *graph_; }
     NodeGraphScene* scene() const { return scene_; }
     NodeGraphView* view() const { return view_; }
-    PropertiesPanel* properties() const { return properties_; }
+    PropertiesBin* properties() const { return properties_; }
     ViewerPanel* viewer() const { return viewer_; }
 
     // Scene files (.tcs). openFile replaces the graph (false, with a message box unless quiet,
@@ -45,6 +45,8 @@ public:
     bool isModified() const { return modified_; }
     // Removes every node (File > New does this after asking to save).
     void clearGraph();
+    // Shows the selected node in the viewer (key 1 in the node graph, View > View selected node).
+    void viewSelected();
 
     // Renders Write nodes' frame ranges, one frame after another on the UI thread, behind a
     // modal progress dialog (Cancel stops after the current frame). Returns false on the first
@@ -72,7 +74,7 @@ private:
     std::unique_ptr<graph::Graph> graph_;
     NodeGraphScene* scene_ = nullptr;
     NodeGraphView* view_ = nullptr;
-    PropertiesPanel* properties_ = nullptr;
+    PropertiesBin* properties_ = nullptr;
     ViewerPanel* viewer_ = nullptr;
     QSpinBox* frame_ = nullptr;
     QString file_;

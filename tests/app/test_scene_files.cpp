@@ -36,6 +36,7 @@ TEST_CASE("App: modified state, save, open into a new window, bad files", "[app]
     a.findChild<QSpinBox*>("frame")->setValue(12);
     a.scene()->clearSelection();
     a.scene()->itemFor(n)->setSelected(true);
+    a.viewSelected();  // the viewed node is saved
     REQUIRE(a.saveFile(path, true));
     CHECK_FALSE(a.isModified());
     CHECK(a.windowTitle() == "shot.tcs - tech-comper");

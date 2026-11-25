@@ -11,6 +11,7 @@
 #include "tc/app/main_window.h"
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_item.h"
+#include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
 #include "tc/nodes/expression.h"
 
@@ -44,7 +45,7 @@ TEST_CASE("Write node in the app: panel edits its settings, Render writes its fr
 
     window.scene()->clearSelection();
     item->setSelected(true);
-    tc::app::PropertiesPanel* panel = window.properties();
+    tc::app::PropertiesPanel* panel = window.properties()->open(w);
     REQUIRE(panel->node() == w);
     panel->writePathField()->setText(QString::fromStdString(pattern));
     Q_EMIT panel->writePathField()->editingFinished();
@@ -87,9 +88,9 @@ TEST_CASE("Write node in the app: panel edits its settings, Render writes its fr
     CHECK(panel->firstFrameBox()->value() == 10);
     CHECK(panel->lastFrameBox()->value() == 12);
 
-    // Removing the shown Write empties the panel.
+    // Removing the Write closes its panel.
     window.graph().remove(*w);
-    CHECK(panel->node() == nullptr);
+    CHECK(window.properties()->panelFor(w) == nullptr);
     fs::remove_all(dir);
 }
 #endif

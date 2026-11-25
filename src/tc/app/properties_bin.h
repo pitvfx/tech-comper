@@ -1,0 +1,74 @@
+#pragma once
+
+#include <QWidget>
+
+#include <vector>
+
+#include "tc/graph/graph.h"
+
+class QLabel;
+class QToolButton;
+class QVBoxLayout;
+
+namespace tc::io {
+class Write;
+}
+
+namespace tc::app {
+
+class PropertiesPanel;
+
+// The Properties dock's contents, as Nuke's properties bin: a stack of node panels, newest on
+// top, each with a header (collapse arrow, type and name, close button) over the node's
+// PropertiesPanel. Panels open by double-clicking a node (open) and stay until closed; opening an
+// open node's panel moves it to the top. At most kMaxPanels: opening one more closes the oldest.
+// Panels close by themselves when their node is removed.
+class PropertiesBin final : public QWidget {
+    Q_OBJECT
+public:
+    static constexpr int kMaxPanels = 10;
+
+    explicit PropertiesBin(graph::Graph& graph, QWidget* parent = nullptr);
+    ~PropertiesBin() override;
+
+    // Opens (or moves to the top and expands) the node's panel; returns it.
+    PropertiesPanel* open(graph::Node* node);
+    void close(const graph::Node* node);
+    void closeAll();
+    // The node's panel, or null if it isn't open.
+    PropertiesPanel* panelFor(const graph::Node* node) const;
+    // Open panels, top (newest) first.
+    std::vector<PropertiesPanel*> panels() const;
+    // Collapse (true) or expand the node's panel (it stays open).
+    void setCollapsed(const graph::Node* node, bool collapsed);
+    bool isCollapsed(const graph::Node* node) const;
+
+    // Forwarded to every panel.
+    void nodeUpdated(graph::Node* node);
+    void nodeAboutToBeRemoved(graph::Node* node);
+    void setFrame(double frame);
+
+Q_SIGNALS:
+    void renderRequested(tc::io::Write* write);
+
+private:
+    struct Entry {
+        graph::Node* node;
+        QWidget* frame;  // header + panel
+        QToolButton* arrow;
+        QLabel* title;
+        PropertiesPanel* panel;
+    };
+    std::vector<Entry>::iterator find(const graph::Node* node);
+    std::vector<Entry>::const_iterator find(const graph::Node* node) const;
+    void updateTitle(Entry& e);
+    void updateHint();
+
+    graph::Graph& graph_;
+    std::vector<Entry> entries_;  // top first
+    QVBoxLayout* stack_;
+    QLabel* hint_;
+    double frame_ = 1.0;
+};
+
+}  // namespace tc::app

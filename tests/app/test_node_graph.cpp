@@ -10,6 +10,7 @@
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_graph_view.h"
 #include "tc/app/node_item.h"
+#include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
 #include "tc/app/script_editor.h"
 #include "tc/app/theme.h"
@@ -138,9 +139,7 @@ TEST_CASE("Main window: start graph, create menu types, properties panel applies
     REQUIRE(n);
     auto* e = dynamic_cast<tc::nodes::Expression*>(n);
     REQUIRE(e);
-    window.scene()->clearSelection();
-    window.scene()->itemFor(n)->setSelected(true);
-    tc::app::PropertiesPanel* panel = window.properties();
+    tc::app::PropertiesPanel* panel = window.properties()->open(n);
     CHECK(panel->node() == n);
     CHECK(panel->scriptEditor()->toPlainText().contains("input src;"));
     panel->scriptEditor()->setPlainText("input a, b;\nout = a(x, y) * ;");
@@ -152,9 +151,9 @@ TEST_CASE("Main window: start graph, create menu types, properties panel applies
     panel->applyScript();
     CHECK(e->ok());
     CHECK(window.scene()->itemFor(n)->inputCount() == 2);
-    // Removing the node shown clears the panel.
+    // Removing the node closes its panel.
     window.graph().remove(*n);
-    CHECK(panel->node() == nullptr);
+    CHECK(window.properties()->panelFor(n) == nullptr);
 }
 
 // Hidden: writes a picture of the window (TC_SCREENSHOT=path.png), to look at the UI headless.
@@ -186,6 +185,9 @@ TEST_CASE("Screenshot of the main window", "[.][screenshot]") {
     tc::graph::Node* shown = g.find(select.isEmpty() ? "Expression2" : select.toStdString());
     REQUIRE(shown);
     window.scene()->itemFor(shown)->setSelected(true);
+    window.viewSelected();
+    window.properties()->open(comp);
+    window.properties()->open(shown);
     window.resize(1400, 900);
     window.show();
     window.view()->frameNodes(false);

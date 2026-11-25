@@ -205,6 +205,17 @@ PortItem* NodeGraphScene::portAt(QPointF scenePos) const {
     return nullptr;
 }
 
+void NodeGraphScene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && !portAt(event->scenePos()))
+        for (QGraphicsItem* i = itemAt(event->scenePos(), QTransform()); i; i = i->parentItem())
+            if (i->type() == NodeItem::Type) {
+                Q_EMIT nodeDoubleClicked(&static_cast<NodeItem*>(i)->node());
+                event->accept();
+                return;
+            }
+    QGraphicsScene::mouseDoubleClickEvent(event);
+}
+
 void NodeGraphScene::mousePressEvent(QGraphicsSceneMouseEvent* event) {
     if (event->button() == Qt::LeftButton && !dragPipe_) {
         if (PortItem* port = portAt(event->scenePos())) {

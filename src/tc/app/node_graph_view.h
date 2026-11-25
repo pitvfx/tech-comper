@@ -2,13 +2,16 @@
 
 #include <QGraphicsView>
 
+#include "tc/graph/node.h"
+
 namespace tc::app {
 
 class NodeGraphScene;
 
 // The node graph's view: wheel zooms around the cursor, middle-drag or Alt+drag pans, F frames
 // the selection (or everything), Delete/Backspace removes the selected nodes, Tab or right-click
-// opens the create menu (type to filter, Enter picks) and puts the new node at the cursor.
+// opens the create menu (type to filter, Enter picks) and puts the new node at the cursor
+// (nodeCreated), 1 asks to view the selected node (viewRequested).
 class NodeGraphView final : public QGraphicsView {
     Q_OBJECT
 public:
@@ -18,6 +21,10 @@ public:
     void frameNodes(bool selectedOnly);
     // The create menu at a view position (global screen position for the popup).
     void showCreateMenu(QPoint viewPos);
+
+Q_SIGNALS:
+    void nodeCreated(tc::graph::Node* node);  // from the create menu
+    void viewRequested();                     // key 1
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
