@@ -43,6 +43,11 @@ find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
 target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr tc::scene Threads::Threads)
 tc_target_warnings(tc_tests)
 target_compile_definitions(tc_tests PRIVATE TC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+# These tests compare DSL results with C++ formulas bit for bit. The DSL never fuses a*b + c into
+# an FMA, so the C++ side mustn't either (-march=native enables FMA), as in tc_expr.
+if(NOT MSVC)
+  set_source_files_properties(test_expr_interp.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 
 if(TC_ENABLE_IO)
   target_sources(tc_tests PRIVATE test_read.cpp test_write.cpp bench_io.cpp)

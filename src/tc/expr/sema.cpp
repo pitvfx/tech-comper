@@ -1237,21 +1237,29 @@ private:
             if (!arity(1)) return;
             if (auto t = unifyArgs(e, true)) e->type = *t;
             return;
-        case BuiltinFn::Abs:
+        case BuiltinFn::Fract:
+            if (!arity(1)) return;
+            if (auto t = unifyArgs(e, true)) e->type = *t;
+            return;
+        case BuiltinFn::Abs: case BuiltinFn::Sign:
             if (!arity(1)) return;
             if (auto t = unifyArgs(e, false)) e->type = *t;
             return;
-        case BuiltinFn::Atan2: case BuiltinFn::Pow:
+        case BuiltinFn::Atan2: case BuiltinFn::Pow: case BuiltinFn::Step:
             if (!arity(2)) return;
             if (auto t = unifyArgs(e, true)) e->type = *t;
             return;
-        case BuiltinFn::Min: case BuiltinFn::Max:
+        case BuiltinFn::Min: case BuiltinFn::Max: case BuiltinFn::Mod:
             if (!arity(2)) return;
             if (auto t = unifyArgs(e, false)) e->type = *t;
             return;
         case BuiltinFn::Clamp:
             if (!arity(3)) return;
             if (auto t = unifyArgs(e, false)) e->type = *t;
+            return;
+        case BuiltinFn::Lerp: case BuiltinFn::Mix: case BuiltinFn::Smoothstep:
+            if (!arity(3)) return;
+            if (auto t = unifyArgs(e, true)) e->type = *t;
             return;
         case BuiltinFn::Length: case BuiltinFn::Normalize:
             if (!arity(1) || !vectorArg(e->operands[0])) return;

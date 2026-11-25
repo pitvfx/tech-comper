@@ -515,6 +515,11 @@ private:
         }
     }
     llvm::Value* less(Scalar k, llvm::Value* a, llvm::Value* c) { return compare(Op::Lt, k, a, c); }
+    // A constant of component kind k (int or real).
+    llvm::Value* num(Scalar k, int v) {
+        if (isReal(k)) return llvm::ConstantFP::get(scalarType(k), static_cast<double>(v));
+        return b.getInt32(v);
+    }
 
     // interpreter: convertComponent
     llvm::Value* convert(llvm::Value* s, Scalar from, Scalar to) {
@@ -623,6 +628,50 @@ private:
                 llvm::Value* hi = operand(I, 2)[i];
                 llvm::Value* m = b.CreateSelect(less(k, a[i], lo), lo, a[i]);
                 r[i] = b.CreateSelect(less(k, hi, m), hi, m);
+            }
+            return r;
+        // The GLSL definitions, operation for operation as in the interpreter.
+        case BuiltinFn::Fract:
+            for (int i = 0; i < n; ++i) r[i] = b.CreateFSub(a[i], b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, a[i]));
+            return r;
+        case BuiltinFn::Sign:
+            for (int i = 0; i < n; ++i)
+                r[i] = b.CreateSelect(compare(Op::Gt, k, a[i], num(k, 0)), num(k, 1),
+                                      b.CreateSelect(less(k, a[i], num(k, 0)), num(k, -1), num(k, 0)));
+            return r;
+        case BuiltinFn::Step:  // step(edge, v) = v < edge ? 0 : 1
+            for (int i = 0; i < n; ++i) r[i] = b.CreateSelect(less(k, operand(I, 1)[i], a[i]), num(k, 0), num(k, 1));
+            return r;
+        case BuiltinFn::Mod:
+            for (int i = 0; i < n; ++i) {
+                llvm::Value* y = operand(I, 1)[i];
+                if (isReal(k)) {
+                    llvm::Value* q = b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, b.CreateFDiv(a[i], y));
+                    r[i] = b.CreateFSub(a[i], b.CreateFMul(y, q));
+                } else {  // floored: r = x % y (guarded), plus y when the signs differ
+                    llvm::Value* m = arith(Op::Mod, k, a[i], y);
+                    llvm::Value* fix = b.CreateAnd(b.CreateICmpNE(m, num(k, 0)),
+                                                   b.CreateICmpNE(less(k, m, num(k, 0)), less(k, y, num(k, 0))));
+                    r[i] = b.CreateSelect(fix, b.CreateAdd(m, y), m);
+                }
+            }
+            return r;
+        case BuiltinFn::Lerp:
+        case BuiltinFn::Mix:
+            for (int i = 0; i < n; ++i)
+                r[i] = b.CreateFAdd(a[i], b.CreateFMul(b.CreateFSub(operand(I, 1)[i], a[i]), operand(I, 2)[i]));
+            return r;
+        case BuiltinFn::Smoothstep:  // smoothstep(e0, e1, v); e0 == e1 is step(e1, v)
+            for (int i = 0; i < n; ++i) {
+                llvm::Value* e0 = a[i];
+                llvm::Value* e1 = operand(I, 1)[i];
+                llvm::Value* v = operand(I, 2)[i];
+                llvm::Value* t = b.CreateFDiv(b.CreateFSub(v, e0), b.CreateFSub(e1, e0));
+                t = b.CreateSelect(less(k, t, num(k, 0)), num(k, 0), t);
+                t = b.CreateSelect(less(k, num(k, 1), t), num(k, 1), t);
+                llvm::Value* s = b.CreateFMul(b.CreateFMul(t, t), b.CreateFSub(num(k, 3), b.CreateFMul(num(k, 2), t)));
+                llvm::Value* st = b.CreateSelect(less(k, v, e1), num(k, 0), num(k, 1));
+                r[i] = b.CreateSelect(compare(Op::Eq, k, e0, e1), st, s);
             }
             return r;
         case BuiltinFn::Dot: return {dot(a, operand(I, 1))};

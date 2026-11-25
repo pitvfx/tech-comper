@@ -173,6 +173,13 @@ void call(BuiltinFn fn, Slot* d, const Slot* a, const Slot* b, const Slot* c, in
             case BuiltinFn::Min: r = std::min(x, get<T>(b[i])); break;
             case BuiltinFn::Max: r = std::max(x, get<T>(b[i])); break;
             case BuiltinFn::Clamp: r = std::min(std::max(x, get<T>(b[i])), get<T>(c[i])); break;
+            case BuiltinFn::Sign: r = x > 0 ? 1 : (x < 0 ? -1 : 0); break;
+            case BuiltinFn::Mod: {  // floored: the sign of y (y = 0 gives 0, as %)
+                const T y = get<T>(b[i]);
+                r = safeMod(x, y);
+                if (r != 0 && (r < 0) != (y < 0)) r = wrapAdd(r, y);
+                break;
+            }
             default: break;
             }
         } else {
@@ -194,6 +201,29 @@ void call(BuiltinFn fn, Slot* d, const Slot* a, const Slot* b, const Slot* c, in
             case BuiltinFn::Clamp: {
                 const T lo = x < get<T>(b[i]) ? get<T>(b[i]) : x;
                 r = get<T>(c[i]) < lo ? get<T>(c[i]) : lo;
+                break;
+            }
+            // GLSL definitions, in this exact order (the JIT matches them).
+            case BuiltinFn::Fract: r = x - std::floor(x); break;
+            case BuiltinFn::Sign: r = x > T(0) ? T(1) : (x < T(0) ? T(-1) : T(0)); break;
+            case BuiltinFn::Step: r = get<T>(b[i]) < x ? T(0) : T(1); break;  // step(edge, v)
+            case BuiltinFn::Mod: {
+                const T y = get<T>(b[i]);
+                r = x - y * std::floor(x / y);
+                break;
+            }
+            case BuiltinFn::Lerp:
+            case BuiltinFn::Mix: r = x + (get<T>(b[i]) - x) * get<T>(c[i]); break;
+            case BuiltinFn::Smoothstep: {  // smoothstep(e0, e1, v); e0 == e1 is step(e1, v)
+                const T e1 = get<T>(b[i]), v = get<T>(c[i]);
+                if (x == e1) {
+                    r = v < e1 ? T(0) : T(1);
+                    break;
+                }
+                T t = (v - x) / (e1 - x);
+                t = t < T(0) ? T(0) : t;
+                t = T(1) < t ? T(1) : t;
+                r = t * t * (T(3) - T(2) * t);
                 break;
             }
             default: break;

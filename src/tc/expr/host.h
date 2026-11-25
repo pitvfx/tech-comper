@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,15 +41,17 @@ enum class BuiltinVar { X, Y, Frame, Width, Height };
 inline constexpr std::string_view kBuiltinVarNames[] = {"x", "y", "frame", "width", "height"};
 
 enum class BuiltinFn {
-    Sin, Cos, Tan, Sqrt, Exp, Log, Floor, Ceil, Abs,  // componentwise, one argument
-    Atan2, Pow, Min, Max,                             // componentwise, two arguments
-    Clamp,                                            // componentwise, three arguments
+    Sin, Cos, Tan, Sqrt, Exp, Log, Floor, Ceil, Abs, Fract, Sign,  // componentwise, one argument
+    Atan2, Pow, Min, Max, Step, Mod,                               // componentwise, two arguments
+    Clamp, Lerp, Mix, Smoothstep,                                  // componentwise, three arguments
     Dot, Cross, Length, Normalize, Transpose,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
-    "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs",
-    "atan2", "pow", "min", "max", "clamp",
+    "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
+    "atan2", "pow", "min", "max", "step", "mod",
+    "clamp", "lerp", "mix", "smoothstep",
     "dot", "cross", "length", "normalize", "transpose",
 };
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Transpose) + 1);
 
 }  // namespace tc::expr
