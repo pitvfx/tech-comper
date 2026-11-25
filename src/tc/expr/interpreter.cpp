@@ -1,5 +1,7 @@
 #include "tc/expr/interpreter.h"
 
+#include <stdexcept>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -560,6 +562,15 @@ private:
         const std::int32_t frame = in.numOperands > 2 ? reg(op(in, 2))->i : a_.frame;
         if (ref.filter == Filter::None) {
             float v[4];
+#ifndef NDEBUG
+            // A proven range must hold: the JIT reads such sites from a window without clamping.
+            if (a_.windowStride && a_.windowStride[in.imm] != 0) {
+                const std::int32_t* w = a_.windowBox + 4 * in.imm;
+                const std::int32_t px = reg(op(in, 0))->i, py = reg(op(in, 1))->i;
+                if (px < w[0] || px >= w[2] || py < w[1] || py >= w[3])
+                    throw std::logic_error("interpreter: a read outside its proven window (range analysis bug)");
+            }
+#endif
             sampleInput(a_, in.imm, ref.input, in.comps, reg(op(in, 0))->i, reg(op(in, 1))->i, frame, v);
             for (int i = 0; i < in.comps; ++i) d[i].f = v[i];
         } else if (in.kind == Scalar::Double) {

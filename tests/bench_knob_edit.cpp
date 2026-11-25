@@ -22,6 +22,11 @@ TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") 
         "input s; param float gain = 1.0; vec3 a = vec3(0.0);\n"
         "for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) a += s(x + i, y + j).rgb;\n"
         "out.rgb = a / 81.0 * gain;",
+        "input s; param float gain = 1.0; out.rgb = (s(x - 1, y).rgb + s(x, y).rgb + s(x + 1, y).rgb) * gain;",
+        "input s; param float gain = 1.0; vec3 a = vec3(0.0);\n"
+        "for (int i = -1; i <= 1; ++i) a += s(x + i, y).rgb;\nout.rgb = a * gain;",
+        "input s; param float gain = 1.0; vec3 a = vec3(0.0);\n"
+        "for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) a += s(x + i, y + j).rgb;\nout.rgb = a * gain;",
     };
     for (int threads : {0, 1}) {
         tc::render::TileCache cache(std::size_t{2} << 30);

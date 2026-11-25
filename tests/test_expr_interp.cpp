@@ -602,3 +602,25 @@ TEST_CASE("Threaded scatter matches serial across chunks, bands and tile seams",
                  source, target);
     }
 }
+
+TEST_CASE("Windowed neighbourhood reads (JIT) == clamped view reads (interpreter)", "[expr][interp][ranges]") {
+    // run() compares both backends bit for bit; the interpreter never reads windows, so this checks
+    // the window copy: edges and corners (clamp), tile seams, negative coordinates, a frame that
+    // isn't loaded, a missing channel, a knob radius, and windowed next to unwindowed reads.
+    Fixture fx;
+    const HostInterface host{.inputs = {"A"}, .uniforms = {{"r", Type::intType(), 0}}};
+    const std::string blur =
+        "vec4 a = vec4(0.0);\n"
+        "for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += A(x + i, y + j) * float(i + 2 * j + 7);\n"
+        "float z = 0.0;\n"
+        "for (int i = 0; i < 3; ++i) z += A(x + i, y, frame - 1).depth.Z + A(x, y + i, frame + 4).r;\n"  // frame + 4 isn't loaded
+        "float m = A(x - 1, y + 1).motion.u;\n"   // a channel the input lacks: 0
+        "float d = A(x + int(A(x, y).r) % 5, y).g;\n"  // data-dependent: the view path
+        "return vec4(a.r + z, a.g + m, a.b + d, a.a);\n";
+    for (int r : {0, 1, 3, 9}) {
+        const UniformValues u{{double(r)}};
+        // The ramp covers [-20, 300) x [-10, 200); boxes over its edges and corners and a tile seam.
+        for (const Box2i box : {Box2i{-30, -15, 10, 20}, Box2i{240, 180, 310, 215}, Box2i{250, 0, 262, 40}, Box2i{-5, 100, 290, 103}})
+            (void)fx.run(blur, box, 10, {9, 10}, host, u);
+    }
+}

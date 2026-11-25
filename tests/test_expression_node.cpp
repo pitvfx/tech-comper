@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -340,4 +341,27 @@ TEST_CASE("Scatter scripts clamp the resolved rgba", "[expr][node][splat]") {
     CHECK(s.ev.sample(s.expr, ctx, 5, 5, "rgba.green") == 1.0f);
     CHECK(s.ev.sample(s.expr, ctx, 5, 5, "rgba.blue") == 0.5f);
     CHECK(s.ev.sample(s.expr, ctx, 5, 5, "write.weight") == 1.0f);  // not a colour: unclamped
+}
+
+TEST_CASE("Expression requests exactly what loops over knobs read", "[expr][node][ranges]") {
+    Scene s;  // A: [-20, 600) x [-10, 300)
+    REQUIRE(s.expr.setSource("input A;\nparam int r = 2;\nvec4 a = vec4(0.0);\n"
+                             "for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += A(x + i, y + j);\n"
+                             "out = a;").empty());
+    const RenderContext ctx{1.0};
+    // [-r, r + 1]: the counter's exit value is included (conservative by one pixel).
+    CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{256, 0, 512, 256})[0] == Box2i{254, -2, 515, 259});
+    s.expr.setParam("r", {5});
+    CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{256, 0, 512, 256})[0] == Box2i{251, -5, 518, 262});
+    s.expr.setParamKey("r", 1, {1});
+    s.expr.setParamKey("r", 10, {7});
+    CHECK(s.expr.getRegionsOfInterest(RenderContext{10.0}, Box2i{0, 0, 256, 256})[0] == Box2i{-7, -7, 264, 264});
+    // Clamped to the input's RoD.
+    CHECK(s.expr.getRegionsOfInterest(RenderContext{10.0}, Box2i{512, 256, 600, 300})[0] == Box2i{505, 249, 600, 300});
+    // Pixels match a reference computed by hand at the RoD's corner (reads clamp to the edge).
+    s.expr.setParam("r", {1});
+    float want = 0.0f;
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) want += float(std::clamp(599 + i, -20, 599)) + 0.5f;
+    CHECK(s.ev.sample(s.expr, ctx, 599, 299, "rgba.red") == want);
 }

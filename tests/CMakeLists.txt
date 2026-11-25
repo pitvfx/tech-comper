@@ -32,6 +32,7 @@ add_executable(tc_tests
   test_expr_filters.cpp
   test_scatter.cpp
   test_sampled.cpp
+  test_expr_ranges.cpp
   bench_render.cpp
   bench_reproject.cpp
   # Small built-in nodes the engine tests need (cheap, known pixels). Artists write these as

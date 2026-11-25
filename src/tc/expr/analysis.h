@@ -21,6 +21,14 @@ namespace tc::expr {
 // Uniform values in the entry block can be computed once per call instead of per pixel.
 void analyzeUniformity(ir::Function& f);
 
+// Proves offset ranges for exact reads at (x + dx, y + dy[, frame + c]) and stores them in their
+// SampleRef (bounds, dxLo..dyHi, frameOffset). Offsets may come from loop counters: a loop phi that
+// starts at init, steps by a constant and is tested against a bound in its header
+// (`for (int j = -r; j <= r; ++j)`) lies in [init, bound + step] (or the mirror image), with init and
+// bound any provable range: constants, int knobs, width/height/frame, and +, -, constant *, min,
+// max, ?: of those. The bounds are evaluated per call; anything else stays unproven (not bounded()).
+void analyzeRanges(ir::Function& f);
+
 // How a program reads one input, for the node's region-of-interest and frame requests.
 struct InputAccess {
     bool read = false;  // the program reads this input at all
@@ -28,6 +36,9 @@ struct InputAccess {
     // reads can land anywhere and the node must request the input's whole RoD.
     bool roiBounded = true;
     int dxMin = 0, dxMax = 0, dyMin = 0, dyMax = 0;
+    // Every read is an exact read with proven (per-call) offset ranges (SampleRef::bounded): the
+    // ROI can be evaluated per call (readOffsets) even when roiBounded is false.
+    bool sitesBounded = true;
     // All reads are at frame + constant (no frame argument = + 0); those offsets, sorted.
     // Otherwise the node must request its frame window.
     bool framesBounded = true;

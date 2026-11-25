@@ -166,6 +166,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     }
     p->function = lower(ast, full);
     analyzeUniformity(p->function);
+    analyzeRanges(p->function);
     p->access = analyzeAccess(p->function, full.numInputs());
     p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)
@@ -182,6 +183,35 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     (void)options;
 #endif
     r.program = std::move(p);
+    return r;
+}
+
+std::optional<core::Box2i> readOffsets(const Program& program, int input, const UniformValues& uniforms, int frame, int width,
+                                       int height) {
+    if (input < 0 || static_cast<std::size_t>(input) >= program.access.size()) return std::nullopt;
+    const InputAccess& a = program.access[static_cast<std::size_t>(input)];
+    if (!a.read || !a.sitesBounded) return std::nullopt;
+    // Int uniforms as a kernel call converts them (other kinds aren't read by bounds).
+    const std::vector<UniformDecl>& decls = program.host.uniforms;
+    std::vector<std::int32_t> ints(decls.size(), 0);
+    std::vector<const void*> ptrs(decls.size(), nullptr);
+    std::vector<std::int32_t> lens(decls.size(), 0);
+    for (std::size_t u = 0; u < decls.size(); ++u) {
+        if (decls[u].type != Type::intType() || u >= uniforms.size() || uniforms[u].empty()) continue;
+        ints[u] = static_cast<std::int32_t>(uniforms[u][0]);
+        ptrs[u] = &ints[u];
+        lens[u] = 1;
+    }
+    const ir::BoundContext bc{frame, width, height, ptrs.data(), lens.data(), ptrs.size()};
+    std::optional<core::Box2i> r;
+    for (const ir::SampleRef& s : program.function.samples) {
+        if (s.input != input) continue;
+        const auto x1 = ir::evaluate(s.bounds, s.dxLo, bc), x2 = ir::evaluate(s.bounds, s.dxHi, bc);
+        const auto y1 = ir::evaluate(s.bounds, s.dyLo, bc), y2 = ir::evaluate(s.bounds, s.dyHi, bc);
+        if (!x1 || !x2 || !y1 || !y2) return std::nullopt;
+        const core::Box2i b{int(*x1), int(*y1), int(*x2) + 1, int(*y2) + 1};
+        r = r ? core::Box2i{std::min(r->x1, b.x1), std::min(r->y1, b.y1), std::max(r->x2, b.x2), std::max(r->y2, b.y2)} : b;
+    }
     return r;
 }
 
