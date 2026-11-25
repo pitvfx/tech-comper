@@ -270,6 +270,54 @@ TEST_CASE("Interpreter: lerp, mix, smoothstep, step, fract, sign, mod", "[expr][
         }
 }
 
+TEST_CASE("Interpreter: lerp with five arguments, fit", "[expr][interp]") {
+    Fixture fx;
+    // lerp(a, b, c, d, t): f(a) = b, f(c) = d, not clamped.
+    CHECK(fx.at("return vec4(lerp(0.0, 2.0, 5.0, 10.0, 0.0));") == 2.0f);
+    CHECK(fx.at("return vec4(lerp(0.0, 2.0, 5.0, 10.0, 5.0));") == 10.0f);
+    CHECK(fx.at("return vec4(lerp(0.0, 2.0, 5.0, 10.0, 2.5));") == 6.0f);
+    CHECK(fx.at("return vec4(lerp(0.0, 2.0, 5.0, 10.0, 10.0));") == 18.0f);
+    CHECK(fx.at("return vec4(lerp(0, 2, 5, 10, 1));") == 3.6f);  // ints become float
+    CHECK(fx.at("return vec4(lerp(3.0, 7.0, 3.0, 9.0, 100.0));") == 7.0f);  // a == c: b
+    CHECK(fx.at("return vec4(lerp(0.0, vec3(0.0, 1.0, 2.0), 1.0, vec3(10.0), 0.5), 1.0);", 0, 0, 2) == 6.0f);
+    // fit(v, lo, hi, nlo, nhi): clamped to [lo, hi], also when lo > hi.
+    CHECK(fx.at("return vec4(fit(2.5, 0.0, 5.0, 2.0, 10.0));") == 6.0f);
+    CHECK(fx.at("return vec4(fit(-3.0, 0.0, 5.0, 2.0, 10.0));") == 2.0f);
+    CHECK(fx.at("return vec4(fit(10.0, 0.0, 5.0, 2.0, 10.0));") == 10.0f);
+    CHECK(fx.at("return vec4(fit(1.0, 5.0, 0.0, 0.0, 1.0));") == 0.8f);    // reversed input range
+    CHECK(fx.at("return vec4(fit(-1.0, 5.0, 0.0, 0.0, 1.0));") == 1.0f);   // clamped to 0, maps to 1
+    CHECK(fx.at("return vec4(fit(0.5, 0.0, 1.0, 1.0, 0.0));") == 0.5f);    // reversed output range
+    CHECK(fx.at("return vec4(fit(4.0, 2.0, 2.0, 7.0, 9.0));") == 7.0f);    // lo == hi: nlo
+
+    // A grid of values, both backends bit for bit (run()), against the C++ formulas.
+    const auto out = fx.run(
+        "float a = float(x) * 0.31 - 6.0;\n"
+        "float b = float(y) * 0.23 - 3.0;\n"
+        "double da = double(a);\n"
+        "double db = double(b);\n"
+        "return vec4(lerp(-1.0, 2.0, b, 7.5, a), fit(a, -2.0, b, 0.25, 4.0), fit(a, b, 1.0, 3.0, -1.0),\n"
+        "            float(lerp(db, 1.0d, 2.0d, -3.0d, da) + fit(da, 1.0d, db, -2.0d, 2.0d)));\n",
+        Box2i{0, 0, 40, 30});
+    auto lerp5 = [](auto a, auto b, auto c, auto d, auto t) { return a == c ? b : b + (t - a) * (d - b) / (c - a); };
+    auto fit = [](auto v, auto lo, auto hi, auto nlo, auto nhi) {
+        const auto mn = hi < lo ? hi : lo, mx = lo < hi ? hi : lo;
+        v = v < mn ? mn : v;
+        v = mx < v ? mx : v;
+        return lo == hi ? nlo : nlo + (v - lo) * (nhi - nlo) / (hi - lo);
+    };
+    for (int y = 0; y < 30; ++y)
+        for (int x = 0; x < 40; ++x) {
+            const float a = float(x) * 0.31f - 6.0f, b = float(y) * 0.23f - 3.0f;
+            const double da = a, db = b;
+            const float want[4] = {lerp5(-1.0f, 2.0f, b, 7.5f, a), fit(a, -2.0f, b, 0.25f, 4.0f), fit(a, b, 1.0f, 3.0f, -1.0f),
+                                   float(lerp5(db, 1.0, 2.0, -3.0, da) + fit(da, 1.0, db, -2.0, 2.0))};
+            for (int c = 0; c < 4; ++c) {
+                INFO(x << "," << y << " channel " << c);
+                REQUIRE(std::bit_cast<std::uint32_t>(out.at(c, x, y)) == std::bit_cast<std::uint32_t>(want[c]));
+            }
+        }
+}
+
 TEST_CASE("Interpreter: vectors, swizzles and row-major matrices", "[expr][interp]") {
     Fixture fx;
     const std::string m = "mat3 m = mat3(1.0, 2.0, 3.0,  4.0, 5.0, 6.0,  7.0, 8.0, 9.0);\nvec3 v = vec3(1.0, 10.0, 100.0);\n";

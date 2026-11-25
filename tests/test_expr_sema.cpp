@@ -155,10 +155,20 @@ TEST_CASE("Sema: lerp, mix, smoothstep, step, fract, sign, mod", "[expr][sema]")
     CHECK(typedExpr("sign(dv)") == "(call sign:dvec3 dv:dvec3)");
     CHECK(typedExpr("mod(i, 3)") == "(call mod:int i:int 3:int)");
     CHECK(typedExpr("mod(v3, 2.0)") == "(call mod:vec3 v3:vec3 (conv:vec3 2.0:float))");
-    CHECK(firstError("float a = lerp(1.0, 2.0);") == "'lerp' takes 3 arguments, got 2");
+    CHECK(firstError("float a = lerp(1.0, 2.0);") == "'lerp' takes 3 arguments (a, b, t) or 5 (a, b, c, d, t), got 2");
     CHECK(firstError("vec3 a = vec3(0.0); vec3 b = mix(a, vec2(1.0), 0.5);") == "'mix' got vectors of different sizes");
     CHECK(firstError("float a = step(true, 1.0);") == "'step' needs numbers, found bool");
     CHECK(firstError("float step = 1.0;") != "<no error>");  // the names are reserved
+}
+
+TEST_CASE("Sema: lerp with five arguments, fit", "[expr][sema]") {
+    CHECK(typedExpr("lerp(0.0, v3, 5.0, v3, f)") ==
+          "(call lerp:vec3 (conv:vec3 0.0:float) v3:vec3 (conv:vec3 5.0:float) v3:vec3 (conv:vec3 f:float))");
+    CHECK(typedExpr("fit(d, 0.0, 1.0, 2.0, 3.0)") == "(call fit:double d:double 0.0:double 1.0:double 2.0:double 3.0:double)");
+    CHECK(typedExpr("fit(i, 0, 1, 2, 3)").find("call fit:float") != std::string::npos);
+    CHECK(firstError("float a = lerp(1.0, 2.0, 3.0, 4.0);") == "'lerp' takes 3 arguments (a, b, t) or 5 (a, b, c, d, t), got 4");
+    CHECK(firstError("float a = fit(1.0, 2.0, 3.0);") == "'fit' takes 5 arguments, got 3");
+    CHECK(firstError("float fit = 1.0;") != "<no error>");  // reserved
 }
 
 TEST_CASE("Sema: ** types as pow", "[expr][sema]") {

@@ -697,6 +697,25 @@ private:
                 r[i] = b.CreateSelect(compare(Op::Eq, k, e0, e1), st, s);
             }
             return r;
+        case BuiltinFn::Lerp5:  // b + (t - a) * (d - b) / (c - a); a == c gives b
+            for (int i = 0; i < n; ++i) {
+                llvm::Value *a0 = a[i], *b0 = operand(I, 1)[i], *c0 = operand(I, 2)[i], *d0 = operand(I, 3)[i], *t = operand(I, 4)[i];
+                llvm::Value* line = b.CreateFAdd(b0, b.CreateFDiv(b.CreateFMul(b.CreateFSub(t, a0), b.CreateFSub(d0, b0)), b.CreateFSub(c0, a0)));
+                r[i] = b.CreateSelect(compare(Op::Eq, k, a0, c0), b0, line);
+            }
+            return r;
+        case BuiltinFn::Fit:  // v clamped into [lo, hi] (either order), then mapped to [nlo, nhi]
+            for (int i = 0; i < n; ++i) {
+                llvm::Value *v = a[i], *lo = operand(I, 1)[i], *hi = operand(I, 2)[i], *nlo = operand(I, 3)[i], *nhi = operand(I, 4)[i];
+                llvm::Value* mn = b.CreateSelect(less(k, hi, lo), hi, lo);
+                llvm::Value* mx = b.CreateSelect(less(k, lo, hi), hi, lo);
+                llvm::Value* c0 = b.CreateSelect(less(k, v, mn), mn, v);
+                c0 = b.CreateSelect(less(k, mx, c0), mx, c0);
+                llvm::Value* mapped =
+                    b.CreateFAdd(nlo, b.CreateFDiv(b.CreateFMul(b.CreateFSub(c0, lo), b.CreateFSub(nhi, nlo)), b.CreateFSub(hi, lo)));
+                r[i] = b.CreateSelect(compare(Op::Eq, k, lo, hi), nlo, mapped);
+            }
+            return r;
         case BuiltinFn::Dot: return {dot(a, operand(I, 1))};
         case BuiltinFn::Length: return {b.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, dot(a, a))};
         case BuiltinFn::Normalize: {

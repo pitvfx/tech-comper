@@ -142,7 +142,8 @@ T dotN(const Slot* a, const Slot* b, int n) {
 }
 
 template <class T>
-void call(BuiltinFn fn, Slot* d, const Slot* a, const Slot* b, const Slot* c, int n, int argComps) {
+void call(BuiltinFn fn, Slot* d, const Slot* const* args, int n, int argComps) {
+    const Slot *a = args[0], *b = args[1], *c = args[2];
     using std::sqrt;
     switch (fn) {
     case BuiltinFn::Dot: put(d[0], dotN<T>(a, b, argComps)); return;
@@ -226,6 +227,19 @@ void call(BuiltinFn fn, Slot* d, const Slot* a, const Slot* b, const Slot* c, in
                 t = t < T(0) ? T(0) : t;
                 t = T(1) < t ? T(1) : t;
                 r = t * t * (T(3) - T(2) * t);
+                break;
+            }
+            case BuiltinFn::Lerp5: {  // lerp(a, b, c, d, t) = b + (t - a) * (d - b) / (c - a); a == c gives b
+                const T b0 = get<T>(b[i]), c0 = get<T>(c[i]), d0 = get<T>(args[3][i]), t = get<T>(args[4][i]);
+                r = x == c0 ? b0 : b0 + (t - x) * (d0 - b0) / (c0 - x);
+                break;
+            }
+            case BuiltinFn::Fit: {  // fit(v, lo, hi, nlo, nhi): v clamped into [lo, hi] (either order), mapped
+                const T lo = get<T>(b[i]), hi = get<T>(c[i]), nlo = get<T>(args[3][i]), nhi = get<T>(args[4][i]);
+                const T mn = hi < lo ? hi : lo, mx = lo < hi ? hi : lo;
+                T v = x < mn ? mn : x;
+                v = mx < v ? mx : v;
+                r = lo == hi ? nlo : nlo + (v - lo) * (nhi - nlo) / (hi - lo);
                 break;
             }
             default: break;
@@ -529,12 +543,11 @@ private:
             return;
         }
         case Op::Call: {
-            const Slot* a = reg(op(in, 0));
-            const Slot* b = in.numOperands > 1 ? reg(op(in, 1)) : nullptr;
-            const Slot* cc = in.numOperands > 2 ? reg(op(in, 2)) : nullptr;
+            const Slot* args[5] = {};
+            for (std::uint32_t k = 0; k < in.numOperands && k < 5; ++k) args[k] = reg(op(in, k));
             const int argComps = op(in, 0).comps;
             Slot tmp[9];
-            byKind(op(in, 0).kind, [&](auto t) { call<decltype(t)>(static_cast<BuiltinFn>(in.imm), tmp, a, b, cc, n, argComps); });
+            byKind(op(in, 0).kind, [&](auto t) { call<decltype(t)>(static_cast<BuiltinFn>(in.imm), tmp, args, n, argComps); });
             std::memcpy(d, tmp, static_cast<std::size_t>(n) * sizeof(Slot));
             return;
         }
