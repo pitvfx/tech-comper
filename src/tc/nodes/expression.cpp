@@ -11,6 +11,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "tc/expr/camera.h"
 #include "tc/expr/host.h"
 
 namespace tc::nodes {
@@ -221,8 +222,10 @@ void Expression::rebuildKnobs() {
                                                                           : graph::KnobKind::Real;
         auto old = std::find_if(knobs_.begin(), knobs_.end(), [&](const auto& k) { return k && k->name() == p.name; });
         // Keep what the artist set; an untouched knob follows the script's (possibly new) default.
-        if (old != knobs_.end() && (*old)->kind() == kind && static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
-            !(*old)->isDefault())
+        const bool sameShape = old != knobs_.end() && (*old)->kind() == kind &&
+                               static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
+                               ((*old)->hints().typeName == "camera") == p.camera;  // a dmat3 isn't a camera
+        if (sameShape && !(*old)->isDefault())
             next.push_back(std::move(*old));
         else
             next.push_back(std::make_unique<graph::Knob>(p.name, kind, p.defaults));
@@ -231,9 +234,9 @@ void Expression::rebuildKnobs() {
         hints.rangeLo = p.rangeLo;
         hints.rangeHi = p.rangeHi;
         hints.label = p.label;
-        hints.typeName = expr::typeName(p.type);
-        hints.rows = p.type.rows;
-        hints.cols = p.type.cols;
+        hints.typeName = p.camera ? "camera" : expr::typeName(p.type);
+        hints.rows = p.camera ? 1 : p.type.rows;
+        hints.cols = p.camera ? 1 : p.type.cols;
         hints.arrayLength = p.arrayLength;
         next.back()->setHints(std::move(hints));
     }
@@ -409,9 +412,26 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
             uniforms[static_cast<std::size_t>(pf.frame0Uniform)] = {double(first)};
             for (std::size_t k = 0; k < pf.params.size(); ++k) {
                 const graph::Knob& knob = *node.knobs_[static_cast<std::size_t>(pf.params[k])];
+                const std::size_t count = static_cast<std::size_t>(last - first + 1);
+                if (node.program_->params[static_cast<std::size_t>(pf.params[k])].camera) {
+                    // One table per member, from the camera at each frame.
+                    std::vector<double>* t = &uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
+                    t[0].resize(9 * count), t[1].resize(3 * count), t[2].resize(count), t[3].resize(count);
+                    double v[expr::kCameraComponents];
+                    for (int f = first; f <= last; ++f) {
+                        const std::size_t i = static_cast<std::size_t>(f - first);
+                        knob.values(f, v);
+                        const expr::CameraUniforms c = expr::cameraUniforms(v);
+                        std::copy(c.rotation.begin(), c.rotation.end(), t[0].begin() + std::ptrdiff_t(9 * i));
+                        std::copy(c.position.begin(), c.position.end(), t[1].begin() + std::ptrdiff_t(3 * i));
+                        t[2][i] = c.focal;
+                        t[3][i] = c.haperture;
+                    }
+                    continue;
+                }
                 std::vector<double>& table = uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
                 const std::size_t comps = static_cast<std::size_t>(knob.components());
-                table.resize(comps * static_cast<std::size_t>(last - first + 1));
+                table.resize(comps * count);
                 for (int f = first; f <= last; ++f)
                     knob.values(f, std::span<double>(table.data() + comps * static_cast<std::size_t>(f - first), comps));
             }
@@ -426,9 +446,19 @@ expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) cons
     uniforms.resize(program_->host.uniforms.size());
     for (std::size_t k = 0; k < program_->params.size() && k < knobs_.size(); ++k) {
         const graph::Knob& knob = *knobs_[k];
-        std::vector<double>& dst = uniforms[static_cast<std::size_t>(program_->params[k].uniform)];
-        dst.resize(static_cast<std::size_t>(knob.components()));
-        knob.values(ctx.frame, dst);
+        std::vector<double>* dst = &uniforms[static_cast<std::size_t>(program_->params[k].uniform)];
+        if (program_->params[k].camera && knob.components() == expr::kCameraComponents) {
+            double v[expr::kCameraComponents];
+            knob.values(ctx.frame, v);
+            const expr::CameraUniforms c = expr::cameraUniforms(v);
+            dst[0].assign(c.rotation.begin(), c.rotation.end());
+            dst[1].assign(c.position.begin(), c.position.end());
+            dst[2] = {c.focal};
+            dst[3] = {c.haperture};
+            continue;
+        }
+        dst->resize(static_cast<std::size_t>(knob.components()));
+        knob.values(ctx.frame, *dst);
     }
     return uniforms;
 }

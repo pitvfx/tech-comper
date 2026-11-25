@@ -232,9 +232,10 @@ private:
             expect(Tok::Param);
             p.typeLoc = cur().loc;
             if (!at(Tok::Ident)) error(cur().loc, "expected a type after 'param', found " + found());
+            p.camera = cur().text == "camera";
             const auto t = parseTypeName(cur().text);
-            if (!t) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
-            p.type = *t;
+            if (!t && !p.camera) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
+            p.type = t ? *t : Type::doubleType();
             ++pos_;
             p.nameLoc = cur().loc;
             if (!at(Tok::Ident)) error(cur().loc, "expected the param's name after its type, found " + found());
@@ -254,8 +255,13 @@ private:
                 ++pos_;
                 expect(Tok::RBracket, "to close the array length");
             }
+            if (p.camera && (array || p.hasRange))
+                error(p.nameLoc, "a camera param has no array length or range: `param camera cam;` or `param camera cam \"Label\";`");
+            if (p.camera && at(Tok::Assign))
+                error(cur().loc, "a camera param has no default: it starts as Nuke's (focal 50, haperture 24.576, order zxy)");
             if (accept(Tok::Assign)) p.init = expression();
             if (at(Tok::LBracket)) {
+                if (p.camera) error(cur().loc, "a camera param has no range");
                 if (p.hasRange) error(cur().loc, "this param already has a range");
                 paramRange(p);
             }

@@ -17,6 +17,7 @@
 
 #include "tc/expr/compile.h"
 #include "tc/expr/filters.h"
+#include "tc/expr/camera.h"
 #include "tc/expr/types.h"
 
 namespace tc::app {
@@ -28,13 +29,18 @@ const QStringList& keywords() {
     return k;
 }
 const QStringList& typeNames() {
-    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3"};
+    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "camera"};
     return t;
 }
 QStringList filterNames() {
     QStringList f;
     for (std::size_t i = 1; i < std::size(expr::kFilterNames); ++i) f << QString::fromUtf8(expr::kFilterNames[i].data(), int(expr::kFilterNames[i].size()));
     return f;
+}
+QStringList rotOrderNames() {
+    QStringList o;
+    for (std::string_view n : expr::kRotOrderNames) o << QString::fromUtf8(n.data(), int(n.size()));
+    return o;
 }
 QStringList functionNames() {
     QStringList f;
@@ -71,6 +77,7 @@ public:
         for (const QString& f : functionNames()) kinds_.insert(f, Function);
         for (const QString& v : variableNames()) kinds_.insert(v, Variable);
         for (const QString& f : filterNames()) kinds_.insert(f, FilterName);
+        for (const QString& o : rotOrderNames()) kinds_.insert(o, FilterName);
     }
 
     void setNames(const QSet<QString>& inputs, const QSet<QString>& params, const QSet<QString>& functions) {
@@ -182,6 +189,9 @@ QString ScriptEditor::signature(const QString& name) {
         {"smoothstep", "smoothstep(e0, e1, v)"}, {"dot", "dot(a, b)"}, {"cross", "cross(a, b)  vec3"},
         {"length", "length(v)"}, {"normalize", "normalize(v)"}, {"transpose", "transpose(m)  mat3"},
         {"write", "write(px, py[, z], value[, weight][, filter])  scatter"},
+        {"project", "project(cam, P)  world P -> dvec3(px, py, depth); cam@(f) at another frame"},
+        {"unproject", "unproject(cam, px, py, depth)  pixel and depth -> world dvec3"},
+        {"rotation", "rotation(angles[, order])  degrees -> mat3; orders xyz ... zxy (default), zyx"},
     };
     return s.value(name);
 }
@@ -349,6 +359,7 @@ void ScriptEditor::rebuildModel() {
     add(keywords(), "keyword");
     add(typeNames(), "type");
     add(filterNames(), "filter");
+    add(rotOrderNames(), "rotation order");
     add(locals_, "");
     std::sort(names.begin(), names.end());
     model_->clear();

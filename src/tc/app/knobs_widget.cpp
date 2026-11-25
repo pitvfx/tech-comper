@@ -1,6 +1,7 @@
 #include "tc/app/knobs_widget.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <limits>
 
+#include "tc/expr/camera.h"
 #include "tc/graph/knob.h"
 #include "tc/nodes/expression.h"
 
@@ -113,6 +115,49 @@ void KnobsWidget::rebuild() {
             l->setContentsMargins(0, 0, 0, 0);
             l->addWidget(new QLabel(QString("%1 x %2 (from key files or code)").arg(h.arrayLength).arg(QString::fromStdString(h.typeName))));
             row.key->setEnabled(false);
+        } else if (h.typeName == "camera" && k.components() == expr::kCameraComponents) {
+            // translate / rotate (x y z), the rotation order, focal and haperture, labelled.
+            auto* g = new QGridLayout(editors);
+            g->setContentsMargins(0, 0, 0, 0);
+            g->setHorizontalSpacing(4);
+            const QString name = QString::fromStdString(k.name());
+            row.fields.assign(expr::kCameraComponents, nullptr);
+            auto sub = [&](const char* text, int gr, int gc = 0) {
+                auto* l = new QLabel(text);
+                l->setStyleSheet("color: #a0a0a8;");
+                g->addWidget(l, gr, gc, Qt::AlignRight);
+            };
+            auto number = [&](int i, int gr, int gc, double step) {
+                auto* d = new QDoubleSpinBox;
+                d->setRange(-1e12, 1e12);
+                d->setDecimals(4);
+                d->setKeyboardTracking(false);
+                d->setSingleStep(step);
+                d->setMinimumWidth(70);
+                connect(d, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, i, name](double v) {
+                    if (Row* rr = rowFor(name)) apply(*rr, i, v);
+                });
+                g->addWidget(d, gr, gc);
+                row.fields[static_cast<std::size_t>(i)] = d;
+            };
+            sub("translate", 0);
+            for (int i = 0; i < 3; ++i) number(expr::kCamTx + i, 0, 1 + i, 1.0);
+            sub("rotate", 1);
+            for (int i = 0; i < 3; ++i) number(expr::kCamRx + i, 1, 1 + i, 1.0);
+            sub("order", 2);
+            auto* order = new QComboBox;
+            for (std::string_view o : expr::kRotOrderNames) order->addItem(QString::fromUtf8(o.data(), int(o.size())).toUpper());
+            order->setToolTip("Rotation order: ZXY rotates about Z first, then X, then Y (Nuke's default)");
+            connect(order, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, name](int v) {
+                if (Row* rr = rowFor(name)) apply(*rr, expr::kCamOrder, v);
+            });
+            g->addWidget(order, 2, 1);
+            row.fields[expr::kCamOrder] = order;
+            sub("focal", 3);
+            number(expr::kCamFocal, 3, 1, 1.0);
+            sub("haperture", 3, 2);
+            number(expr::kCamHaperture, 3, 3, 0.1);
+            for (int c = 1; c <= 3; ++c) g->setColumnStretch(c, 1);
         } else {
             auto* g = new QGridLayout(editors);
             g->setContentsMargins(0, 0, 0, 0);
@@ -205,6 +250,7 @@ void KnobsWidget::updateValues() {
             if (auto* c = qobject_cast<QCheckBox*>(f)) c->setChecked(v != 0.0);
             else if (auto* s = qobject_cast<QSpinBox*>(f)) s->setValue(static_cast<int>(v));
             else if (auto* d = qobject_cast<QDoubleSpinBox*>(f)) d->setValue(v);
+            else if (auto* o = qobject_cast<QComboBox*>(f)) o->setCurrentIndex(static_cast<int>(expr::rotOrderOf(v)));
             if (!qobject_cast<QCheckBox*>(f)) tint(f, k.animated(static_cast<int>(i)) ? st : "constant");
         }
         if (row.slider) {
@@ -289,6 +335,7 @@ double KnobsWidget::shown(const QString& knob, int i) const {
         if (auto* c = qobject_cast<QCheckBox*>(f)) return c->isChecked() ? 1.0 : 0.0;
         if (auto* s = qobject_cast<QSpinBox*>(f)) return s->value();
         if (auto* d = qobject_cast<QDoubleSpinBox*>(f)) return d->value();
+        if (auto* o = qobject_cast<QComboBox*>(f)) return o->currentIndex();
     }
     return std::numeric_limits<double>::quiet_NaN();
 }

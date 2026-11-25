@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "tc/expr/camera.h"
 #include "tc/expr/lower.h"
 #include "tc/image/tile.h"
 #include "tc/expr/parser.h"
@@ -80,10 +81,19 @@ bool callsWrite(const Ast& ast, const Stmt* s) {
 
 std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics& diags) {
     std::vector<ParamInfo> out;
+    int uniform = firstUniform;
     for (std::size_t k = 0; k < ast.params.size(); ++k) {
         const ParamDecl& d = ast.params[k];
-        ParamInfo p{std::string(d.name), d.type, d.arrayLength, {}, firstUniform + static_cast<int>(k), d.nameLoc,
+        ParamInfo p{std::string(d.name), d.type, d.arrayLength, {}, uniform, d.nameLoc,
                     d.hasRange, d.hasRange ? d.rangeLo : 0.0, d.hasRange ? d.rangeHi : 1.0, d.label};
+        if (d.camera) {
+            p.camera = true;
+            p.defaults.assign(kCameraDefaults.begin(), kCameraDefaults.end());
+            uniform += static_cast<int>(std::size(kCameraMembers));
+            out.push_back(std::move(p));
+            continue;
+        }
+        ++uniform;
         const std::size_t n = static_cast<std::size_t>(d.type.components()) * static_cast<std::size_t>(std::max(d.arrayLength, 1));
         p.defaults.assign(n, 0.0);
         if (d.init) {
@@ -128,7 +138,13 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     HostInterface full = host;
     full.kind = callsWrite(ast, ast.root) ? KernelKind::Splat : KernelKind::Gather;
     for (const InputDecl& d : ast.inputs) full.inputs.emplace_back(d.name);
-    for (const ParamDecl& d : ast.params) full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
+    for (const ParamDecl& d : ast.params) {
+        if (d.camera)  // what the node derives from the camera knob: cam.rotation, cam.position, ...
+            for (std::size_t m = 0; m < std::size(kCameraMembers); ++m)
+                full.uniforms.push_back({cameraMemberName(d.name, m), cameraMemberType(m), 0, true});
+        else
+            full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
+    }
     // `gain@(f)`: per-frame tables of those params, plus the first frame of the tables. The names
     // can't be written in a script ('@'), so they never clash.
     std::vector<std::string> atParams;
@@ -141,7 +157,11 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         full.uniforms.push_back({"@frame0", Type::intType(), 0, false});
         for (const std::string& n : atParams) {
             const auto d = std::find_if(ast.params.begin(), ast.params.end(), [&](const ParamDecl& p) { return p.name == n; });
-            full.uniforms.push_back({n + "@frames", d->type, kMaxParamFrames, false});
+            if (d->camera)
+                for (std::size_t m = 0; m < std::size(kCameraMembers); ++m)
+                    full.uniforms.push_back({cameraMemberName(n, m) + "@frames", cameraMemberType(m), kMaxParamFrames, false});
+            else
+                full.uniforms.push_back({n + "@frames", d->type, kMaxParamFrames, false});
         }
     }
     check(ast, full, r.diagnostics);
@@ -155,10 +175,12 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     if (!atParams.empty()) {
         ParamFrames& pf = p->paramFrames;
         pf.frame0Uniform = frame0Uniform;
+        int table = frame0Uniform + 1;
         for (std::size_t k = 0; k < atParams.size(); ++k) {
             const auto it = std::find_if(p->params.begin(), p->params.end(), [&](const ParamInfo& q) { return q.name == atParams[k]; });
             pf.params.push_back(static_cast<int>(it - p->params.begin()));
-            pf.tableUniforms.push_back(frame0Uniform + 1 + static_cast<int>(k));
+            pf.tableUniforms.push_back(table);
+            table += it->camera ? static_cast<int>(std::size(kCameraMembers)) : 1;
         }
         pf.minOffset = ast.paramFrames.minOffset;
         pf.maxOffset = ast.paramFrames.maxOffset;

@@ -151,6 +151,26 @@ TEST_CASE("Scene: Expressions saved before the clamps load with the defaults", "
     CHECK(e->clampAlpha());
 }
 
+TEST_CASE("Scene: a camera knob saves and loads, keys included", "[scene][camera]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param camera cam;\nout = vec4(float(cam.position.x));").empty());
+    e.setParam("cam", {1, 2, 3, 4, 5, 6, 35, 36, 1});
+    e.knob("cam")->setKey(10, 0, 7.0, tc::graph::Interp::Linear);
+    e.knob("cam")->setKey(20, 0, 9.0, tc::graph::Interp::Linear);
+    const std::string text = tc::scene::save(g);
+    tc::graph::Graph h;
+    const auto r = tc::scene::load(text, h);
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    auto* f = dynamic_cast<tc::nodes::Expression*>(h.nodes().front());
+    REQUIRE(f);
+    CHECK(f->knob("cam")->value(15, 0) == 8.0);
+    CHECK(f->knob("cam")->value(1, 6) == 35.0);
+    CHECK(f->knob("cam")->value(1, 8) == 1.0);
+    CHECK(tc::scene::save(h) == text);
+}
+
 TEST_CASE("Scene: problems become warnings or errors, with their place", "[scene]") {
     tc::graph::Graph g;
     auto r = tc::scene::load("{ \"nodes\": [] ", g);

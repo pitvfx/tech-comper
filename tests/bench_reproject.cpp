@@ -382,6 +382,26 @@ tc::nodes::Expression& makeParamCleanup(tc::graph::Graph& g, const rp::SceneRend
     return e;
 }
 
+// The cleanup with a camera knob keyed per frame and project/unproject (reproject_camera.tcx).
+tc::nodes::Expression& makeCameraCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset) {
+    auto& cam = g.create<tc::nodes::Expression>();
+    std::ifstream f(std::string(TC_TEST_DATA_DIR) + "/reproject_camera.tcx");
+    std::stringstream src;
+    src << f.rdbuf();
+    cam.setFrameWindow(-offset, offset);
+    const auto& d = cam.setSource(src.str());
+    if (!d.empty()) throw std::runtime_error("reproject_camera.tcx: " + d[0].message);
+    cam.setInput("plate", &scene);
+    cam.setParam("offset", {double(offset)});
+    for (int fr = kFrame - offset; fr <= kFrame + offset; ++fr) {
+        const rp::Camera c = rp::cameraForFrame(fr, kFrame);
+        // The scene's cameras rotate about X, then Z, then Y: order xzy.
+        cam.setParamKey("cam", fr, {c.pos[0], c.pos[1], c.pos[2], c.rotDeg[0], c.rotDeg[1], c.rotDeg[2], c.focal, c.sensorW, 1.0},
+                        tc::graph::Interp::Linear);
+    }
+    return cam;
+}
+
 TEST_CASE("Reprojection with cameras as knobs read at other frames is bit-identical to host arrays", "[render][reproject][expr][params]") {
     constexpr int W = 160, H = 90, kOff = 3;
     tc::graph::Graph g;
@@ -410,6 +430,41 @@ TEST_CASE("Reprojection with cameras as knobs read at other frames is bit-identi
     CHECK(ev.nodeHash(knobs, ctx) == key);
     knobs.setParamKey("focal", kFrame - 1, {36.0}, tc::graph::Interp::Linear);
     CHECK(ev.nodeHash(knobs, ctx) != key);
+}
+
+// The cleanup with a camera knob and project/unproject (tests/data/reproject_camera.tcx): the same
+// pixels as the hand-written camera math up to rounding (the formulas group their operations
+// differently, so occlusion and edge decisions could flip; measured: identical in float).
+TEST_CASE("Reprojection with a camera knob and project/unproject matches the hand-written camera math", "[render][reproject][expr][camera]") {
+    constexpr int W = 160, H = 90, kOff = 3;
+    tc::graph::Graph g;
+    auto& scene = g.create<rp::SceneRender>(W, H, kFrame);
+    auto& ref = makeParamCleanup(g, scene, kOff);
+    auto& cam = makeCameraCleanup(g, scene, kOff);
+    const auto backend = tc::expr::kJitAvailable ? GENERATE(tc::expr::Backend::Interpreter, tc::expr::Backend::Jit)
+                                                 : tc::expr::Backend::Interpreter;
+    ref.setBackend(backend);
+    cam.setBackend(backend);
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{double(kFrame)};
+    const auto a = ev.readRegion(&ref, ctx, Box2i{0, 0, W, H});
+    const auto b = ev.readRegion(&cam, ctx, Box2i{0, 0, W, H});
+    REQUIRE(a.channels() == b.channels());
+    int off = 0, covered = 0;
+    double maxDiff = 0.0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            covered += a.at(3, x, y) > 0.0f ? 1 : 0;
+            double diff = 0.0;
+            for (int c = 0; c < 4; ++c) diff = std::max(diff, double(std::fabs(a.at(c, x, y) - b.at(c, x, y))));
+            if (diff > 1e-4) ++off;
+            else maxDiff = std::max(maxDiff, diff);
+        }
+    INFO("pixels off: " << off << " of " << W * H << ", max diff of the others " << maxDiff);
+    CHECK(covered > W * H / 2);
+    CHECK(off <= W * H / 500);  // at most 0.2 %
+    CHECK(maxDiff < 1e-5);
 }
 
 TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark][render][reproject][expr]") {
@@ -539,6 +594,14 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
             BENCHMARK("Expression node (JIT, cameras as knobs: param@(f)), " + label) {
                 knobs.setUniform("generation", {double(++generation)});
                 return evN.readRegion(&knobs, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
+            };
+            // A camera knob with project/unproject (reproject_camera.tcx).
+            auto& camera = makeCameraCleanup(g, scene, kOffset);
+            camera.setBackend(tc::expr::Backend::Jit);
+            camera.declareUniform("generation", tc::expr::Type::intType());
+            BENCHMARK("Expression node (JIT, camera knob: project/unproject), " + label) {
+                camera.setUniform("generation", {double(++generation)});
+                return evN.readRegion(&camera, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
             };
         }
     }

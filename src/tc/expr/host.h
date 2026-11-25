@@ -46,6 +46,10 @@ enum class BuiltinFn {
     Clamp, Lerp, Mix, Smoothstep,                                  // componentwise, three arguments
     Dot, Cross, Length, Normalize, Transpose,
     Lerp5, Fit,                                                    // componentwise, five arguments
+    // Cameras (camera.h): expanded into arithmetic by lowering, so the backends never see them.
+    // Project: [R, t, focal, haperture, P] -> dvec3(px, py, depth). Unproject: [R, t, focal,
+    // haperture, px, py, depth] -> world dvec3. Rotation: [angles] (Expr::refIndex = RotOrder).
+    Project, Unproject, Rotation,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
@@ -53,7 +57,8 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "clamp", "lerp", "mix", "smoothstep",
     "dot", "cross", "length", "normalize", "transpose",
     "lerp", "fit",  // Lerp5: lerp with five arguments (sema picks it by count; lookups find Lerp first)
+    "project", "unproject", "rotation",
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Fit) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Rotation) + 1);
 
 }  // namespace tc::expr

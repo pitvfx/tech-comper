@@ -1,8 +1,10 @@
 #include "tc/expr/sema.h"
 
+#include "tc/expr/camera.h"
 #include "tc/expr/filters.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -358,7 +360,9 @@ private:
         else if (const int u = findUniform(s->name); u >= 0)
             clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         else if (findInput(s->name) >= 0) clash = "an input";
-        else if (parseTypeName(s->name)) clash = "a type";
+        else if (isCamera(s->name)) clash = "a param";
+        else if (parseTypeName(s->name) || s->name == "camera") clash = "a type";
+        else if (parseRotOrder(s->name)) clash = "a rotation order";
         else if (builtinFn(s->name)) clash = "a function";
         else if (parseFilter(s->name)) clash = "a filter";
         else if (s->name == "write" || functions_.count(s->name)) clash = "a function";
@@ -379,7 +383,8 @@ private:
             const InputDecl& d = ast_.inputs[k];
             std::string clash;
             if (builtinVar(d.name) || d.name == "in" || d.name == "out") clash = "a built-in value";
-            else if (parseTypeName(d.name)) clash = "a type";
+            else if (parseTypeName(d.name) || d.name == "camera") clash = "a type";
+            else if (parseRotOrder(d.name)) clash = "a rotation order";
             else if (builtinFn(d.name)) clash = "a function";
             else if (parseFilter(d.name)) clash = "a filter";
             else if (d.name == "write") clash = "a function";
@@ -405,7 +410,8 @@ private:
             std::string clash;
             if (builtinVar(p.name) || p.name == "in" || p.name == "out") clash = "a built-in value";
             else if (findInput(p.name) >= 0) clash = "an input";
-            else if (parseTypeName(p.name)) clash = "a type";
+            else if (parseTypeName(p.name) || p.name == "camera") clash = "a type";
+            else if (parseRotOrder(p.name)) clash = "a rotation order";
             else if (builtinFn(p.name)) clash = "a function";
             else if (parseFilter(p.name)) clash = "a filter";
             else if (p.name == "write") clash = "a function";
@@ -422,6 +428,7 @@ private:
                         break;
                     }
             }
+            if (p.camera) continue;
             if (p.hasRange) {
                 if (p.type.isBool()) d_.error(p.rangeLoc, "a bool param has no range");
                 else if (!(p.rangeLo < p.rangeHi)) d_.error(p.rangeLoc, "a range goes from low to high, like [0, 4]");
@@ -558,6 +565,14 @@ private:
             e->ref = NameRef::Builtin;
             e->refIndex = static_cast<int>(*v);
             e->type = Type::intType();
+            return;
+        }
+        if (isCamera(e->name)) {
+            fail(e, e->loc, cameraUse(e->name));
+            return;
+        }
+        if (parseRotOrder(e->name)) {
+            fail(e, e->loc, quoted(e->name) + " is a rotation order; use it as rotation(angles, " + std::string(e->name) + ")");
             return;
         }
         if (const int u = findUniform(e->name); u >= 0) {
@@ -786,6 +801,11 @@ private:
     // the param, indexed from the table's first frame (the node fills both per call).
     void atFrame(Expr* e) {
         const std::string name(e->name);
+        if (isCamera(name)) {
+            expr(e->operands[0]);
+            fail(e, e->loc, cameraUse(name + "@(...)"));
+            return;
+        }
         const int u = findUniform(name);
         Expr*& f = e->operands[0];
         expr(f);
@@ -908,6 +928,22 @@ private:
 
     void member(Expr* e) {
         Expr* obj = e->operands[0];
+        if (isCameraExpr(obj)) {
+            const auto m = std::find(std::begin(kCameraMembers), std::end(kCameraMembers), e->name);
+            if (m == std::end(kCameraMembers)) {
+                if (obj->kind == ExprKind::AtFrame) expr(obj->operands[0]);
+                fail(e, e->loc, "a camera has no '." + std::string(e->name) + "'; it has .rotation (dmat3, camera -> world), "
+                                ".position (dvec3), .focal and .haperture (double, mm)");
+                return;
+            }
+            std::array<Expr*, 4> parts{};
+            if (!cameraParts(obj, parts)) {
+                e->type = kError;
+                return;
+            }
+            *e = *parts[static_cast<std::size_t>(m - std::begin(kCameraMembers))];
+            return;
+        }
         desugarIn(obj);
         if (obj->kind == ExprKind::Member) desugarIn(obj->operands[0]);
         if (isOutForm(e)) {
@@ -1149,6 +1185,8 @@ private:
         }
         if (isInputCall(e)) return sample(e, e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});  // bare: rgba
         if (auto t = parseTypeName(e->name)) return construct(e, *t);
+        if ((e->name == "project" || e->name == "unproject" || e->name == "rotation") && !functions_.count(e->name))
+            return cameraCall(e);
         const bool voidOk = voidCallOk_;  // only this call may be void, not one in its arguments
         voidCallOk_ = false;
         for (Expr*& a : e->operands) expr(a);
@@ -1176,12 +1214,157 @@ private:
         fail(e, e->loc, "unknown function " + quoted(e->name) + didYouMean(e->name, fns));
     }
 
+    // ---- cameras (camera.h) -----------------------------------------------------------------
+
+    // A camera param's name (`param camera cam;`), not hidden by a local.
+    bool isCamera(std::string_view n) const {
+        if (findLocal(n) >= 0) return false;
+        return std::any_of(ast_.params.begin(), ast_.params.end(), [&](const ParamDecl& p) { return p.camera && p.name == n; });
+    }
+    bool isCameraExpr(const Expr* e) const {
+        return (e->kind == ExprKind::Name || e->kind == ExprKind::AtFrame) && isCamera(e->name);
+    }
+    static std::string cameraUse(std::string_view what) {
+        return quoted(what) + " is a camera, not a value: use it in project(cam, P) or unproject(cam, px, py, depth), "
+               "or read cam.rotation, cam.position, cam.focal, cam.haperture";
+    }
+
+    // The camera's four uniforms (rotation, position, focal, haperture) as typed expressions: plain
+    // reads for `cam`, reads of the per-frame tables for `cam@(f)` (the frame is checked and typed
+    // once, then shared).
+    bool cameraParts(Expr* c, std::array<Expr*, 4>& parts) {
+        const std::string cam(c->name);
+        if (c->kind == ExprKind::Name) {
+            for (std::size_t m = 0; m < parts.size(); ++m) {
+                const int u = findUniform(cameraMemberName(cam, m));
+                Expr* n = ast_.newExpr(ExprKind::Name, c->loc);
+                n->name = host_.uniforms[static_cast<std::size_t>(u)].name;
+                n->ref = NameRef::Uniform;
+                n->refIndex = u;
+                n->type = host_.uniforms[static_cast<std::size_t>(u)].type;
+                parts[m] = n;
+            }
+            return true;
+        }
+        Expr* first = ast_.newExpr(ExprKind::AtFrame, c->loc);
+        first->name = host_.uniforms[static_cast<std::size_t>(findUniform(cameraMemberName(cam, 0)))].name;
+        first->operands = {c->operands[0]};
+        atFrame(first);
+        if (isError(first->type)) return false;
+        parts[0] = first;
+        Expr* idx = first->operands[1];  // f - @frame0
+        for (std::size_t m = 1; m < parts.size(); ++m) {
+            const int table = findUniform(cameraMemberName(cam, m) + "@frames");
+            const UniformDecl& d = host_.uniforms[static_cast<std::size_t>(table)];
+            Expr* base = ast_.newExpr(ExprKind::Name, c->loc);
+            base->name = d.name;
+            base->ref = NameRef::Uniform;
+            base->refIndex = table;
+            base->type = d.type;
+            Expr* ix = ast_.newExpr(ExprKind::Index, c->loc);
+            ix->operands = {base, idx};
+            ix->ref = NameRef::Uniform;
+            ix->refIndex = table;
+            ix->type = d.type;
+            parts[m] = ix;
+        }
+        return true;
+    }
+
+    // project(cam, P) -> dvec3(px, py, depth); unproject(cam, px, py, depth) -> world dvec3;
+    // rotation(angles[, order]) -> mat3 (dmat3 for dvec3 angles), degrees, default order zxy.
+    void cameraCall(Expr* e) {
+        const std::string fn(e->name);
+        auto typeRest = [&](std::size_t from) {
+            bool ok = true;
+            for (std::size_t i = from; i < e->operands.size(); ++i) {
+                expr(e->operands[i]);
+                ok = !isError(e->operands[i]->type) && ok;
+            }
+            return ok;
+        };
+        if (fn == "rotation") {
+            e->builtin = static_cast<int>(BuiltinFn::Rotation);
+            e->refIndex = static_cast<int>(kDefaultRotOrder);
+            if (e->operands.size() == 2 && e->operands[1]->kind == ExprKind::Name && findLocal(e->operands[1]->name) < 0) {
+                if (auto o = parseRotOrder(e->operands[1]->name)) {
+                    e->refIndex = static_cast<int>(*o);
+                    e->operands.pop_back();
+                } else {
+                    std::vector<std::string> names(std::begin(kRotOrderNames), std::end(kRotOrderNames));
+                    fail(e, e->operands[1]->loc, "unknown rotation order " + quoted(e->operands[1]->name) + didYouMean(e->operands[1]->name, names) +
+                                                     " (xyz, xzy, yxz, yzx, zxy or zyx)");
+                    return;
+                }
+            }
+            if (e->operands.size() != 1) {
+                typeRest(0);
+                fail(e, e->loc, "'rotation' takes angles in degrees and optionally an order: rotation(vec3(rx, ry, rz)) or rotation(r, xzy)");
+                return;
+            }
+            if (!typeRest(0)) {
+                e->type = kError;
+                return;
+            }
+            Expr*& a = e->operands[0];
+            finish(a);
+            if (!(a->type.isVector() && a->type.rows == 3 && a->type.isReal())) {
+                fail(e, a->loc, "'rotation' needs a vec3 or dvec3 of angles in degrees, found " + withArticle(a->type));
+                return;
+            }
+            e->type = Type::mat3(a->type.scalar);
+            return;
+        }
+        const bool project = fn == "project";
+        const std::size_t want = project ? 2 : 4;
+        const char* usage = project ? "project(cam, P) or project(cam@(f), P), with P a world position (dvec3)"
+                                    : "unproject(cam, px, py, depth), with a pixel position and the depth along the view axis";
+        if (e->operands.empty() || !isCameraExpr(e->operands[0])) {
+            typeRest(e->operands.empty() || e->operands[0]->kind == ExprKind::Name ? 1 : 0);
+            fail(e, e->operands.empty() ? e->loc : e->operands[0]->loc,
+                 quoted(fn) + " needs a camera param first (declare `param camera cam;`): " + usage);
+            return;
+        }
+        if (e->operands.size() != want) {
+            typeRest(1);
+            fail(e, e->loc, quoted(fn) + " takes " + std::to_string(want) + " arguments: " + usage);
+            return;
+        }
+        std::array<Expr*, 4> parts{};
+        const bool camOk = cameraParts(e->operands[0], parts);
+        if (!typeRest(1) || !camOk) {
+            e->type = kError;
+            return;
+        }
+        std::vector<Expr*> ops(parts.begin(), parts.end());
+        bool ok = true;
+        if (project) {
+            ok = assignable(e->operands[1], Type::vec(Scalar::Double, 3), e->operands[1]->loc, "the point of 'project'");
+            ops.push_back(e->operands[1]);
+        } else {
+            const char* what[] = {"px of 'unproject'", "py of 'unproject'", "the depth of 'unproject'"};
+            for (std::size_t i = 1; i < 4; ++i) {
+                ok = assignable(e->operands[i], Type::doubleType(), e->operands[i]->loc, what[i - 1]) && ok;
+                ops.push_back(e->operands[i]);
+            }
+        }
+        if (!ok) {
+            e->type = kError;
+            return;
+        }
+        e->operands = std::move(ops);
+        e->builtin = static_cast<int>(project ? BuiltinFn::Project : BuiltinFn::Unproject);
+        e->type = Type::vec(Scalar::Double, 3);
+    }
+
     // What a user function's or parameter's name would clash with ("" if free).
     std::string clashOf(std::string_view n) const {
         if (builtinVar(n) || n == "in" || n == "out") return "a built-in value";
         if (findInput(n) >= 0) return "an input";
         if (const int u = findUniform(n); u >= 0) return host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
-        if (parseTypeName(n) || n == "void") return "a type";
+        if (isCamera(n)) return "a param";
+        if (parseTypeName(n) || n == "void" || n == "camera") return "a type";
+        if (parseRotOrder(n)) return "a rotation order";
         if (builtinFn(n) || n == "write") return "a built-in function";
         if (parseFilter(n)) return "a filter";
         return {};
@@ -1398,6 +1581,7 @@ private:
             if (auto t = unifyArgs(e, true)) e->type = *t;
             return;
         case BuiltinFn::Lerp5: return;  // never looked up by name (builtinFn finds Lerp)
+        case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation: return;  // cameraCall
         case BuiltinFn::Length: case BuiltinFn::Normalize:
             if (!arity(1) || !vectorArg(e->operands[0])) return;
             e->type = fn == BuiltinFn::Length ? e->operands[0]->type.element() : e->operands[0]->type;
