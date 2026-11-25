@@ -45,13 +45,15 @@ enum class BuiltinFn {
     Atan2, Pow, Min, Max, Step, Mod,                               // componentwise, two arguments
     Clamp, Lerp, Mix, Smoothstep,                                  // componentwise, three arguments
     Dot, Cross, Length, Normalize, Transpose,
+    Lerp5, Fit,                                                    // componentwise, five arguments
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
     "atan2", "pow", "min", "max", "step", "mod",
     "clamp", "lerp", "mix", "smoothstep",
     "dot", "cross", "length", "normalize", "transpose",
+    "lerp", "fit",  // Lerp5: lerp with five arguments (sema picks it by count; lookups find Lerp first)
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Transpose) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Fit) + 1);
 
 }  // namespace tc::expr

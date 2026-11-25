@@ -1257,10 +1257,27 @@ private:
             if (!arity(3)) return;
             if (auto t = unifyArgs(e, false)) e->type = *t;
             return;
-        case BuiltinFn::Lerp: case BuiltinFn::Mix: case BuiltinFn::Smoothstep:
+        case BuiltinFn::Lerp:
+            if (n == 5) {  // lerp(a, b, c, d, t): the line through (a, b) and (c, d) at t (Nuke's)
+                e->builtin = static_cast<int>(BuiltinFn::Lerp5);
+                if (auto t = unifyArgs(e, true)) e->type = *t;
+                return;
+            }
+            if (n != 3) {
+                fail(e, e->loc, "'lerp' takes 3 arguments (a, b, t) or 5 (a, b, c, d, t), got " + std::to_string(n));
+                return;
+            }
+            if (auto t = unifyArgs(e, true)) e->type = *t;
+            return;
+        case BuiltinFn::Mix: case BuiltinFn::Smoothstep:
             if (!arity(3)) return;
             if (auto t = unifyArgs(e, true)) e->type = *t;
             return;
+        case BuiltinFn::Fit:
+            if (!arity(5)) return;
+            if (auto t = unifyArgs(e, true)) e->type = *t;
+            return;
+        case BuiltinFn::Lerp5: return;  // never looked up by name (builtinFn finds Lerp)
         case BuiltinFn::Length: case BuiltinFn::Normalize:
             if (!arity(1) || !vectorArg(e->operands[0])) return;
             e->type = fn == BuiltinFn::Length ? e->operands[0]->type.element() : e->operands[0]->type;
