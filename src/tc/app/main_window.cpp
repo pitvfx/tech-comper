@@ -12,7 +12,9 @@
 #include <QMenuBar>
 #include <QProgressDialog>
 #include <QStatusBar>
+#include <QShortcut>
 #include <QSpinBox>
+#include <QVBoxLayout>
 #include <QSplitter>
 #include <QTimer>
 #include <QToolBar>
@@ -22,6 +24,7 @@
 #include "tc/app/node_item.h"
 #include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
+#include "tc/app/timeline.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/nodes/expression.h"
@@ -49,8 +52,15 @@ MainWindow::MainWindow(QWidget* parent)
     scene_ = new NodeGraphScene(*graph_, this);
     view_ = new NodeGraphView(scene_);
     viewer_ = new ViewerPanel(*evaluator_);
+    timeline_ = new Timeline;
+    auto* top = new QWidget;  // the viewer with its timeline under it
+    auto* topLayout = new QVBoxLayout(top);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(0);
+    topLayout->addWidget(viewer_, 1);
+    topLayout->addWidget(timeline_);
     auto* split = new QSplitter(Qt::Vertical, this);
-    split->addWidget(viewer_);
+    split->addWidget(top);
     split->addWidget(view_);
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 2);
@@ -77,20 +87,30 @@ MainWindow::MainWindow(QWidget* parent)
     connect(properties_, &PropertiesBin::renderRequested, this, [this](io::Write* w) { renderWrites({w}); });
 #endif
 
-    auto* bar = addToolBar("Frame");
-    bar->setObjectName("frame");
-    bar->addWidget(new QLabel(" Frame "));
-    auto* frame = new QSpinBox;
-    frame_ = frame;
-    frame->setObjectName("frame");
-    frame->setRange(-100000, 100000);
-    frame->setValue(1);
-    bar->addWidget(frame);
-    connect(frame, qOverload<int>(&QSpinBox::valueChanged), this, [this](int f) {
+    // The timeline drives the frame everywhere; playback renders frame by frame on this thread.
+    connect(timeline_, &Timeline::frameChanged, this, [this](int f) {
         scene_->setFrame(f);
         properties_->setFrame(f);
         viewer_->setFrame(f);
     });
+    connect(timeline_, &Timeline::playingChanged, this, [this](bool playing) { viewer_->viewer()->setPlaying(playing); });
+    connect(timeline_, &Timeline::settingsChanged, this, [this] { setModified(true); });
+    connect(viewer_->viewer(), &ViewerWidget::rendered, this, [this] {
+        timeline_->setCachedFrames(viewer_->viewer()->cachedFrames(timeline_->first(), timeline_->last()));
+    });
+    // Playback keys where they can't clash with typing: in the viewer and the node graph.
+    for (QWidget* w : {static_cast<QWidget*>(viewer_), static_cast<QWidget*>(view_)}) {
+        auto key = [&](QKeySequence k, auto fn) {
+            auto* sc = new QShortcut(k, w);
+            sc->setContext(Qt::WidgetWithChildrenShortcut);
+            connect(sc, &QShortcut::activated, timeline_, fn);
+        };
+        key(QKeySequence(Qt::Key_Space), &Timeline::togglePlay);
+        key(QKeySequence(Qt::Key_Right), &Timeline::stepForward);
+        key(QKeySequence(Qt::Key_Left), &Timeline::stepBackward);
+        key(QKeySequence(Qt::Key_Home), &Timeline::toFirst);
+        key(QKeySequence(Qt::Key_End), &Timeline::toLast);
+    }
 
     QMenu* file = menuBar()->addMenu("&File");
     file->addAction("&New", this, &MainWindow::newScene, QKeySequence::New);
@@ -181,11 +201,15 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
     loading_ = true;
     clearGraph();
     const auto r = scene::loadFile(path.toStdString(), *graph_);
+    timeline_->pause();
+    timeline_->setRange(r.ui.first, r.ui.last);
+    timeline_->setFps(r.ui.fps);
+    timeline_->setLoop(r.ui.loop);
+    timeline_->setFrame(static_cast<int>(std::lround(r.ui.frame)));
     loading_ = false;
     file_ = path;
     setModified(false);
     updateTitle();
-    if (frame_) frame_->setValue(static_cast<int>(std::lround(r.ui.frame)));
     scene_->clearSelection();
     viewer_->showNode(nullptr);
     if (graph::Node* n = graph_->find(r.ui.viewed)) {
@@ -204,7 +228,11 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
 
 bool MainWindow::saveFile(const QString& path, bool quiet) {
     scene::SceneUi ui;
-    ui.frame = frame_ ? frame_->value() : 1.0;
+    ui.frame = timeline_->frame();
+    ui.first = timeline_->first();
+    ui.last = timeline_->last();
+    ui.fps = timeline_->fps();
+    ui.loop = timeline_->loops();
     if (graph::Node* shown = viewer_->viewer()->node()) ui.viewed = shown->name();
     const std::string err = scene::saveFile(path.toStdString(), *graph_, ui);
     if (!err.empty()) {

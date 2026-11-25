@@ -8,10 +8,13 @@
 
 #include <array>
 #include <cstdint>
+#include <list>
+#include <unordered_map>
 #include <optional>
 #include <vector>
 
 #include "tc/core/box.h"
+#include "tc/core/hash.h"
 #include "tc/image/image_buffer.h"
 #include "tc/graph/node.h"
 #include "tc/image/tile_view.h"
@@ -65,6 +68,19 @@ public:
     QRgb displayed(int x, int y) const;
     // Sets the zoom (screen pixels per image pixel) keeping image point `at` (y up) at the view's centre.
     void setView(double zoom, QPointF at);
+
+    // Display cache: finished images by (the node's cache key at the frame, the visible region and
+    // step, channel, exposure, gamma), up to kCacheBytes, least recently used first out. A frame
+    // shown again (playback, scrubbing back) is a lookup, not a render. Its pixel values aren't
+    // kept: hovering over a cached image renders it again (not while playing) for the inspector.
+    static constexpr std::size_t kCacheBytes = std::size_t{512} << 20;
+    // Frames of [first, last] the cache can show as the view is now (the timeline marks them).
+    std::vector<int> cachedFrames(int first, int last) const;
+    // The last refresh came from the display cache.
+    bool fromCache() const { return fromCache_; }
+    // While playing, hovering doesn't render cached frames again.
+    void setPlaying(bool playing) { playing_ = playing; }
+    void clearCache();
     const QString& message() const { return message_; }
     double renderMs() const { return renderMs_; }
     QStringList channels() const { return channels_; }  // of the node shown
@@ -91,9 +107,13 @@ protected:
 
 private:
     void rebuildDisplay();  // view_ / samples_ -> image_, with the display settings
+    void redisplay();       // after a display setting changed
     void buildLut();
-    // Renders what's visible now (at the step the zoom asks for).
-    void renderVisible();
+    // Renders what's visible now (at the step the zoom asks for); from the display cache when it
+    // has the image, unless `force` (the inspector needs the values).
+    void renderVisible(bool force = false);
+    core::Hash cacheKey(double frame, int step, const core::Box2i& region) const;
+    void storeInCache();
     // After a zoom, pan or resize: renders later in this event-loop turn if new pixels show.
     void viewChanged();
     int wantedStep() const;
@@ -118,6 +138,19 @@ private:
     int step_ = 1;
     bool renderPending_ = false;
     bool rendered_ = false;  // shown_ / step_ are valid for the node and frame
+    bool fromCache_ = false;  // image_ came from the display cache: view_ / samples_ are empty
+    bool playing_ = false;
+    core::Hash shownKey_ = 0;
+    struct CacheEntry {
+        QImage image;
+        QStringList channels;
+        core::Box2i shown, sampleBox;
+        int step = 1;
+        std::list<core::Hash>::iterator lru;
+    };
+    std::unordered_map<core::Hash, CacheEntry> cache_;
+    std::list<core::Hash> lru_;  // most recent first
+    std::size_t cacheBytes_ = 0;
     QStringList channels_;
     QImage image_;
     QString message_;

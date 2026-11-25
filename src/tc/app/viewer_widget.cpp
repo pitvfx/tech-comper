@@ -44,21 +44,33 @@ void ViewerWidget::setFrame(double frame) {
 
 void ViewerWidget::setChannel(const QString& channel) {
     channel_ = channel;
-    rebuildDisplay();
-    update();
+    redisplay();
 }
 
 void ViewerWidget::setExposure(double stops) {
     exposure_ = stops;
     buildLut();
-    rebuildDisplay();
-    update();
+    redisplay();
 }
 
 void ViewerWidget::setGamma(double gamma) {
     gamma_ = std::max(0.01, gamma);
     buildLut();
+    redisplay();
+}
+
+void ViewerWidget::redisplay() {
+    // A cached image has no pixel values to convert again: look up or render the new look.
+    if (fromCache_) return renderVisible();
     rebuildDisplay();
+    if (rendered_ && node_) {
+        try {
+            shownKey_ = cacheKey(frame_, step_, shown_);
+            storeInCache();
+        } catch (const std::exception&) {
+            shownKey_ = 0;
+        }
+    }
     update();
 }
 
@@ -116,12 +128,57 @@ core::Box2i ViewerWidget::visibleBox() const {
     return v.intersect(box_);
 }
 
-void ViewerWidget::renderVisible() {
+core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& region) const {
+    core::Hasher h;
+    h.add(evaluator_.nodeHash(*node_, graph::RenderContext{frame}));
+    h.add(step).add(region).add(channel_.toStdString()).add(exposure_).add(gamma_);
+    return h.value();
+}
+
+void ViewerWidget::storeInCache() {
+    if (!rendered_ || image_.isNull() || shownKey_ == 0) return;
+    if (auto it = cache_.find(shownKey_); it != cache_.end()) {
+        cacheBytes_ -= std::size_t(it->second.image.sizeInBytes());
+        lru_.erase(it->second.lru);
+        cache_.erase(it);
+    }
+    lru_.push_front(shownKey_);
+    cache_[shownKey_] = CacheEntry{image_, channels_, shown_, sampleBox_, step_, lru_.begin()};
+    cacheBytes_ += std::size_t(image_.sizeInBytes());
+    while (cacheBytes_ > kCacheBytes && lru_.size() > 1) {
+        auto old = cache_.find(lru_.back());
+        cacheBytes_ -= std::size_t(old->second.image.sizeInBytes());
+        cache_.erase(old);
+        lru_.pop_back();
+    }
+}
+
+void ViewerWidget::clearCache() {
+    cache_.clear();
+    lru_.clear();
+    cacheBytes_ = 0;
+}
+
+std::vector<int> ViewerWidget::cachedFrames(int first, int last) const {
+    std::vector<int> out;
+    if (!node_ || !rendered_ || cache_.empty() || last - first > 5000) return out;
+    try {
+        for (int f = first; f <= last; ++f)
+            if (cache_.count(cacheKey(f, step_, shown_))) out.push_back(f);
+    } catch (const std::exception&) {
+        out.clear();
+    }
+    return out;
+}
+
+void ViewerWidget::renderVisible(bool force) {
     renderPending_ = false;
     view_ = image::TileView();
     samples_ = image::ImageBuffer();
     shown_ = sampleBox_ = {};
     rendered_ = false;
+    fromCache_ = false;
+    shownKey_ = 0;
     channels_.clear();
     if (node_ && !box_.empty()) {  // refresh()'s messages come with an empty box
         message_.clear();
@@ -134,6 +191,23 @@ void ViewerWidget::renderVisible() {
         const core::Box2i want = core::Box2i{int(std::floor(a.x())), int(std::floor(a.y())), int(std::ceil(b.x())), int(std::ceil(b.y()))}.intersect(box_);
         const auto t0 = std::chrono::steady_clock::now();
         try {
+            if (!want.empty()) shownKey_ = cacheKey(frame_, step, want);
+            if (auto it = cache_.find(shownKey_); !force && shownKey_ != 0 && it != cache_.end()) {
+                const CacheEntry& c = it->second;
+                lru_.splice(lru_.begin(), lru_, c.lru);
+                image_ = c.image;
+                channels_ = c.channels;
+                shown_ = c.shown;
+                sampleBox_ = c.sampleBox;
+                step_ = c.step;
+                rendered_ = fromCache_ = true;
+                renderMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (auto* e = dynamic_cast<const nodes::Expression*>(node_); e && !e->ok())
+                    message_ = "The script has errors (see Properties): it renders black.";
+                update();
+                Q_EMIT rendered();
+                return;
+            }
             if (!want.empty()) {
                 if (step == 1) {
                     view_ = evaluator_.view(node_, ctx, want);
@@ -153,12 +227,14 @@ void ViewerWidget::renderVisible() {
             samples_ = image::ImageBuffer();
             shown_ = sampleBox_ = {};
             rendered_ = false;
+            shownKey_ = 0;
         }
         renderMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (auto* e = dynamic_cast<const nodes::Expression*>(node_); e && !e->ok())
             message_ = "The script has errors (see Properties): it renders black.";
     }
     rebuildDisplay();
+    storeInCache();
     update();
     Q_EMIT rendered();
 }
@@ -344,6 +420,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
         lastMouse_ = event->pos();
         viewChanged();
     }
+    if (fromCache_ && !playing_) renderVisible(true);  // the inspector needs the values
     const QPointF at = toImage(event->position());
     Q_EMIT hovered(inspect(int(std::floor(at.x())), int(std::floor(at.y()))));
 }

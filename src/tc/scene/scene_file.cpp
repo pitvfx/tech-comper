@@ -85,6 +85,9 @@ Json toJson(const graph::Graph& graph, const SceneUi& ui) {
     Json u = Json::object();
     u.set("frame", ui.frame);
     if (!ui.viewed.empty()) u.set("viewed", ui.viewed);
+    u.set("range", Json(Json::Array{ui.first, ui.last}));
+    u.set("fps", ui.fps);
+    u.set("loop", ui.loop);
     root.set("ui", std::move(u));
     Json list = Json::array();
     for (const graph::Node* n : graph.nodes()) {
@@ -175,6 +178,13 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
         r.warnings.push_back("written by a newer version (" + std::to_string(int(root["tech-comper"].asNumber())) + "); some settings may be lost");
     r.ui.frame = root["ui"]["frame"].asNumber(1.0);
     r.ui.viewed = root["ui"]["viewed"].asString();
+    if (const Json& range = root["ui"]["range"]; range.size() == 2) {
+        r.ui.first = int(range.asArray()[0].asNumber(1.0));
+        r.ui.last = int(range.asArray()[1].asNumber(100.0));
+    }
+    r.ui.fps = root["ui"]["fps"].asNumber(24.0);
+    if (!(r.ui.fps >= 1.0 && r.ui.fps <= 120.0)) r.ui.fps = 24.0;
+    r.ui.loop = root["ui"]["loop"].asBool(true);
 
     // Pass 1: nodes and their settings. Pass 2: connections (every source exists by then).
     struct Made {

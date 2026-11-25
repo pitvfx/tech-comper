@@ -121,4 +121,28 @@ TEST_CASE("Viewer: knob edit to new image, 4K fitted", "[!benchmark][app][viewer
     std::printf("blur9 4K full render (before: what the viewer did): %6.1f ms\n",
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
+
+TEST_CASE("Viewer: playback, rendering and from the display cache", "[!benchmark][app][viewer]") {
+    // 48 frames of a 1080p plate through a 3x3 blur and a grade, in a 960x540 viewer (fitted).
+    tc::render::TileCache cache(std::size_t{4} << 30);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    auto& src = g.create<tc::nodes::Expression>();
+    src.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
+    REQUIRE(src.setSource("out = vec4(float((x + frame * 7) % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("input s;\nparam float gain = 1.2;\nvec3 a = vec3(0.0);\n"
+                        "for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) a += s(x + i, y + j).rgb;\n"
+                        "out.rgb = pow(a / 9.0 * gain, vec3(0.8));").empty());
+    REQUIRE(g.connect(e, 0, &src));
+    tc::app::ViewerWidget viewer(ev);
+    viewer.resize(960, 540);
+    viewer.setNode(&e);
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int f = 1; f <= 48; ++f) viewer.setFrame(f);
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("playback %s: %6.1f fps (%5.2f ms per frame)\n", pass == 0 ? "first pass (renders)" : "second pass (cached)", 48 / s, 1000 * s / 48);
+    }
+}
 #endif
