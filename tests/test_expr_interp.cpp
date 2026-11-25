@@ -672,3 +672,57 @@ TEST_CASE("Windowed neighbourhood reads (JIT) == clamped view reads (interpreter
             (void)fx.run(blur, box, 10, {9, 10}, host, u);
     }
 }
+
+TEST_CASE("User functions: inlined, both backends, arguments evaluated before binding", "[expr][interp][functions]") {
+    Fixture fx;
+    // Arguments are all evaluated before any is bound: f(1, f(2, 3)) = 1 * 10 + (2 * 10 + 3).
+    CHECK(fx.at("float f(float a, float b) { return a * 10.0 + b; }\nreturn vec4(f(1.0, f(2.0, 3.0)));") == 33.0f);
+    // Early returns, loops inside, calls inside loops, functions calling earlier functions.
+    const std::string src =
+        "float sq(float v) { return v * v; }\n"
+        "int firstOver(float limit) {\n"
+        "    for (int i = 0; i < 100; ++i) { if (sq(float(i)) > limit) return i; }\n"
+        "    return -1;\n"
+        "}\n"
+        "double dist(dvec2 a, dvec2 b) { dvec2 d = a - b; return sqrt(dot(d, d)); }\n"
+        "vec3 tint(vec3 c, float k) { if (k <= 0.0) return c; return c * vec3(1.0, k, k * k); }\n"
+        "float acc = 0.0;\n"
+        "for (int j = 0; j < 3; ++j) acc += sq(float(x + j)) * 0.001;\n"
+        "return vec4(float(firstOver(float(x * y))), float(dist(dvec2(double(x), 0.0), dvec2(0.0, double(y)))),\n"
+        "            tint(A(x, y).rgb, float(y) * 0.1 - 0.5).g + acc, 1.0);\n";
+    const auto out = fx.run(src, Box2i{0, 0, 30, 20});  // run() checks the JIT gives the same bits
+    for (int y = 0; y < 20; y += 3)
+        for (int x = 0; x < 30; x += 4) {
+            int first = -1;
+            for (int i = 0; i < 100; ++i)
+                if (float(i) * float(i) > float(x * y)) {
+                    first = i;
+                    break;
+                }
+            CHECK(out.at(0, x, y) == float(first));
+            CHECK(out.at(1, x, y) == float(std::sqrt(double(x) * double(x) + double(y) * double(y))));
+        }
+}
+
+TEST_CASE("User functions: reads through a helper keep their proven ranges (windows), scatters", "[expr][interp][functions]") {
+    Fixture fx;
+    // tap(i, j) reads A at x + i, y + j: inlined, the loop's ranges still bound the read.
+    const std::string blur = "vec4 tap(int i, int j) { return A(x + i, y + j); }\n"
+                             "vec4 s = vec4(0.0);\n"
+                             "for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) s += tap(i, j);\n"
+                             "return s / 25.0;";
+    const CompileResult r = compile(blur, HostInterface{.inputs = {"A"}, .uniforms = {}}, {.jit = false});
+    REQUIRE(r.ok());
+    bool bounded = false;
+    for (const ir::SampleRef& s : r.program->function.samples) bounded = bounded || (s.bounded() && s.bounds.size() > 4);
+    CHECK(bounded);
+    (void)fx.run(blur, Box2i{-25, -15, 20, 12});  // across the ramp's edge: both backends, bit for bit
+
+    // A void function that writes (scatter).
+    const auto acc = fx.splat("void put(float dx, vec4 v) { write(float(x) + 0.5 + dx, float(y) + 0.5, v); }\n"
+                              "put(0.0, vec4(1.0));\nput(1.0, vec4(2.0));",
+                              Box2i{0, 0, 4, 1}, Box2i{0, 0, 5, 1});
+    CHECK(acc[4][0] == 1.0);  // weight at x = 0: the first write only
+    CHECK(acc[4][1] == 2.0);  // x = 1: both
+    CHECK(acc[0][1] == 3.0);  // r: 1 + 2
+}

@@ -11,7 +11,8 @@ work started.
    80 -> 20 ms on 12 threads (360 -> 137 on 1).
 3. Done 2026-11-25: script editor help: syntax highlighting, live checks with underlined
    errors (messages as tooltips), completion with function signatures.
-4. Language: camera helpers, optional inputs and input arrays, user-defined functions.
+4. Language: user functions done 2026-11-25 (inlined; arguments are copies). Next: camera
+   helpers, optional inputs and input arrays.
 5. Background rendering with cancellation (needs evaluator support).
 6. Pipeline: undo with stable node IDs, OCIO, Python bindings.
 
@@ -27,7 +28,7 @@ The sections below hold everything open, in no fixed order.
 - Param UI hints beyond range and label (done): tooltip, hidden, colour pickers for vec3/vec4.
 - Input arrays (`input plates[];`, read as `plates[i](x, y)`), e.g. to average N plates.
 - Optional inputs (unconnected = 0 by declaration; required ones report an error).
-- User-defined functions.
+- User functions, later: `out` / `inout` parameters, array parameters.
 - Knob expressions and links (`gain = other.gain * 2`).
 
 ## Speed

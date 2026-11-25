@@ -171,6 +171,43 @@ TEST_CASE("Sema: lerp with five arguments, fit", "[expr][sema]") {
     CHECK(firstError("float fit = 1.0;") != "<no error>");  // reserved
 }
 
+TEST_CASE("Sema: user functions", "[expr][sema][functions]") {
+    CHECK(firstError("float sq(float v) { return v * v; }\nfloat a = sq(2.0);") == "<no error>");
+    CHECK(firstError("float sq(float v) { return v * v; }\nfloat a = sq(2);") == "<no error>");  // int widens to float
+    CHECK(firstError("float a = sq(2.0);\nfloat sq(float v) { return v * v; }") ==
+          "'sq' is defined further down (line 2); define a function before the code that calls it");
+    CHECK(firstError("float f(float v) { return f(v); }") == "'f' can't call itself: recursion isn't supported");
+    CHECK(firstError("float f(float v) { if (v > 0.0) return v; }") == "'f' must return a float on every path");
+    CHECK(firstError("float f(float v) { if (v > 0.0) return v; else return -v; }") == "<no error>");
+    CHECK(firstError("float f(float v) { return; }") == "'f' must return a float");
+    CHECK(firstError("void f(float v) { return v; }") == "'f' is void: it returns no value; use 'return;'");
+    CHECK(firstError("float sq(float v) { return v * v; }\nfloat a = sq(1.0, 2.0);") == "'sq' takes 1 argument, got 2");
+    CHECK(firstError("float sq(float v) { return v * v; }\ndouble d = 1.0;\nfloat a = sq(d);") ==
+          "argument 1 of 'sq' (v) needs a float, found a double; convert it with float(...)");
+    CHECK(firstError("vec3 f(vec3 c) { return c; }\nvec3 a = f(1.0);") == "argument 1 of 'f' (c) needs a vec3, found a float");
+    CHECK(firstError("void nop() { return; }\nfloat a = 1.0;\nnop();") == "<no error>");
+    CHECK(firstError("void nop() { return; }\nfloat a = nop();") ==
+          "'nop' is void: it returns no value, so it can only be called on its own line");
+    CHECK(firstError("float one() { return 1.0; }\none();") == "the value 'one' returns isn't used; assign it to a variable");
+    // A function sees its parameters, not the script's variables, and can't use out.
+    CHECK(firstError("float k = 2.0;\nfloat f(float v) { return v * k; }") == "unknown name 'k'");
+    CHECK(firstError("float f(float v) { out = vec4(v); return v; }") ==
+          "a function can't use 'out': return the value, and set 'out' in the script");
+    CHECK(firstError("float f(float v) { break; return v; }") == "'break' is only allowed inside a loop");
+    // It does see built-ins, uniforms (params) and inputs.
+    CHECK(firstError("float f(float v) { return v * gain + float(x + offset) + A(x, y).r; }") == "<no error>");
+    // Names.
+    CHECK(firstError("float sin(float v) { return v; }") == "'sin' is a built-in function; pick another name");
+    CHECK(firstError("float A(float v) { return v; }") == "'A' is an input; pick another name");
+    CHECK(firstError("float gain(float v) { return v; }") == "'gain' is a uniform; pick another name");
+    CHECK(firstError("float f(float x) { return x; }") == "'x' is a built-in value; pick another name");
+    CHECK(firstError("float f(float a, float a) { return a; }") == "'a' is already a parameter");
+    CHECK(firstError("float f(float v) { return v; }\nfloat f(float v) { return v; }") == "'f' is already a function (line 1)");
+    CHECK(firstError("float f(float v) { return v; }\nfloat f = 1.0;") == "'f' is a function; pick another name");
+    // The call's type is the function's.
+    CHECK(typedExpr("i + 1") == "(+:int i:int 1:int)");
+}
+
 TEST_CASE("Sema: ** types as pow", "[expr][sema]") {
     CHECK(typedExpr("f ** 2.0") == typedExpr("pow(f, 2.0)").replace(6, 3, "**"));
     CHECK(typedExpr("i ** 2") == typedExpr("pow(i, 2)").replace(6, 3, "**"));

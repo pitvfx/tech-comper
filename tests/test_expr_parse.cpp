@@ -194,3 +194,32 @@ TEST_CASE("closestMatch suggests likely typos only", "[expr][parse]") {
     CHECK(closestMatch("camfocal", names) == "camFocal");
     CHECK(closestMatch("zzz", names).empty());
 }
+
+TEST_CASE("Parser: user functions at the top level", "[expr][parse][functions]") {
+    Diagnostics d;
+    const std::string src = "input src;\nfloat luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+                             "void nothing() { return; }\nparam float gain = 1.0;\nout = vec4(luma(src(x, y).rgb) * gain);";
+    const Ast ast = parse(src, d);
+    INFO(formatDiagnostics(src, d));
+    REQUIRE_FALSE(d.hasErrors());  // params may follow function definitions
+    REQUIRE(ast.functions.size() == 2);
+    CHECK(ast.functions[0].name == "luma");
+    CHECK(ast.functions[0].returnType == Type::floatType());
+    REQUIRE(ast.functions[0].params.size() == 1);
+    CHECK(ast.functions[0].params[0].name == "c");
+    CHECK(ast.functions[0].params[0].type == Type::vec(Scalar::Float, 3));
+    CHECK(ast.functions[1].returnType.isVoid());
+    CHECK(ast.functions[1].params.empty());
+    CHECK(dump(*ast.root->body[0]) == "(func 0)");
+    CHECK(dump(*ast.functions[0].body).starts_with("(block (return (call dot c (call vec3 0.2126"));
+
+    // Not inside blocks; parameters need types; no arrays.
+    CHECK(errors("if (x > 0) { float f(float a) { return a; } }")[0].message ==
+          "functions are defined at the top level of the script, not inside a block or another function");
+    CHECK(errors("float f(a) { return a; }")[0].message == "unknown type 'a'");
+    CHECK(errors("float f(float) { return 1.0; }")[0].message == "expected the parameter's name after its type, found ')'");
+    CHECK(errors("float f(float a[3]) { return a; }")[0].message == "array parameters aren't supported");
+    CHECK(errors("float f(void a) { return 1.0; }")[0].message == "a parameter can't be void");
+    // A variable called like a type-and-name is still a declaration.
+    CHECK(parsed("float a = 1.0;") == "(decl float a 1.0)");
+}

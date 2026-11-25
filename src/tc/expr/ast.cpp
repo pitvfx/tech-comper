@@ -122,6 +122,7 @@ std::string dump(const Stmt& s, bool types) {
     case StmtKind::Break: return "(break)";
     case StmtKind::Continue: return "(continue)";
     case StmtKind::Return: return "(return " + ex(s.value) + ")";
+    case StmtKind::FuncDef: return "(func " + std::to_string(s.func) + ")";
     case StmtKind::Splat: {
         std::string out = "(splat " + std::string(filterName(static_cast<Filter>(s.value->builtin)));
         for (const Expr* o : s.value->operands) out += " " + ex(o);

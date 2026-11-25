@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QPlainTextEdit>
+#include <QHash>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -48,6 +49,8 @@ public:
     // The script's inputs and params (see highlighting).
     const QSet<QString>& inputNames() const { return inputs_; }
     const QSet<QString>& paramNames() const { return params_; }
+    // The script's own functions (name -> signature), from the last check that compiled.
+    const QHash<QString, QString>& functionSignatures() const { return functions_; }
 
     // The names completion offers for `prefix` (in the order shown), and the completer.
     QStringList completions(const QString& prefix) const;
@@ -81,6 +84,7 @@ private:
     expr::Diagnostics diags_;
     bool compiles_ = false, scatter_ = false;
     QSet<QString> inputs_, params_;
+    QHash<QString, QString> functions_;
     QStringList locals_;  // identifiers in the text that aren't built-ins
     ScriptHighlighter* highlighter_;
     QCompleter* completer_;
