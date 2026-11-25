@@ -3,11 +3,13 @@
 #include <stdexcept>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
 
 #include "tc/expr/host.h"
+#include "tc/expr/noise.h"
 
 namespace tc::expr {
 
@@ -543,6 +545,39 @@ private:
             return;
         }
         case Op::Call: {
+            const auto fn = static_cast<BuiltinFn>(in.imm);
+            if (fn == BuiltinFn::Random) {
+                std::uint32_t h = kHashSeed;
+                for (std::uint32_t k = 0; k < in.numOperands; ++k) {
+                    const Slot& s = *reg(op(in, k));
+                    switch (op(in, k).kind) {
+                    case Scalar::Float: h = hashMix(h, std::bit_cast<std::uint32_t>(s.f)); break;
+                    case Scalar::Double: {
+                        const auto bits = std::bit_cast<std::uint64_t>(s.d);
+                        h = hashMix(hashMix(h, std::uint32_t(bits)), std::uint32_t(bits >> 32));
+                        break;
+                    }
+                    default: h = hashMix(h, std::uint32_t(s.i)); break;
+                    }
+                }
+                d->f = hashToUnit(h);
+                return;
+            }
+            if (fn == BuiltinFn::Noise || fn == BuiltinFn::Fbm) {
+                const auto& p = op(in, 0);
+                const std::int32_t octaves = fn == BuiltinFn::Fbm ? reg(op(in, 1))->i : 0;
+                const std::int32_t seed = reg(op(in, in.numOperands - 1))->i;
+                if (p.kind == Scalar::Double) {
+                    double v[3];
+                    for (int c = 0; c < p.comps; ++c) v[c] = reg(p)[c].d;
+                    d->d = noiseD(v, p.comps, seed, octaves);
+                } else {
+                    float v[3];
+                    for (int c = 0; c < p.comps; ++c) v[c] = reg(p)[c].f;
+                    d->f = noiseF(v, p.comps, seed, octaves);
+                }
+                return;
+            }
             const Slot* args[5] = {};
             for (std::uint32_t k = 0; k < in.numOperands && k < 5; ++k) args[k] = reg(op(in, k));
             const int argComps = op(in, 0).comps;

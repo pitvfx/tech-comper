@@ -1,7 +1,7 @@
 # Expression DSL: lexer -> parser -> AST -> sema -> typed SSA IR -> interpreter / LLVM ORC JIT.
 set(_expr_sources
   diagnostic.cpp types.cpp lexer.cpp ast.cpp parser.cpp sema.cpp ir.cpp lower.cpp analysis.cpp
-  kernel_args.cpp filters.cpp camera.cpp interpreter.cpp compile.cpp)
+  kernel_args.cpp filters.cpp camera.cpp noise.cpp interpreter.cpp compile.cpp)
 if(TC_ENABLE_JIT)
   list(APPEND _expr_sources jit.cpp)
 endif()

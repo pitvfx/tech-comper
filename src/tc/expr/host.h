@@ -55,6 +55,9 @@ enum class BuiltinFn {
     Project, Unproject, Rotation,
     // connected(input): rewritten by sema into a read of the input's hidden "<name>@connected" uniform.
     Connected,
+    // noise.h. Random: 1-4 scalars (any kinds) -> float in [0, 1). Noise: [p (float/double,
+    // 1-3 components), seed (int)] -> p's kind. Fbm: [p, octaves (int), seed (int)].
+    Random, Noise, Fbm,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
@@ -64,7 +67,8 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "lerp", "fit",  // Lerp5: lerp with five arguments (sema picks it by count; lookups find Lerp first)
     "project", "unproject", "rotation",
     "connected",
+    "random", "noise", "fbm",
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Connected) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Fbm) + 1);
 
 }  // namespace tc::expr

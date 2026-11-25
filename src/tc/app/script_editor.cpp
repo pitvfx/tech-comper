@@ -193,6 +193,9 @@ QString ScriptEditor::signature(const QString& name) {
         {"unproject", "unproject(cam, px, py, depth)  pixel and depth -> world dvec3"},
         {"rotation", "rotation(angles[, order])  degrees -> mat3; orders xyz ... zxy (default), zyx"},
         {"connected", "connected(input)  true when it is connected: connected(matte), connected(plates[i])"},
+        {"random", "random(a[, b, c, d])  [0, 1) from up to 4 numbers, e.g. random(x, y, frame, seed)"},
+        {"noise", "noise(p[, seed])  gradient noise in about [-1, 1]; p: float, vec2 or vec3"},
+        {"fbm", "fbm(p, octaves[, seed])  layered noise in about [-1, 1]"},
     };
     return s.value(name);
 }
