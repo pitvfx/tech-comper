@@ -145,6 +145,16 @@ TEST_CASE("Script editor: the panel lists the live check and says when it isn't 
     CHECK(n.source() == e->toPlainText().toStdString());
 }
 
+TEST_CASE("Script editor: the script's own functions", "[app][editor]") {
+    ScriptEditor e;
+    e.setPlainText("float luma(vec3 c) { return dot(c, vec3(0.3, 0.6, 0.1)); }\nout = vec4(luma(vec3(1.0)));\n");
+    e.checkNow();
+    REQUIRE(e.compiles());
+    CHECK(e.functionSignatures().value("luma") == "float luma(vec3 c)");
+    CHECK(colourAt(e, posOf(e, "luma(vec3(1")) == colourAt(e, posOf(e, "dot")));  // coloured as a function
+    CHECK(e.completions("lu") == QStringList{"luma"});
+}
+
 TEST_CASE("Script editor: completion", "[app][editor]") {
     ScriptEditor e;
     e.setPlainText("input plate;\nparam float gain = 1.0;\nfloat level = 0.5;\n");

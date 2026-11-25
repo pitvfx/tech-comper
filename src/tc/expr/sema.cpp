@@ -237,9 +237,18 @@ private:
             assign(s, true);
             return;
         }
+        case StmtKind::FuncDef: defineFunction(s); return;
         case StmtKind::ExprStmt:
             if (s->value->kind == ExprKind::Call && s->value->name == "write") {
                 splatStmt(s);
+                return;
+            }
+            if (s->value->kind == ExprKind::Call && functions_.count(s->value->name) && findLocal(s->value->name) < 0) {
+                voidCallOk_ = true;  // a call on its own line: a void function (e.g. one that write()s)
+                expr(s->value);
+                voidCallOk_ = false;
+                if (s->value->ref == NameRef::Function && !s->value->type.isVoid())
+                    d_.error(s->loc, "the value " + quoted(s->value->name) + " returns isn't used; assign it to a variable");
                 return;
             }
             expr(s->value);
@@ -272,6 +281,23 @@ private:
                 d_.error(s->loc, quoted(s->kind == StmtKind::Break ? "break" : "continue") + " is only allowed inside a loop");
             return;
         case StmtKind::Return:
+            if (func_) {  // returns from the function
+                const Type rt = func_->returnType;
+                if (rt.isVoid()) {
+                    if (s->value) {
+                        expr(s->value);
+                        d_.error(s->value->loc, quoted(func_->name) + " is void: it returns no value; use 'return;'");
+                    }
+                    return;
+                }
+                if (!s->value) {
+                    d_.error(s->loc, quoted(func_->name) + " must return " + withArticle(rt));
+                    return;
+                }
+                expr(s->value);
+                assignable(s->value, rt, s->value->loc, "'return' in " + quoted(func_->name));
+                return;
+            }
             if (host_.kind == KernelKind::Splat) {
                 if (s->value) {
                     expr(s->value);
@@ -335,7 +361,7 @@ private:
         else if (parseTypeName(s->name)) clash = "a type";
         else if (builtinFn(s->name)) clash = "a function";
         else if (parseFilter(s->name)) clash = "a filter";
-        else if (s->name == "write") clash = "a function";
+        else if (s->name == "write" || functions_.count(s->name)) clash = "a function";
         if (!clash.empty()) {
             d_.error(s->nameLoc, quoted(s->name) + " is " + clash + "; pick another name");
         } else if (scopes_.back().count(s->name)) {
@@ -846,6 +872,10 @@ private:
 
     // Turn an out form into an Output node over `channels`.
     void output(Expr* e, std::vector<std::string> channels) {
+        if (func_) {
+            fail(e, e->loc, "a function can't use 'out': return the value, and set 'out' in the script");
+            return;
+        }
         if (host_.kind == KernelKind::Splat) {
             fail(e, e->loc, "this script writes pixels with write(...), so it can't also set 'out'");
             return;
@@ -1119,16 +1149,106 @@ private:
         }
         if (isInputCall(e)) return sample(e, e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});  // bare: rgba
         if (auto t = parseTypeName(e->name)) return construct(e, *t);
+        const bool voidOk = voidCallOk_;  // only this call may be void, not one in its arguments
+        voidCallOk_ = false;
         for (Expr*& a : e->operands) expr(a);
+        voidCallOk_ = voidOk;
         for (Expr* a : e->operands)
             if (isError(a->type)) {
                 e->type = kError;
                 return;
             }
+        if (auto it = functions_.find(e->name); it != functions_.end()) return userCall(e, it->second);
+        if (func_ && e->name == func_->name) {
+            fail(e, e->loc, quoted(e->name) + " can't call itself: recursion isn't supported");
+            return;
+        }
         if (auto fn = builtinFn(e->name)) return builtin(e, *fn);
         if (e->name == "**") return builtin(e, BuiltinFn::Pow);  // the operator (parser)
         std::vector<std::string> fns(std::begin(kBuiltinFnNames), std::end(kBuiltinFnNames));
+        for (const auto& [n, i] : functions_) fns.emplace_back(n);
+        for (const FuncDecl& f : ast_.functions)  // defined later in the script: say so
+            if (f.name == e->name) {
+                fail(e, e->loc, quoted(e->name) + " is defined further down (line " + std::to_string(f.nameLoc.line) +
+                                    "); define a function before the code that calls it");
+                return;
+            }
         fail(e, e->loc, "unknown function " + quoted(e->name) + didYouMean(e->name, fns));
+    }
+
+    // What a user function's or parameter's name would clash with ("" if free).
+    std::string clashOf(std::string_view n) const {
+        if (builtinVar(n) || n == "in" || n == "out") return "a built-in value";
+        if (findInput(n) >= 0) return "an input";
+        if (const int u = findUniform(n); u >= 0) return host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
+        if (parseTypeName(n) || n == "void") return "a type";
+        if (builtinFn(n) || n == "write") return "a built-in function";
+        if (parseFilter(n)) return "a filter";
+        return {};
+    }
+
+    void defineFunction(Stmt* s) {
+        FuncDecl& f = ast_.functions[static_cast<std::size_t>(s->func)];
+        const int errorsBefore = d_.errorCount();
+        if (const std::string c = clashOf(f.name); !c.empty()) {
+            d_.error(f.nameLoc, quoted(f.name) + " is " + c + "; pick another name");
+        } else if (auto it = functions_.find(f.name); it != functions_.end()) {
+            d_.error(f.nameLoc, quoted(f.name) + " is already a function (line " +
+                                    std::to_string(ast_.functions[static_cast<std::size_t>(it->second)].nameLoc.line) + ")");
+        }
+        // The body sees its parameters, not the script's variables.
+        auto savedScopes = std::move(scopes_);
+        const int savedLoops = loops_;
+        scopes_.clear();
+        scopes_.emplace_back();
+        loops_ = 0;
+        func_ = &f;
+        for (FuncDecl::Param& p : f.params) {
+            if (const std::string c = clashOf(p.name); !c.empty() || functions_.count(p.name)) {
+                d_.error(p.loc, quoted(p.name) + " is " + (c.empty() ? std::string("a function") : c) + "; pick another name");
+            } else if (scopes_.back().count(p.name)) {
+                d_.error(p.loc, quoted(p.name) + " is already a parameter");
+            }
+            p.varId = static_cast<int>(ast_.varTypes.size());
+            ast_.varTypes.push_back(p.type);
+            scopes_.back()[p.name] = p.varId;
+        }
+        if (!f.returnType.isVoid()) {
+            f.returnVar = static_cast<int>(ast_.varTypes.size());
+            ast_.varTypes.push_back(f.returnType);
+        }
+        block(f.body, false);
+        if (!f.returnType.isVoid() && !terminates(f.body))
+            d_.error(f.nameLoc, quoted(f.name) + " must return " + withArticle(f.returnType) + " on every path");
+        func_ = nullptr;
+        loops_ = savedLoops;
+        scopes_ = std::move(savedScopes);
+        f.ok = d_.errorCount() == errorsBefore;
+        functions_.try_emplace(f.name, s->func);  // callable from here on (even with errors: no cascade)
+    }
+
+    void userCall(Expr* e, int index) {
+        const FuncDecl& f = ast_.functions[static_cast<std::size_t>(index)];
+        e->ref = NameRef::Function;
+        e->refIndex = index;
+        if (e->operands.size() != f.params.size()) {
+            fail(e, e->loc, quoted(f.name) + " takes " + std::to_string(f.params.size()) + " argument" + (f.params.size() == 1 ? "" : "s") +
+                                ", got " + std::to_string(e->operands.size()));
+            return;
+        }
+        bool ok = true;
+        for (std::size_t i = 0; i < f.params.size(); ++i)
+            ok = assignable(e->operands[i], f.params[i].type, e->operands[i]->loc,
+                            "argument " + std::to_string(i + 1) + " of " + quoted(f.name) + " (" + std::string(f.params[i].name) + ")") && ok;
+        if (!ok || !f.ok) {
+            e->type = kError;
+            return;
+        }
+        if (f.returnType.isVoid() && !voidCallOk_) {
+            fail(e, e->loc, quoted(f.name) + " is void: it returns no value, so it can only be called on its own line");
+            return;
+        }
+        e->type = f.returnType;
     }
 
     void construct(Expr* e, Type t) {
@@ -1310,6 +1430,11 @@ private:
     Diagnostics& d_;
     std::vector<std::unordered_map<std::string_view, int>> scopes_;
     int loops_ = 0;
+    // User functions defined so far (callable), the one being checked, and whether the call being
+    // typed may be void (a call on its own line).
+    std::unordered_map<std::string_view, int> functions_;
+    FuncDecl* func_ = nullptr;
+    bool voidCallOk_ = false;
 };
 
 }  // namespace

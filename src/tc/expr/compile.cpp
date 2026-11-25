@@ -67,13 +67,15 @@ std::optional<std::vector<double>> fold(const Expr& e) {
 }
 
 // Does the code write pixels with write(...) anywhere? Then it is a scatter kernel.
-bool callsWrite(const Stmt* s) {
+// The script calls write() (also inside a function it defines): it is a scatter.
+bool callsWrite(const Ast& ast, const Stmt* s) {
     if (!s) return false;
     if (s->kind == StmtKind::ExprStmt && s->value && s->value->kind == ExprKind::Call && s->value->name == "write") return true;
+    if (s->kind == StmtKind::FuncDef) return callsWrite(ast, ast.functions[static_cast<std::size_t>(s->func)].body);
     for (const Stmt* c : s->body)
-        if (callsWrite(c)) return true;
-    return callsWrite(s->thenStmt) || callsWrite(s->elseStmt) || callsWrite(s->initStmt) || callsWrite(s->stepStmt) ||
-           callsWrite(s->loopBody);
+        if (callsWrite(ast, c)) return true;
+    return callsWrite(ast, s->thenStmt) || callsWrite(ast, s->elseStmt) || callsWrite(ast, s->initStmt) || callsWrite(ast, s->stepStmt) ||
+           callsWrite(ast, s->loopBody);
 }
 
 std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics& diags) {
@@ -124,7 +126,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     if (r.diagnostics.hasErrors()) return r;
     // The script's params are uniforms after the host's: the rest of the pipeline sees no difference.
     HostInterface full = host;
-    full.kind = callsWrite(ast.root) ? KernelKind::Splat : KernelKind::Gather;
+    full.kind = callsWrite(ast, ast.root) ? KernelKind::Splat : KernelKind::Gather;
     for (const InputDecl& d : ast.inputs) full.inputs.emplace_back(d.name);
     for (const ParamDecl& d : ast.params) full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
     // `gain@(f)`: per-frame tables of those params, plus the first frame of the tables. The names
@@ -163,6 +165,12 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         pf.exact = ast.paramFrames.exact;
         pf.computed = ast.paramFrames.computed;
         pf.computedAt = ast.paramFrames.computedAt;
+    }
+    for (const FuncDecl& f : ast.functions) {
+        std::string sig = typeName(f.returnType) + " " + std::string(f.name) + "(";
+        for (std::size_t i = 0; i < f.params.size(); ++i)
+            sig += (i ? ", " : "") + typeName(f.params[i].type) + " " + std::string(f.params[i].name);
+        p->functions.emplace_back(std::string(f.name), sig + ")");
     }
     p->function = lower(ast, full);
     analyzeUniformity(p->function);

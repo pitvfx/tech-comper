@@ -1,5 +1,6 @@
 #include "tc/expr/parser.h"
 
+#include <algorithm>
 #include <charconv>
 #include <string>
 #include <system_error>
@@ -25,8 +26,13 @@ public:
                 ++pos_;
                 continue;
             }
+            if (startsFunction()) {
+                if (Stmt* f = functionOrRecover()) root->body.push_back(f);
+                continue;
+            }
             if (at(Tok::Param) || at(Tok::Input)) {
-                if (!root->body.empty())
+                const bool code = std::any_of(root->body.begin(), root->body.end(), [](const Stmt* s) { return s->kind != StmtKind::FuncDef; });
+                if (code)
                     diags_.error(cur().loc, std::string(at(Tok::Param) ? "params" : "inputs") +
                                                 " go at the top of the script, before the code");
                 if (at(Tok::Param)) paramOrRecover();
@@ -120,6 +126,57 @@ private:
             return statement();
         } catch (const ParseError&) {
             if (pos_ == start && !at(Tok::End) && !at(Tok::RBrace)) ++pos_;  // always make progress
+            synchronize();
+            return nullptr;
+        }
+    }
+
+    // `type name (` or `void name (`: a function definition.
+    bool startsFunction() const {
+        return at(Tok::Ident) && (cur().text == "void" || parseTypeName(cur().text)) && peekTok(1).kind == Tok::Ident &&
+               peekTok(2).kind == Tok::LParen;
+    }
+
+    // type name '(' [type name {',' type name}] ')' block
+    Stmt* functionOrRecover() {
+        const std::size_t start = pos_;
+        try {
+            FuncDecl f;
+            f.loc = cur().loc;
+            f.returnType = cur().text == "void" ? Type::voidType() : *parseTypeName(cur().text);
+            ++pos_;
+            f.nameLoc = cur().loc;
+            f.name = cur().text;
+            ++pos_;
+            expect(Tok::LParen);
+            if (!at(Tok::RParen)) {
+                do {
+                    FuncDecl::Param p;
+                    p.loc = cur().loc;
+                    if (!at(Tok::Ident)) error(cur().loc, "expected a parameter's type, found " + found());
+                    if (cur().text == "void") error(cur().loc, "a parameter can't be void");
+                    const auto t = parseTypeName(cur().text);
+                    if (!t) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
+                    p.type = *t;
+                    ++pos_;
+                    if (!at(Tok::Ident)) error(cur().loc, "expected the parameter's name after its type, found " + found());
+                    p.name = cur().text;
+                    ++pos_;
+                    if (at(Tok::LBracket)) error(cur().loc, "array parameters aren't supported");
+                    f.params.push_back(p);
+                } while (accept(Tok::Comma));
+            }
+            expect(Tok::RParen, "to close the parameter list");
+            if (!at(Tok::LBrace)) error(cur().loc, "expected '{' to start the function's body, found " + found());
+            ++depth_;
+            f.body = block();
+            --depth_;
+            Stmt* s = ast_.newStmt(StmtKind::FuncDef, f.loc);
+            s->func = static_cast<int>(ast_.functions.size());
+            ast_.functions.push_back(std::move(f));
+            return s;
+        } catch (const ParseError&) {
+            if (pos_ == start && !at(Tok::End)) ++pos_;
             synchronize();
             return nullptr;
         }
@@ -288,6 +345,9 @@ private:
         case Tok::Else: error(loc, "'else' without a matching 'if'");
         case Tok::Param: error(loc, "params go at the top of the script, not inside a block");
         case Tok::Input: error(loc, "inputs go at the top of the script, not inside a block");
+        case Tok::Ident:
+            if (startsFunction()) error(loc, "functions are defined at the top level of the script, not inside a block or another function");
+            [[fallthrough]];
         default: {
             Stmt* s = simpleStatement();
             expect(Tok::Semi);

@@ -73,10 +73,11 @@ public:
         for (const QString& f : filterNames()) kinds_.insert(f, FilterName);
     }
 
-    void setNames(const QSet<QString>& inputs, const QSet<QString>& params) {
-        if (inputs == inputs_ && params == params_) return;
+    void setNames(const QSet<QString>& inputs, const QSet<QString>& params, const QSet<QString>& functions) {
+        if (inputs == inputs_ && params == params_ && functions == functions_) return;
         inputs_ = inputs;
         params_ = params;
+        functions_ = functions;
         rehighlight();
     }
 
@@ -155,6 +156,7 @@ protected:
                 if (!member) {
                     if (inputs_.contains(word)) setFormat(i, j - i, formatOf(Input));
                     else if (params_.contains(word)) setFormat(i, j - i, formatOf(Param));
+                    else if (functions_.contains(word)) setFormat(i, j - i, formatOf(Function));
                     else if (auto it = kinds_.find(word); it != kinds_.end()) setFormat(i, j - i, formatOf(*it));
                 }
                 i = j;
@@ -166,7 +168,7 @@ protected:
 
 private:
     QHash<QString, int> kinds_;
-    QSet<QString> inputs_, params_;
+    QSet<QString> inputs_, params_, functions_;
 };
 
 QString ScriptEditor::signature(const QString& name) {
@@ -227,6 +229,8 @@ void ScriptEditor::checkNow() {
     if (r.ok()) {
         for (const std::string& in : r.program->function.inputNames) inputs_.insert(QString::fromStdString(in));
         for (const expr::ParamInfo& p : r.program->params) params_.insert(QString::fromStdString(p.name));
+        functions_.clear();
+        for (const auto& [name, sig] : r.program->functions) functions_.insert(QString::fromStdString(name), QString::fromStdString(sig));
     } else {
         // The declarations as written (`input a, b;`, `param float gain ...`), so names keep their
         // colour while the script has an error elsewhere.
@@ -238,7 +242,8 @@ void ScriptEditor::checkNow() {
         for (auto it = paramDecl.globalMatch(text); it.hasNext();) params_.insert(it.next().captured(1));
         for (const std::string& in : host_.inputs) inputs_.insert(QString::fromStdString(in));
     }
-    highlighter_->setNames(inputs_, params_);
+    const QList<QString> fnNames = functions_.keys();
+    highlighter_->setNames(inputs_, params_, QSet<QString>(fnNames.begin(), fnNames.end()));
     // Locals: the other identifiers in the text.
     QSet<QString> seen;
     locals_.clear();
@@ -309,7 +314,7 @@ bool ScriptEditor::event(QEvent* e) {
         if (tip.isEmpty()) {  // a built-in function: its signature
             QTextCursor w = c;
             w.select(QTextCursor::WordUnderCursor);
-            tip = signature(w.selectedText());
+            tip = functions_.value(w.selectedText(), signature(w.selectedText()));
         }
         if (tip.isEmpty()) QToolTip::hideText();
         else QToolTip::showText(help->globalPos(), tip, this);
@@ -334,6 +339,11 @@ void ScriptEditor::rebuildModel() {
     ps.sort();
     add(ins, "input");
     add(ps, "param");
+    for (auto it = functions_.begin(); it != functions_.end(); ++it)
+        if (!label.contains(it.key())) {
+            names << it.key();
+            label.insert(it.key(), it.value());
+        }
     add(functionNames(), "function");
     add(variableNames(), "built-in");
     add(keywords(), "keyword");

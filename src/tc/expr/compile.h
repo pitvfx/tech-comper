@@ -55,6 +55,8 @@ struct Program {
     ParamFrames paramFrames;
     ir::Function function;
     std::vector<InputAccess> access;  // per input
+    // The script's own functions: name and signature ("float luma(vec3 c)"), in definition order.
+    std::vector<std::pair<std::string, std::string>> functions;
     InterpCode interp;
     std::shared_ptr<const JitKernel> jit;  // null without the JIT (or if it failed: then a warning says so)
     bool splatUsesDepth = false;           // a splat kernel with depth-tested splats: runs in two passes

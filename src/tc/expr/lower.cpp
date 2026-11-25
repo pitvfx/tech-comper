@@ -264,6 +264,11 @@ private:
     struct LoopTargets {
         BlockId continueTo, breakTo;
     };
+    struct CallTarget {
+        BlockId exit;
+        int returnVar;
+    };
+    std::vector<CallTarget> calls_;  // inlined user functions being lowered, innermost last
 
     void stmt(const Stmt* s) {
         switch (s->kind) {
@@ -340,6 +345,12 @@ private:
             startUnreachable();
             return;
         case StmtKind::Return:
+            if (!calls_.empty()) {  // from an inlined function: its result, then its exit
+                if (s->value && calls_.back().returnVar >= 0) writeVar(calls_.back().returnVar, cur_, expr(s->value));
+                emitBr(calls_.back().exit);
+                startUnreachable();
+                return;
+            }
             if (kind_ == KernelKind::Splat) {
                 emit(Op::Ret, Type::voidType(), {}, s->loc);
             } else {
@@ -357,8 +368,11 @@ private:
             emit(Op::Splat, Type::voidType(), std::move(args), s->loc, s->value->builtin);
             return;
         }
-        case StmtKind::IncDec:    // rewritten to Assign by sema
-        case StmtKind::ExprStmt:  // rejected by sema
+        case StmtKind::FuncDef: return;  // inlined where called
+        case StmtKind::ExprStmt:         // sema allows only calls of user functions here
+            expr(s->value);
+            return;
+        case StmtKind::IncDec:  // rewritten to Assign by sema
             assert(false && "unexpected statement after sema");
             return;
         }
@@ -393,6 +407,7 @@ private:
         case ExprKind::Call: {
             std::vector<ValueId> args;
             for (const Expr* a : e->operands) args.push_back(expr(a));
+            if (e->ref == NameRef::Function) return inlineCall(e, args);
             return emit(Op::Call, e->type, std::move(args), e->loc, e->builtin);
         }
         case ExprKind::Member:
@@ -436,6 +451,23 @@ private:
         }
         }
         return kNone;
+    }
+
+    // A user function's body, inlined at the call: the arguments (all evaluated first, so a call
+    // in another argument can't overwrite them) become its parameters, and each `return` jumps to
+    // a block after the body with the result in the function's return variable. No recursion
+    // (sema), so a function is never inside its own inlining.
+    ValueId inlineCall(const Expr* e, const std::vector<ValueId>& args) {
+        const FuncDecl& f = ast_.functions[static_cast<std::size_t>(e->refIndex)];
+        for (std::size_t i = 0; i < f.params.size(); ++i) writeVar(f.params[i].varId, cur_, args[i]);
+        const BlockId exit = newBlock();
+        calls_.push_back({exit, f.returnVar});
+        stmt(f.body);
+        emitBr(exit);  // falling off the end (void functions; unreachable otherwise)
+        calls_.pop_back();
+        seal(exit);
+        cur_ = exit;
+        return f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
     }
 
     ValueId binary(const Expr* e) {

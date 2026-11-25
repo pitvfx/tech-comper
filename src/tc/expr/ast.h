@@ -22,7 +22,8 @@ enum class ExprKind { IntLit, RealLit, BoolLit, Name, Unary, Binary, Ternary, Ca
                       Convert, Construct, Sample, Output, AtFrame };
 
 // What a Name refers to, resolved by sema.
-enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input };
+// Function: a Call of a user function (refIndex = its index in Ast::functions).
+enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input, Function };
 
 // How sema typed a '*': componentwise (both operands the same type) or a matrix product.
 enum class MulKind : std::uint8_t { Componentwise, MatVec, VecMat, MatMat };
@@ -70,7 +71,9 @@ struct Expr {
 
 // Splat is created by sema from an ExprStmt `splat(...)`: value = the call, with operands
 // [px, py, value (dvec4), weight (double)] and builtin = the Filter.
-enum class StmtKind { Block, VarDecl, Assign, IncDec, ExprStmt, If, For, While, Break, Continue, Return, Splat };
+// FuncDef: a user function's definition, at its place in the top-level code (func = its index in
+// Ast::functions); code after it may call it.
+enum class StmtKind { Block, VarDecl, Assign, IncDec, ExprStmt, If, For, While, Break, Continue, Return, Splat, FuncDef };
 enum class AssignOp { Set, Add, Sub, Mul, Div };
 
 std::string_view opSpelling(AssignOp op);
@@ -108,6 +111,28 @@ struct Stmt {
 
     // Filled in by sema: VarDecl -> unique variable id.
     int varId = -1;
+    // FuncDef: index into Ast::functions.
+    int func = -1;
+};
+
+// `float luma(vec3 c) { ... }` (or `void name(...)`) at the top level of a script. Calls are
+// inlined; a function sees its parameters and its own locals, the built-ins, params, uniforms and
+// inputs, not the script's variables or `out`. No recursion: a function can only call functions
+// defined before it.
+struct FuncDecl {
+    std::string_view name;
+    SourceLoc loc, nameLoc;
+    Type returnType;  // Scalar::Void for void
+    struct Param {
+        Type type;
+        std::string_view name;
+        SourceLoc loc;
+        int varId = -1;  // sema
+    };
+    std::vector<Param> params;
+    Stmt* body = nullptr;  // a Block
+    int returnVar = -1;    // sema: the variable a non-void call's result goes through
+    bool ok = false;       // sema: the definition checked without errors
 };
 
 // `param <type> name[N] = <default>;` at the top of a script: a knob the node creates. `init` is
@@ -138,6 +163,7 @@ struct InputDecl {
 struct Ast {
     std::vector<InputDecl> inputs;
     std::vector<ParamDecl> params;
+    std::vector<FuncDecl> functions;
     std::deque<Expr> exprs;  // deque: stable addresses
     std::deque<Stmt> stmts;
     Stmt* root = nullptr;
