@@ -78,6 +78,8 @@ TEST_CASE("Scene: save and load give back the graph, the same file and the same 
     comp.setFrameWindow(-2, 3);
     comp.setMode(tc::nodes::Expression::Mode::Additive);
     comp.setDepthTolerance(0.05);
+    comp.setClampWhite(true);
+    comp.setClampAlpha(false);
     g.connect(comp, 1, &gen);  // plate; matte left open
     g.rename(comp, "comp");
     g.setPosition(comp, 0, 140);
@@ -109,6 +111,10 @@ TEST_CASE("Scene: save and load give back the graph, the same file and the same 
     CHECK(comp2->frameWindow() == std::make_pair(-2, 3));
     CHECK(comp2->mode() == tc::nodes::Expression::Mode::Additive);
     CHECK(comp2->depthTolerance() == 0.05);
+    CHECK_FALSE(comp2->clampBlack());
+    CHECK(comp2->clampWhite());
+    CHECK_FALSE(comp2->clampAlpha());
+    CHECK(gen2->clampAlpha());
     CHECK(comp2->input(1) == gen2);
     CHECK(comp2->input(0) == nullptr);
     CHECK(sceneText(h, ui) == text);  // saving the loaded scene gives the same file
@@ -132,6 +138,17 @@ TEST_CASE("Scene: save and load give back the graph, the same file and the same 
     CHECK(k.size() == 3);
     CHECK(tc::scene::loadFile((dir / "none.tcs").string(), k).error == "can't read " + (dir / "none.tcs").string());
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Scene: Expressions saved before the clamps load with the defaults", "[scene]") {
+    tc::graph::Graph g;
+    const auto r = tc::scene::load(R"({"tech-comper": 1, "nodes": [{"type": "Expression", "name": "e", "script": "out = 2.0;"}]})", g);
+    REQUIRE(r.ok);
+    auto* e = dynamic_cast<tc::nodes::Expression*>(g.find("e"));
+    REQUIRE(e);
+    CHECK_FALSE(e->clampBlack());
+    CHECK_FALSE(e->clampWhite());
+    CHECK(e->clampAlpha());
 }
 
 TEST_CASE("Scene: problems become warnings or errors, with their place", "[scene]") {

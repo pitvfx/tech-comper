@@ -63,6 +63,21 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     knobScroll->setWidgetResizable(true);
     knobScroll->setFrameShape(QFrame::NoFrame);
     el->addWidget(knobScroll, 2);
+    // Output clamps (the channels the script writes): black/white on rgb, alpha to [0, 1].
+    auto* clampRow = new QHBoxLayout;
+    clampRow->addWidget(new QLabel("Clamp"));
+    clampBlack_ = new QCheckBox("black");
+    clampBlack_->setToolTip("Clamp written rgb below at 0");
+    clampWhite_ = new QCheckBox("white");
+    clampWhite_->setToolTip("Clamp written rgb above at 1");
+    clampAlpha_ = new QCheckBox("alpha");
+    clampAlpha_->setToolTip("Clamp written alpha to 0..1");
+    for (QCheckBox* b : {clampBlack_, clampWhite_, clampAlpha_}) {
+        clampRow->addWidget(b);
+        connect(b, &QCheckBox::toggled, this, &PropertiesPanel::applyClamps);
+    }
+    clampRow->addStretch();
+    el->addLayout(clampRow);
     script_ = new QPlainTextEdit;
     script_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     script_->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -186,6 +201,7 @@ void PropertiesPanel::showNode(graph::Node* node) {
     name_->setText(QString::fromStdString(node->name()));
     if (auto* e = dynamic_cast<nodes::Expression*>(node)) {
         script_->setPlainText(QString::fromStdString(e->source()));
+        showClamps();
         showDiagnostics();
         stack_->setCurrentIndex(kExpression);
         return;
@@ -210,6 +226,7 @@ void PropertiesPanel::nodeUpdated(graph::Node* node) {
     if (node != node_ || !node) return;
     if (!name_->hasFocus()) name_->setText(QString::fromStdString(node->name()));
     if (stack_->currentIndex() == kExpression) {
+        showClamps();
         showDiagnostics();
         knobs_->refresh();
     }
@@ -233,6 +250,24 @@ void PropertiesPanel::applyScript() {
     if (!e) return;
     e->setSource(script_->toPlainText().toStdString());  // notifies: ports, status, our messages
     showDiagnostics();
+}
+
+void PropertiesPanel::applyClamps() {
+    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    if (!e || fillingClamps_) return;
+    e->setClampBlack(clampBlack_->isChecked());  // each notifies when it changes
+    e->setClampWhite(clampWhite_->isChecked());
+    e->setClampAlpha(clampAlpha_->isChecked());
+}
+
+void PropertiesPanel::showClamps() {
+    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    if (!e) return;
+    fillingClamps_ = true;
+    clampBlack_->setChecked(e->clampBlack());
+    clampWhite_->setChecked(e->clampWhite());
+    clampAlpha_->setChecked(e->clampAlpha());
+    fillingClamps_ = false;
 }
 
 void PropertiesPanel::rename() {

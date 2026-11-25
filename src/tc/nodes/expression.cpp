@@ -42,6 +42,33 @@ std::size_t valueCount(const expr::UniformDecl& d) {
 
 }  // namespace
 
+namespace {
+
+constexpr float kInf = std::numeric_limits<float>::infinity();
+
+// v = min(max(v, lo), hi), NaN kept (the comparisons are false for NaN).
+void clampRow(float* row, int n, float lo, float hi) {
+    for (int i = 0; i < n; ++i) {
+        float v = row[i];
+        v = v < lo ? lo : v;
+        v = hi < v ? hi : v;
+        row[i] = v;
+    }
+}
+
+}  // namespace
+
+std::pair<float, float> Expression::clampRange(std::string_view channel) const {
+    float lo = -kInf, hi = kInf;
+    if (channel == "rgba.alpha") {
+        if (clampAlpha_) lo = 0.0f, hi = 1.0f;
+    } else if (channel == "rgba.red" || channel == "rgba.green" || channel == "rgba.blue") {
+        if (clampBlack_) lo = 0.0f;
+        if (clampWhite_) hi = 1.0f;
+    }
+    return {lo, hi};
+}
+
 int Expression::kernelFrame(const graph::RenderContext& ctx) { return static_cast<int>(std::lround(ctx.frame)); }
 
 Expression::Expression() : ViewNode(0) {}
@@ -98,6 +125,24 @@ void Expression::setDepthTolerance(double tolerance) {
     if (!(tolerance >= 0.0) || !std::isfinite(tolerance))
         throw std::invalid_argument("Expression: the depth tolerance must be a finite number >= 0");
     depthTolerance_ = tolerance;
+}
+
+void Expression::setClampBlack(bool on) {
+    if (on == clampBlack_) return;
+    clampBlack_ = on;
+    notifyChanged();
+}
+
+void Expression::setClampWhite(bool on) {
+    if (on == clampWhite_) return;
+    clampWhite_ = on;
+    notifyChanged();
+}
+
+void Expression::setClampAlpha(bool on) {
+    if (on == clampAlpha_) return;
+    clampAlpha_ = on;
+    notifyChanged();
 }
 
 void Expression::declareUniform(const std::string& name, expr::Type type, int arrayLength) {
@@ -330,6 +375,7 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
     }
     h.add(windowSet_).add(windowFirst_).add(windowLast_);
     h.add(format_).add(mode_).add(depthTolerance_);
+    h.add(clampBlack_).add(clampWhite_).add(clampAlpha_);
 }
 
 Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderContext& ctx,
@@ -401,7 +447,17 @@ void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<cons
 void Expression::renderGather(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                               image::ImageBuffer& out, const core::Box2i& region) const {
     const CallSetup call(*this, ctx, inputs);
-    if (!program_->function.outputs.empty()) expr::execute(*program_, call.exec, region, out, backend_);
+    if (!program_->function.outputs.empty()) {
+        expr::execute(*program_, call.exec, region, out, backend_);
+        // The clamps, on the channels the script wrote (the strip is still in cache).
+        for (const std::string& name : program_->function.outputs) {
+            const auto [lo, hi] = clampRange(name);
+            if (lo == -kInf && hi == kInf) continue;
+            const int oc = out.channels().indexOf(name);
+            if (oc < 0) continue;
+            for (int y = region.y1; y < region.y2; ++y) clampRow(out.row(oc, y) + (region.x1 - out.bounds().x1), region.width(), lo, hi);
+        }
+    }
 
     // Channels of A the script doesn't write: copied from A at the kernel's frame. The output
     // isn't cleared beforehand (writesEveryPixel), so whatever can't be copied is set to 0: the
@@ -483,6 +539,9 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
                 for (std::size_t x = 0; x < w; ++x)
                     // Normalised: only where the weights add up to something (negative lobes can cancel).
                     o[x] = mode_ == Mode::Additive ? float(v[x]) : (std::fabs(wt[x]) > 1e-6 ? float(v[x] / wt[x]) : 0.0f);
+                static constexpr std::string_view kRgba[] = {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+                const auto [lo, hi] = clampRange(kRgba[c]);
+                if (lo != -kInf || hi != kInf) clampRow(o, static_cast<int>(w), lo, hi);
             }
             float* ow = out.row(4, y);
             float* oz = out.row(5, y);
