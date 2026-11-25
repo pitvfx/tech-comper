@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "tc/core/box.h"
+#include "tc/image/image_buffer.h"
 #include "tc/graph/node.h"
 #include "tc/image/tile_view.h"
 
@@ -22,8 +23,14 @@ class Evaluator;
 namespace tc::app {
 
 // Shows one node's image at a frame. Renders on the UI thread (through the evaluator's cache)
-// when told to refresh; zoom and pan only redraw. Image coordinates are tech-comper's: origin
-// bottom-left, y up, so the image's top row (highest y) is drawn at the top.
+// when told to refresh, and when zooming or panning brings in pixels it hasn't rendered. Image
+// coordinates are tech-comper's: origin bottom-left, y up, so the image's top row (highest y) is
+// drawn at the top.
+//
+// It renders what's visible (zoomed out, plus a margin of a quarter of the view on each side, so
+// small pans only redraw). Zoomed out it renders every step-th pixel only (step = the largest power of two,
+// up to 64, with step image pixels per screen pixel or fewer): exact pixel values of the image,
+// shown as blocks (Evaluator::sampled). Zoomed in (step 1) it views cached tiles.
 //
 // Display: the chosen channel(s), times 2^exposure, then ^(1/gamma), then the sRGB curve (a
 // lookup table), clamped to 8 bits. No colour management yet (OCIO later).
@@ -48,9 +55,16 @@ public:
     // Fits the image in the widget.
     void fit();
 
-    // What the last refresh produced.
+    // What the last render produced. image() holds the rendered samples, top row first: its pixel
+    // (i, h - 1 - j) is image pixel (i * step, j * step) relative to renderedBox().
     const QImage& image() const { return image_; }
-    core::Box2i imageBox() const { return box_; }  // the RoD drawn
+    core::Box2i imageBox() const { return box_; }  // the node's RoD
+    core::Box2i renderedBox() const { return shown_; }  // the pixels rendered (in the RoD), full resolution
+    int step() const { return step_; }  // 1 = every pixel
+    // The displayed colour of image pixel (x, y): its sample's (0 if not rendered).
+    QRgb displayed(int x, int y) const;
+    // Sets the zoom (screen pixels per image pixel) keeping image point `at` (y up) at the view's centre.
+    void setView(double zoom, QPointF at);
     const QString& message() const { return message_; }
     double renderMs() const { return renderMs_; }
     QStringList channels() const { return channels_; }  // of the node shown
@@ -58,7 +72,8 @@ public:
     // Image coordinates (continuous, y up) <-> widget coordinates.
     QPointF toWidget(QPointF image) const;
     QPointF toImage(QPointF widget) const;
-    // Every channel's value at pixel (x, y), from the last render ("" outside the image).
+    // Every channel's value at pixel (x, y), from the last render ("x .. y .." alone outside the
+    // image). Zoomed out, the values of the sample shown there, labelled with that pixel's position.
     QString inspect(int x, int y) const;
 
 Q_SIGNALS:
@@ -75,8 +90,18 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
-    void rebuildDisplay();  // view_ -> image_, with the display settings
+    void rebuildDisplay();  // view_ / samples_ -> image_, with the display settings
     void buildLut();
+    // Renders what's visible now (at the step the zoom asks for).
+    void renderVisible();
+    // After a zoom, pan or resize: renders later in this event-loop turn if new pixels show.
+    void viewChanged();
+    int wantedStep() const;
+    core::Box2i visibleBox() const;  // image pixels on screen, in the RoD
+    // The sample (sample units) whose block holds image pixel (x, y).
+    QPoint sampleAt(int x, int y) const;
+    // Copies of the channel values of sample (i, j) (sample units): from view_ or samples_.
+    float value(int c, int i, int j) const;
 
     render::Evaluator& evaluator_;
     graph::Node* node_ = nullptr;
@@ -85,8 +110,14 @@ private:
     double exposure_ = 0.0, gamma_ = 1.0;
     std::array<std::uint8_t, 4097> lut_{};  // [0, 1] in 4096 steps -> 8-bit display
 
-    image::TileView view_;  // the last render: pinned cached tiles
-    core::Box2i box_;
+    image::TileView view_;       // the last render at step 1: pinned cached tiles
+    image::ImageBuffer samples_;  // the last render at step > 1, in sample units
+    core::Box2i box_;             // the RoD
+    core::Box2i shown_;           // the rendered region (full resolution, in the RoD)
+    core::Box2i sampleBox_;       // shown_ in sample units
+    int step_ = 1;
+    bool renderPending_ = false;
+    bool rendered_ = false;  // shown_ / step_ are valid for the node and frame
     QStringList channels_;
     QImage image_;
     QString message_;

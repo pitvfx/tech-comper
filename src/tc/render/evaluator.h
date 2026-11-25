@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "tc/core/box.h"
 #include "tc/core/hash.h"
@@ -62,6 +63,15 @@ public:
     // instead of copying them. A null node yields an empty view with no channels.
     TileView view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
 
+    // `node` at every step-th pixel (the viewer zoomed out): pixel (i, j) of the result is the
+    // node's pixel (i * step, j * step), the same value a full render gives it. The result's bounds
+    // are sampleBox(roi ∩ RoD, step). Not cached: nodes that can (rendersSampled, e.g. Expression
+    // gathers) run only at those pixels, reading their inputs through the cache at full resolution;
+    // the others render roi through the cache and are subsampled. step >= 1.
+    image::ImageBuffer sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step);
+    // The sample-unit box of the pixels of `box` on the step grid (multiples of step).
+    static core::Box2i sampleBox(const core::Box2i& box, int step);
+
     // One pixel through the same cached path. Returns 0 outside the RoD or for unknown channels.
     float sample(const graph::Node& node, const graph::RenderContext& ctx, int x, int y,
                  std::string_view channel);
@@ -78,6 +88,8 @@ private:
     // The public calls without entering the arena (they are called from inside it).
     image::ImageBuffer readRegionIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
     TileView viewIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
+    // Views of every (input, frame) `node` reads to render `box`, in getFramesNeeded() order, fetched in parallel.
+    std::vector<TileView> inputViews(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box);
 
     TilePtr getTile(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey,
                     image::TileCoord tile);

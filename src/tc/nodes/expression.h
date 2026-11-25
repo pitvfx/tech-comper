@@ -147,6 +147,10 @@ public:
     // The first input's format, or setFormat's without one.
     core::Box2i getFormat(const graph::RenderContext& ctx) const override;
     bool rendersWholeImage() const override { return isScatter(); }
+    // Gathers compute each pixel on its own, so they render sampled (scatters can't).
+    bool rendersSampled(const graph::RenderContext&) const override { return program_ && !isScatter(); }
+    void renderSampledViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+                            image::ImageBuffer& out, const core::Box2i& region, int step) const override;
     // The source, every uniform declaration and value, every knob's value at the frame, the frame
     // window, the format, the clamps and the scatter settings.
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;
@@ -172,8 +176,9 @@ private:
     // Absolute frames [first, last] the param@(f) tables cover at ctx (program_ must use them).
     std::pair<int, int> paramFrameRange(const graph::RenderContext& ctx) const;
 
+    // step > 1: out and region are in sample units (renderSampledViews).
     void renderGather(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
-                      image::ImageBuffer& out, const core::Box2i& region) const;
+                      image::ImageBuffer& out, const core::Box2i& region, int step = 1) const;
     void renderScatter(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                        image::ImageBuffer& out) const;
     const graph::Node* firstInput() const { return inputCount() > 0 ? input(0) : nullptr; }

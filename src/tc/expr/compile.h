@@ -81,8 +81,11 @@ enum class Backend {
 
 // Runs the program over `box`, writing the channels it writes (program.function.outputs) into the
 // channels of `out` with the same names (`out` must cover `box` and have every one of them). Both backends give identical results.
+// step > 1 runs only pixels (box.x1 + i * step, box.y1 + j * step) (box.x1, box.y1 multiples of
+// step), each with its own x and y, into `out` in sample units: pixel (x, y) goes to out's
+// (x / step, y / step), so `out` must cover that box. Each pixel gets the value a step-1 run gives it.
 void execute(const Program& program, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out,
-             Backend backend = Backend::Auto);
+             Backend backend = Backend::Auto, int step = 1);
 
 // Runs `body(i)` for i in [0, n), possibly in parallel (the caller's thread pool).
 using ParallelFor = std::function<void(int n, const std::function<void(int)>& body)>;

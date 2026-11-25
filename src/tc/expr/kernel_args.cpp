@@ -50,8 +50,11 @@ const float kZeroPlane[image::kTileSize * image::kTileSize] = {};
 
 KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const UniformDecl> uniforms,
                        const ExecContext& ctx, const core::Box2i& box, std::span<const std::string> outputs,
-                       image::ImageBuffer* out, const SplatTarget* splat) {
+                       image::ImageBuffer* out, const SplatTarget* splat, int step) {
     KernelArgs& a = args_;
+    if (step < 1 || (step > 1 && (splat || box.x1 % step != 0 || box.y1 % step != 0)))
+        throw std::invalid_argument("KernelCall: invalid pixel step");
+    a.step = step;
     a.x1 = box.x1;
     a.y1 = box.y1;
     a.x2 = box.x2;
@@ -70,8 +73,8 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
         a.out = outPlanes_.data();
         a.numOut = static_cast<std::int32_t>(outPlanes_.size());
         a.outStride = ob.width();
-        a.outX1 = ob.x1;
-        a.outY1 = ob.y1;
+        a.outX1 = ob.x1 * step;  // out is in sample units
+        a.outY1 = ob.y1 * step;
     }
     if (splat) {
         for (int c = 0; c < 5; ++c) a.accum[c] = splat->planes[c];

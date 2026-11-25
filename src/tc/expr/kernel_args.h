@@ -43,10 +43,13 @@ struct KernelInput {
 };
 
 struct KernelArgs {
-    std::int32_t x1 = 0, y1 = 0, x2 = 0, y2 = 0;  // pixels to run
-    std::int32_t frame = 0, width = 0, height = 0, pad0 = 0;
+    std::int32_t x1 = 0, y1 = 0, x2 = 0, y2 = 0;  // pixels to run: x1, x1 + step, ... < x2 (rows alike)
+    std::int32_t frame = 0, width = 0, height = 0;
+    // Pixel step (>= 1): > 1 runs every step-th pixel only, into an output in sample units (the
+    // viewer zoomed out). x1 - outX1 and y1 - outY1 are multiples of it.
+    std::int32_t step = 1;
     // Output planes, one per channel the kernel writes (Function::outputs order): pixel (x, y) of
-    // output k is out[k][(y - outY1) * outStride + (x - outX1)].
+    // output k is out[k][((y - outY1) / step) * outStride + (x - outX1) / step].
     float* const* out = nullptr;
     std::int32_t numOut = 0, pad3 = 0;
     // Parallel to `channels`: the row table (TileView::rowTable) of each read channel, for JIT code.
@@ -130,9 +133,11 @@ class KernelCall {
 public:
     // Gather kernels write their `outputs` channels into the channels of `out` with those names
     // (std::invalid_argument if `out` lacks one); splat kernels accumulate into `splat`.
+    // step > 1 (gathers only): every step-th pixel of `box` (box.x1, box.y1 multiples of step),
+    // and `out` is in sample units: pixel (x, y) goes to out's pixel (x / step, y / step).
     KernelCall(std::span<const ir::SampleRef> samples, std::span<const UniformDecl> uniforms, const ExecContext& ctx,
                const core::Box2i& box, std::span<const std::string> outputs, image::ImageBuffer* out,
-               const SplatTarget* splat = nullptr);
+               const SplatTarget* splat = nullptr, int step = 1);
     KernelCall(const KernelCall&) = delete;
     KernelCall& operator=(const KernelCall&) = delete;
 
@@ -180,7 +185,7 @@ inline void sampleInput(const KernelArgs& a, std::int32_t site, std::int32_t inp
 }
 
 // Generated code depends on this layout.
-static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, out) == 32 && offsetof(KernelArgs, rowTables) == 48 &&
+static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) == 28 && offsetof(KernelArgs, out) == 32 && offsetof(KernelArgs, rowTables) == 48 &&
               offsetof(KernelArgs, splatRecorder) == 56 && offsetof(KernelArgs, outStride) == 64 &&
               offsetof(KernelArgs, outX1) == 72 && offsetof(KernelArgs, inputs) == 80 && offsetof(KernelArgs, numInputs) == 88 &&
               offsetof(KernelArgs, uniforms) == 96 && offsetof(KernelArgs, uniformLength) == 104 &&

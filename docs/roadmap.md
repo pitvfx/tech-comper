@@ -4,7 +4,8 @@ Open work. Measurements and decisions so far are in CLAUDE.md. Saved 2026-11-24,
 work started.
 
 ## Next, in this order (the user's choice, 2026-11-25)
-1. Viewer: render only what's visible (region of the RoD, lower resolution when zoomed out).
+1. Done 2026-11-25: the viewer renders only what's visible, zoomed out every step-th pixel
+   (exact samples). Knob edit, 1080p fitted: blur9 76 -> 24 ms; 4K fitted: 595 -> 56 ms.
 2. Neighbourhood reads in the JIT (see Speed).
 3. Script editor help: syntax highlighting, inline error underlines, completion of functions,
    inputs and params.
@@ -34,7 +35,6 @@ The sections below hold everything open, in no fixed order.
 - Neighbourhood reads (`src(x + i, y + j)` in loops): each read redoes the edge clamp and the
   row-table lookup. 9x9 box blur, 1080p, 12 threads: 73 ms. Ideas: hoist the row lookup per
   row of taps, an interior fast path without clamps, SIMD across x for exact reads.
-- Viewer: render only what's visible (region of the RoD, and lower resolution when zoomed out).
 - Background rendering with cancellation (also in UI): heavy scripts shouldn't block knob drags.
 - Per-frame hoisting: compute values that depend only on the frame loop counter and uniforms
   (camera math inside `for (f ...)`) once per call, not per pixel.
@@ -68,4 +68,4 @@ The sections below hold everything open, in no fixed order.
 - Script editor: syntax highlighting, error underlines, completion.
 - Next: a curve editor for keys; rendering in the background
   with cancellation (needs evaluator support) so the UI never waits; OCIO display transforms;
-  viewer: region-of-interest rendering for large plates, a 1:1/zoom readout, wipes/compare.
+  viewer: a zoom readout, wipes/compare.

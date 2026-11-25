@@ -186,11 +186,11 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
 }
 
 void execute(const Program& program, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out,
-             Backend backend) {
+             Backend backend, int step) {
     if (box.empty()) return;
     if (program.host.kind != KernelKind::Gather) throw std::invalid_argument("execute: a splat kernel needs executeSplat()");
     if (backend == Backend::Jit && !program.jit) throw std::runtime_error("execute: this program has no machine code");
-    const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, program.function.outputs, &out);
+    const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, program.function.outputs, &out, nullptr, step);
     if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
     else interpret(program.interp, call.args());
 }

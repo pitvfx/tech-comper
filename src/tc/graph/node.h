@@ -138,6 +138,16 @@ public:
     virtual void renderTileViews(const RenderContext& ctx, std::span<const image::TileView> inputs,
                                  image::ImageBuffer& out, const core::Box2i& region) const = 0;
 
+    // Sampled rendering (Evaluator::sampled: a viewer zoomed out). A node that can compute single
+    // pixels on their own returns true and implements renderSampledViews: `out` is in sample
+    // units (its pixel (i, j) is the node's pixel (i * step, j * step)); fill the rows of `region`
+    // (sample units, inside out.bounds()) with exactly the values a full render gives those pixels.
+    // Inputs are views as above, over the ROIs of the full-resolution box the samples span. Called
+    // for several regions of the same `out` at once. Others are rendered fully and subsampled.
+    virtual bool rendersSampled(const RenderContext&) const { return false; }
+    virtual void renderSampledViews(const RenderContext&, std::span<const image::TileView>, image::ImageBuffer&,
+                                    const core::Box2i&, int) const {}
+
 protected:
     explicit ViewNode(int numInputs) : Node(numInputs, InputAccess::Views) {}
 
