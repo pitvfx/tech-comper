@@ -49,6 +49,15 @@ if(TC_BUILD_TESTS)
     set_tests_properties(tc-render.keys-file PROPERTIES FIXTURES_SETUP tc_render_keys PASS_REGULAR_EXPRESSION "keys +2 rows")
     add_test(NAME tc-render.keys-readback COMMAND tc-sample --read ${_keys_out} --frame 2 --expr "input k; out = k(x, y);" 10 10 rgba.red)
     set_tests_properties(tc-render.keys-readback PROPERTIES FIXTURES_REQUIRED tc_render_keys PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.75\n")
+    # Required inputs must be given; an input array takes one --input per element.
+    add_test(NAME tc-render.missing-input COMMAND tc-render --expr "input a; out = a(x, y);" --format 8,8 --out ${_out})
+    set_tests_properties(tc-render.missing-input PROPERTIES WILL_FAIL TRUE)
+    set(_arr_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_array.####.exr")
+    add_test(NAME tc-render.input-array COMMAND tc-render --expr "input plates[]; vec4 s = vec4(0.0); for (int i = 0; i < plates.length; i++) s += plates[i](x, y); out = s;"
+             --input plates=${_out} --input plates=${_out} --frames 2 --out ${_arr_out})
+    set_tests_properties(tc-render.input-array PROPERTIES FIXTURES_REQUIRED tc_render_out FIXTURES_SETUP tc_render_array)
+    add_test(NAME tc-render.input-array-readback COMMAND tc-sample --read ${_arr_out} --frame 2 --expr "input k; out = k(x, y);" 100 50 rgba.red)
+    set_tests_properties(tc-render.input-array-readback PROPERTIES FIXTURES_REQUIRED tc_render_array PASS_REGULAR_EXPRESSION "rgba\\.red +1\\.5\n")
     # A camera from a Nuke-style .chan (frame tx ty tz rx ry rz focal).
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_cam.chan" "1 0.5 0 0 0 0 0 30\n2 0.75 0 0 0 0 0 40\n")
     set(_cam_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_cam.####.exr")

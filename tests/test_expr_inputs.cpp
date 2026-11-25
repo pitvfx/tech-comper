@@ -1,0 +1,204 @@
+#include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <string>
+#include <vector>
+
+#include "fixtures/constant.h"
+#include "tc/expr/compile.h"
+#include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
+#include "tc/scene/scene_file.h"
+
+using namespace tc::expr;
+using tc::core::Box2i;
+using tc::graph::RenderContext;
+using tc::nodes::Expression;
+
+namespace {
+
+std::string firstError(const std::string& src, int arrayLength = 0) {
+    HostInterface h;
+    h.inputArrayLength = arrayLength;
+    const CompileResult r = compile(src, h, {.jit = false});
+    for (const Diagnostic& d : r.diagnostics.items())
+        if (d.severity == Diagnostic::Severity::Error) return d.message;
+    return {};
+}
+
+constexpr Box2i kBox{0, 0, 40, 20};
+
+// Constants 1, 2, 3, ... in red (alpha 1), each `k` reading k.
+struct Plates {
+    tc::graph::Graph g;
+    std::vector<tc::fixtures::Constant*> c;
+    tc::render::TileCache cache{64ull << 20};
+    tc::render::Evaluator ev{cache};
+    Plates() {
+        for (int k = 1; k <= 4; ++k) c.push_back(&g.create<tc::fixtures::Constant>(kBox, std::array<float, 4>{float(k), 0.0f, 0.0f, 1.0f}));
+    }
+    Expression& script(const std::string& src) {
+        auto& e = g.create<Expression>();
+        e.setFormat(kBox);
+        e.setClampAlpha(false);
+        const auto& d = e.setSource(src);
+        INFO(formatDiagnostics(src, d));
+        REQUIRE_FALSE(d.hasErrors());
+        if (kJitAvailable) e.setBackend(GENERATE(Backend::Interpreter, Backend::Jit));
+        return e;
+    }
+    float at(const Expression& e, int x, int y, const char* ch = "rgba.red") { return ev.sample(e, RenderContext{1.0}, x, y, ch); }
+};
+
+}  // namespace
+
+TEST_CASE("Optional inputs: unconnected ones read 0, connected() tells; required ones stop the node", "[expr][inputs]") {
+    Plates p;
+    Expression& e = p.script(R"(
+input plate;
+optional input matte;
+float m = connected(matte) ? matte(x, y).r : 1.0;
+out = vec4(plate(x, y).r * m, connected(matte) ? 1.0 : 0.0, connected(in) ? 1.0 : 0.0, 1.0);
+)");
+    CHECK(e.missingInputs() == std::vector<std::string>{"plate"});
+    CHECK(e.getRegionOfDefinition({}).empty());
+    REQUIRE(p.g.connect(e, 0, p.c[2]));  // plate = 3
+    CHECK(e.missingInputs().empty());
+    CHECK(p.at(e, 5, 5) == 3.0f);
+    CHECK(p.at(e, 5, 5, "rgba.green") == 0.0f);
+    CHECK(p.at(e, 5, 5, "rgba.blue") == 1.0f);
+    REQUIRE(p.g.connect(e, 1, p.c[1]));  // matte = 2
+    CHECK(p.at(e, 5, 5) == 6.0f);
+    CHECK(p.at(e, 5, 5, "rgba.green") == 1.0f);
+}
+
+TEST_CASE("Input arrays grow as inputs are connected; reads by constant and computed index", "[expr][inputs]") {
+    Plates p;
+    Expression& e = p.script(R"(
+input plates[];
+vec4 sum = vec4(0.0);
+for (int i = 0; i < plates.length; i++) sum += plates[i](x, y);
+int k = x % 4;                                      // a computed index: 0..3
+out = vec4(sum.r, plates[k](x, y).r, float(plates.length), connected(plates[k]) ? 1.0 : 0.0);
+)");
+    // Nothing connected: one free slot, and the (required) array is missing.
+    CHECK(e.inputNames() == std::vector<std::string>{"plates[0]"});
+    CHECK(e.missingInputs() == std::vector<std::string>{"plates[]"});
+    REQUIRE(p.g.connect(e, 0, p.c[0]));
+    CHECK(e.inputNames() == std::vector<std::string>{"plates[0]", "plates[1]"});
+    REQUIRE(p.g.connect(e, 1, p.c[1]));
+    REQUIRE(p.g.connect(e, 2, p.c[3]));  // plates = 1, 2, 4
+    CHECK(e.inputCount() == 4);
+    CHECK(e.missingInputs().empty());
+    CHECK(p.at(e, 0, 0) == 7.0f);
+    CHECK(p.at(e, 0, 0, "rgba.blue") == 3.0f);
+    for (int x = 0; x < 8; ++x) {  // plates[x % 4]: 1, 2, 4, then index 3 is past the end: 0
+        INFO("x = " << x);
+        const float want[] = {1, 2, 4, 0};
+        CHECK(p.at(e, x, 3, "rgba.green") == want[x % 4]);
+        CHECK(p.at(e, x, 3, "rgba.alpha") == (x % 4 < 3 ? 1.0f : 0.0f));
+    }
+    // A hole: disconnecting a middle element keeps the length; it reads 0 and isn't connected.
+    REQUIRE(p.g.connect(e, 1, nullptr));
+    CHECK(e.inputNames() == std::vector<std::string>{"plates[0]", "plates[1]", "plates[2]", "plates[3]"});
+    CHECK(p.at(e, 0, 0) == 5.0f);
+    CHECK(p.at(e, 1, 0, "rgba.alpha") == 0.0f);
+    // Disconnecting the last one shrinks the array to the last connected element.
+    REQUIRE(p.g.connect(e, 2, nullptr));
+    CHECK(e.inputNames() == std::vector<std::string>{"plates[0]", "plates[1]"});
+    CHECK(p.at(e, 0, 0, "rgba.blue") == 1.0f);
+    // Script edits keep the connections by name.
+    REQUIRE_FALSE(e.setSource("input plates[];\nout = plates[0](x, y) * 10.0;").hasErrors());
+    CHECK(e.input(0) == p.c[0]);
+    CHECK(p.at(e, 0, 0) == 10.0f);
+}
+
+TEST_CASE("Input arrays: each element keeps its own read site and region of interest", "[expr][inputs]") {
+    Plates p;
+    Expression& e = p.script("input plates[];\nint i = y % 2;\nout = plates[i](x + 3, y);");
+    REQUIRE(p.g.connect(e, 0, p.c[0]));
+    REQUIRE(p.g.connect(e, 1, p.c[1]));
+    const auto rois = e.getRegionsOfInterest({}, Box2i{0, 0, 10, 10});
+    REQUIRE(rois.size() == 3);  // two elements and the free slot
+    CHECK(rois[0] == (Box2i{3, 0, 13, 10}));
+    CHECK(rois[1] == (Box2i{3, 0, 13, 10}));
+    CHECK(rois[2].empty());
+    CHECK(p.at(e, 2, 0) == 1.0f);
+    CHECK(p.at(e, 2, 1) == 2.0f);
+}
+
+TEST_CASE("Input arrays and optional inputs: scene files and the empty optional array", "[expr][inputs][scene]") {
+    tc::graph::Graph g;
+    auto& a = g.create<Expression>();
+    a.setFormat(kBox);
+    REQUIRE(a.setSource("out = vec4(2.0);").empty());
+    auto& e = g.create<Expression>();
+    REQUIRE(e.setSource("optional input plates[];\nout = vec4(float(plates.length));").empty());
+    CHECK(e.missingInputs().empty());  // optional: may be empty
+    e.setInput("plates[2]", &a);       // by name past the end: grows to it
+    CHECK(e.inputNames() == std::vector<std::string>{"plates[0]", "plates[1]", "plates[2]", "plates[3]"});
+    const std::string text = tc::scene::save(g);
+    tc::graph::Graph h;
+    const auto r = tc::scene::load(text, h);
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    auto* f = dynamic_cast<Expression*>(h.find(e.name()));
+    REQUIRE(f);
+    CHECK(f->inputNames() == e.inputNames());
+    REQUIRE(f->input(2));
+    CHECK(f->input(2)->name() == a.name());
+    CHECK(tc::scene::save(h) == text);
+}
+
+TEST_CASE("Optional inputs and input arrays: messages", "[expr][inputs]") {
+    CHECK(firstError("input plates[4];").find("an input array grows as inputs are connected, so it has no length") == 0);
+    CHECK(firstError("input a[];\ninput b;") == "an input array grows as inputs are connected, so it is the last input declared");
+    CHECK(firstError("input a[];\ninput b[];").find("an input array grows as inputs are connected, so it is the last") == 0);
+    CHECK(firstError("input a[], b[];", 0).empty() == false);
+    {
+        HostInterface h;
+        const CompileResult r = compile("input a[], b[];", h, {.jit = false});
+        REQUIRE(r.diagnostics.items().size() >= 2);
+        CHECK(r.diagnostics.items()[1].message.find("a script has at most one input array ('a' is one)") == 0);
+    }
+    CHECK(firstError("input plates[];\nvec4 v = plates(x, y);").find("'plates' is an array of inputs: read one as plates[i](x, y)") == 0);
+    CHECK(firstError("input plates[];\nint n = plates.size;").find("an input array has '.length'") == 0);
+    CHECK(firstError("input plates[];\nfloat plates = 1.0;") == "'plates' is an input; pick another name");
+    CHECK(firstError("input plates[];\nvec4 v = plates[0.5](x, y);").find("an input array's index must be an int") == 0);
+    CHECK(firstError("vec4 v = foo[1](x, y);").find("'foo' isn't an input array") == 0);
+    CHECK(firstError("bool c = connected(1);").find("'connected' takes an input") == 0);
+    CHECK(firstError("input plates[];\nbool c = connected(plates[1.0]);").find("an input array's index must be an int") == 0);
+    // Fine: optional inputs, an empty array's reads (0), constant indices past the end.
+    CHECK(firstError("optional input m;\ninput plates[];\nout = m(x, y) + plates[3](x, y) + plates[0](x, y);", 0).empty());
+    CHECK(firstError("input plates[];\nout = plates[1](x, y);", 2).empty());
+    CHECK(firstError("optional input matte, holdout;\nout = vec4(connected(holdout) ? 1.0 : 0.0);").empty());
+}
+
+TEST_CASE("Input array loop vs named inputs, 1080p, 4 plates", "[!benchmark][expr][inputs]") {
+    constexpr Box2i hd{0, 0, 1920, 1080};
+    tc::graph::Graph g;
+    std::vector<tc::fixtures::Constant*> c;
+    for (int k = 1; k <= 4; ++k) c.push_back(&g.create<tc::fixtures::Constant>(hd, std::array<float, 4>{float(k), 0.5f, 0.25f, 1.0f}));
+    auto& arr = g.create<Expression>();
+    REQUIRE(arr.setSource("input plates[];\nparam float k = 1.0;\nvec4 s = vec4(0.0);\n"
+                          "for (int i = 0; i < plates.length; i++) s += plates[i](x, y);\nout = s * k;").empty());
+    for (int i = 0; i < 4; ++i) REQUIRE(g.connect(arr, i, c[std::size_t(i)]));
+    auto& named = g.create<Expression>();
+    REQUIRE(named.setSource("input a, b, c, d;\nparam float k = 1.0;\nout = (((vec4(0.0) + a(x, y)) + b(x, y)) + c(x, y) + d(x, y)) * k;").empty());
+    for (int i = 0; i < 4; ++i) REQUIRE(g.connect(named, i, c[std::size_t(i)]));
+    tc::render::TileCache cache(1ull << 30);
+    tc::render::Evaluator ev(cache);
+    const RenderContext ctx{1.0};
+    CHECK(ev.sample(arr, ctx, 5, 5, "rgba.red") == ev.sample(named, ctx, 5, 5, "rgba.red"));
+    double v = 1.0;
+    BENCHMARK("array: for (i < plates.length) plates[i](x, y)") {
+        arr.setParam("k", {v += 1e-6});
+        return ev.readRegion(&arr, ctx, hd).at(0, 10, 10);
+    };
+    BENCHMARK("named inputs: a(x, y) + b(x, y) + ...") {
+        named.setParam("k", {v += 1e-6});
+        return ev.readRegion(&named, ctx, hd).at(0, 10, 10);
+    };
+}

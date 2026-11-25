@@ -734,7 +734,8 @@ private:
             for (int row = 0; row < 3; ++row)
                 for (int col = 0; col < 3; ++col) r[row * 3 + col] = a[col * 3 + row];
             return r;
-        case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation: break;  // expanded by lowering
+        case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation:
+        case BuiltinFn::Connected: break;  // expanded by lowering / rewritten by sema
         }
         throw std::logic_error("JIT: unknown built-in");
     }

@@ -447,13 +447,8 @@ private:
         case ExprKind::Sample: {
             std::vector<ValueId> args;
             for (const Expr* a : e->operands) args.push_back(expr(a));
-            const std::int32_t s = static_cast<std::int32_t>(f_.samples.size());
-            ir::SampleRef ref;
-            ref.input = e->refIndex;
-            ref.channels = e->channels;
-            ref.filter = static_cast<Filter>(e->builtin < 0 ? 0 : e->builtin);
-            f_.samples.push_back(std::move(ref));
-            return emit(Op::Sample, e->type, std::move(args), e->loc, s);
+            if (e->arrayIndex) return arraySample(e, args);
+            return sampleOf(e, e->refIndex, args);
         }
         }
         return kNone;
@@ -474,6 +469,42 @@ private:
         seal(exit);
         cur_ = exit;
         return f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
+    }
+
+    ValueId sampleOf(const Expr* e, int input, const std::vector<ValueId>& args) {
+        const std::int32_t s = static_cast<std::int32_t>(f_.samples.size());
+        ir::SampleRef ref;
+        ref.input = input;
+        ref.channels = e->channels;
+        ref.filter = static_cast<Filter>(e->builtin < 0 ? 0 : e->builtin);
+        f_.samples.push_back(std::move(ref));
+        return emit(Op::Sample, e->type, args, e->loc, s);
+    }
+
+    // plates[i](...) with i known only at run time: a chain of tests, each element's read on its
+    // own branch (so every element keeps its own read site, ROI and window), merged through the
+    // sample's variable; an index out of range reads 0. Loops over plates.length (a constant)
+    // unroll in the JIT, and the tests fold away.
+    ValueId arraySample(const Expr* e, const std::vector<ValueId>& args) {
+        const ValueId index = expr(e->arrayIndex);
+        writeVar(e->arrayVar, cur_, constZero(e->type));
+        if (e->arrayLength == 0) return readVar(e->arrayVar, cur_);
+        const BlockId merge = newBlock();
+        for (int k = 0; k < e->arrayLength; ++k) {
+            const ValueId c = emit(Op::Eq, Type::boolType(), {index, constant(Type::intType(), {double(k)})}, e->loc);
+            const BlockId read = newBlock(), next = newBlock();
+            emitCondBr(c, read, next);
+            seal(read);
+            cur_ = read;
+            writeVar(e->arrayVar, cur_, sampleOf(e, e->refIndex + k, args));
+            emitBr(merge);
+            seal(next);
+            cur_ = next;
+        }
+        emitBr(merge);
+        seal(merge);
+        cur_ = merge;
+        return readVar(e->arrayVar, merge);
     }
 
     // ---- cameras (camera.h): plain arithmetic, in the order written in camera.h ----------------

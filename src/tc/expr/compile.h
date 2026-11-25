@@ -60,6 +60,25 @@ struct Program {
     ParamFrames paramFrames;
     ir::Function function;
     std::vector<InputAccess> access;  // per input
+    // Per input: may it stay unconnected? The script's `optional input`s, array elements and the
+    // host's own inputs; plain `input`s are required.
+    std::vector<bool> inputOptional;
+    // The script's input array (`input plates[];`): its elements are inputs first .. first + length - 1
+    // (named "plates[0]", ...); `optional` = it may be empty.
+    struct InputArray {
+        std::string name;
+        int first = 0, length = 0;
+        bool optional = false;
+    };
+    std::optional<InputArray> inputArray;
+    // connected(...) reads: the host fills uniform `uniform` (int) with 1 where input first + k is
+    // connected. An array's uniform has length + 2 elements, 0 at both ends (indices clamp, so
+    // connected(plates[i]) for i out of range reads 0): element k + 1 is input first + k.
+    struct ConnectedUniform {
+        int uniform = -1, first = 0, count = 1;
+        bool array = false;
+    };
+    std::vector<ConnectedUniform> connected;
     // The script's own functions: name and signature ("float luma(vec3 c)"), in definition order.
     std::vector<std::pair<std::string, std::string>> functions;
     InterpCode interp;

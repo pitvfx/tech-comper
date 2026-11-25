@@ -359,7 +359,7 @@ private:
         if (builtinVar(s->name) || s->name == "in" || s->name == "out") clash = "a built-in value";
         else if (const int u = findUniform(s->name); u >= 0)
             clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
-        else if (findInput(s->name) >= 0) clash = "an input";
+        else if (findInput(s->name) >= 0 || isInputArray(s->name)) clash = "an input";
         else if (isCamera(s->name)) clash = "a param";
         else if (parseTypeName(s->name) || s->name == "camera") clash = "a type";
         else if (parseRotOrder(s->name)) clash = "a rotation order";
@@ -378,9 +378,32 @@ private:
 
     // The script's inputs: the last ast_.inputs.size() of host_.inputs. Names must be free.
     void inputs() {
-        const std::size_t first = host_.inputs.size() - ast_.inputs.size();
+        // The script's inputs are the last of host_.inputs: a slot each, an array's elements.
+        auto elements = [&](std::string_view name) {
+            const std::string prefix = std::string(name) + "[";
+            int n = 0;
+            for (const std::string& h : host_.inputs) n += h.rfind(prefix, 0) == 0 ? 1 : 0;
+            return n;
+        };
+        std::size_t slots = 0;
+        for (const InputDecl& d : ast_.inputs) slots += d.array ? static_cast<std::size_t>(elements(d.name)) : 1;
+        const std::size_t first = host_.inputs.size() - std::min(slots, host_.inputs.size());
+        int slot = static_cast<int>(first);
         for (std::size_t k = 0; k < ast_.inputs.size(); ++k) {
             const InputDecl& d = ast_.inputs[k];
+            if (d.array) {
+                const int n = elements(d.name);
+                if (array_) {
+                    d_.error(d.loc, "a script has at most one input array ('" + array_->name + "' is one)");
+                } else {
+                    if (k + 1 != ast_.inputs.size())
+                        d_.error(d.loc, "an input array grows as inputs are connected, so it is the last input declared");
+                    array_ = ArrayInput{std::string(d.name), slot, n};
+                }
+                slot += n;
+            } else {
+                ++slot;
+            }
             std::string clash;
             if (builtinVar(d.name) || d.name == "in" || d.name == "out") clash = "a built-in value";
             else if (parseTypeName(d.name) || d.name == "camera") clash = "a type";
@@ -395,12 +418,82 @@ private:
                 d_.error(d.loc, quoted(d.name) + " is " + clash + "; pick another name");
                 continue;
             }
-            for (std::size_t j = 0; j < first + k; ++j)
-                if (host_.inputs[j] == d.name) {
-                    d_.error(d.loc, quoted(d.name) + " is already an input");
-                    break;
-                }
+            bool taken = false;
+            for (std::size_t j = 0; j < first; ++j) taken = taken || host_.inputs[j] == d.name;
+            for (std::size_t j = 0; j < k; ++j) taken = taken || ast_.inputs[j].name == d.name;
+            if (taken) d_.error(d.loc, quoted(d.name) + " is already an input");
         }
+    }
+
+    // ---- input arrays and connected() -----------------------------------------------------
+
+    struct ArrayInput {
+        std::string name;
+        int first = 0, length = 0;
+    };
+    bool isInputArray(std::string_view n) const { return array_ && array_->name == n && findLocal(n) < 0; }
+
+    Expr* uniformRead(int u, SourceLoc loc) {
+        Expr* r = ast_.newExpr(ExprKind::Name, loc);
+        r->name = host_.uniforms[static_cast<std::size_t>(u)].name;
+        r->ref = NameRef::Uniform;
+        r->refIndex = u;
+        r->type = host_.uniforms[static_cast<std::size_t>(u)].type;
+        return r;
+    }
+    Expr* intLit(std::int64_t v, SourceLoc loc) {
+        Expr* r = ast_.newExpr(ExprKind::IntLit, loc);
+        r->intValue = v;
+        r->type = Type::intType();
+        return r;
+    }
+
+    // connected(matte), connected(in), connected(plates[i]): the hidden uniform compile() declared,
+    // != 0 (an array's has a 0 at each end, read at i + 1, so indices out of range give false).
+    void connectedCall(Expr* e) {
+        if (e->operands.size() != 1) {
+            for (Expr*& a : e->operands) expr(a);
+            fail(e, e->loc, "'connected' takes one input: connected(matte) or connected(plates[i])");
+            return;
+        }
+        Expr* a = e->operands[0];
+        Expr* read = nullptr;
+        if (a->kind == ExprKind::Index && a->operands[0]->kind == ExprKind::Name && isInputArray(a->operands[0]->name)) {
+            Expr*& ix = a->operands[1];
+            expr(ix);
+            if (isError(ix->type)) {
+                e->type = kError;
+                return;
+            }
+            if (ix->type != Type::intType()) {
+                finish(ix);
+                fail(e, ix->loc, "an input array's index must be an int, found " + typeName(ix->type));
+                return;
+            }
+            const int u = findUniform(array_->name + "@connected");
+            Expr* idx = ast_.newExpr(ExprKind::Binary, ix->loc);
+            idx->binaryOp = BinaryOp::Add;
+            idx->operands = {ix, intLit(1, ix->loc)};
+            binaryTyped(idx);
+            read = ast_.newExpr(ExprKind::Index, a->loc);
+            read->operands = {uniformRead(u, a->loc), idx};
+            read->ref = NameRef::Uniform;
+            read->refIndex = u;
+            read->type = Type::intType();
+        } else if (a->kind == ExprKind::Name && findLocal(a->name) < 0 && findInput(a->name) >= 0) {
+            const std::string slot = host_.inputs[static_cast<std::size_t>(findInput(a->name))];
+            read = uniformRead(findUniform(slot + "@connected"), a->loc);
+            read->type = Type::intType();
+        } else {
+            if (a->kind != ExprKind::Name) expr(e->operands[0]);
+            fail(e, a->loc, "'connected' takes an input: connected(matte), connected(in) or connected(plates[i])");
+            return;
+        }
+        Expr* ne = ast_.newExpr(ExprKind::Binary, e->loc);
+        ne->binaryOp = BinaryOp::Ne;
+        ne->operands = {read, intLit(0, e->loc)};
+        binaryTyped(ne);
+        *e = *ne;
     }
 
     // The script's params: names, and defaults typed as the param (compile folds them to numbers).
@@ -409,7 +502,7 @@ private:
             ParamDecl& p = ast_.params[k];
             std::string clash;
             if (builtinVar(p.name) || p.name == "in" || p.name == "out") clash = "a built-in value";
-            else if (findInput(p.name) >= 0) clash = "an input";
+            else if (findInput(p.name) >= 0 || isInputArray(p.name)) clash = "an input";
             else if (parseTypeName(p.name) || p.name == "camera") clash = "a type";
             else if (parseRotOrder(p.name)) clash = "a rotation order";
             else if (builtinFn(p.name)) clash = "a function";
@@ -569,6 +662,11 @@ private:
         }
         if (isCamera(e->name)) {
             fail(e, e->loc, cameraUse(e->name));
+            return;
+        }
+        if (isInputArray(e->name)) {
+            fail(e, e->loc, quoted(e->name) + " is an array of inputs: read one as " + std::string(e->name) + "[i](x, y); " +
+                                std::string(e->name) + ".length is how many there are");
             return;
         }
         if (parseRotOrder(e->name)) {
@@ -924,10 +1022,24 @@ private:
 
     // ---- member access: swizzles and input samples ---------------------------------------
 
-    bool isInputCall(const Expr* e) const { return e->kind == ExprKind::Call && findInput(e->name) >= 0 && findLocal(e->name) < 0; }
+    bool isInputCall(const Expr* e) const {
+        if (e->kind != ExprKind::Call || findLocal(e->name) >= 0) return false;
+        return e->arrayIndex ? isInputArray(e->name) : findInput(e->name) >= 0;
+    }
 
     void member(Expr* e) {
         Expr* obj = e->operands[0];
+        if (obj->kind == ExprKind::Name && isInputArray(obj->name)) {
+            if (e->name != "length") {
+                fail(e, e->loc, "an input array has '.length' (how many there are); read an element as " + array_->name + "[i](x, y)");
+                return;
+            }
+            e->kind = ExprKind::IntLit;  // a constant: the node recompiles when the count changes
+            e->intValue = array_->length;
+            e->operands.clear();
+            e->type = Type::intType();
+            return;
+        }
         if (isCameraExpr(obj)) {
             const auto m = std::find(std::begin(kCameraMembers), std::end(kCameraMembers), e->name);
             if (m == std::end(kCameraMembers)) {
@@ -996,7 +1108,25 @@ private:
     //   A(px, py[, frame][, filter])     reals: a filtered read (default bilinear), computed in double
     //                                    if a position is double, else float
     void sample(Expr* e, Expr* c, std::vector<std::string> channels) {
-        const int in = findInput(c->name);
+        int in = findInput(c->name);
+        Expr* arrayIndex = c->arrayIndex;
+        if (arrayIndex) {  // plates[i](...): a constant index in range reads that input; others pick at run time
+            expr(arrayIndex);
+            if (isError(arrayIndex->type)) {
+                e->type = kError;
+                return;
+            }
+            if (arrayIndex->type != Type::intType()) {
+                finish(arrayIndex);
+                fail(e, arrayIndex->loc, "an input array's index must be an int, found " + typeName(arrayIndex->type));
+                return;
+            }
+            in = array_->first;
+            if (arrayIndex->kind == ExprKind::IntLit && arrayIndex->intValue >= 0 && arrayIndex->intValue < array_->length) {
+                in = array_->first + static_cast<int>(arrayIndex->intValue);
+                arrayIndex = nullptr;
+            }
+        }
         std::vector<Expr*> args = c->operands;
         e->kind = ExprKind::Sample;
         e->name = c->name;  // the input's name as written (for messages and dumps)
@@ -1004,6 +1134,8 @@ private:
         e->ref = NameRef::Input;
         e->channels = std::move(channels);
         e->builtin = static_cast<int>(Filter::None);
+        e->arrayIndex = arrayIndex;
+        e->arrayLength = arrayIndex ? array_->length : 0;
         const std::size_t n = e->channels.size();
         const std::string name(c->name);
         // A trailing filter name: only recognised as the last argument, after a position.
@@ -1045,6 +1177,7 @@ private:
                                     std::string(filterName(filter)) + ")");
                 return;
             }
+            arrayVar(e);
             return;  // exact read: float channels
         }
         // Filtered: positions in one real kind; double if either is double.
@@ -1053,6 +1186,14 @@ private:
         coerce(py, Type{kind, 1, 1});
         e->builtin = static_cast<int>(filter == Filter::None ? Filter::Bilinear : filter);
         e->type = n == 1 ? Type{kind, 1, 1} : Type::vec(kind, static_cast<int>(n));
+        arrayVar(e);
+    }
+
+    // A read of an input array element picked at run time merges into a variable of its type.
+    void arrayVar(Expr* e) {
+        if (!e->arrayIndex) return;
+        e->arrayVar = static_cast<int>(ast_.varTypes.size());
+        ast_.varTypes.push_back(e->type);
     }
 
     // A filter keyword as the last of at least `minArgs` arguments: removed from args into `filter`.
@@ -1184,6 +1325,19 @@ private:
             return;
         }
         if (isInputCall(e)) return sample(e, e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});  // bare: rgba
+        if (!e->arrayIndex && isInputArray(e->name)) {
+            for (Expr*& a : e->operands) expr(a);
+            fail(e, e->loc, quoted(e->name) + " is an array of inputs: read one as " + std::string(e->name) + "[i](x, y)");
+            return;
+        }
+        if (e->arrayIndex) {
+            expr(e->arrayIndex);
+            for (Expr*& a : e->operands) expr(a);
+            fail(e, e->loc, quoted(e->name) + " isn't an input array; only those are called with an index, e.g. plates[i](x, y) "
+                                              "after `input plates[];`");
+            return;
+        }
+        if (e->name == "connected" && !functions_.count(e->name)) return connectedCall(e);
         if (auto t = parseTypeName(e->name)) return construct(e, *t);
         if ((e->name == "project" || e->name == "unproject" || e->name == "rotation") && !functions_.count(e->name))
             return cameraCall(e);
@@ -1360,7 +1514,7 @@ private:
     // What a user function's or parameter's name would clash with ("" if free).
     std::string clashOf(std::string_view n) const {
         if (builtinVar(n) || n == "in" || n == "out") return "a built-in value";
-        if (findInput(n) >= 0) return "an input";
+        if (findInput(n) >= 0 || isInputArray(n)) return "an input";
         if (const int u = findUniform(n); u >= 0) return host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         if (isCamera(n)) return "a param";
         if (parseTypeName(n) || n == "void" || n == "camera") return "a type";
@@ -1582,6 +1736,7 @@ private:
             return;
         case BuiltinFn::Lerp5: return;  // never looked up by name (builtinFn finds Lerp)
         case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation: return;  // cameraCall
+        case BuiltinFn::Connected: return;                                                    // connectedCall
         case BuiltinFn::Length: case BuiltinFn::Normalize:
             if (!arity(1) || !vectorArg(e->operands[0])) return;
             e->type = fn == BuiltinFn::Length ? e->operands[0]->type.element() : e->operands[0]->type;
@@ -1619,6 +1774,7 @@ private:
     std::unordered_map<std::string_view, int> functions_;
     FuncDecl* func_ = nullptr;
     bool voidCallOk_ = false;
+    std::optional<ArrayInput> array_;  // the script's input array, if any
 };
 
 }  // namespace

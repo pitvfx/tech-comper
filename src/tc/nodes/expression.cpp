@@ -86,6 +86,61 @@ void Expression::setInput(int i, const graph::Node* node) {
                                 std::to_string(inputCount()) + ")");
     slots_[static_cast<std::size_t>(i)].node = node;
     ViewNode::setInput(i, node);
+    syncArrayLength();
+}
+
+int Expression::arrayElement(std::string_view label) const {
+    if (!program_ || !program_->inputArray) return -1;
+    const std::string& name = program_->inputArray->name;
+    if (label.size() < name.size() + 3 || label.substr(0, name.size()) != name || label[name.size()] != '[' || label.back() != ']')
+        return -1;
+    const std::string_view digits = label.substr(name.size() + 1, label.size() - name.size() - 2);
+    if (digits.empty() || digits.size() > 5 || !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        return -1;
+    return std::stoi(std::string(digits));
+}
+
+bool Expression::resizeArray(int length) {
+    if (!program_ || !program_->inputArray || length == host_.inputArrayLength) return false;
+    host_.inputArrayLength = length;
+    fixedArrayLength_ = true;  // this length, even before its last element is connected
+    recompile();               // keeps connections by name
+    fixedArrayLength_ = false;
+    return true;
+}
+
+// The array's length: up to the last element connected.
+void Expression::syncArrayLength() {
+    if (!program_ || !program_->inputArray) return;
+    int length = 0;
+    for (const Slot& s : slots_)
+        if (s.node && arrayElement(s.name) >= 0) length = std::max(length, arrayElement(s.name) + 1);
+    resizeArray(length);
+}
+
+int Expression::inputIndex(std::string_view label) {
+    if (const int i = ViewNode::inputIndex(label); i >= 0) return i;
+    const int k = arrayElement(label);
+    if (k < 0 || k + 1 <= host_.inputArrayLength) return -1;
+    resizeArray(k + 1);  // plates[k] exists now (its connection decides whether it stays)
+    return ViewNode::inputIndex(label);
+}
+
+std::vector<std::string> Expression::missingInputs() const {
+    std::vector<std::string> out;
+    if (!program_) return out;
+    for (int i = 0; i < programInputs() && i < inputCount(); ++i)
+        if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) out.push_back(inputLabel(i));
+    if (program_->inputArray && !program_->inputArray->optional && program_->inputArray->length == 0)
+        out.push_back(program_->inputArray->name + "[]");
+    return out;
+}
+
+bool Expression::hasMissingInputs() const {
+    if (!program_) return false;
+    for (int i = 0; i < programInputs() && i < inputCount(); ++i)
+        if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) return true;
+    return program_->inputArray && !program_->inputArray->optional && program_->inputArray->length == 0;
 }
 
 std::string Expression::inputLabel(int i) const {
@@ -95,6 +150,9 @@ std::string Expression::inputLabel(int i) const {
 void Expression::setInput(std::string_view name, const graph::Node* node) {
     for (std::size_t i = 0; i < slots_.size(); ++i)
         if (slots_[i].name == name) return setInput(static_cast<int>(i), node);
+    if (node && arrayElement(name) >= 0) {  // plates[k] past the end: grow to it
+        if (const int i = inputIndex(name); i >= 0) return setInput(i, node);
+    }
     if (!program_) {  // no script yet: remembered until one declares the input
         pending_.emplace_back(std::string(name), node);
         return;
@@ -108,7 +166,10 @@ void Expression::setInput(std::string_view name, const graph::Node* node) {
 void Expression::rebuildInputs() {
     // Connections follow the input's name: reordering keeps them, renaming drops them.
     std::vector<Slot> next;
-    for (const std::string& name : program_->host.inputs) {
+    std::vector<std::string> names = program_->host.inputs;
+    if (program_->inputArray)  // the free slot: connecting it adds the next element
+        names.push_back(program_->inputArray->name + "[" + std::to_string(program_->inputArray->length) + "]");
+    for (const std::string& name : names) {
         Slot s{name, nullptr};
         for (const auto& [n, node] : pending_)
             if (n == name) s.node = node;
@@ -245,6 +306,25 @@ void Expression::rebuildKnobs() {
 
 void Expression::recompileImpl() {
     expr::CompileResult r = expr::compile(source_, host_);
+    // An input array: as long as the connections by its elements' names need (they survive edits).
+    if (r.program && r.program->inputArray && !fixedArrayLength_) {
+        const std::string prefix = r.program->inputArray->name + "[";
+        int length = 0;
+        auto need = [&](const std::string& label, const graph::Node* node) {
+            if (!node || label.rfind(prefix, 0) != 0 || label.back() != ']') return;
+            const std::string digits = label.substr(prefix.size(), label.size() - prefix.size() - 1);
+            if (!digits.empty() && digits.size() <= 5 && std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; }))
+                length = std::max(length, std::stoi(digits) + 1);
+        };
+        for (const Slot& s : slots_) need(s.name, s.node);
+        for (const auto& [n, node] : pending_) need(n, node);
+        if (length != host_.inputArrayLength) {
+            host_.inputArrayLength = length;
+            r = expr::compile(source_, host_);
+        }
+    } else if (r.program && !r.program->inputArray) {
+        host_.inputArrayLength = 0;
+    }
     program_ = std::move(r.program);
     diags_ = std::move(r.diagnostics);
     if (program_) {
@@ -293,6 +373,7 @@ std::vector<std::string> Expression::passThroughChannels(const graph::RenderCont
 }
 
 core::Box2i Expression::getRegionOfDefinition(const graph::RenderContext& ctx) const {
+    if (hasMissingInputs()) return {};  // a required input isn't connected: nothing renders
     return firstInput() ? firstInput()->getRegionOfDefinition(ctx) : format_;
 }
 
@@ -302,7 +383,7 @@ std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderCon
     if (!program_) return rois;
     // Pass-through channels are copied from A at each output pixel.
     const bool passThrough = !passThroughChannels(ctx).empty();
-    for (int i = 0; i < inputCount(); ++i) {
+    for (int i = 0; i < programInputs() && i < inputCount(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
         const bool copy = i == 0 && passThrough;
         if (!input(i) || (!a.read && !copy)) continue;
@@ -338,7 +419,7 @@ std::vector<std::vector<int>> Expression::framesFor(const graph::RenderContext& 
     if (!program_) return frames;
     const int f0 = kernelFrame(ctx);
     const bool passThrough = !passThroughChannels(ctx).empty();
-    for (int i = 0; i < inputCount(); ++i) {
+    for (int i = 0; i < programInputs() && i < inputCount(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
         const bool copy = i == 0 && passThrough;
         if (!a.read && !copy) continue;
@@ -401,9 +482,9 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
     exec.frame = kernelFrame(ctx);
     exec.width = rod.width();
     exec.height = rod.height();
-    exec.inputs = inputs;
+    exec.inputs = std::span<const expr::InputFrames>(inputs).first(std::min(inputs.size(), std::size_t(node.programInputs())));
     exec.uniforms = &node.uniforms_;
-    if (node.program_ && !node.program_->params.empty()) {
+    if (node.program_ && (!node.program_->params.empty() || !node.program_->connected.empty())) {
         uniforms = node.uniformsAt(ctx);
         // Per-frame tables for param@(f).
         const expr::ParamFrames& pf = node.program_->paramFrames;
@@ -444,6 +525,16 @@ expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) cons
     expr::UniformValues uniforms = uniforms_;
     if (!program_) return uniforms;
     uniforms.resize(program_->host.uniforms.size());
+    // connected(...): 1 where the input is connected (an array's table has a 0 at each end).
+    for (const expr::Program::ConnectedUniform& c : program_->connected) {
+        std::vector<double>& dst = uniforms[static_cast<std::size_t>(c.uniform)];
+        dst.assign(static_cast<std::size_t>(c.array ? c.count + 2 : 1), 0.0);
+        for (int k = 0; k < c.count; ++k) {
+            const int i = c.first + k;
+            const bool on = i < inputCount() && input(i) != nullptr;
+            dst[static_cast<std::size_t>(c.array ? k + 1 : 0)] = on ? 1.0 : 0.0;
+        }
+    }
     for (std::size_t k = 0; k < program_->params.size() && k < knobs_.size(); ++k) {
         const graph::Knob& knob = *knobs_[k];
         std::vector<double>* dst = &uniforms[static_cast<std::size_t>(program_->params[k].uniform)];

@@ -44,8 +44,9 @@ namespace tc::nodes {
 // shape is still declared; untouched knobs take the new default. A script that fails to compile
 // leaves the knobs as they were.
 //
-// Without the first input (unconnected), the image is the format box (setFormat): `out = 1.0` is a
-// constant colour.
+// Inputs are required unless declared `optional input`: while a required one isn't connected the
+// image is empty (missingInputs() says which). Without inputs, or with an optional first input
+// unconnected, the image is the format box (setFormat): `out = 1.0` is a constant colour.
 //
 // `frame` in the kernel is the rendered frame rounded to an int; `width`/`height` are the RoD's
 // size. Kernels run as machine code when the JIT is built in (TC_ENABLE_JIT), else on the
@@ -66,8 +67,16 @@ public:
     // Otherwise they throw for a slot or name the script doesn't declare.
     void setInput(int i, const graph::Node* node) override;
     void setInput(std::string_view name, const graph::Node* node);
-    // The declared input's name.
+    // The declared input's name ("plate"; an input array's elements "plates[0]", ...).
     std::string inputLabel(int i) const override;
+    // An input array (`input plates[];`) has a slot per element up to the last one connected,
+    // plus one free slot after them: connecting it adds the next. Connecting or disconnecting
+    // the last element recompiles the script (plates.length is a constant in it). A label
+    // "plates[k]" past the end grows the array to reach it.
+    int inputIndex(std::string_view label) override;
+    // Required inputs (declared without `optional`) that aren't connected, and a required input
+    // array with no element connected ("plates[]"). The node's image is then empty.
+    std::vector<std::string> missingInputs() const override;
 
     std::string_view typeName() const override { return "Expression"; }
 
@@ -187,6 +196,15 @@ private:
     void renderScatter(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                        image::ImageBuffer& out) const;
     const graph::Node* firstInput() const { return inputCount() > 0 ? input(0) : nullptr; }
+    // The compiled program's inputs (the node's slots, less an input array's free slot).
+    int programInputs() const { return program_ ? program_->host.numInputs() : 0; }
+    bool hasMissingInputs() const;
+    // An input array element's label -> its index ("plates[3]" -> 3), or -1.
+    int arrayElement(std::string_view label) const;
+    // Sets the array's length (recompiling) when connections need another one; true if it changed.
+    bool resizeArray(int length);
+    void syncArrayLength();
+    bool fixedArrayLength_ = false;  // resizeArray: compile with host_.inputArrayLength as it is
     void recompile();
     void recompileImpl();
     void rebuildKnobs();

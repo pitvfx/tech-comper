@@ -298,8 +298,7 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
             const Json& in = c["input"];
             int input = -1;
             if (in.isString()) {
-                for (int i = 0; i < m.node->inputCount(); ++i)
-                    if (m.node->inputLabel(i) == in.asString()) input = i;
+                input = m.node->inputIndex(in.asString());
             } else if (in.isNumber()) {
                 input = int(in.asNumber());
             }

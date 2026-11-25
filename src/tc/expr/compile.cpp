@@ -119,6 +119,7 @@ namespace {
 std::string kernelKey(std::string_view source, const HostInterface& host) {
     std::string key = "v3|inputs=";  // the kind and the script's own inputs follow from the source
     for (const std::string& in : host.inputs) key += in + ",";
+    key += "|array=" + std::to_string(host.inputArrayLength);
     for (const UniformDecl& u : host.uniforms)
         key += "|" + u.name + ":" + typeName(u.type) + "[" + std::to_string(u.arrayLength) + "]";
     key += "|";
@@ -137,7 +138,20 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     // The script's params are uniforms after the host's: the rest of the pipeline sees no difference.
     HostInterface full = host;
     full.kind = callsWrite(ast, ast.root) ? KernelKind::Splat : KernelKind::Gather;
-    for (const InputDecl& d : ast.inputs) full.inputs.emplace_back(d.name);
+    std::vector<bool> optional(host.inputs.size(), true);  // the host's own inputs: its business
+    std::optional<Program::InputArray> array;
+    for (const InputDecl& d : ast.inputs) {
+        if (!d.array) {
+            full.inputs.emplace_back(d.name);
+            optional.push_back(d.optional);
+            continue;
+        }
+        array = Program::InputArray{std::string(d.name), full.numInputs(), std::max(host.inputArrayLength, 0), d.optional};
+        for (int k = 0; k < array->length; ++k) {
+            full.inputs.push_back(std::string(d.name) + "[" + std::to_string(k) + "]");
+            optional.push_back(true);  // holes read 0; an empty required array is reported by the node
+        }
+    }
     for (const ParamDecl& d : ast.params) {
         if (d.camera)  // what the node derives from the camera knob: cam.rotation, cam.position, ...
             for (std::size_t m = 0; m < std::size(kCameraMembers); ++m)
@@ -164,6 +178,27 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
                 full.uniforms.push_back({n + "@frames", d->type, kMaxParamFrames, false});
         }
     }
+    // connected(name) / connected(plates[i]): a hidden int uniform per input asked about.
+    std::vector<Program::ConnectedUniform> connected;
+    for (const Expr& e : ast.exprs) {
+        if (e.kind != ExprKind::Call || e.name != "connected" || e.operands.size() != 1) continue;
+        const Expr* a = e.operands[0];
+        const bool isArray = a->kind == ExprKind::Index && a->operands[0]->kind == ExprKind::Name;
+        const std::string name(isArray ? a->operands[0]->name : a->kind == ExprKind::Name ? a->name : std::string_view());
+        if (name.empty() || name.find('@') != std::string::npos) continue;
+        const std::string slot = name == "in" ? (full.inputs.empty() ? std::string() : full.inputs[0]) : name;
+        const std::string uname = slot + "@connected";
+        if (std::any_of(full.uniforms.begin(), full.uniforms.end(), [&](const UniformDecl& u) { return u.name == uname; })) continue;
+        if (isArray && array && name == array->name) {
+            connected.push_back({static_cast<int>(full.uniforms.size()), array->first, array->length, true});
+            full.uniforms.push_back({uname, Type::intType(), array->length + 2, false});
+            continue;
+        }
+        const auto it = std::find(full.inputs.begin(), full.inputs.end(), slot);
+        if (isArray || it == full.inputs.end()) continue;  // sema reports it
+        connected.push_back({static_cast<int>(full.uniforms.size()), static_cast<int>(it - full.inputs.begin()), 1, false});
+        full.uniforms.push_back({uname, Type::intType(), 0, false});
+    }
     check(ast, full, r.diagnostics);
     if (r.diagnostics.hasErrors()) return r;
     std::vector<ParamInfo> params = foldParams(ast, static_cast<int>(host.uniforms.size()), r.diagnostics);
@@ -172,6 +207,9 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     auto p = std::make_shared<Program>();
     p->host = full;
     p->params = std::move(params);
+    p->inputOptional = std::move(optional);
+    p->inputArray = std::move(array);
+    p->connected = std::move(connected);
     if (!atParams.empty()) {
         ParamFrames& pf = p->paramFrames;
         pf.frame0Uniform = frame0Uniform;

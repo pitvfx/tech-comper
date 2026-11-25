@@ -67,6 +67,14 @@ struct Expr {
     std::vector<int> components;               // Member: swizzle component indices
     int builtin = -1;                          // Call: BuiltinFn
     std::vector<std::string> channels;         // Sample: channel names, e.g. {"rgba.red", ...}
+
+    // Call of an input array element, `plates[i](x, y)` (parser): the index. Sample of one with a
+    // computed index (sema): the index, the array's length (elements are inputs refIndex ..
+    // refIndex + arrayLength - 1) and a variable (an id into Ast::varTypes) that lowering
+    // merges the element reads into.
+    Expr* arrayIndex = nullptr;
+    int arrayLength = 0;
+    int arrayVar = -1;
 };
 
 // Splat is created by sema from an ExprStmt `splat(...)`: value = the call, with operands
@@ -159,6 +167,12 @@ struct ParamDecl {
 struct InputDecl {
     std::string_view name;
     SourceLoc loc;
+    // `optional input matte;`: may stay unconnected (reads 0). Required inputs left unconnected
+    // stop the node rendering.
+    bool optional = false;
+    // `input plates[];`: an input array, grown by the node as inputs are connected (its length
+    // is HostInterface::inputArrayLength); at most one, declared last.
+    bool array = false;
 };
 
 // The parsed program: its inputs and params, then a Block of top-level statements (the body).

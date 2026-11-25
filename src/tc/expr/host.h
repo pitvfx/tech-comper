@@ -33,6 +33,9 @@ struct HostInterface {
     // these (the Expression node declares none itself: its inputs are exactly the script's).
     std::vector<std::string> inputs;
     int numInputs() const { return static_cast<int>(inputs.size()); }
+    // The length of the script's input array (`input plates[];`): compile() appends plates[0] ..
+    // plates[n - 1] to the inputs. The Expression node sets it from its connections.
+    int inputArrayLength = 0;
     std::vector<UniformDecl> uniforms;
 };
 
@@ -50,6 +53,8 @@ enum class BuiltinFn {
     // Project: [R, t, focal, haperture, P] -> dvec3(px, py, depth). Unproject: [R, t, focal,
     // haperture, px, py, depth] -> world dvec3. Rotation: [angles] (Expr::refIndex = RotOrder).
     Project, Unproject, Rotation,
+    // connected(input): rewritten by sema into a read of the input's hidden "<name>@connected" uniform.
+    Connected,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
@@ -58,7 +63,8 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "dot", "cross", "length", "normalize", "transpose",
     "lerp", "fit",  // Lerp5: lerp with five arguments (sema picks it by count; lookups find Lerp first)
     "project", "unproject", "rotation",
+    "connected",
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Rotation) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Connected) + 1);
 
 }  // namespace tc::expr
