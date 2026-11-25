@@ -160,7 +160,7 @@ void optimize(llvm::Module& m, llvm::TargetMachine& tm) {
 
 // Byte offsets into the structs generated code reads (asserted in kernel_args.h / tile_view.h).
 namespace off {
-constexpr int64_t x1 = 0, y1 = 4, x2 = 8, y2 = 12, frame = 16, width = 20, height = 24;
+constexpr int64_t x1 = 0, y1 = 4, x2 = 8, y2 = 12, frame = 16, width = 20, height = 24, step = 28;
 constexpr int64_t out = 32, rowTables = 48, outStride = 64, outX1 = 72, outY1 = 76, inputs = 80, numInputs = 88;
 constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120, zeroPlane = 128;
 constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
@@ -214,17 +214,23 @@ public:
                 vals_[v] = emit(I);
             }
         }
+        // The output column of x1 (sample units), once per call.
+        llvm::Value* col0 = b.CreateSExt(b.CreateSDiv(b.CreateSub(x1_, outX1_), step_), i64);
         b.CreateBr(yHead);
 
-        // for (y = y1; y < y2; ++y) for (x = x1; x < x2; ++x)
+        // for (y = y1; y < y2; y += step) for (x = x1; x < x2; x += step)
         b.SetInsertPoint(yHead);
         y_ = b.CreatePHI(i32, 2, "y");
         y_->addIncoming(y1_, entry);
+        // The output row's offset, once per row (no division per pixel).
+        rowOff_ = b.CreateMul(b.CreateSExt(b.CreateSDiv(b.CreateSub(y_, outY1_), step_), i64), outStride_);
         b.CreateCondBr(b.CreateICmpSLT(y_, y2_), xHead, exit);
-        // x.head's phi: from y.head (x1) and from x.latch (x + 1)
+        // x.head's phis: from y.head (x1, col0) and from x.latch (x + step, col + 1)
         b.SetInsertPoint(xHead);
         x_ = b.CreatePHI(i32, 2, "x");
         x_->addIncoming(x1_, yHead);
+        col_ = b.CreatePHI(i64, 2, "col");
+        col_->addIncoming(col0, yHead);
         b.CreateCondBr(b.CreateICmpSLT(x_, x2_), bb_[0], yLatch);
 
         for (ir::BlockId bi = 0; bi < f_.blocks.size(); ++bi) {
@@ -259,10 +265,11 @@ public:
             }
 
         b.SetInsertPoint(xLatch_);
-        x_->addIncoming(b.CreateAdd(x_, b.getInt32(1)), xLatch_);
+        x_->addIncoming(b.CreateAdd(x_, step_), xLatch_);
+        col_->addIncoming(b.CreateAdd(col_, b.getInt64(1)), xLatch_);
         b.CreateBr(xHead);
         b.SetInsertPoint(yLatch);
-        y_->addIncoming(b.CreateAdd(y_, b.getInt32(1)), yLatch);
+        y_->addIncoming(b.CreateAdd(y_, step_), yLatch);
         b.CreateBr(yHead);
         b.SetInsertPoint(exit);
         b.CreateRetVoid();
@@ -316,6 +323,7 @@ private:
         y1_ = field(i32, args_, off::y1);
         x2_ = field(i32, args_, off::x2);
         y2_ = field(i32, args_, off::y2);
+        step_ = field(i32, args_, off::step);
         frame_ = field(i32, args_, off::frame);
         width_ = field(i32, args_, off::width);
         height_ = field(i32, args_, off::height);
@@ -1110,8 +1118,7 @@ private:
                 b.CreateBr(xLatch_);
                 return;
             }
-            llvm::Value* o = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(y_, outY1_), i64), outStride_),
-                                         b.CreateSExt(b.CreateSub(x_, outX1_), i64));
+            llvm::Value* o = b.CreateAdd(rowOff_, col_);
             for (std::size_t k = 0; k < I.operands.size(); ++k) b.CreateStore(operand(I, k)[0], elementPtr(f32, out_[k], o));
             b.CreateBr(xLatch_);
             return;
@@ -1133,7 +1140,9 @@ private:
     std::vector<Comps> vals_;
     std::vector<llvm::BasicBlock*> bb_, endBB_;
     llvm::BasicBlock* xLatch_ = nullptr;
-    llvm::PHINode *x_ = nullptr, *y_ = nullptr;
+    llvm::PHINode *x_ = nullptr, *y_ = nullptr, *col_ = nullptr;
+    llvm::Value* rowOff_ = nullptr;
+    llvm::Value* step_ = nullptr;
     llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *rowTables_;
     std::vector<llvm::Value*> out_;
     llvm::Value* accum_[5];

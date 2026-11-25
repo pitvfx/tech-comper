@@ -23,10 +23,7 @@ namespace {
 int srgb8(double v) { return int(std::lround(255.0 * (v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - 0.055))); }
 
 // The displayed colour of image pixel (x, y) (y up).
-QRgb shown(const ViewerWidget& v, int x, int y) {
-    const Box2i b = v.imageBox();
-    return v.image().pixel(x - b.x1, b.y2 - 1 - y);
-}
+QRgb shown(const ViewerWidget& v, int x, int y) { return v.displayed(x, y); }
 
 }  // namespace
 
@@ -123,4 +120,58 @@ TEST_CASE("Viewer in the window: follows the selection and edits, lock, removal"
     window.scene()->clearSelection();
     window.scene()->itemFor(other)->setSelected(true);
     CHECK(v->node() == other);
+}
+
+TEST_CASE("Viewer: zoomed out renders every step-th pixel, exact values", "[app][viewer]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 2000, 1000});
+    REQUIRE(e.setSource("out = vec4(float(x % 7) / 7.0, float(y % 5) / 5.0, 0.0, 1.0);\nout.depth.Z = float(x * 10000 + y);").empty());
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    ViewerWidget v(ev);
+    v.resize(400, 300);
+    v.setNode(&e);  // fits: zoom 0.19, so 1 sample per 4 pixels
+    CHECK(v.step() == 4);
+    CHECK(v.renderedBox() == Box2i{0, 0, 2000, 1000});
+    CHECK(v.image().width() == 500);
+    CHECK(v.image().height() == 250);
+    // Each sample is that pixel's exact value; its block shows it.
+    CHECK(qRed(shown(v, 12, 8)) == srgb8(double(12 % 7) / 7.0));
+    CHECK(qRed(shown(v, 13, 9)) == srgb8(double(12 % 7) / 7.0));  // in 12's block
+    CHECK(qGreen(shown(v, 12, 8)) == srgb8(double(8 % 5) / 5.0));
+    const QString info = v.inspect(13, 9);
+    CHECK(info.startsWith("x 12  y 8"));
+    CHECK(info.contains("depth.Z 120008"));
+    CHECK(info.contains("(1:4)"));
+
+    // Zoomed in: only what's visible (plus a margin) renders, every pixel.
+    v.setView(2.0, QPointF(1000, 500));
+    QCoreApplication::processEvents();
+    CHECK(v.step() == 1);
+    const Box2i r = v.renderedBox();
+    CHECK(r.width() < 400);   // 200 visible + margins
+    CHECK(r.height() < 300);
+    CHECK(r.contains(1000, 500));
+    CHECK(v.inspect(1001, 499).contains("depth.Z 1.00105e+07"));  // 10010499, 6 digits
+    CHECK(v.inspect(1001, 499).startsWith("x 1001  y 499"));
+    CHECK(qRed(shown(v, 1001, 499)) == srgb8(double(1001 % 7) / 7.0));
+    CHECK(r.width() <= 201);  // at step 1, just what's visible (tiles are cached)
+    // A pan renders the new place.
+    v.setView(2.0, QPointF(300, 200));
+    QCoreApplication::processEvents();
+    CHECK(v.renderedBox().contains(300, 200));
+    CHECK(qGreen(shown(v, 300, 201)) == srgb8(double(201 % 5) / 5.0));
+    // Zooming out again picks the step again; there a small pan stays inside the margin.
+    v.setView(0.1, QPointF(1000, 500));
+    QCoreApplication::processEvents();
+    CHECK(v.step() == 8);
+    v.setView(0.5, QPointF(1000, 500));
+    QCoreApplication::processEvents();
+    CHECK(v.step() == 2);
+    const Box2i before = v.renderedBox();
+    CHECK(before.width() > 800);  // 800 visible + margins
+    v.setView(0.5, QPointF(1020, 500));
+    QCoreApplication::processEvents();
+    CHECK(v.renderedBox() == before);
 }

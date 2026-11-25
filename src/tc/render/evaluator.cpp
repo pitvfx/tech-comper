@@ -256,6 +256,64 @@ std::shared_ptr<image::ImageBuffer> outputBuffer(const graph::Node& node, const 
 
 }  // namespace
 
+std::vector<TileView> Evaluator::inputViews(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box) {
+    const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
+    const InputFrames frames(node, ctx);
+    std::vector<std::pair<int, double>> reads;  // (input, frame)
+    for (int i = 0; i < node.inputCount(); ++i)
+        for (double f : frames(i)) reads.emplace_back(i, f);
+    std::vector<TileView> views(reads.size());
+    detail::parallelFor(static_cast<int>(reads.size()), [&](int k) {
+        const auto [input, frame] = reads[static_cast<std::size_t>(k)];
+        const core::Box2i roi = static_cast<std::size_t>(input) < rois.size() ? rois[static_cast<std::size_t>(input)] : core::Box2i{};
+        views[static_cast<std::size_t>(k)] = viewIn(node.input(input), atFrame(ctx, frame), roi);
+    });
+    return views;
+}
+
+core::Box2i Evaluator::sampleBox(const core::Box2i& box, int step) {
+    if (box.empty()) return {};
+    auto ceilDiv = [&](int v) { return -image::floorDiv(-v, step); };
+    return {ceilDiv(box.x1), ceilDiv(box.y1), ceilDiv(box.x2), ceilDiv(box.y2)};
+}
+
+image::ImageBuffer Evaluator::sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step) {
+    if (step < 1) throw std::invalid_argument("Evaluator::sampled: step must be >= 1");
+    image::ImageBuffer out;
+    arena_->execute([&] {
+        node = resolveIdentity(node, ctx);
+        if (!node) {
+            out = image::ImageBuffer(sampleBox(roi, step), {});
+            return;
+        }
+        const core::Box2i sb = sampleBox(roi.intersect(node->getRegionOfDefinition(ctx)), step);
+        out = image::ImageBuffer(sb, node->getChannels(ctx));
+        if (sb.empty()) return;
+        // The full-resolution box the samples span.
+        const core::Box2i full{sb.x1 * step, sb.y1 * step, (sb.x2 - 1) * step + 1, (sb.y2 - 1) * step + 1};
+        const int strips = (sb.height() + kStripRows - 1) / kStripRows;
+        auto strip = [&](int i) { return core::Box2i{sb.x1, sb.y1 + i * kStripRows, sb.x2, std::min(sb.y1 + (i + 1) * kStripRows, sb.y2)}; };
+        const auto* viewNode = node->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(node) : nullptr;
+        if (viewNode && viewNode->rendersSampled(ctx)) {
+            const std::vector<TileView> views = inputViews(*node, ctx, full);
+            detail::parallelFor(strips, [&](int i) { viewNode->renderSampledViews(ctx, views, out, strip(i), step); });
+            return;
+        }
+        // Render through the cache, then pick the samples.
+        const TileView v = viewIn(node, ctx, full);
+        const int channels = out.channelCount();
+        detail::parallelFor(strips, [&](int i) {
+            const core::Box2i r = strip(i);
+            for (int j = r.y1; j < r.y2; ++j)
+                for (int c = 0; c < channels; ++c) {
+                    float* row = out.row(c, j) - sb.x1;
+                    for (int k = r.x1; k < r.x2; ++k) row[k] = v.at(c, k * step, j * step);
+                }
+        });
+    });
+    return out;
+}
+
 std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, const graph::RenderContext& ctx,
                                                       const core::Box2i& box) {
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
@@ -279,10 +337,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
     // previous tile's (already faulted-in) input memory; the reverse order made cold renders ~1.6x slower.
     std::shared_ptr<image::ImageBuffer> out;
     if (node.inputAccess() == graph::InputAccess::Views) {
-        std::vector<TileView> views(reads.size());
-        detail::parallelFor(n, [&](int k) {
-            views[static_cast<std::size_t>(k)] = viewIn(node.input(readAt(k).input), atFrame(ctx, readAt(k).frame), roiOf(readAt(k).input));
-        });
+        const std::vector<TileView> views = inputViews(node, ctx, box);
         out = outputBuffer(node, ctx, box);
         const auto& viewNode = static_cast<const graph::ViewNode&>(node);
         if (node.rendersWholeImage()) {

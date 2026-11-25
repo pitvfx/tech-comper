@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QCoreApplication>
+#include <QPointF>
 
 #include <algorithm>
 #include <chrono>
@@ -65,20 +66,59 @@ TEST_CASE("Viewer: knob edit to new image, 1080p", "[!benchmark][app][viewer]") 
         e.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
         REQUIRE(e.setSource(src).empty());
         if (e.inputCount()) REQUIRE(g.connect(e, 0, &read));
-        tc::app::ViewerWidget viewer(ev);
-        viewer.resize(960, 540);
-        viewer.setNode(&e);  // first render: reads the file
-        std::vector<double> total, render;
-        for (int i = 0; i < 15; ++i) {
-            e.setParam("gain", {1.0 + 0.01 * (i + 1)});
-            const auto t0 = std::chrono::steady_clock::now();
-            viewer.refresh();
-            total.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-            render.push_back(viewer.renderMs());
+        // A 960x540 viewer: fitted (1080p at ~0.48: every 2nd pixel), then at 1:1 (a quarter visible).
+        for (const bool oneToOne : {false, true}) {
+            tc::app::ViewerWidget viewer(ev);
+            viewer.resize(960, 540);
+            viewer.setNode(&e);  // first render: reads the file
+            if (oneToOne) {
+                viewer.setView(1.0, QPointF(960, 540));
+                QCoreApplication::processEvents();
+            }
+            std::vector<double> total, render;
+            for (int i = 0; i < 15; ++i) {
+                e.setParam("gain", {1.0 + 0.01 * (i + 1)});
+                const auto t0 = std::chrono::steady_clock::now();
+                viewer.refresh();
+                total.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                render.push_back(viewer.renderMs());
+            }
+            const double t = median(total), r = median(render);
+            std::printf("%-10s %-6s knob edit -> image: %6.1f ms  (render %6.1f, display %6.1f)  step %d, %dx%d rendered\n", name,
+                        oneToOne ? "1:1" : "fitted", t, r, t - r, viewer.step(), viewer.renderedBox().width(), viewer.renderedBox().height());
         }
-        const double t = median(total), r = median(render);
-        std::printf("%-10s knob edit -> image: %6.1f ms  (render %6.1f, display %6.1f)\n", name, t, r, t - r);
     }
     fs::remove_all(dir);
+}
+TEST_CASE("Viewer: knob edit to new image, 4K fitted", "[!benchmark][app][viewer]") {
+    // A 4096x4096 source (cached before timing, as a Read's frame would be) and a 9x9 blur on it,
+    // in a 960x540 viewer: fitted (zoom 0.125), every 4th pixel renders.
+    tc::render::TileCache cache(std::size_t{4} << 30);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    auto& src = g.create<tc::nodes::Expression>();
+    src.setFormat(tc::core::Box2i{0, 0, 4096, 4096});
+    REQUIRE(src.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
+    (void)ev.view(&src, {1}, src.format());
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("input src;\nparam float gain = 1.0;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
+                        "out.rgb = s / 81.0 * gain;\n").empty());
+    REQUIRE(g.connect(e, 0, &src));
+    tc::app::ViewerWidget viewer(ev);
+    viewer.resize(960, 540);
+    viewer.setNode(&e);
+    std::vector<double> total;
+    for (int i = 0; i < 9; ++i) {
+        e.setParam("gain", {1.0 + 0.01 * (i + 1)});
+        const auto t0 = std::chrono::steady_clock::now();
+        viewer.refresh();
+        total.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    std::printf("blur9 4K fitted knob edit -> image: %6.1f ms  step %d\n", median(total), viewer.step());
+    const auto t0 = std::chrono::steady_clock::now();
+    e.setParam("gain", {3.0});
+    (void)ev.view(&e, {1}, src.format());
+    std::printf("blur9 4K full render (before: what the viewer did): %6.1f ms\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 #endif

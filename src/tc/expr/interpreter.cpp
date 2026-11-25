@@ -338,13 +338,14 @@ public:
         x_ = a_.x1;
         y_ = a_.y1;
         for (std::uint32_t i = 0; i < c_.prologueCount; ++i) exec(c_.instrs[i]);
-        for (int y = a_.y1; y < a_.y2; ++y)
-            for (int x = a_.x1; x < a_.x2; ++x) {
+        const int s = a_.step;
+        for (int y = a_.y1; y < a_.y2; y += s)
+            for (int x = a_.x1; x < a_.x2; x += s) {
                 x_ = x;
                 y_ = y;
                 const InterpCode::Instr& ret = pixel();
                 if (ret.numOperands == 0) continue;  // splat kernel: nothing to write
-                const std::int64_t o = std::int64_t(y - a_.outY1) * a_.outStride + (x - a_.outX1);
+                const std::int64_t o = std::int64_t((y - a_.outY1) / s) * a_.outStride + (x - a_.outX1) / s;
                 for (std::uint32_t k = 0; k < ret.numOperands && k < std::uint32_t(a_.numOut); ++k)
                     if (a_.out[k]) a_.out[k][o] = regs_[op(ret, k).slot].f;
             }

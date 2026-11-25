@@ -444,11 +444,19 @@ void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<cons
     }
 }
 
+void Expression::renderSampledViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+                                    image::ImageBuffer& out, const core::Box2i& region, int step) const {
+    if (!program_ || isScatter()) return;
+    renderGather(ctx, inputs, out, region, step);
+}
+
 void Expression::renderGather(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
-                              image::ImageBuffer& out, const core::Box2i& region) const {
+                              image::ImageBuffer& out, const core::Box2i& region, int step) const {
     const CallSetup call(*this, ctx, inputs);
     if (!program_->function.outputs.empty()) {
-        expr::execute(*program_, call.exec, region, out, backend_);
+        // The full-resolution pixels of `region` (the same box when step is 1).
+        const core::Box2i pixels{region.x1 * step, region.y1 * step, (region.x2 - 1) * step + 1, (region.y2 - 1) * step + 1};
+        expr::execute(*program_, call.exec, pixels, out, backend_, step);
         // The clamps, on the channels the script wrote (the strip is still in cache).
         for (const std::string& name : program_->function.outputs) {
             const auto [lo, hi] = clampRange(name);
@@ -469,6 +477,18 @@ void Expression::renderGather(const graph::RenderContext& ctx, std::span<const i
         const expr::InputFrames& a = call.inputs[0];
         const auto f = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
         if (f != a.frames.end()) view = &a.views[static_cast<std::size_t>(f - a.frames.begin())];
+    }
+    if (step > 1) {  // one read per sample (at() gives 0 outside the view)
+        for (const std::string& name : pass) {
+            const int oc = out.channels().indexOf(name);
+            if (oc < 0) continue;
+            const int vc = view ? view->channelIndex(name) : -1;
+            for (int y = region.y1; y < region.y2; ++y) {
+                float* row = out.row(oc, y) - out.bounds().x1;
+                for (int x = region.x1; x < region.x2; ++x) row[x] = vc < 0 ? 0.0f : view->at(vc, x * step, y * step);
+            }
+        }
+        return;
     }
     const core::Box2i live = view ? region.intersect(view->bounds()) : core::Box2i{};
     for (const std::string& name : pass) {
