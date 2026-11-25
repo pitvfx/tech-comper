@@ -81,6 +81,10 @@ TEST_CASE("Viewer: renders a node, y up, sRGB display, channels, exposure, inspe
     auto& comp = g.create<tc::nodes::Expression>();
     REQUIRE(comp.setSource("input plate;\nout = plate(x, y);").empty());
     v.setNode(&comp);
+    CHECK(v.message() == "Nothing to show: 'plate' needs to be connected (or declared optional: optional input name;).");
+    // An optional first input that isn't connected: the format is the image.
+    REQUIRE(comp.setSource("optional input plate;\nout = plate(x, y);").empty());
+    v.refresh();
     CHECK(v.message() == "Nothing to show: input 'plate' isn't connected.");
     v.setNode(nullptr);
     CHECK(v.image().isNull());

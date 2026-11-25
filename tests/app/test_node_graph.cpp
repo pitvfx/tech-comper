@@ -59,9 +59,10 @@ TEST_CASE("Scene mirrors the graph: nodes, pipes, removal", "[app]") {
     REQUIRE(scene.itemFor(&b));
     CHECK(scene.itemFor(&a)->inputCount() == 0);
     CHECK(scene.itemFor(&b)->inputCount() == 1);
-    CHECK(scene.itemFor(&b)->status() == "gather");
+    CHECK(scene.itemFor(&b)->status() == "needs src");  // a required input, not connected
 
     REQUIRE(g.connect(b, 0, &a));
+    CHECK(scene.itemFor(&b)->status() == "gather");
     REQUIRE(scene.edgeInto(&b, 0));
     CHECK(scene.edgeInto(&b, 0)->source() == scene.itemFor(&a));
     g.setPosition(b, 30, 200);
@@ -194,4 +195,23 @@ TEST_CASE("Screenshot of the main window", "[.][screenshot]") {
     QCoreApplication::processEvents();
     const QByteArray path = qgetenv("TC_SCREENSHOT");
     if (!path.isEmpty()) REQUIRE(window.grab().save(QString::fromLocal8Bit(path)));
+}
+
+TEST_CASE("Scene: an input array's node grows a port per connection", "[app][inputs]") {
+    tc::graph::Graph g;
+    NodeGraphScene scene(g);
+    auto& a = expression(g, "out = vec4(1.0);");
+    auto& b = expression(g, "out = vec4(2.0);");
+    auto& m = expression(g, "input plates[];\nvec4 s = vec4(0.0);\nfor (int i = 0; i < plates.length; i++) s += plates[i](x, y);\nout = s;");
+    CHECK(scene.itemFor(&m)->inputCount() == 1);  // the free port
+    CHECK(scene.itemFor(&m)->status() == "needs plates[]");
+    REQUIRE(g.connect(m, 0, &a));
+    CHECK(scene.itemFor(&m)->inputCount() == 2);
+    CHECK(scene.itemFor(&m)->status() == "gather");
+    REQUIRE(g.connect(m, 1, &b));
+    CHECK(scene.itemFor(&m)->inputCount() == 3);
+    CHECK(scene.edgeCount() == 2);
+    REQUIRE(g.connect(m, 1, nullptr));  // the last one: the array shrinks, its pipe goes
+    CHECK(scene.itemFor(&m)->inputCount() == 2);
+    CHECK(scene.edgeCount() == 1);
 }

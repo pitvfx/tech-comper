@@ -25,7 +25,7 @@ namespace tc::app {
 namespace {
 
 const QStringList& keywords() {
-    static const QStringList k = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param", "input"};
+    static const QStringList k = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param", "input", "optional"};
     return k;
 }
 const QStringList& typeNames() {
@@ -192,6 +192,7 @@ QString ScriptEditor::signature(const QString& name) {
         {"project", "project(cam, P)  world P -> dvec3(px, py, depth); cam@(f) at another frame"},
         {"unproject", "unproject(cam, px, py, depth)  pixel and depth -> world dvec3"},
         {"rotation", "rotation(angles[, order])  degrees -> mat3; orders xyz ... zxy (default), zyx"},
+        {"connected", "connected(input)  true when it is connected: connected(matte), connected(plates[i])"},
     };
     return s.value(name);
 }
@@ -237,18 +238,20 @@ void ScriptEditor::checkNow() {
     inputs_.clear();
     params_.clear();
     if (r.ok()) {
-        for (const std::string& in : r.program->function.inputNames) inputs_.insert(QString::fromStdString(in));
+        for (const std::string& in : r.program->function.inputNames)
+            if (in.find('[') == std::string::npos) inputs_.insert(QString::fromStdString(in));
+        if (r.program->inputArray) inputs_.insert(QString::fromStdString(r.program->inputArray->name));
         for (const expr::ParamInfo& p : r.program->params) params_.insert(QString::fromStdString(p.name));
         functions_.clear();
         for (const auto& [name, sig] : r.program->functions) functions_.insert(QString::fromStdString(name), QString::fromStdString(sig));
     } else {
         // The declarations as written (`input a, b;`, `param float gain ...`), so names keep their
         // colour while the script has an error elsewhere.
-        static const QRegularExpression inputDecl(R"(\binput\s+([A-Za-z_][\w\s,]*);)");
+        static const QRegularExpression inputDecl(R"(\binput\s+([A-Za-z_][\w\s,\[\]]*);)");
         static const QRegularExpression paramDecl(R"(\bparam\s+[A-Za-z_]\w*\s+([A-Za-z_]\w*))");
         const QString text = toPlainText();
         for (auto it = inputDecl.globalMatch(text); it.hasNext();)
-            for (const QString& n : it.next().captured(1).split(',', Qt::SkipEmptyParts)) inputs_.insert(n.trimmed());
+            for (QString n : it.next().captured(1).split(',', Qt::SkipEmptyParts)) inputs_.insert(n.remove('[').remove(']').trimmed());
         for (auto it = paramDecl.globalMatch(text); it.hasNext();) params_.insert(it.next().captured(1));
         for (const std::string& in : host_.inputs) inputs_.insert(QString::fromStdString(in));
     }

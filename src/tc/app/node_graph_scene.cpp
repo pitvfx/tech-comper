@@ -154,6 +154,7 @@ void NodeGraphScene::nodeChanged(graph::Node& node) {
 }
 
 void NodeGraphScene::connectionChanged(graph::Node& node, int) {
+    if (NodeItem* item = itemFor(&node)) item->refresh();  // "needs ..." follows the connections
     syncEdgesInto(node);
     Q_EMIT graphChanged();
 }

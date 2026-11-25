@@ -28,7 +28,8 @@ constexpr const char* kUsage = R"(usage: tc-render --script FILE | --expr SCRIPT
 
 Runs a script on its inputs for each frame and writes the result (all its channels, or
 --channels) to PATTERN, e.g. out.####.exr. Inputs are the names the script declares
-(`input plate;`); each one is given a file with --input.
+(`input plate;`); each one is given a file with --input (optional inputs may be left out;
+an input array, `input plates[];`, takes one --input plates=PATH per element, in order).
 
 A scene's Write nodes write with their own path, frames, channels and settings; --out,
 --frames, --channels and --half override them.
@@ -317,17 +318,23 @@ int main(int argc, char** argv) {
     for (const auto& [name, path] : inputs) {
         auto& read = g.create<tc::io::Read>(path);
         try {
-            expr.setInput(name, &read);
+            // An input array's name adds the next element: --input plates=a.exr --input plates=b.exr.
+            const auto* array = expr.program() && expr.program()->inputArray ? &*expr.program()->inputArray : nullptr;
+            if (array && name == array->name) expr.setInput(name + "[" + std::to_string(array->length) + "]", &read);
+            else expr.setInput(name, &read);
         } catch (const std::exception& e) {
             std::fprintf(stderr, "tc-render: %s\n", e.what());
             return 1;
         }
         reads.push_back(&read);
     }
-    for (int i = 0; i < expr.inputCount(); ++i)
-        if (!expr.input(i))
-            std::fprintf(stderr, "tc-render: warning: input '%s' isn't connected%s; it reads 0\n", expr.inputNames()[static_cast<std::size_t>(i)].c_str(),
-                         scenePath.empty() ? (" (--input " + expr.inputNames()[static_cast<std::size_t>(i)] + "=PATH)").c_str() : "");
+    if (const auto missing = expr.missingInputs(); !missing.empty()) {
+        std::string names;
+        for (const std::string& n : missing) names += (names.empty() ? "'" : ", '") + n + "'";
+        std::fprintf(stderr, "tc-render: the script needs %s%s; inputs that may stay unconnected are declared `optional input NAME;`\n",
+                     names.c_str(), scenePath.empty() ? " (--input NAME=PATH)" : " connected in the scene");
+        return 1;
+    }
     try {
         for (const ParamSet& p : params) {
             if (p.key) expr.setParamKey(p.name, p.frame, p.values, interp);

@@ -73,6 +73,7 @@ private:
     QStringList inputLabels_;
     QColor color_;
     bool error_ = false;
+    bool missing_ = false;  // a required input isn't connected
     std::vector<PortItem*> inputs_;
     PortItem* output_ = nullptr;
 };

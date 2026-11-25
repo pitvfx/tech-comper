@@ -163,6 +163,12 @@ TEST_CASE("Expression: unconnected and unread inputs", "[expr][node]") {
     REQUIRE(e.setSource("input A, B;\nreturn vec4(A(x, y).r, B(x, y).r, 0.0, 1.0);").empty());
     tc::render::TileCache cache(64ull << 20);
     tc::render::Evaluator ev(cache);
+    // B is required: nothing renders, and the node says why.
+    CHECK(e.missingInputs() == std::vector<std::string>{"B"});
+    CHECK(e.getRegionOfDefinition({}).empty());
+    // Optional: it reads 0.
+    REQUIRE(e.setSource("input A;\noptional input B;\nreturn vec4(A(x, y).r, B(x, y).r, 0.0, 1.0);").empty());
+    CHECK(e.missingInputs().empty());
     CHECK(ev.sample(e, {}, 7, 7, "rgba.red") == 7.5f);
     CHECK(ev.sample(e, {}, 7, 7, "rgba.green") == 0.0f);
 

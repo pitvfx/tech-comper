@@ -11,8 +11,7 @@ work started.
    80 -> 20 ms on 12 threads (360 -> 137 on 1).
 3. Done 2026-11-25: script editor help: syntax highlighting, live checks with underlined
    errors (messages as tooltips), completion with function signatures.
-4. Language: user functions and camera helpers done 2026-11-25. Next: optional inputs and input
-   arrays.
+4. Language: done 2026-11-25 (user functions, camera helpers, optional inputs, input arrays).
 5. Background rendering with cancellation (needs evaluator support).
 6. Pipeline: undo with stable node IDs, OCIO, Python bindings.
 
@@ -27,8 +26,10 @@ The sections below hold everything open, in no fixed order.
   translate/scale, vertical or fill film fit, lens distortion.
 - `write()` into any channel (scatter motion vectors, AOVs); needs a syntax decision.
 - Param UI hints beyond range and label (done): tooltip, hidden, colour pickers for vec3/vec4.
-- Input arrays (`input plates[];`, read as `plates[i](x, y)`), e.g. to average N plates.
-- Optional inputs (unconnected = 0 by declaration; required ones report an error).
+- Done 2026-11-25: optional inputs (`optional input matte;`, `connected(matte)`; plain inputs are
+  required) and input arrays (`input plates[];`, `plates[i](x, y)`, `plates.length`; a port per
+  connection). Later: several input arrays, or one not declared last; an array element's own
+  default when unconnected.
 - User functions, later: `out` / `inout` parameters, array parameters.
 - Knob expressions and links (`gain = other.gain * 2`).
 

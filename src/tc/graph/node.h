@@ -44,6 +44,16 @@ public:
     const std::string& name() const { return name_; }
     // What to call input i in a UI ("plate", "matte"); empty by default.
     virtual std::string inputLabel(int) const { return {}; }
+    // The input labelled `label`, or -1. Nodes whose inputs grow on demand (an Expression's input
+    // array: "plates[3]") add it first. Scene files connect inputs through this.
+    virtual int inputIndex(std::string_view label) {
+        for (int i = 0; i < inputCount(); ++i)
+            if (inputLabel(i) == label) return i;
+        return -1;
+    }
+    // Inputs that must be connected for the node to render, but aren't (their labels). Such a node
+    // has an empty image.
+    virtual std::vector<std::string> missingInputs() const { return {}; }
 
     // Tells the owning Graph (and its listeners) that something visible changed: the inputs, the
     // kind, an error, a knob edited directly. Call it after the change; no-op outside a Graph.

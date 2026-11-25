@@ -30,13 +30,14 @@ public:
                 if (Stmt* f = functionOrRecover()) root->body.push_back(f);
                 continue;
             }
-            if (at(Tok::Param) || at(Tok::Input)) {
+            const bool optionalInput = at(Tok::Ident) && cur().text == "optional" && peekTok(1).kind == Tok::Input;
+            if (at(Tok::Param) || at(Tok::Input) || optionalInput) {
                 const bool code = std::any_of(root->body.begin(), root->body.end(), [](const Stmt* s) { return s->kind != StmtKind::FuncDef; });
                 if (code)
                     diags_.error(cur().loc, std::string(at(Tok::Param) ? "params" : "inputs") +
                                                 " go at the top of the script, before the code");
                 if (at(Tok::Param)) paramOrRecover();
-                else inputOrRecover();
+                else inputOrRecover(optionalInput);
                 continue;
             }
             if (Stmt* s = statementOrRecover()) root->body.push_back(s);
@@ -183,14 +184,24 @@ private:
     }
 
     // input name [, name ...] ';'
-    void inputOrRecover() {
+    // ['optional'] input name['[' ']'] {',' name['[' ']']} ';'
+    void inputOrRecover(bool optional) {
         const std::size_t start = pos_;
         try {
+            if (optional) ++pos_;
             expect(Tok::Input);
             do {
                 if (!at(Tok::Ident)) error(cur().loc, "expected the input's name after 'input', found " + found());
-                ast_.inputs.push_back({cur().text, cur().loc});
+                InputDecl d{cur().text, cur().loc, optional, false};
                 ++pos_;
+                if (accept(Tok::LBracket)) {
+                    if (!at(Tok::RBracket))
+                        error(cur().loc, "an input array grows as inputs are connected, so it has no length: write " +
+                                             std::string(d.name) + "[]");
+                    ++pos_;
+                    d.array = true;
+                }
+                ast_.inputs.push_back(d);
             } while (accept(Tok::Comma));
             expect(Tok::Semi);
         } catch (const ParseError&) {
@@ -529,6 +540,20 @@ private:
         Expr* e = primary();
         for (;;) {
             const SourceLoc loc = cur().loc;
+            if (at(Tok::LParen) && e->kind == ExprKind::Index && e->operands[0]->kind == ExprKind::Name) {
+                // plates[i](x, y): an element of an input array (sema checks that it is one)
+                Expr* c = ast_.newExpr(ExprKind::Call, e->operands[0]->loc);
+                c->name = e->operands[0]->name;
+                c->arrayIndex = e->operands[1];
+                ++pos_;
+                if (!at(Tok::RParen)) {
+                    do c->operands.push_back(expression());
+                    while (accept(Tok::Comma));
+                }
+                expect(Tok::RParen, "to close the argument list");
+                e = c;
+                continue;
+            }
             if (at(Tok::LParen)) {
                 if (e->kind != ExprKind::Name) error(loc, "only functions, types and inputs can be called");
                 ++pos_;

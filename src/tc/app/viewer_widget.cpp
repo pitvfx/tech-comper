@@ -96,8 +96,13 @@ void ViewerWidget::refresh() {
             const core::Box2i rod = node_->getRegionOfDefinition(graph::RenderContext{frame_});
             if (rod.empty()) {
                 message_ = "Nothing to show: the image is empty.";
-                // Say why when the first input is the reason.
-                if (node_->inputCount() > 0) {
+                // Say why: required inputs not connected, or the first input.
+                if (const auto missing = node_->missingInputs(); !missing.empty()) {
+                    QStringList names;
+                    for (const std::string& n : missing) names << QString("'%1'").arg(QString::fromStdString(n));
+                    message_ = QString("Nothing to show: %1 %2 to be connected (or declared optional: optional input name;).")
+                                   .arg(names.join(", "), missing.size() == 1 ? "needs" : "need");
+                } else if (node_->inputCount() > 0) {
                     QString label = QString::fromStdString(node_->inputLabel(0));
                     if (label.isEmpty()) label = "1";
                     if (!node_->input(0))

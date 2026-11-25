@@ -41,6 +41,7 @@ void NodeItem::refresh() {
     prepareGeometryChange();
     title_ = QString::fromStdString(node_.name());
     error_ = false;
+    missing_ = false;
     status_.clear();
     color_ = QColor(90, 90, 96);
     if (auto* e = dynamic_cast<const nodes::Expression*>(&node_)) {
@@ -56,6 +57,12 @@ void NodeItem::refresh() {
         } else {
             status_ = e->isScatter() ? "scatter" : "gather";
             if (!e->knobs().empty()) status_ += QString(" · %1 param%2").arg(e->knobs().size()).arg(e->knobs().size() == 1 ? "" : "s");
+            if (const auto missing = e->missingInputs(); !missing.empty()) {
+                QStringList names;
+                for (const std::string& n : missing) names << QString::fromStdString(n);
+                status_ = "needs " + names.join(", ");
+                missing_ = true;
+            }
         }
     }
 #ifdef TC_HAVE_IO
@@ -113,7 +120,8 @@ QRectF NodeItem::boundingRect() const {
 void NodeItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
     p->setRenderHint(QPainter::Antialiasing);
     const QRectF box(0, 0, kWidth, kHeight);
-    QPen outline(error_ ? QColor(230, 70, 60) : isSelected() ? QColor(255, 210, 90) : QColor(20, 20, 22), error_ || isSelected() ? 2.0 : 1.0);
+    QPen outline(error_ ? QColor(230, 70, 60) : isSelected() ? QColor(255, 210, 90) : missing_ ? QColor(220, 150, 60) : QColor(20, 20, 22),
+                 error_ || isSelected() || missing_ ? 2.0 : 1.0);
     p->setPen(outline);
     p->setBrush(color_);
     p->drawRoundedRect(box, 6, 6);
@@ -128,7 +136,7 @@ void NodeItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
     small.setBold(false);
     small.setPointSizeF(small.pointSizeF() * 0.85);
     p->setFont(small);
-    p->setPen(error_ ? QColor(255, 170, 160) : QColor(200, 205, 212));
+    p->setPen(error_ ? QColor(255, 170, 160) : missing_ ? QColor(240, 190, 120) : QColor(200, 205, 212));
     const QString shown = QFontMetricsF(small).elidedText(status_, Qt::ElideRight, kWidth - 16);
     p->drawText(box.adjusted(8, kHeight / 2, -8, -4), Qt::AlignLeft | Qt::AlignVCenter, shown);
 
