@@ -168,6 +168,8 @@ private:
     };
 
     static int kernelFrame(const graph::RenderContext& ctx);
+    // The host's uniform values, then the knobs' at ctx's frame (param@(f) tables not included).
+    expr::UniformValues uniformsAt(const graph::RenderContext& ctx) const;
     // The clamp for an output channel the script writes ([-inf, inf]: none).
     std::pair<float, float> clampRange(std::string_view channel) const;
     // Gather kernels: the first input's channels the script doesn't write. They pass through unchanged

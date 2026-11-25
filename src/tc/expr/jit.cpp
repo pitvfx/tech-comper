@@ -165,7 +165,7 @@ constexpr int64_t out = 32, rowTables = 48, outStride = 64, outX1 = 72, outY1 = 
 constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120, zeroPlane = 128;
 constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t accum = 152, accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
-constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248;
+constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248, windowPlanes = 256, windowStride = 264;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
 constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
@@ -336,6 +336,21 @@ private:
         outStride_ = field(i64, args_, off::outStride);
         outX1_ = field(i32, args_, off::outX1);
         outY1_ = field(i32, args_, off::outY1);
+
+        // Windows of the sites with proven offset ranges: stride and channel bases, once per call.
+        winStride_.assign(f_.samples.size(), nullptr);
+        winBase_.assign(f_.samples.size(), {});
+        {
+            llvm::Value* planes = field(bytePtr, args_, off::windowPlanes);
+            llvm::Value* strides = field(bytePtr, args_, off::windowStride);
+            for (std::size_t site = 0; site < f_.samples.size(); ++site) {
+                const ir::SampleRef& ref = f_.samples[site];
+                if (!ref.bounded() || ref.filter != Filter::None) continue;
+                winStride_[site] = element(i64, strides, b.getInt64(static_cast<int64_t>(site)));
+                for (std::size_t c = 0; c < ref.channels.size(); ++c)
+                    winBase_[site].push_back(element(i64, planes, b.getInt64(static_cast<int64_t>(site * 4 + c))));
+            }
+        }
 
         // Inputs the program reads; a missing one (index >= numInputs) reads as all zeros.
         llvm::Value* inputs = field(bytePtr, args_, off::inputs);
@@ -942,6 +957,40 @@ private:
         const int site = I.imm;
         const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
         if (ref.filter != Filter::None) return sampleFiltered(I);
+        if (!winStride_[static_cast<std::size_t>(site)]) return sampleView(I);
+        // A proven range: when this call has the site's window, one load per channel, no clamp.
+        const int n = I.type.components();
+        llvm::Value* stride = winStride_[static_cast<std::size_t>(site)];
+        auto* win = llvm::BasicBlock::Create(C, "s.win", fn_);
+        auto* view = llvm::BasicBlock::Create(C, "s.view", fn_);
+        auto* done = llvm::BasicBlock::Create(C, "s.wdone", fn_);
+        b.CreateCondBr(b.CreateICmpNE(stride, b.getInt64(0)), win, view);
+        b.SetInsertPoint(win);
+        llvm::Value* index = b.CreateAdd(b.CreateMul(b.CreateSExt(operand(I, 1)[0], i64), stride), b.CreateSExt(operand(I, 0)[0], i64));
+        llvm::Value* byteOffset = b.CreateMul(index, b.getInt64(4));
+        Comps fast;
+        for (int c = 0; c < n; ++c)
+            fast.push_back(load(f32, b.CreateIntToPtr(b.CreateAdd(winBase_[static_cast<std::size_t>(site)][static_cast<std::size_t>(c)], byteOffset), bytePtr)));
+        b.CreateBr(done);
+        b.SetInsertPoint(view);
+        const Comps slow = sampleView(I);
+        llvm::BasicBlock* viewEnd = b.GetInsertBlock();
+        b.CreateBr(done);
+        b.SetInsertPoint(done);
+        Comps r;
+        for (int c = 0; c < n; ++c) {
+            llvm::PHINode* phi = b.CreatePHI(f32, 2);
+            phi->addIncoming(fast[static_cast<std::size_t>(c)], win);
+            phi->addIncoming(slow[static_cast<std::size_t>(c)], viewEnd);
+            r.push_back(phi);
+        }
+        return r;
+    }
+
+    // Exact read through the view: clamp, row table, pixel.
+    Comps sampleView(const ir::Inst& I) {
+        const int site = I.imm;
+        const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
         const int n = I.type.components();
         const Input& in = inputs_[static_cast<std::size_t>(ref.input)];
         llvm::Value* x = operand(I, 0)[0];
@@ -1140,6 +1189,8 @@ private:
     std::vector<Comps> vals_;
     std::vector<llvm::BasicBlock*> bb_, endBB_;
     llvm::BasicBlock* xLatch_ = nullptr;
+    std::vector<llvm::Value*> winStride_;              // per site (null: no proven range)
+    std::vector<std::vector<llvm::Value*>> winBase_;   // per site and channel
     llvm::PHINode *x_ = nullptr, *y_ = nullptr, *col_ = nullptr;
     llvm::Value* rowOff_ = nullptr;
     llvm::Value* step_ = nullptr;

@@ -95,6 +95,17 @@ struct KernelArgs {
     double depthTolerance = 0.0;
     std::int32_t splatPass = 1;
     std::int32_t pad2 = 0;
+    // Windows: exact reads with proven offset ranges (SampleRef::bounded) whose footprint is more
+    // than one pixel read from a padded copy of their input over the call's box widened by those
+    // ranges, built per call with the edge rule applied (positions clamp to the view; missing
+    // frames, empty views and missing channels are 0), so a read needs no clamp and no lookup:
+    // pixel (x, y) of the site's channel c is the float at windowPlanes[site * 4 + c] +
+    // 4 * (y * windowStride[site] + x) (the base is pixel (0, 0)'s address: only in-window
+    // addresses are read). windowStride[site] == 0: no window this call (the view path). windowBox
+    // holds each site's window (x1, y1, x2, y2), for checks.
+    const std::intptr_t* windowPlanes = nullptr;
+    const std::int64_t* windowStride = nullptr;
+    const std::int32_t* windowBox = nullptr;
 };
 
 // One write() as recorded by a threaded scatter, replayed later per output tile with splatInto.
@@ -159,6 +170,12 @@ private:
     std::vector<std::int64_t> channelBase_;
     std::vector<std::int32_t> channels_;
     std::vector<const std::uintptr_t*> rowTables_;
+    std::vector<std::vector<float>> windows_;  // one buffer per (input, view) group: its planes
+    std::vector<std::intptr_t> windowPlanes_;
+    std::vector<std::int64_t> windowStride_;
+    std::vector<std::int32_t> windowBox_;
+
+    void buildWindows(std::span<const ir::SampleRef> samples, const ExecContext& ctx, const core::Box2i& box);
 };
 
 // The sample lookup, exactly as the JIT generates it. Writes `n` values to `dst` (0 where the
@@ -194,7 +211,9 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) ==
               offsetof(KernelArgs, sampleFilteredD) == 144 && offsetof(KernelArgs, accum) == 152 &&
               offsetof(KernelArgs, accStride) == 192 && offsetof(KernelArgs, accX1) == 200 && offsetof(KernelArgs, accY2) == 212 &&
               offsetof(KernelArgs, splatF) == 216 && offsetof(KernelArgs, splatD) == 224 && offsetof(KernelArgs, zNear) == 232 &&
-              offsetof(KernelArgs, depthTolerance) == 240 && offsetof(KernelArgs, splatPass) == 248 && sizeof(KernelArgs) == 256);
+              offsetof(KernelArgs, depthTolerance) == 240 && offsetof(KernelArgs, splatPass) == 248 &&
+              offsetof(KernelArgs, windowPlanes) == 256 && offsetof(KernelArgs, windowStride) == 264 &&
+              offsetof(KernelArgs, windowBox) == 272 && sizeof(KernelArgs) == 280);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr

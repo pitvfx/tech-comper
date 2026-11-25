@@ -163,6 +163,112 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.zeroPlane = kZeroPlane;
     a.sampleFilteredF = static_cast<decltype(a.sampleFilteredF)>(&sampleFiltered);
     a.sampleFilteredD = static_cast<decltype(a.sampleFilteredD)>(&sampleFiltered);
+    buildWindows(samples, ctx, box);
+}
+
+void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const ExecContext& ctx, const core::Box2i& box) {
+    const std::size_t n = samples.size();
+    windowPlanes_.assign(n * 4, 0);
+    windowStride_.assign(n, 0);
+    windowBox_.assign(n * 4, 0);
+    args_.windowPlanes = windowPlanes_.data();
+    args_.windowStride = windowStride_.data();
+    args_.windowBox = windowBox_.data();
+    if (box.empty()) return;
+    const ir::BoundContext bc{ctx.frame, ctx.width, ctx.height, uniformPtrs_.data(), uniformLength_.data(), uniformPtrs_.size()};
+
+    // Sites grouped by (input, view): one buffer each, over the union of their windows.
+    struct Group {
+        std::size_t input;
+        int view;  // -1: the frame isn't loaded (reads 0)
+        core::Box2i window;
+        std::vector<int> channels;  // view channel indices to copy (-1: a zero plane)
+        std::vector<std::size_t> sites;
+        std::int64_t dxLo, dxHi, dyLo, dyHi;  // the union of the sites' offsets
+    };
+    std::vector<Group> groups;
+    for (std::size_t s = 0; s < n; ++s) {
+        const ir::SampleRef& r = samples[s];
+        const std::size_t in = static_cast<std::size_t>(r.input);
+        if (!r.bounded() || in >= ctx.inputs.size() || r.channels.size() > 4) continue;
+        const auto dxLo = ir::evaluate(r.bounds, r.dxLo, bc), dxHi = ir::evaluate(r.bounds, r.dxHi, bc);
+        const auto dyLo = ir::evaluate(r.bounds, r.dyLo, bc), dyHi = ir::evaluate(r.bounds, r.dyHi, bc);
+        if (!dxLo || !dxHi || !dyLo || !dyHi || *dxLo > *dxHi || *dyLo > *dyHi) continue;
+        const std::int64_t x1 = box.x1 + *dxLo, y1 = box.y1 + *dyLo, x2 = std::int64_t(box.x2) + *dxHi, y2 = std::int64_t(box.y2) + *dyHi;
+        if (x1 < -(1 << 30) || y1 < -(1 << 30) || x2 > (1 << 30) || y2 > (1 << 30)) continue;
+        const core::Box2i w{int(x1), int(y1), int(x2), int(y2)};
+        const InputFrames& frames = ctx.inputs[in];
+        const int frame = ctx.frame + r.frameOffset;
+        int view = -1;
+        for (std::size_t k = 0; k < frames.frames.size() && k < frames.views.size(); ++k)
+            if (frames.frames[k] == frame) view = static_cast<int>(k);
+        auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return x.input == in && x.view == view; });
+        if (g == groups.end()) {
+            groups.push_back({in, view, w, {}, {}, *dxLo, *dxHi, *dyLo, *dyHi});
+            g = groups.end() - 1;
+        }
+        g->window = g->window.unite(w);
+        g->dxLo = std::min(g->dxLo, *dxLo), g->dxHi = std::max(g->dxHi, *dxHi);
+        g->dyLo = std::min(g->dyLo, *dyLo), g->dyHi = std::max(g->dyHi, *dyHi);
+        for (std::size_t i = 0; i < r.channels.size(); ++i) {
+            const int c = view >= 0 ? channels_[static_cast<std::size_t>(channelBase_[s]) + static_cast<std::size_t>(view) * r.channels.size() + i] : -1;
+            if (std::find(g->channels.begin(), g->channels.end(), c) == g->channels.end()) g->channels.push_back(c);
+        }
+        g->sites.push_back(s);
+    }
+
+    windows_.reserve(groups.size());
+    for (Group& g : groups) {
+        const core::Box2i& w = g.window;
+        // Reads of one pixel per output pixel (`in`, s(x + 2, y)): the view path is as fast. A
+        // sampled call (step > 1) copies every pixel of its box but runs only every step^2-th:
+        // windows only for footprints of 8 step^2 pixels or more (1080p, 9x9 blur: step 2 with
+        // windows 14 ms vs 23 without; 4K at step 4: 69 vs 57).
+        const std::int64_t footprint = (g.dxHi - g.dxLo + 1) * (g.dyHi - g.dyLo + 1);
+        const std::int64_t step = args_.step;
+        if (footprint <= 1 || (step > 1 && footprint < 8 * step * step)) continue;
+        // A window much larger than the call (offsets of hundreds of pixels): not worth the copy.
+        if (w.area() > 4 * box.area() + 65536) continue;
+        const std::size_t area = static_cast<std::size_t>(w.area());
+        std::vector<float>& buf = windows_.emplace_back(area * g.channels.size());
+        const image::TileView* v = g.view >= 0 ? &ctx.inputs[g.input].views[static_cast<std::size_t>(g.view)] : nullptr;
+        const core::Box2i vb = v ? v->bounds() : core::Box2i{};
+        const bool empty = !v || vb.empty() || v->channels().empty();
+        for (std::size_t k = 0; k < g.channels.size(); ++k) {
+            float* plane = buf.data() + k * area;
+            const int c = g.channels[k];
+            if (empty || c < 0) continue;  // zeros (the vector is zero-initialised)
+            for (int y = w.y1; y < w.y2; ++y) {
+                const int cy = std::clamp(y, vb.y1, vb.y2 - 1);
+                float* row = plane + static_cast<std::size_t>(y - w.y1) * static_cast<std::size_t>(w.width()) - w.x1;
+                const int ix1 = std::clamp(w.x1, vb.x1, vb.x2), ix2 = std::clamp(w.x2, vb.x1, vb.x2);
+                const float left = v->at(c, vb.x1, cy), right = v->at(c, vb.x2 - 1, cy);
+                for (int x = w.x1; x < ix1; ++x) row[x] = left;
+                for (int x = ix2; x < w.x2; ++x) row[x] = right;
+                for (int x = ix1; x < ix2;) {  // runs within one cached tile are contiguous
+                    const int end = std::min(ix2, ((x >> image::kTileShift) + 1) << image::kTileShift);
+                    const image::TileView::Pixel p = v->pixel(x, cy);
+                    std::memcpy(row + x, p.planes[c] + p.offset, sizeof(float) * static_cast<std::size_t>(end - x));
+                    x = end;
+                }
+            }
+        }
+        const std::int64_t stride = w.width();
+        for (std::size_t s : g.sites) {
+            const ir::SampleRef& r = samples[s];
+            windowStride_[s] = stride;
+            for (std::size_t i = 0; i < r.channels.size(); ++i) {
+                const int c = g.view >= 0 ? channels_[static_cast<std::size_t>(channelBase_[s]) + static_cast<std::size_t>(g.view) * r.channels.size() + i] : -1;
+                const std::size_t k = static_cast<std::size_t>(std::find(g.channels.begin(), g.channels.end(), c) - g.channels.begin());
+                const auto base = reinterpret_cast<std::intptr_t>(buf.data() + k * area);
+                windowPlanes_[s * 4 + i] = base - static_cast<std::intptr_t>((std::int64_t(w.y1) * stride + w.x1) * std::int64_t(sizeof(float)));
+            }
+            windowBox_[s * 4] = w.x1;
+            windowBox_[s * 4 + 1] = w.y1;
+            windowBox_[s * 4 + 2] = w.x2;
+            windowBox_[s * 4 + 3] = w.y2;
+        }
+    }
 }
 
 void KernelCall::setRecorder(SplatRecorder* recorder) {

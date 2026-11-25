@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -71,12 +73,40 @@ struct Block {
     std::vector<BlockId> preds;
 };
 
+// A bound of an int value, evaluated once per kernel call: constants, int uniforms (knobs), the
+// built-ins frame, width and height, and sums, negations, constant multiples, minima and maxima of
+// those. Nodes are stored in SampleRef::bounds; a, b index that vector.
+struct BoundExpr {
+    enum class Kind : std::uint8_t { Const, Uniform, Frame, Width, Height, Add, Neg, Mul, Min, Max };
+    Kind kind = Kind::Const;
+    std::int64_t c = 0;  // Const: the value; Uniform: its index; Mul: the factor (times a)
+    int a = -1, b = -1;
+};
+
 // One input read site: which input and channels (resolved to view channel indices at render time).
 struct SampleRef {
     int input = 0;
     std::vector<std::string> channels;
     Filter filter = Filter::None;  // None: exact read at int positions; else filtered at real positions
+    // Set by analyzeRanges for exact reads at (x + dx, y + dy, frame + frameOffset) whose offsets
+    // are proven to lie in [dxLo, dxHi] x [dyLo, dyHi] (inclusive; indices into bounds, evaluated per
+    // call: loops over constants or knobs) with a constant frameOffset. -1: not proven.
+    std::vector<BoundExpr> bounds;
+    int dxLo = -1, dxHi = -1, dyLo = -1, dyHi = -1;
+    int frameOffset = 0;
+    bool bounded() const { return dxLo >= 0; }
 };
+
+// Values a bound reads, as one kernel call sees them.
+struct BoundContext {
+    int frame = 0, width = 0, height = 0;
+    // The call's int uniform values (null or shorter: 0, as the kernel reads them).
+    const void* const* uniforms = nullptr;
+    const std::int32_t* uniformLength = nullptr;
+    std::size_t numUniforms = 0;
+};
+// Evaluates bounds[e]; nullopt if any step leaves +-2^30 (the bound is then not used).
+std::optional<std::int64_t> evaluate(const std::vector<BoundExpr>& bounds, int e, const BoundContext& ctx);
 
 struct Function {
     std::vector<Inst> insts;

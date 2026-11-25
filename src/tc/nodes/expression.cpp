@@ -308,13 +308,20 @@ std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderCon
             rois[static_cast<std::size_t>(i)] = outRoi.intersect(rod);
             continue;
         }
-        if (!a.roiBounded || rod.empty()) {
+        // The offsets of every read: constants, or ranges proven for loops (evaluated with the knobs).
+        std::optional<core::Box2i> off;
+        if (a.roiBounded) off = core::Box2i{a.dxMin, a.dyMin, a.dxMax + 1, a.dyMax + 1};
+        else if (a.sitesBounded && !rod.empty()) {
+            const core::Box2i me = getRegionOfDefinition(ctx);
+            off = expr::readOffsets(*program_, i, uniformsAt(ctx), kernelFrame(ctx), me.width(), me.height());
+        }
+        if (!off || rod.empty()) {
             rois[static_cast<std::size_t>(i)] = rod;
             continue;
         }
         // Reads at x + dx, y + dy, each clamped into the RoD (the edge rule). Clamping is
         // monotonic, so clamping the box's corners bounds every clamped read.
-        const core::Box2i r{outRoi.x1 + a.dxMin, outRoi.y1 + a.dyMin, outRoi.x2 + a.dxMax, outRoi.y2 + a.dyMax};
+        const core::Box2i r{outRoi.x1 + off->x1, outRoi.y1 + off->y1, outRoi.x2 + off->x2 - 1, outRoi.y2 + off->y2 - 1};
         core::Box2i roi{std::clamp(r.x1, rod.x1, rod.x2 - 1), std::clamp(r.y1, rod.y1, rod.y2 - 1),
                         std::clamp(r.x2 - 1, rod.x1, rod.x2 - 1) + 1, std::clamp(r.y2 - 1, rod.y1, rod.y2 - 1) + 1};
         if (copy) roi = roi.unite(outRoi.intersect(rod));
@@ -394,14 +401,7 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
     exec.inputs = inputs;
     exec.uniforms = &node.uniforms_;
     if (node.program_ && !node.program_->params.empty()) {
-        uniforms = node.uniforms_;
-        uniforms.resize(node.program_->host.uniforms.size());
-        for (std::size_t k = 0; k < node.program_->params.size() && k < node.knobs_.size(); ++k) {
-            const graph::Knob& knob = *node.knobs_[k];
-            std::vector<double>& dst = uniforms[static_cast<std::size_t>(node.program_->params[k].uniform)];
-            dst.resize(static_cast<std::size_t>(knob.components()));
-            knob.values(ctx.frame, dst);
-        }
+        uniforms = node.uniformsAt(ctx);
         // Per-frame tables for param@(f).
         const expr::ParamFrames& pf = node.program_->paramFrames;
         if (pf.used() && node.knobs_.size() == node.program_->params.size()) {
@@ -418,6 +418,19 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
         }
         exec.uniforms = &uniforms;
     }
+}
+
+expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) const {
+    expr::UniformValues uniforms = uniforms_;
+    if (!program_) return uniforms;
+    uniforms.resize(program_->host.uniforms.size());
+    for (std::size_t k = 0; k < program_->params.size() && k < knobs_.size(); ++k) {
+        const graph::Knob& knob = *knobs_[k];
+        std::vector<double>& dst = uniforms[static_cast<std::size_t>(program_->params[k].uniform)];
+        dst.resize(static_cast<std::size_t>(knob.components()));
+        knob.values(ctx.frame, dst);
+    }
+    return uniforms;
 }
 
 core::Box2i Expression::getFormat(const graph::RenderContext& ctx) const {

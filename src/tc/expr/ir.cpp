@@ -1,5 +1,7 @@
 #include "tc/expr/ir.h"
 
+#include <algorithm>
+
 #include <cstdio>
 
 #include "tc/expr/host.h"
@@ -145,6 +147,41 @@ std::string print(const Function& f) {
         }
     }
     return out;
+}
+
+std::optional<std::int64_t> evaluate(const std::vector<BoundExpr>& bounds, int e, const BoundContext& ctx) {
+    constexpr std::int64_t kLimit = std::int64_t{1} << 30;
+    if (e < 0 || static_cast<std::size_t>(e) >= bounds.size()) return std::nullopt;
+    const BoundExpr& n = bounds[static_cast<std::size_t>(e)];
+    std::optional<std::int64_t> r;
+    auto both = [&](auto&& f) -> std::optional<std::int64_t> {
+        const auto a = evaluate(bounds, n.a, ctx), b = evaluate(bounds, n.b, ctx);
+        if (!a || !b) return std::nullopt;
+        return f(*a, *b);
+    };
+    switch (n.kind) {
+    case BoundExpr::Kind::Const: r = n.c; break;
+    case BoundExpr::Kind::Uniform: {
+        const std::size_t u = static_cast<std::size_t>(n.c);
+        const bool have = ctx.uniforms && u < ctx.numUniforms && ctx.uniformLength[u] > 0 && ctx.uniforms[u];
+        r = have ? *static_cast<const std::int32_t*>(ctx.uniforms[u]) : 0;
+        break;
+    }
+    case BoundExpr::Kind::Frame: r = ctx.frame; break;
+    case BoundExpr::Kind::Width: r = ctx.width; break;
+    case BoundExpr::Kind::Height: r = ctx.height; break;
+    case BoundExpr::Kind::Add: r = both([](std::int64_t a, std::int64_t b) { return a + b; }); break;
+    case BoundExpr::Kind::Min: r = both([](std::int64_t a, std::int64_t b) { return std::min(a, b); }); break;
+    case BoundExpr::Kind::Max: r = both([](std::int64_t a, std::int64_t b) { return std::max(a, b); }); break;
+    case BoundExpr::Kind::Neg:
+        if (const auto a = evaluate(bounds, n.a, ctx)) r = -*a;
+        break;
+    case BoundExpr::Kind::Mul:
+        if (const auto a = evaluate(bounds, n.a, ctx)) r = *a * n.c;  // |c| <= 2^30, |a| <= 2^30: fits
+        break;
+    }
+    if (!r || *r > kLimit || *r < -kLimit) return std::nullopt;
+    return r;
 }
 
 }  // namespace tc::expr::ir

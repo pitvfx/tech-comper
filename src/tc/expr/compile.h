@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -72,6 +73,13 @@ struct CompileResult {
 // Source -> tokens -> AST -> checked AST -> SSA IR (+ uniformity and access analysis) -> interpreter
 // code and, with the JIT, machine code (cached per source + host interface for the process).
 CompileResult compile(std::string_view source, const HostInterface& host, const CompileOptions& options = {});
+
+// The offsets every read of `input` lies in, [dxLo, dxHi] x [dyLo, dyHi] as Box2i{dxLo, dyLo,
+// dxHi + 1, dyHi + 1}, for inputs whose reads all have proven ranges (InputAccess::sitesBounded),
+// evaluated with the program's uniform values (`uniforms`, as a kernel call gets them) and the
+// built-ins; nullopt otherwise.
+std::optional<core::Box2i> readOffsets(const Program& program, int input, const UniformValues& uniforms, int frame, int width,
+                                       int height);
 
 enum class Backend {
     Auto,         // the JIT when the program has machine code, else the interpreter

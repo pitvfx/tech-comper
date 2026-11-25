@@ -6,7 +6,9 @@ work started.
 ## Next, in this order (the user's choice, 2026-11-25)
 1. Done 2026-11-25: the viewer renders only what's visible, zoomed out every step-th pixel
    (exact samples). Knob edit, 1080p fitted: blur9 76 -> 24 ms; 4K fitted: 595 -> 56 ms.
-2. Neighbourhood reads in the JIT (see Speed).
+2. Done 2026-11-25: neighbourhood reads. Range analysis (loops over constants and knobs) gives
+   exact ROIs, and the JIT reads proven sites from padded per-call windows: 9x9 blur at 1080p
+   80 -> 20 ms on 12 threads (360 -> 137 on 1).
 3. Script editor help: syntax highlighting, inline error underlines, completion of functions,
    inputs and params.
 4. Language: camera helpers, optional inputs and input arrays, user-defined functions.
@@ -32,9 +34,9 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-24: release app build, parallel viewer display, plane memory pool (huge pages,
   reuse), no clearing of fully written outputs, superseded tiles dropped, Read rechecks files at
   most every 500 ms, JIT at O3. Knob edit -> image at 1080p: 45 -> 8.5 ms (gain script).
-- Neighbourhood reads (`src(x + i, y + j)` in loops): each read redoes the edge clamp and the
-  row-table lookup. 9x9 box blur, 1080p, 12 threads: 73 ms. Ideas: hoist the row lookup per
-  row of taps, an interior fast path without clamps, SIMD across x for exact reads.
+- Neighbourhood reads, next: SIMD across x for windowed reads (the strict addition order makes
+  scalar code latency-bound: 9x9 blur 137 ms on 1 thread vs a 120 ms scalar bound); windows for
+  filtered reads with bounded footprints; ranges for loops whose counter changes in the body.
 - Background rendering with cancellation (also in UI): heavy scripts shouldn't block knob drags.
 - Per-frame hoisting: compute values that depend only on the frame loop counter and uniforms
   (camera math inside `for (f ...)`) once per call, not per pixel.
