@@ -1,9 +1,22 @@
 # Roadmap
 
-Open work, in no fixed order unless noted. Measurements and decisions so far are in CLAUDE.md.
-Saved 2026-11-24, when the UI work started.
+Open work. Measurements and decisions so far are in CLAUDE.md. Saved 2026-11-24, when the UI
+work started.
+
+## Next, in this order (the user's choice, 2026-11-25)
+1. Viewer: render only what's visible (region of the RoD, lower resolution when zoomed out).
+2. Neighbourhood reads in the JIT (see Speed).
+3. Script editor help: syntax highlighting, inline error underlines, completion of functions,
+   inputs and params.
+4. Language: camera helpers, optional inputs and input arrays, user-defined functions.
+5. Background rendering with cancellation (needs evaluator support).
+6. Pipeline: undo with stable node IDs, OCIO, Python bindings.
+
+The sections below hold everything open, in no fixed order.
 
 ## Language
+- Done 2026-11-25: `lerp`/`mix`, `smoothstep`, `step`, `fract`, `sign`, `mod`; Expression output
+  clamps (black, white, alpha on by default).
 - **Camera helpers**: rotation matrices from Euler angles in Nuke's rotation orders (so a .chan
   camera's `rotate x y z` can be used directly), `mat4` / `dmat4`, `project` / `unproject`
   between world and pixel coordinates. Today camera scripts build these by hand with sin/cos.
@@ -52,6 +65,7 @@ Saved 2026-11-24, when the UI work started.
 - Done: knob widgets (sliders, fields, keys with auto-key).
 - Done: Write node in the graph (format propagation via `Node::getFormat`), rendered from the app
   (modal progress, cancel between frames) and `tc-render --scene`.
+- Script editor: syntax highlighting, error underlines, completion.
 - Next: a curve editor for keys; rendering in the background
   with cancellation (needs evaluator support) so the UI never waits; OCIO display transforms;
   viewer: region-of-interest rendering for large plates, a 1:1/zoom readout, wipes/compare.
