@@ -49,6 +49,14 @@ if(TC_BUILD_TESTS)
     set_tests_properties(tc-render.keys-file PROPERTIES FIXTURES_SETUP tc_render_keys PASS_REGULAR_EXPRESSION "keys +2 rows")
     add_test(NAME tc-render.keys-readback COMMAND tc-sample --read ${_keys_out} --frame 2 --expr "input k; out = k(x, y);" 10 10 rgba.red)
     set_tests_properties(tc-render.keys-readback PROPERTIES FIXTURES_REQUIRED tc_render_keys PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.75\n")
+    # A camera from a Nuke-style .chan (frame tx ty tz rx ry rz focal).
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_cam.chan" "1 0.5 0 0 0 0 0 30\n2 0.75 0 0 0 0 0 40\n")
+    set(_cam_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_cam.####.exr")
+    add_test(NAME tc-render.keys-camera COMMAND tc-render --expr "param camera cam; out = vec4(float(cam.position.x + cam.focal * 0.01));"
+             --format 64,32 --keys-file "cam=${CMAKE_CURRENT_BINARY_DIR}/tc_render_cam.chan" --frames 1-2 --out ${_cam_out})
+    set_tests_properties(tc-render.keys-camera PROPERTIES FIXTURES_SETUP tc_render_cam PASS_REGULAR_EXPRESSION "keys +2 rows")
+    add_test(NAME tc-render.keys-camera-readback COMMAND tc-sample --read ${_cam_out} --frame 2 --expr "input k; out = k(x, y);" 10 10 rgba.red)
+    set_tests_properties(tc-render.keys-camera-readback PROPERTIES FIXTURES_REQUIRED tc_render_cam PASS_REGULAR_EXPRESSION "rgba\\.red +1\\.15\n")
     # A saved scene: its node, knob values and format come from the file.
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_scene.tcs" [=[{"tech-comper": 1, "ui": {"viewed": "gen"}, "nodes": [
       {"type": "Expression", "name": "gen", "format": [0, 0, 64, 32],

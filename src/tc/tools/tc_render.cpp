@@ -48,7 +48,8 @@ options:
   --key NAME@F=V[,V..]    Key a param at frame F (repeat for more keys)
   --keys-file NAMES=PATH  Keys from a column file (frame, then values; '#' comments; Nuke .chan
                           exports work): the values go to the listed params in order, as many
-                          as each has components, e.g. camPos,camRot,focal=shot.chan
+                          as each has components, e.g. camPos,camRot,focal=shot.chan; a camera
+                          param takes tx ty tz rx ry rz, and focal if there is one more column
   --interp MODE           Interpolation of keys: smooth, linear, constant (default smooth)
   --format W,H            The image size for scripts without inputs; with inputs, the first
                           input's file format is used (and written as the display window)
@@ -338,22 +339,38 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "tc-render: %s\n", err.c_str());
                 return 1;
             }
-            std::size_t need = 0;
+            // How many columns each param takes: its components; a camera takes tx ty tz rx ry rz
+            // (a Nuke .chan row), plus focal when the file has one column more (one camera only).
+            auto isCamera = [](const tc::graph::Knob& k) { return k.hints().typeName == "camera"; };
+            std::vector<std::size_t> width;
+            std::size_t need = 0, cameras = 0;
             for (const std::string& name : kf.params) {
                 const tc::graph::Knob* k = expr.knob(name);
                 if (!k) throw std::invalid_argument("--keys-file: the script has no param '" + name + "'");
-                need += static_cast<std::size_t>(k->components());
+                width.push_back(isCamera(*k) ? 6 : static_cast<std::size_t>(k->components()));
+                cameras += isCamera(*k) ? 1 : 0;
+                need += width.back();
+            }
+            if (cameras == 1 && table.values.front().size() == need + 1) {
+                for (std::size_t i = 0; i < kf.params.size(); ++i)
+                    if (isCamera(*expr.knob(kf.params[i]))) ++width[i];
+                ++need;
             }
             if (table.values.front().size() != need)
                 throw std::invalid_argument("--keys-file " + kf.path + ": the params need " + std::to_string(need) + " values per row, the file has " +
                                             std::to_string(table.values.front().size()));
             for (std::size_t r = 0; r < table.frames.size(); ++r) {
                 std::size_t col = 0;
-                for (const std::string& name : kf.params) {
-                    const std::size_t n = static_cast<std::size_t>(expr.knob(name)->components());
-                    expr.setParamKey(name, table.frames[r], std::vector<double>(table.values[r].begin() + std::ptrdiff_t(col),
-                                                                                table.values[r].begin() + std::ptrdiff_t(col + n)), interp);
-                    col += n;
+                for (std::size_t p = 0; p < kf.params.size(); ++p) {
+                    tc::graph::Knob& k = *expr.knob(kf.params[p]);
+                    if (isCamera(k)) {
+                        for (std::size_t i = 0; i < width[p]; ++i) k.setKey(table.frames[r], int(i), table.values[r][col + i], interp);
+                        expr.notifyChanged();
+                    } else {
+                        expr.setParamKey(kf.params[p], table.frames[r], std::vector<double>(table.values[r].begin() + std::ptrdiff_t(col),
+                                                                                            table.values[r].begin() + std::ptrdiff_t(col + width[p])), interp);
+                    }
+                    col += width[p];
                 }
             }
             std::printf("keys    %zu rows from %s\n", table.frames.size(), kf.path.c_str());

@@ -1,5 +1,7 @@
 #include "tc/expr/lower.h"
 
+#include "tc/expr/camera.h"
+
 #include <algorithm>
 #include <cassert>
 #include <map>
@@ -408,6 +410,10 @@ private:
             std::vector<ValueId> args;
             for (const Expr* a : e->operands) args.push_back(expr(a));
             if (e->ref == NameRef::Function) return inlineCall(e, args);
+            if (e->builtin == static_cast<int>(BuiltinFn::Project)) return project(args, e->loc);
+            if (e->builtin == static_cast<int>(BuiltinFn::Unproject)) return unproject(args, e->loc);
+            if (e->builtin == static_cast<int>(BuiltinFn::Rotation))
+                return rotation(args[0], static_cast<RotOrder>(e->refIndex), e->type, e->loc);
             return emit(Op::Call, e->type, std::move(args), e->loc, e->builtin);
         }
         case ExprKind::Member:
@@ -468,6 +474,71 @@ private:
         seal(exit);
         cur_ = exit;
         return f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
+    }
+
+    // ---- cameras (camera.h): plain arithmetic, in the order written in camera.h ----------------
+
+    ValueId part(ValueId v, int i, SourceLoc loc) { return emit(Op::Extract, f_[v].type.element(), {v}, loc, packSwizzle({i})); }
+    // width / height as doubles, and 0.5.
+    std::pair<ValueId, ValueId> imageSize(SourceLoc loc) {
+        const Type d = Type::doubleType();
+        const ValueId w = emit(Op::Convert, d, {entryValue(Op::Builtin, Type::intType(), int(BuiltinVar::Width))}, loc);
+        const ValueId h = emit(Op::Convert, d, {entryValue(Op::Builtin, Type::intType(), int(BuiltinVar::Height))}, loc);
+        return {w, h};
+    }
+    // k = focal * width / haperture: pixels per unit at depth 1.
+    ValueId pixelScale(ValueId focal, ValueId hap, ValueId w, SourceLoc loc) {
+        const Type d = Type::doubleType();
+        return emit(Op::Div, d, {emit(Op::Mul, d, {focal, w}, loc), hap}, loc);
+    }
+
+    // [R, t, focal, haperture, P]: q = (P - t) * R (= transpose(R) * (P - t)), z = -q.z,
+    // (q.x * k / z + width * 0.5, q.y * k / z + height * 0.5, z).
+    ValueId project(const std::vector<ValueId>& a, SourceLoc loc) {
+        const Type d = Type::doubleType(), d3 = Type::vec(Scalar::Double, 3);
+        const auto [w, h] = imageSize(loc);
+        const ValueId half = constant(d, {0.5});
+        const ValueId k = pixelScale(a[2], a[3], w, loc);
+        const ValueId q = emit(Op::VecMat, d3, {emit(Op::Sub, d3, {a[4], a[1]}, loc), a[0]}, loc);
+        const ValueId z = emit(Op::Neg, d, {part(q, 2, loc)}, loc);
+        const ValueId px = emit(Op::Add, d, {emit(Op::Div, d, {emit(Op::Mul, d, {part(q, 0, loc), k}, loc), z}, loc),
+                                             emit(Op::Mul, d, {w, half}, loc)}, loc);
+        const ValueId py = emit(Op::Add, d, {emit(Op::Div, d, {emit(Op::Mul, d, {part(q, 1, loc), k}, loc), z}, loc),
+                                             emit(Op::Mul, d, {h, half}, loc)}, loc);
+        return emit(Op::Construct, d3, {px, py, z}, loc);
+    }
+
+    // [R, t, focal, haperture, px, py, depth]: q = ((px - width * 0.5) * depth / k,
+    // (py - height * 0.5) * depth / k, -depth), R * q + t.
+    ValueId unproject(const std::vector<ValueId>& a, SourceLoc loc) {
+        const Type d = Type::doubleType(), d3 = Type::vec(Scalar::Double, 3);
+        const auto [w, h] = imageSize(loc);
+        const ValueId half = constant(d, {0.5});
+        const ValueId k = pixelScale(a[2], a[3], w, loc);
+        const ValueId qx = emit(Op::Div, d, {emit(Op::Mul, d, {emit(Op::Sub, d, {a[4], emit(Op::Mul, d, {w, half}, loc)}, loc), a[6]}, loc), k}, loc);
+        const ValueId qy = emit(Op::Div, d, {emit(Op::Mul, d, {emit(Op::Sub, d, {a[5], emit(Op::Mul, d, {h, half}, loc)}, loc), a[6]}, loc), k}, loc);
+        const ValueId q = emit(Op::Construct, d3, {qx, qy, emit(Op::Neg, d, {a[6]}, loc)}, loc);
+        return emit(Op::Add, d3, {emit(Op::MatVec, d3, {a[0], q}, loc), a[1]}, loc);
+    }
+
+    // rotation(angles, order): as rotationMatrix() in camera.cpp, in the angles' kind.
+    ValueId rotation(ValueId angles, RotOrder order, Type m, SourceLoc loc) {
+        const Type v = f_[angles].type, s = v.element();
+        const ValueId rad = emit(Op::Mul, v, {angles, constant(v, {kDegToRad, kDegToRad, kDegToRad})}, loc);
+        const ValueId c = emit(Op::Call, v, {rad}, loc, int(BuiltinFn::Cos));
+        const ValueId sn = emit(Op::Call, v, {rad}, loc, int(BuiltinFn::Sin));
+        const ValueId one = constant(s, {1.0}), zero = constant(s, {0.0});
+        ValueId axis[3];
+        for (int i = 0; i < 3; ++i) {
+            const ValueId ci = part(c, i, loc), si = part(sn, i, loc), ni = emit(Op::Neg, s, {si}, loc);
+            const std::vector<ValueId> e = i == 0 ? std::vector<ValueId>{one, zero, zero, zero, ci, ni, zero, si, ci}
+                                           : i == 1 ? std::vector<ValueId>{ci, zero, si, zero, one, zero, ni, zero, ci}
+                                                    : std::vector<ValueId>{ci, ni, zero, si, ci, zero, zero, zero, one};
+            axis[i] = emit(Op::Construct, m, e, loc);
+        }
+        const std::string_view name = kRotOrderNames[static_cast<int>(order)];
+        const ValueId first = axis[name[0] - 'x'], second = axis[name[1] - 'x'], third = axis[name[2] - 'x'];
+        return emit(Op::MatMat, m, {emit(Op::MatMat, m, {third, second}, loc), first}, loc);
     }
 
     ValueId binary(const Expr* e) {

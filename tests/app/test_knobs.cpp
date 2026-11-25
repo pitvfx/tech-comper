@@ -14,6 +14,7 @@
 #include "tc/app/properties_panel.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
+#include "tc/expr/camera.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
 
@@ -152,4 +153,26 @@ TEST_CASE("Expression clamp checkboxes follow the node and set it", "[app][knobs
     CHECK_FALSE(panel.clampAlphaBox()->isChecked());
     CHECK(e.clampWhite());
     CHECK_FALSE(f.clampWhite());
+}
+
+TEST_CASE("Knobs: a camera param gets translate, rotate, order, focal and haperture", "[app][knobs][camera]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param camera cam \"Shot camera\";\nout = vec4(float(cam.position.x));").empty());
+    KnobsWidget k;
+    k.setNode(&e);
+    REQUIRE(k.rowCount() == 1);
+    // Defaults: Nuke's camera.
+    CHECK(k.shown("cam", tc::expr::kCamFocal) == 50.0);
+    CHECK(k.shown("cam", tc::expr::kCamHaperture) == 24.576);
+    CHECK(k.shown("cam", tc::expr::kCamOrder) == double(tc::expr::RotOrder::ZXY));
+    REQUIRE(k.edit("cam", tc::expr::kCamTx, 12.5));
+    CHECK(e.knob("cam")->value(1, tc::expr::kCamTx) == 12.5);
+    REQUIRE(k.edit("cam", tc::expr::kCamOrder, double(tc::expr::RotOrder::XZY)));
+    CHECK(e.knob("cam")->value(1, tc::expr::kCamOrder) == 1.0);
+    CHECK(k.shown("cam", tc::expr::kCamOrder) == 1.0);
+    // Keys on the whole camera, as on any knob.
+    REQUIRE(k.toggleKey("cam"));
+    CHECK(k.state("cam") == "key");
+    CHECK(e.knob("cam")->animated(tc::expr::kCamRy));
 }

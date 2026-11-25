@@ -150,6 +150,8 @@ struct ParamDecl {
     double rangeLo = 0.0, rangeHi = 0.0;
     SourceLoc rangeLoc;
     std::string label;
+    // `param camera cam;`: a camera knob (camera.h), not a value; `type` is unused.
+    bool camera = false;
 };
 
 // `input plate;` at the top of a script: an image input the node gets a slot for, read as

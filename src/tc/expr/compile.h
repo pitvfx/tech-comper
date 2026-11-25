@@ -30,11 +30,16 @@ struct ParamInfo {
     bool hasRange = false;
     double rangeLo = 0.0, rangeHi = 1.0;
     std::string label;
+    // `param camera cam;` (camera.h): defaults are the knob's kCameraComponents numbers, and
+    // `uniform` is the first of the four uniforms the node derives from them per frame
+    // (cameraUniforms: rotation, position, focal, haperture, as "cam.rotation", ...). `type` is unused.
+    bool camera = false;
 };
 
 // `param@(f)` reads: the host fills, per call, the first frame of the tables (host uniform
 // frame0Uniform, an int) and one table per param over consecutive frames from it (tableUniforms[k]
-// for params[k], an index into Program::params). Frames outside the table read its nearest end.
+// for params[k], an index into Program::params; a camera has four consecutive tables from there, one
+// per member). Frames outside the table read its nearest end.
 // Exact offsets from `frame` span [minOffset, maxOffset]; `computed` frames need the node's frame
 // window.
 inline constexpr int kMaxParamFrames = 65536;

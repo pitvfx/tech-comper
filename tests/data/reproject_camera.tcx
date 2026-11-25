@@ -1,0 +1,36 @@
+// Reprojection cleanup with a camera knob (keyed per frame, e.g. from a Nuke .chan file) and the
+// built-in project/unproject. Same algorithm as reproject_params.tcx, which does the camera math
+// by hand. Needs a frame window of [-offset, offset].
+//
+// Input plate: rgba + depth.Z (camera-space depth in cm).
+
+input plate;
+param int offset = 10;
+param camera cam;
+
+double d = plate(x, y).depth.Z;
+if (!(d > 0.0 && d < 1e30)) return vec4(0.0);
+
+// This pixel, back into the world with this frame's camera.
+dvec3 w = unproject(cam, x + 0.5, y + 0.5, d);
+
+dvec3 sum = dvec3(0.0);
+int n = 0;
+for (int f = frame - offset; f <= frame + offset; f++) {
+    if (f == frame) continue;
+
+    dvec3 p = project(cam@(f), w);  // pixel position and depth in frame f
+    if (p.z <= 0.0) continue;       // behind the camera
+    if (p.x < 0.5 || p.y < 0.5 || p.x > width - 0.5 || p.y > height - 0.5) continue;
+
+    // Occlusion: the nearest depth sample must be within 1 % of the projected depth.
+    double dn = plate(int(floor(p.x)), int(floor(p.y)), f).depth.Z;
+    if (abs(dn - p.z) > 0.01 * p.z) continue;
+
+    sum += plate(p.x, p.y, f).rgb;
+    n++;
+}
+
+double alpha = double(n) / (2 * offset);
+if (n > 0) return vec4(sum / double(n), alpha);
+return vec4(0.0, 0.0, 0.0, alpha);
