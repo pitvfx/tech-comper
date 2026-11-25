@@ -131,6 +131,9 @@ public:
     void setBackend(expr::Backend backend) { backend_ = backend; }
 
     const std::string& source() const { return source_; }
+    // What scripts compile against: the declared uniforms and predeclared inputs (an editor checks
+    // text with it before applying).
+    const expr::HostInterface& hostInterface() const { return host_; }
     const expr::Diagnostics& diagnostics() const { return diags_; }
     bool ok() const { return program_ != nullptr; }
     const expr::Program* program() const { return program_.get(); }

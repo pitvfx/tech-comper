@@ -116,7 +116,7 @@ void ViewerPanel::updateStatus() {
     }
     const core::Box2i b = viewer_->imageBox();
     // Zoomed out: every step-th pixel is rendered (1:step).
-    const QString scale = viewer_->step() > 1 ? QString("   1:%1").arg(viewer_->step()) : QString();
+    const QString scale = viewer_->step() > 1 && !viewer_->renderedBox().empty() ? QString("   1:%1").arg(viewer_->step()) : QString();
     status_->setText(QString("%1   %2 x %3%4   %5 ms")
                          .arg(QString::fromStdString(n->name()))
                          .arg(b.width())

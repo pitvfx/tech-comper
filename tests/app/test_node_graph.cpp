@@ -11,6 +11,7 @@
 #include "tc/app/node_graph_view.h"
 #include "tc/app/node_item.h"
 #include "tc/app/properties_panel.h"
+#include "tc/app/script_editor.h"
 #include "tc/app/theme.h"
 #include "tc/nodes/expression.h"
 #ifdef TC_HAVE_IO

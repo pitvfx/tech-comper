@@ -22,6 +22,7 @@ class Write;
 namespace tc::app {
 
 class KnobsWidget;
+class ScriptEditor;
 
 // The selected node's settings. Expression: its knobs, output clamps, script (Ctrl+Enter or
 // Apply compiles it) and the compiler's messages (click one to jump to its line). Read: the file path and what the file
@@ -40,7 +41,7 @@ public:
     // The frame file information is shown for.
     void setFrame(double frame);
 
-    QPlainTextEdit* scriptEditor() const { return script_; }
+    ScriptEditor* scriptEditor() const { return script_; }
     KnobsWidget* knobs() const { return knobs_; }
     QListWidget* diagnostics() const { return diags_; }
     QLineEdit* pathField() const { return path_; }
@@ -83,7 +84,7 @@ private:
     QLineEdit* name_;
     QStackedWidget* stack_;
     KnobsWidget* knobs_;
-    QPlainTextEdit* script_;
+    ScriptEditor* script_;
     QPushButton* apply_;
     QCheckBox* clampBlack_;
     QCheckBox* clampWhite_;
