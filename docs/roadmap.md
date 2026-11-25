@@ -34,6 +34,15 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-24: release app build, parallel viewer display, plane memory pool (huge pages,
   reuse), no clearing of fully written outputs, superseded tiles dropped, Read rechecks files at
   most every 500 ms, JIT at O3. Knob edit -> image at 1080p: 45 -> 8.5 ms (gain script).
+- Maximum read range for variable-radius gathers (depth defocus, blur by a matte or along
+  motion vectors; discussed 2026-11-25): a radius from the image leaves reads unproven, so the
+  node requests its whole input and reads take the slow path (float-knob 9x9 blur: 348 ms vs
+  127 proven, 1 thread). Plan A (preferred, no new syntax): the range analysis learns that
+  `min(v, K)` is at most K whatever v is (and max, clamp), and that inside a loop body
+  `j <= r` holds, so `int r = min(int(coc), maxSize)` bounds the reads; windows and exact ROIs
+  then apply. Plan B, for shapes the analysis can't follow: a declared maximum on the input
+  (`input plate max 20;`, reads beyond it clamp). Measure first with a depth defocus at 1:1
+  and fitted. Filtered (real-position) reads would get only the ROI until they get windows.
 - Neighbourhood reads, next: SIMD across x for windowed reads (the strict addition order makes
   scalar code latency-bound: 9x9 blur 137 ms on 1 thread vs a 120 ms scalar bound); windows for
   filtered reads with bounded footprints; ranges for loops whose counter changes in the body.
