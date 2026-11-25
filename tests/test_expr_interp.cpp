@@ -211,6 +211,65 @@ TEST_CASE("Interpreter: ** gives the same bits as pow", "[expr][interp]") {
         }
 }
 
+TEST_CASE("Interpreter: lerp, mix, smoothstep, step, fract, sign, mod", "[expr][interp]") {
+    Fixture fx;
+    CHECK(fx.at("return vec4(lerp(2.0, 6.0, 0.25));") == 3.0f);
+    CHECK(fx.at("return vec4(mix(2.0, 6.0, 0.25));") == 3.0f);
+    CHECK(fx.at("return vec4(lerp(vec3(0.0), vec3(2.0, 4.0, 8.0), vec3(0.5, 0.25, 1.5)), 1.0);", 0, 0, 2) == 12.0f);  // t outside [0, 1] extrapolates
+    CHECK(fx.at("return vec4(smoothstep(0.0, 1.0, 0.5));") == 0.5f);
+    CHECK(fx.at("return vec4(smoothstep(0.0, 1.0, -3.0) + smoothstep(0.0, 1.0, 7.0) * 10.0);") == 10.0f);
+    CHECK(fx.at("return vec4(smoothstep(2.0, 4.0, 2.5));") == 0.15625f);  // t = 0.25: t*t*(3-2t)
+    CHECK(fx.at("return vec4(smoothstep(1.0, 0.0, 0.25));") == 0.84375f);  // reversed edges fall
+    CHECK(fx.at("return vec4(smoothstep(1.0, 1.0, 0.5) + smoothstep(1.0, 1.0, 1.0) * 10.0);") == 10.0f);  // e0 == e1: step
+    CHECK(fx.at("return vec4(step(0.5, 0.25) + step(0.5, 0.5) * 10.0 + step(0.5, 0.75) * 100.0);") == 110.0f);
+    CHECK(fx.at("return vec4(fract(2.75) + fract(-0.25) * 10.0);") == 0.75f + 7.5f);
+    CHECK(fx.at("return vec4(sign(-3.5) + sign(0.0) * 10.0 + sign(2.0) * 100.0);") == 99.0f);
+    CHECK(fx.at("return vec4(float(sign(-7) + sign(0) * 10 + sign(9) * 100));") == 99.0f);
+    CHECK(fx.at("return vec4(mod(5.5, 2.0) + mod(-0.5, 2.0) * 10.0);") == 1.5f + 15.0f);
+    CHECK(fx.at("return vec4(mod(5.0, -2.0));") == -1.0f);  // the sign of y
+    CHECK(fx.at("return vec4(float(mod(-7, 3)), float(mod(7, -3)), float(mod(-6, 3)), float(-7 % 3));", 0, 0, 0) == 2.0f);
+    CHECK(fx.at("return vec4(float(mod(-7, 3)), float(mod(7, -3)), float(mod(-6, 3)), float(-7 % 3));", 0, 0, 1) == -2.0f);
+    CHECK(fx.at("return vec4(float(mod(-7, 3)), float(mod(7, -3)), float(mod(-6, 3)), float(-7 % 3));", 0, 0, 2) == 0.0f);
+    CHECK(fx.at("return vec4(float(mod(-7, 3)), float(mod(7, -3)), float(mod(-6, 3)), float(-7 % 3));", 0, 0, 3) == -1.0f);  // % truncates
+    // Defined where it could go wrong: int mod by 0 and INT_MIN by -1 give 0, as %.
+    CHECK(fx.at("int z = x - x; return vec4(float(mod(7, z)));", 5, 7, 0) == 0.0f);
+    CHECK(fx.at("int m = -2147483647 - 1; return vec4(float(mod(m, -1)));") == 0.0f);
+    CHECK(fx.at("return vec4(float(sign(sqrt(-1.0))));") == 0.0f);  // NaN -> 0
+
+    // Over a grid of values, both backends (bit for bit, run() checks), against the C++ formulas.
+    const auto out = fx.run(
+        "float a = float(x) * 0.37 - 7.3;\n"
+        "float b = float(y) * 0.29 - 4.1;\n"
+        "double da = double(a);\n"
+        "double db = double(b);\n"
+        "return vec4(lerp(a, b, 0.3) + smoothstep(-2.0, 3.0, a) + step(b, a),\n"
+        "            fract(a) + sign(b),\n"
+        "            mod(a, b),\n"
+        "            float(mod(da, db) + smoothstep(db, 1.0d, da) + mix(da, db, 0.3d)));\n",
+        Box2i{0, 0, 40, 30});
+    for (int y = 0; y < 30; ++y)
+        for (int x = 0; x < 40; ++x) {
+            const float a = float(x) * 0.37f - 7.3f, b = float(y) * 0.29f - 4.1f;
+            const double da = a, db = b;
+            auto smooth = [](auto e0, auto e1, auto v) {
+                using T = decltype(v);
+                if (e0 == e1) return v < e1 ? T(0) : T(1);
+                T t = (v - e0) / (e1 - e0);
+                t = t < T(0) ? T(0) : (t > T(1) ? T(1) : t);
+                return t * t * (T(3) - T(2) * t);
+            };
+            const float r = (a + (b - a) * 0.3f) + smooth(-2.0f, 3.0f, a) + (a < b ? 0.0f : 1.0f);
+            const float g = (a - std::floor(a)) + (b > 0 ? 1.0f : (b < 0 ? -1.0f : 0.0f));
+            const float bl = a - b * std::floor(a / b);
+            const float al = float((da - db * std::floor(da / db)) + smooth(db, 1.0, da) + (da + (db - da) * 0.3));
+            INFO(x << "," << y);
+            REQUIRE(out.at(0, x, y) == r);
+            REQUIRE(out.at(1, x, y) == g);
+            REQUIRE(std::bit_cast<std::uint32_t>(out.at(2, x, y)) == std::bit_cast<std::uint32_t>(bl));  // b = 0: NaN on both sides
+            REQUIRE(std::bit_cast<std::uint32_t>(out.at(3, x, y)) == std::bit_cast<std::uint32_t>(al));
+        }
+}
+
 TEST_CASE("Interpreter: vectors, swizzles and row-major matrices", "[expr][interp]") {
     Fixture fx;
     const std::string m = "mat3 m = mat3(1.0, 2.0, 3.0,  4.0, 5.0, 6.0,  7.0, 8.0, 9.0);\nvec3 v = vec3(1.0, 10.0, 100.0);\n";

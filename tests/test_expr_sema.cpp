@@ -142,6 +142,25 @@ TEST_CASE("Sema: built-in functions", "[expr][sema]") {
     CHECK(firstError("vec3 a = vec3(0.0); vec3 b = cross(a, vec2(1.0));") == "'cross' needs two vec3");
 }
 
+TEST_CASE("Sema: lerp, mix, smoothstep, step, fract, sign, mod", "[expr][sema]") {
+    CHECK(typedExpr("lerp(v3, v3, f)") == "(call lerp:vec3 v3:vec3 v3:vec3 (conv:vec3 f:float))");
+    CHECK(typedExpr("mix(f, d, 0.5)") == "(call mix:double (conv:double f:float) d:double 0.5:double)");
+    CHECK(typedExpr("lerp(i, 2, i)") == "(call lerp:float (conv:float i:int) (conv:float 2:int) (conv:float i:int))");
+    CHECK(typedExpr("smoothstep(0.0, 1.0, v3)") ==
+          "(call smoothstep:vec3 (conv:vec3 0.0:float) (conv:vec3 1.0:float) v3:vec3)");
+    CHECK(typedExpr("step(0.5, f)") == "(call step:float 0.5:float f:float)");
+    CHECK(typedExpr("step(i, i)") == "(call step:float (conv:float i:int) (conv:float i:int))");
+    CHECK(typedExpr("fract(i)") == "(call fract:float (conv:float i:int))");
+    CHECK(typedExpr("sign(i)") == "(call sign:int i:int)");
+    CHECK(typedExpr("sign(dv)") == "(call sign:dvec3 dv:dvec3)");
+    CHECK(typedExpr("mod(i, 3)") == "(call mod:int i:int 3:int)");
+    CHECK(typedExpr("mod(v3, 2.0)") == "(call mod:vec3 v3:vec3 (conv:vec3 2.0:float))");
+    CHECK(firstError("float a = lerp(1.0, 2.0);") == "'lerp' takes 3 arguments, got 2");
+    CHECK(firstError("vec3 a = vec3(0.0); vec3 b = mix(a, vec2(1.0), 0.5);") == "'mix' got vectors of different sizes");
+    CHECK(firstError("float a = step(true, 1.0);") == "'step' needs numbers, found bool");
+    CHECK(firstError("float step = 1.0;") != "<no error>");  // the names are reserved
+}
+
 TEST_CASE("Sema: ** types as pow", "[expr][sema]") {
     CHECK(typedExpr("f ** 2.0") == typedExpr("pow(f, 2.0)").replace(6, 3, "**"));
     CHECK(typedExpr("i ** 2") == typedExpr("pow(i, 2)").replace(6, 3, "**"));
