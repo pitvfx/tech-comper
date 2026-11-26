@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QCoreApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QImage>
@@ -338,6 +339,11 @@ TEST_CASE("Viewer with OCIO's built-in config: Display and View menus, pixels fr
     REQUIRE(e.setSource("out = vec4(0.18, 0.5, 2.0, 1.0);").empty());
     tc::render::TileCache cache(64ull << 20);
     tc::render::Evaluator ev(cache);
+    // The LUT whatever the build (Auto keeps exact where the LUT isn't faster: Debug builds).
+    ViewerWidget::setLutChoice(ViewerWidget::LutChoice::Always);
+    struct AutoAgain {
+        ~AutoAgain() { ViewerWidget::setLutChoice(ViewerWidget::LutChoice::Auto); }
+    } autoAgain;
     tc::app::ViewerPanel panel(ev);
     panel.resize(500, 300);
     ViewerWidget& v = *panel.viewer();
@@ -366,11 +372,21 @@ TEST_CASE("Viewer with OCIO's built-in config: Display and View menus, pixels fr
         const QRgb p = shown(v, 50, 50);
         return std::array<int, 3>{qRed(p), qGreen(p), qBlue(p)};
     };
-    auto near = [](std::array<int, 3> a, std::array<int, 3> b) {  // OCIO's vector vs scalar code: a step at most
+    auto near = [](std::array<int, 3> a, std::array<int, 3> b, int steps = 1) {  // exact: OCIO's vector vs scalar code, a step at most
         for (int k = 0; k < 3; ++k)
-            if (std::abs(a[k] - b[k]) > 1) return false;
+            if (std::abs(a[k] - b[k]) > steps) return false;
         return true;
     };
+    // By default the baked LUT: close to the exact result (this colour: a few steps at most).
+    CHECK(v.displayBaked());
+    CHECK(near(shownRgb(), expected("ACES 1.0 - SDR Video"), 3));
+    // Exact: OCIO's processor.
+    auto* exact = panel.findChild<QCheckBox*>("exact");
+    REQUIRE(exact);
+    CHECK(exact->isEnabled());
+    exact->setChecked(true);
+    CHECK(v.exactDisplay());
+    CHECK_FALSE(v.displayBaked());
     const auto aces = shownRgb();
     CHECK(near(aces, expected("ACES 1.0 - SDR Video")));
     // Another view: re-displayed from the same pixels (no render), different values.

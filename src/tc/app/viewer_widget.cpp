@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <functional>
 
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
@@ -82,16 +83,48 @@ bool ViewerWidget::setDisplayView(const QString& display, const QString& view) {
     displayView_ = view;
     transform_ = t;
     ocio_ = !config->isBuiltin();
+    // Baked once per display/view (129^3: ~2M exact evaluations on the evaluator's threads),
+    // and used only where it is faster than the exact processor: cheap transforms
+    // (Un-tone-mapped: a matrix and a curve) are faster exact, and exact is exact.
+    baked_ = color::Processor();
+    if (ocio_ && !t.isNoOp()) {
+        color::Processor lut = t.baked(color::Processor::kLutSize, color::Processor::kLutLo, color::Processor::kLutHi,
+                                       [this](int n, const std::function<void(int)>& body) { evaluator_.parallelFor(n, body); });
+        // 8K pixels of a grey-to-colour ramp through both, best of three (~2 ms for ACES).
+        constexpr std::size_t n = 8192;
+        std::vector<float> r(n), g(n), b(n);
+        auto time = [&](const color::Processor& p) {
+            double best = 1e30;
+            for (int k = 0; k < 3; ++k) {
+                for (std::size_t i = 0; i < n; ++i) r[i] = float(i) / n * 4.0f, g[i] = float(i % 251) / 251.0f, b[i] = float(i % 97) / 97.0f * 2.0f;
+                const auto t0 = std::chrono::steady_clock::now();
+                p.apply(r.data(), g.data(), b.data(), n);
+                best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            }
+            return best;
+        };
+        if (lutChoice_ == LutChoice::Always || time(lut) < time(t)) baked_ = std::move(lut);
+    }
     configId_ = config->id();
     buildLut();
     redisplay();
     return true;
 }
 
-ViewerWidget::Look ViewerWidget::look() const { return Look{channel_, exposure_, gamma_, display_, displayView_, transform_, ocio_, lut_}; }
+void ViewerWidget::setExactDisplay(bool exact) {
+    if (exact == exact_) return;
+    exact_ = exact;
+    redisplay();
+}
+
+ViewerWidget::Look ViewerWidget::look() const {
+    const bool useLut = ocio_ && !exact_ && baked_.isBaked();
+    return Look{channel_, exposure_, gamma_, display_, displayView_, exact_, useLut ? baked_ : transform_, ocio_, lut_};
+}
 
 bool ViewerWidget::sameLook(const Result& r) const {
-    return r.channel == channel_ && r.exposure == exposure_ && r.gamma == gamma_ && r.display == display_ && r.displayView == displayView_;
+    return r.channel == channel_ && r.exposure == exposure_ && r.gamma == gamma_ && r.display == display_ && r.displayView == displayView_ &&
+           r.exact == exact_;
 }
 
 void ViewerWidget::redisplay() {
@@ -169,7 +202,7 @@ core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& reg
     core::Hasher h;
     h.add(evaluator_.nodeHash(*node_, graph::RenderContext{frame}));
     h.add(step).add(region).add(channel_.toStdString()).add(exposure_).add(gamma_);
-    h.add(display_.toStdString()).add(displayView_.toStdString()).add(configId_);
+    h.add(display_.toStdString()).add(displayView_.toStdString()).add(configId_).add(exact_);
     return h.value();
 }
 
@@ -354,6 +387,7 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
     r.gamma = look.gamma;
     r.display = look.display;
     r.displayView = look.view;
+    r.exact = look.exact;
     if (step == 1) {
         r.view = evaluator.view(node, ctx, want);
         for (const std::string& n : r.view.channels()) r.channels << QString::fromStdString(n);

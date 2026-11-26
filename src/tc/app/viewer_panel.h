@@ -4,6 +4,7 @@
 
 #include "tc/graph/node.h"
 
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -43,6 +44,7 @@ private:
     QComboBox* channel_;
     QComboBox* display_;
     QComboBox* view_;
+    QCheckBox* exact_;
     QDoubleSpinBox* exposure_;
     QDoubleSpinBox* gamma_;
     QLabel* status_;

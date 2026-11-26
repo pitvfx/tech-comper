@@ -226,18 +226,25 @@ TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmar
         std::shared_ptr<const tc::color::Config> config;
         const char* display;
         const char* view;
+        bool exact;
     };
-    std::vector<Case> cases{{"built-in sRGB", tc::color::Config::builtinSrgb(), "sRGB", "Standard"}};
+    std::vector<Case> cases{{"built-in sRGB", tc::color::Config::builtinSrgb(), "sRGB", "Standard", false}};
     if (cg) {
-        cases.push_back({"OCIO Un-tone-mapped", cg, "sRGB - Display", "Un-tone-mapped"});
-        cases.push_back({"OCIO ACES 1.0 SDR", cg, "sRGB - Display", "ACES 1.0 - SDR Video"});
+        cases.push_back({"Un-tone-mapped LUT", cg, "sRGB - Display", "Un-tone-mapped", false});
+        cases.push_back({"Un-tone-mapped exact", cg, "sRGB - Display", "Un-tone-mapped", true});
+        cases.push_back({"ACES 1.0 SDR LUT", cg, "sRGB - Display", "ACES 1.0 - SDR Video", false});
+        cases.push_back({"ACES 1.0 SDR exact", cg, "sRGB - Display", "ACES 1.0 - SDR Video", true});
     }
     for (const Case& c : cases)
         for (const auto [w, h] : {std::pair{960, 540}, std::pair{1920, 1080}}) {
             tc::color::Config::setCurrent(c.config);
             tc::app::ViewerWidget viewer(ev);
             viewer.resize(w, h);
+            viewer.setExactDisplay(c.exact);
+            (void)viewer.setDisplayView("sRGB - Display", "Raw");  // something else first, so the next one bakes
+            const auto b0 = std::chrono::steady_clock::now();
             REQUIRE(viewer.setDisplayView(c.display, c.view));
+            const double bakeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count();
             viewer.setNode(&e);
             REQUIRE(viewer.waitForRender());
             viewer.setView(w >= 1920 ? 1.0 : 0.5, QPointF(960, 540));
@@ -249,8 +256,8 @@ TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmar
                 viewer.setExposure(0.01 * (i + 1));
                 ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             }
-            std::printf("display %-20s %4dx%-4d viewer, step %d (%dx%d shown): %6.2f ms\n", c.name, w, h, viewer.step(), viewer.image().width(),
-                        viewer.image().height(), median(ms));
+            std::printf("display %-20s %4dx%-4d viewer, step %d (%dx%d shown): %6.2f ms   (choosing the view: %.1f ms)\n", c.name, w, h, viewer.step(),
+                        viewer.image().width(), viewer.image().height(), median(ms), bakeMs);
         }
     tc::color::Config::setCurrent(tc::color::Config::builtinSrgb());
 }
