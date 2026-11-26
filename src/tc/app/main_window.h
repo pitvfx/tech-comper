@@ -49,9 +49,10 @@ public:
     // Shows the selected node in the viewer (key 1 in the node graph, View > View selected node).
     void viewSelected();
 
-    // Renders Write nodes' frame ranges, one frame after another on the UI thread, behind a
-    // modal progress dialog (Cancel stops after the current frame). Returns false on the first
-    // error (shown in a message box unless quiet; also in *error) or when cancelled.
+    // Renders Write nodes' frame ranges, one frame after another on a worker thread, behind a
+    // modal progress dialog (the graph can't change meanwhile; Cancel stops mid-frame, and that
+    // frame isn't written). Returns false on the first error (shown in a message box unless
+    // quiet; also in *error) or when cancelled.
     bool renderWrites(const std::vector<io::Write*>& writes, bool quiet = false, QString* error = nullptr);
     // The Render menu's commands: the selected Write nodes, or every one in the graph.
     void renderSelected();

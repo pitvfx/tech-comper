@@ -5,6 +5,8 @@
 #include <QListWidget>
 #include <QPlainTextEdit>
 
+#include "settle.h"
+#include "tc/app/viewer_panel.h"
 #include "tc/app/edge_item.h"
 #include "tc/app/main_window.h"
 #include "tc/app/node_graph_scene.h"
@@ -193,6 +195,7 @@ TEST_CASE("Screenshot of the main window", "[.][screenshot]") {
     window.show();
     window.view()->frameNodes(false);
     QCoreApplication::processEvents();
+    settle(*window.viewer()->viewer());  // the viewer's image renders in the background
     const QByteArray path = qgetenv("TC_SCREENSHOT");
     if (!path.isEmpty()) REQUIRE(window.grab().save(QString::fromLocal8Bit(path)));
 }

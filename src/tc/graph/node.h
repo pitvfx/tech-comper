@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <span>
 #include <string_view>
@@ -15,8 +17,23 @@
 
 namespace tc::graph {
 
+// Thrown by a render that was cancelled (RenderContext::cancel set). Nothing it rendered is cached.
+class RenderCancelled : public std::runtime_error {
+public:
+    RenderCancelled() : std::runtime_error("render cancelled") {}
+};
+
 struct RenderContext {
     double frame = 0.0;
+    // Set (from any thread) to stop the render this context belongs to: the evaluator checks it
+    // before every tile and strip, nodes between their own work items (bands of rows), and throws
+    // RenderCancelled. Null: can't be cancelled. Not hashed (it doesn't change pixels).
+    const std::atomic<bool>* cancel = nullptr;
+
+    bool cancelled() const { return cancel && cancel->load(std::memory_order_relaxed); }
+    void throwIfCancelled() const {
+        if (cancelled()) throw RenderCancelled();
+    }
 };
 
 // How the evaluator hands a node its inputs in renderTile.
@@ -59,6 +76,13 @@ public:
     // kind, an error, a knob edited directly. Call it after the change; no-op outside a Graph.
     void notifyChanged() {
         if (onChanged_) onChanged_(*this);
+    }
+    // Call before changing anything a render reads (settings, knobs, inputs): the owning Graph's
+    // edit guard runs (Graph::setEditGuard: e.g. a UI stops its background render and waits for
+    // it). Every setter of the built-in nodes calls it; code that edits a Knob directly calls it
+    // first, then notifyChanged(). No-op outside a Graph or without a guard.
+    void aboutToChange() {
+        if (onAboutToChange_) onAboutToChange_();
     }
 
     InputAccess inputAccess() const { return access_; }
@@ -129,6 +153,7 @@ private:
     std::vector<const Node*> inputs_;
     std::string name_;
     std::function<void(Node&)> onChanged_;
+    std::function<void()> onAboutToChange_;
 };
 
 // Base for nodes that read their inputs with random access instead of from assembled buffers:

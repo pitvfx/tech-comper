@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QDockWidget>
+#include <QEventLoop>
 #include <QKeySequence>
 #include <QLabel>
 #include <QMenuBar>
@@ -34,7 +35,9 @@
 #include "tc/io/write.h"
 #endif
 
+#include <atomic>
 #include <chrono>
+#include <thread>
 
 #include <cmath>
 
@@ -71,6 +74,9 @@ MainWindow::MainWindow(QWidget* parent)
     connect(view_, &NodeGraphView::viewRequested, this, &MainWindow::viewSelected);
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, viewer_, &ViewerPanel::nodeAboutToBeRemoved);
     connect(scene_, &NodeGraphScene::graphChanged, viewer_, &ViewerPanel::scheduleRefresh);
+    // The viewer renders in the background: every edit stops that render first, so a node never
+    // changes while it is read (a strip of rows at most to wait for).
+    graph_->setEditGuard([this] { viewer_->viewer()->stopRendering(); });
 
     properties_ = new PropertiesBin(*graph_, this);
     auto* dock = new QDockWidget("Properties", this);
@@ -87,7 +93,8 @@ MainWindow::MainWindow(QWidget* parent)
     connect(properties_, &PropertiesBin::renderRequested, this, [this](io::Write* w) { renderWrites({w}); });
 #endif
 
-    // The timeline drives the frame everywhere; playback renders frame by frame on this thread.
+    // The timeline drives the frame everywhere; playback steps once the viewer shows each frame.
+    timeline_->setWaitForFrames(true);
     connect(timeline_, &Timeline::frameChanged, this, [this](int f) {
         scene_->setFrame(f);
         properties_->setFrame(f);
@@ -96,6 +103,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(timeline_, &Timeline::playingChanged, this, [this](bool playing) { viewer_->viewer()->setPlaying(playing); });
     connect(timeline_, &Timeline::settingsChanged, this, [this] { setModified(true); });
     connect(viewer_->viewer(), &ViewerWidget::rendered, this, [this] {
+        timeline_->frameShown();
         timeline_->setCachedFrames(viewer_->viewer()->cachedFrames(timeline_->first(), timeline_->last()));
     });
     // Playback keys where they can't clash with typing: in the viewer and the node graph.
@@ -265,12 +273,18 @@ bool MainWindow::renderWrites(const std::vector<io::Write*>& writes, bool quiet,
     if (writes.empty()) return fail("Nothing to render: select a Write node, or add one (Tab > Write).");
     int total = 0;
     for (const io::Write* w : writes) total += w->lastFrame() - w->firstFrame() + 1;
-    // Modal: the graph must not change while frames render (the evaluator reads the nodes).
+    // Modal: the graph must not change while frames render (the evaluator reads the nodes). Each
+    // frame renders on a worker thread, so the dialog stays live and Cancel stops mid-frame
+    // (nothing is written for that frame). The viewer's render stops first: it would compete.
+    timeline_->pause();
+    viewer_->viewer()->stopRendering();
     QProgressDialog progress("Rendering...", "Cancel", 0, total, this);
     progress.setWindowTitle("Render");
     progress.setWindowModality(Qt::WindowModal);
     progress.setMinimumDuration(0);
     const auto start = std::chrono::steady_clock::now();
+    std::atomic<bool> cancel{false};
+    connect(&progress, &QProgressDialog::canceled, this, [&cancel] { cancel = true; });
     int done = 0;
     for (const io::Write* w : writes) {
         for (int f = w->firstFrame(); f <= w->lastFrame(); ++f) {
@@ -282,16 +296,27 @@ bool MainWindow::renderWrites(const std::vector<io::Write*>& writes, bool quiet,
                                       .arg(QString::fromStdString(io::resolveFramePath(w->path(), f))));
             progress.setValue(done);
             QCoreApplication::processEvents();
-            if (progress.wasCanceled()) {
+            std::string err;
+            bool cancelled = progress.wasCanceled();
+            if (!cancelled) {
+                QEventLoop wait;
+                std::thread worker([&] {
+                    try {
+                        err = w->render(*evaluator_, f, &cancel);
+                    } catch (const graph::RenderCancelled&) {
+                        cancelled = true;
+                    } catch (const std::exception& e) {
+                        err = e.what();
+                    }
+                    QMetaObject::invokeMethod(&wait, [&wait] { wait.quit(); }, Qt::QueuedConnection);
+                });
+                wait.exec();  // the dialog's Cancel works meanwhile
+                worker.join();
+            }
+            if (cancelled || progress.wasCanceled()) {
                 statusBar()->showMessage(QString("Render cancelled after %1 of %2 frames.").arg(done).arg(total), 10000);
                 if (error) *error = "cancelled";
                 return false;
-            }
-            std::string err;
-            try {
-                err = w->render(*evaluator_, f);
-            } catch (const std::exception& e) {
-                err = e.what();
             }
             if (!err.empty()) {
                 progress.cancel();
@@ -339,7 +364,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 
 MainWindow::~MainWindow() {
     // Items, panels and the viewer reference graph nodes (the viewer also pins cached tiles):
-    // they go before the graph and the cache.
+    // they go before the graph and the cache. The viewer's render stops first.
+    viewer_->viewer()->stopRendering();
+    graph_->setEditGuard({});
     properties_->closeAll();
     delete centralWidget();
     delete scene_;

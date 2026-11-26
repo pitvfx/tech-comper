@@ -81,6 +81,7 @@ std::vector<std::string> Expression::inputNames() const {
 }
 
 void Expression::setInput(int i, const graph::Node* node) {
+    aboutToChange();
     if (i < 0 || i >= inputCount())
         throw std::out_of_range("Expression: no input " + std::to_string(i) + " (the script declares " +
                                 std::to_string(inputCount()) + ")");
@@ -101,6 +102,7 @@ int Expression::arrayElement(std::string_view label) const {
 }
 
 bool Expression::resizeArray(int length) {
+    aboutToChange();
     if (!program_ || !program_->inputArray || length == host_.inputArrayLength) return false;
     host_.inputArrayLength = length;
     fixedArrayLength_ = true;  // this length, even before its last element is connected
@@ -148,6 +150,7 @@ std::string Expression::inputLabel(int i) const {
 }
 
 void Expression::setInput(std::string_view name, const graph::Node* node) {
+    aboutToChange();
     for (std::size_t i = 0; i < slots_.size(); ++i)
         if (slots_[i].name == name) return setInput(static_cast<int>(i), node);
     if (node && arrayElement(name) >= 0) {  // plates[k] past the end: grow to it
@@ -184,30 +187,35 @@ void Expression::rebuildInputs() {
 }
 
 void Expression::setDepthTolerance(double tolerance) {
+    aboutToChange();
     if (!(tolerance >= 0.0) || !std::isfinite(tolerance))
         throw std::invalid_argument("Expression: the depth tolerance must be a finite number >= 0");
     depthTolerance_ = tolerance;
 }
 
 void Expression::setClampBlack(bool on) {
+    aboutToChange();
     if (on == clampBlack_) return;
     clampBlack_ = on;
     notifyChanged();
 }
 
 void Expression::setClampWhite(bool on) {
+    aboutToChange();
     if (on == clampWhite_) return;
     clampWhite_ = on;
     notifyChanged();
 }
 
 void Expression::setClampAlpha(bool on) {
+    aboutToChange();
     if (on == clampAlpha_) return;
     clampAlpha_ = on;
     notifyChanged();
 }
 
 void Expression::declareUniform(const std::string& name, expr::Type type, int arrayLength) {
+    aboutToChange();
     if (!isIdentifier(name) || reservedName(name))
         throw std::invalid_argument("Kernel node: '" + name + "' can't be used as a uniform name");
     if (type.isVoid() || type.scalar == expr::Scalar::UntypedReal || arrayLength < 0)
@@ -225,6 +233,7 @@ void Expression::declareUniform(const std::string& name, expr::Type type, int ar
 }
 
 void Expression::setUniform(std::string_view name, std::vector<double> values) {
+    aboutToChange();
     auto it = std::find_if(host_.uniforms.begin(), host_.uniforms.end(), [&](const auto& u) { return u.name == name; });
     if (it == host_.uniforms.end())
         throw std::invalid_argument("Kernel node: no uniform '" + std::string(name) + "' is declared");
@@ -235,12 +244,14 @@ void Expression::setUniform(std::string_view name, std::vector<double> values) {
 }
 
 const expr::Diagnostics& Expression::setSource(std::string source) {
+    aboutToChange();
     source_ = std::move(source);
     recompile();
     return diags_;
 }
 
 void Expression::setFrameWindow(int first, int last) {
+    aboutToChange();
     windowSet_ = true;
     windowFirst_ = std::min(first, last);
     windowLast_ = std::max(first, last);
@@ -266,11 +277,13 @@ graph::Knob& Expression::knobOrThrow(std::string_view name) {
 }
 
 void Expression::setParam(std::string_view name, const std::vector<double>& values) {
+    aboutToChange();
     knobOrThrow(name).setValues(values);
     notifyChanged();
 }
 
 void Expression::setParamKey(std::string_view name, double frame, const std::vector<double>& values, graph::Interp interp) {
+    aboutToChange();
     knobOrThrow(name).setKeys(frame, values, interp);
     notifyChanged();
 }
@@ -655,7 +668,10 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     auto forRows = [&](const std::function<void(int y1, int y2)>& body) {
         constexpr int kRows = 16;
         const int bands = (box.height() + kRows - 1) / kRows;
-        render::detail::parallelFor(bands, [&](int b) { body(box.y1 + b * kRows, std::min(box.y1 + (b + 1) * kRows, box.y2)); });
+        render::detail::parallelFor(bands, [&](int b) {
+            ctx.throwIfCancelled();
+            body(box.y1 + b * kRows, std::min(box.y1 + (b + 1) * kRows, box.y2));
+        });
     };
 
     // Accumulators: r, g, b, a, weight in double over the output (plus the nearest depth for
@@ -679,7 +695,14 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     const CallSetup call(*this, ctx, inputs);
     const core::Box2i source = firstInput() ? firstInput()->getRegionOfDefinition(ctx) : core::Box2i{};
     expr::ParallelFor parallel;
-    if (threaded) parallel = [](int count, const std::function<void(int)>& body) { render::detail::parallelFor(count, body); };
+    // Every record and replay item checks for cancellation first (the serial path can't stop).
+    if (threaded)
+        parallel = [&ctx](int count, const std::function<void(int)>& body) {
+            render::detail::parallelFor(count, [&](int i) {
+                ctx.throwIfCancelled();
+                body(i);
+            });
+        };
     expr::executeSplat(*program_, call.exec, source, target, backend_, parallel);
 
     // Resolve.

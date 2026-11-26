@@ -5,7 +5,8 @@
 namespace tc::graph {
 
 Graph::~Graph() {
-    for (auto& n : nodes_) n->onChanged_ = nullptr;
+    // No guard here: whoever renders stops before the graph goes (its guard may be gone already).
+    for (auto& n : nodes_) n->onChanged_ = nullptr, n->onAboutToChange_ = nullptr;
 }
 
 void Graph::adopt(std::unique_ptr<Node> node) {
@@ -14,6 +15,7 @@ void Graph::adopt(std::unique_ptr<Node> node) {
     ref.onChanged_ = [this](Node& n) {
         for (GraphListener* l : listeners_) l->nodeChanged(n);
     };
+    ref.onAboutToChange_ = [this] { guardEdit(); };
     nodes_.push_back(std::move(node));
     for (GraphListener* l : listeners_) l->nodeAdded(ref);
 }
@@ -52,6 +54,7 @@ bool Graph::rename(Node& node, std::string name) {
 
 void Graph::remove(Node& node) {
     if (!contains(node)) return;
+    guardEdit();
     for (const auto& n : nodes_)
         for (int i = 0; i < n->inputCount(); ++i)
             if (n->input(i) == &node) {
@@ -61,6 +64,7 @@ void Graph::remove(Node& node) {
     for (GraphListener* l : listeners_) l->nodeRemoved(node);
     positions_.erase(&node);
     node.onChanged_ = nullptr;
+    node.onAboutToChange_ = nullptr;
     nodes_.erase(std::find_if(nodes_.begin(), nodes_.end(), [&](const auto& n) { return n.get() == &node; }));
 }
 
@@ -75,6 +79,7 @@ bool Graph::connect(Node& node, int input, const Node* source) {
     if (input < 0 || input >= node.inputCount() || !contains(node)) return false;
     if (source && (!contains(*source) || dependsOn(*source, node))) return false;
     if (node.input(input) == source) return true;
+    guardEdit();
     node.setInput(input, source);
     for (GraphListener* l : listeners_) l->connectionChanged(node, input);
     return true;

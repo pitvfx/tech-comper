@@ -71,15 +71,18 @@ TEST_CASE("Viewer: knob edit to new image, 1080p", "[!benchmark][app][viewer]") 
             tc::app::ViewerWidget viewer(ev);
             viewer.resize(960, 540);
             viewer.setNode(&e);  // first render: reads the file
+            REQUIRE(viewer.waitForRender());
             if (oneToOne) {
                 viewer.setView(1.0, QPointF(960, 540));
                 QCoreApplication::processEvents();
+                REQUIRE(viewer.waitForRender());
             }
             std::vector<double> total, render;
             for (int i = 0; i < 15; ++i) {
                 e.setParam("gain", {1.0 + 0.01 * (i + 1)});
                 const auto t0 = std::chrono::steady_clock::now();
                 viewer.refresh();
+                REQUIRE(viewer.waitForRender());  // in the background: until the image is on screen
                 total.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
                 render.push_back(viewer.renderMs());
             }
@@ -107,11 +110,13 @@ TEST_CASE("Viewer: knob edit to new image, 4K fitted", "[!benchmark][app][viewer
     tc::app::ViewerWidget viewer(ev);
     viewer.resize(960, 540);
     viewer.setNode(&e);
+    REQUIRE(viewer.waitForRender());
     std::vector<double> total;
     for (int i = 0; i < 9; ++i) {
         e.setParam("gain", {1.0 + 0.01 * (i + 1)});
         const auto t0 = std::chrono::steady_clock::now();
         viewer.refresh();
+        REQUIRE(viewer.waitForRender());  // with a coarse preview first (renders > 50 ms)
         total.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
     std::printf("blur9 4K fitted knob edit -> image: %6.1f ms  step %d\n", median(total), viewer.step());
@@ -138,11 +143,56 @@ TEST_CASE("Viewer: playback, rendering and from the display cache", "[!benchmark
     tc::app::ViewerWidget viewer(ev);
     viewer.resize(960, 540);
     viewer.setNode(&e);
+    REQUIRE(viewer.waitForRender());
     for (int pass = 0; pass < 2; ++pass) {
         const auto t0 = std::chrono::steady_clock::now();
-        for (int f = 1; f <= 48; ++f) viewer.setFrame(f);
+        for (int f = 1; f <= 48; ++f) {
+            viewer.setFrame(f);
+            REQUIRE(viewer.waitForRender());
+        }
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::printf("playback %s: %6.1f fps (%5.2f ms per frame)\n", pass == 0 ? "first pass (renders)" : "second pass (cached)", 48 / s, 1000 * s / 48);
     }
+}
+
+TEST_CASE("Viewer: a knob drag on a heavy script doesn't block the UI", "[!benchmark][app][viewer]") {
+    // The 4K blur of the test above, fitted, while a knob changes every 16 ms for a second (a drag).
+    // What counts: how long each edit holds the UI thread (stopping the render + starting the next),
+    // how many images showed on the way, and the wait for the final image after the last edit.
+    tc::render::TileCache cache(std::size_t{4} << 30);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    auto& src = g.create<tc::nodes::Expression>();
+    src.setFormat(tc::core::Box2i{0, 0, 4096, 4096});
+    REQUIRE(src.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
+    (void)ev.view(&src, {1}, src.format());
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("input src;\nparam float gain = 1.0;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
+                        "out.rgb = s / 81.0 * gain;\n").empty());
+    REQUIRE(g.connect(e, 0, &src));
+    tc::app::ViewerWidget viewer(ev);
+    g.setEditGuard([&] { viewer.stopRendering(); });
+    viewer.resize(960, 540);
+    viewer.setNode(&e);
+    REQUIRE(viewer.waitForRender());
+    int finals = 0;
+    QObject::connect(&viewer, &tc::app::ViewerWidget::rendered, [&] { ++finals; });
+    const int coarse0 = viewer.coarseShown();
+    std::vector<double> blocked;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 60; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        e.setParam("gain", {1.0 + 0.01 * (i + 1)});
+        viewer.refresh();
+        blocked.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(16)) QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+    }
+    const auto last = std::chrono::steady_clock::now();
+    REQUIRE(viewer.waitForRender());
+    const double tail = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - last).count();
+    const double drag = std::chrono::duration<double, std::milli>(last - start).count();
+    std::printf("blur9 4K fitted drag, 60 edits in %.0f ms: UI blocked per edit median %.2f ms, max %.2f ms; "
+                "%d previews and %d final images shown during the drag; last edit -> final image %.1f ms\n",
+                drag, median(blocked), *std::max_element(blocked.begin(), blocked.end()), viewer.coarseShown() - coarse0, finals - 1, tail);
 }
 #endif

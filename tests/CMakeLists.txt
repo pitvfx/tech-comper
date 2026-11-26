@@ -36,6 +36,7 @@ add_executable(tc_tests
   test_expr_camera.cpp
   test_expr_inputs.cpp
   test_expr_random.cpp
+  test_cancel.cpp
   bench_render.cpp
   bench_reproject.cpp
   # Small built-in nodes the engine tests need (cheap, known pixels). Artists write these as
@@ -58,6 +59,7 @@ if(TC_ENABLE_IO)
   target_sources(tc_tests PRIVATE test_read.cpp test_write.cpp bench_io.cpp)
   # Tests write their own fixture images with OIIO.
   target_link_libraries(tc_tests PRIVATE tc::io OpenImageIO::OpenImageIO)
+  target_compile_definitions(tc_tests PRIVATE TC_HAVE_IO=1)
 endif()
 
 catch_discover_tests(tc_tests)

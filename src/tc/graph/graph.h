@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -25,7 +26,7 @@ public:
 
 // Owns nodes and their layout. Connections are raw pointers between nodes owned by the same
 // Graph. Qt-free, so it can be scripted and bound; edit it from one thread at a time, and not while
-// a render runs.
+// a render runs: a background renderer installs an edit guard that stops it first.
 class Graph {
 public:
     Graph() = default;
@@ -68,6 +69,14 @@ public:
     Position position(const Node& node) const;
     void setPosition(Node& node, double x, double y);
 
+    // Called before every change a render could see: connect, remove, and every node's
+    // Node::aboutToChange() (its setters). A UI that renders in the background stops (cancels and
+    // waits for) its render here, so nodes never change while one reads them. Empty: none.
+    void setEditGuard(std::function<void()> guard) { guard_ = std::move(guard); }
+    void guardEdit() const {
+        if (guard_) guard_();
+    }
+
     void addListener(GraphListener* listener);
     void removeListener(GraphListener* listener);
 
@@ -78,6 +87,7 @@ private:
     std::vector<std::unique_ptr<Node>> nodes_;
     std::unordered_map<const Node*, Position> positions_;
     std::vector<GraphListener*> listeners_;
+    std::function<void()> guard_;
 };
 
 }  // namespace tc::graph

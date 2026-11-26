@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QImage>
 
+#include <chrono>
 #include <cmath>
 
 #include "tc/app/main_window.h"
@@ -16,6 +17,7 @@
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
+#include "settle.h"
 
 using tc::app::ViewerWidget;
 using tc::core::Box2i;
@@ -39,6 +41,7 @@ TEST_CASE("Viewer: renders a node, y up, sRGB display, channels, exposure, inspe
     ViewerWidget v(ev);
     v.resize(600, 400);
     v.setNode(&e);
+    settle(v);
     REQUIRE_FALSE(v.image().isNull());
     CHECK(v.imageBox() == Box2i{0, 0, 300, 200});
     CHECK(v.message().isEmpty());
@@ -76,6 +79,7 @@ TEST_CASE("Viewer: renders a node, y up, sRGB display, channels, exposure, inspe
     // Errors: a broken script says so.
     e.setSource("out = gian;");
     v.refresh();
+    settle(v);
     CHECK(v.message().contains("errors"));
     // An empty image says why.
     auto& comp = g.create<tc::nodes::Expression>();
@@ -97,6 +101,7 @@ TEST_CASE("Viewer in the window: shows what key 1 asks for, follows edits, remov
     tc::app::ViewerWidget* v = window.viewer()->viewer();
     // The start graph shows its test pattern.
     REQUIRE(v->node());
+    settle(*v);
     CHECK_FALSE(v->image().isNull());
     tc::graph::Node* start = v->node();
 
@@ -110,10 +115,11 @@ TEST_CASE("Viewer in the window: shows what key 1 asks for, follows edits, remov
     QKeyEvent one(QEvent::KeyPress, Qt::Key_1, Qt::NoModifier, "1");
     QApplication::sendEvent(window.view(), &one);
     CHECK(v->node() == n);
+    settle(*v);
     CHECK(qRed(shown(*v, 5, 5)) == 255);
     // An edit re-renders once the event loop runs, also from another node's panel.
     e->setSource("out = vec4(0.0, 1.0, 0.0, 1.0);");
-    QCoreApplication::processEvents();
+    settle(*v);
     CHECK(qGreen(shown(*v, 5, 5)) == 255);
     CHECK(qRed(shown(*v, 5, 5)) == 0);
     // Selecting another node keeps this one shown.
@@ -138,6 +144,7 @@ TEST_CASE("Viewer: zoomed out renders every step-th pixel, exact values", "[app]
     ViewerWidget v(ev);
     v.resize(400, 300);
     v.setNode(&e);  // fits: zoom 0.19, so 1 sample per 4 pixels
+    settle(v);
     CHECK(v.step() == 4);
     CHECK(v.renderedBox() == Box2i{0, 0, 2000, 1000});
     CHECK(v.image().width() == 500);
@@ -153,7 +160,7 @@ TEST_CASE("Viewer: zoomed out renders every step-th pixel, exact values", "[app]
 
     // Zoomed in: only what's visible (plus a margin) renders, every pixel.
     v.setView(2.0, QPointF(1000, 500));
-    QCoreApplication::processEvents();
+    settle(v);
     CHECK(v.step() == 1);
     const Box2i r = v.renderedBox();
     CHECK(r.width() < 400);   // 200 visible + margins
@@ -165,19 +172,59 @@ TEST_CASE("Viewer: zoomed out renders every step-th pixel, exact values", "[app]
     CHECK(r.width() <= 201);  // at step 1, just what's visible (tiles are cached)
     // A pan renders the new place.
     v.setView(2.0, QPointF(300, 200));
-    QCoreApplication::processEvents();
+    settle(v);
     CHECK(v.renderedBox().contains(300, 200));
     CHECK(qGreen(shown(v, 300, 201)) == srgb8(double(201 % 5) / 5.0));
     // Zooming out again picks the step again; there a small pan stays inside the margin.
     v.setView(0.1, QPointF(1000, 500));
-    QCoreApplication::processEvents();
+    settle(v);
     CHECK(v.step() == 8);
     v.setView(0.5, QPointF(1000, 500));
-    QCoreApplication::processEvents();
+    settle(v);
     CHECK(v.step() == 2);
     const Box2i before = v.renderedBox();
     CHECK(before.width() > 800);  // 800 visible + margins
     v.setView(0.5, QPointF(1020, 500));
-    QCoreApplication::processEvents();
+    settle(v);
     CHECK(v.renderedBox() == before);
+}
+
+TEST_CASE("Viewer renders in the background: no waiting, edits stop the render, slow scripts preview coarse first", "[app][viewer][cancel]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    ViewerWidget v(ev);
+    g.setEditGuard([&] { v.stopRendering(); });
+    v.resize(400, 200);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 1600, 800});
+    // Slow on purpose: a long loop per pixel (s * 0.0 keeps it alive).
+    REQUIRE(e.setSource("param float k = 1.0;\nfloat s = 0.0;\nfor (int i = 0; i < 1500; i++) s += sin(float(i + x) * 0.001);\n"
+                        "out = vec4(k + s * 0.0, 0.0, 0.0, 1.0);")
+                .empty());
+    v.setNode(&e);
+    CHECK(v.isRendering());  // setNode returned before the pixels
+    settle(v);
+    CHECK(v.step() == 4);
+    CHECK(qRed(shown(v, 10, 10)) == 255);
+    const bool slow = v.renderMs() > ViewerWidget::kCoarseAfterMs;
+
+    // An edit while a render runs: the guard stops it (waiting at most a strip), the edit applies,
+    // and the next render shows the new value.
+    e.setParam("k", {0.25});
+    v.refresh();
+    REQUIRE(v.isRendering());
+    const int coarseBefore = v.coarseShown();
+    const auto t0 = std::chrono::steady_clock::now();
+    e.setParam("k", {0.5});
+    const double stopMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    INFO("stopping took " << stopMs << " ms");
+    CHECK(stopMs < 2000.0);
+    v.refresh();
+    settle(v);
+    CHECK(qRed(shown(v, 10, 10)) == srgb8(0.5));
+    CHECK(v.step() == 4);  // the final image, not the preview
+    // A slow script showed a coarse preview (step 16) on the way.
+    if (slow) CHECK(v.coarseShown() > coarseBefore);
+    else WARN("render took " << v.renderMs() << " ms: too fast for the coarse preview");
 }

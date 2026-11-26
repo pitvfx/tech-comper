@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <random>
 
+#include "settle.h"
+#include <QElapsedTimer>
 #include "tc/app/main_window.h"
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_graph_view.h"
@@ -91,21 +93,33 @@ TEST_CASE("Timeline in the window: plays through the viewer, a second pass is ca
     REQUIRE(v->node());  // the start graph's test pattern (animated with frame)
     t->setRange(1, 5);
     t->setFrame(1);
+    settle(*v);
+    // Playback: each step waits for its frame (rendered in the background), then the next.
+    std::vector<int> frames;
+    std::vector<bool> cached;
+    const auto conn = QObject::connect(v, &tc::app::ViewerWidget::rendered, [&] {
+        frames.push_back(t->frame());
+        cached.push_back(v->fromCache());
+    });
+    t->setFps(120.0);
     t->play(1);
-    for (int i = 0; i < 5; ++i) REQUIRE(t->advance());  // 2, 3, 4, 5, 1: each renders
-    CHECK(t->frame() == 1);
-    CHECK(v->cachedFrames(1, 5) == std::vector<int>{1, 2, 3, 4, 5});
-    REQUIRE(t->advance());  // the second pass shows cached images
-    CHECK(t->frame() == 2);
-    CHECK(v->fromCache());
+    QElapsedTimer clock;
+    clock.start();
+    while (frames.size() < 6 && clock.elapsed() < 30000) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
     t->pause();
+    QObject::disconnect(conn);
+    settle(*v);
+    REQUIRE(frames.size() >= 6);
+    CHECK(std::vector<int>(frames.begin(), frames.begin() + 6) == std::vector<int>{2, 3, 4, 5, 1, 2});
+    CHECK(std::vector<bool>(cached.begin(), cached.begin() + 6) == std::vector<bool>{false, false, false, false, true, true});
+    CHECK(v->cachedFrames(1, 5) == std::vector<int>{1, 2, 3, 4, 5});
     // A knob edit changes the node's key: not cached any more.
     auto* ramp = dynamic_cast<tc::nodes::Expression*>(v->node());
     REQUIRE(ramp);
     ramp->setParam("radius", {50.0});
-    QCoreApplication::processEvents();
+    settle(*v);
     CHECK_FALSE(v->fromCache());
-    CHECK(v->cachedFrames(1, 5) == std::vector<int>{2});
+    CHECK(v->cachedFrames(1, 5) == std::vector<int>{t->frame()});
 
     // Keys in the node graph and the viewer (shortcuts on those widgets, so typing elsewhere is safe).
     auto shortcut = [&](QWidget* w, int k) -> QShortcut* {

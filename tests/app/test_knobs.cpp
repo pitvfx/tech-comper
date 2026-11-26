@@ -6,6 +6,7 @@
 
 #include <cmath>
 
+#include "settle.h"
 #include "tc/app/knobs_widget.h"
 #include "tc/app/main_window.h"
 #include "tc/app/node_graph_scene.h"
@@ -114,9 +115,10 @@ TEST_CASE("Knobs in the window: an edit re-renders the viewer", "[app][knobs][vi
     window.viewSelected();
     tc::app::ViewerWidget* v = window.viewer()->viewer();
     REQUIRE(v->node() == n);
+    settle(*v);
     CHECK(qRed(v->image().pixel(5, 5)) == 0);
     REQUIRE(window.properties()->open(n)->knobs()->edit("gain", 0, 1.0));
-    QCoreApplication::processEvents();
+    settle(*v);
     CHECK(qRed(v->image().pixel(5, 5)) == 255);
 }
 

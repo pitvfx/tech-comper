@@ -81,13 +81,19 @@ public:
     std::string_view typeName() const override { return "Expression"; }
 
     // The image when the first input isn't connected (default empty: nothing renders).
-    void setFormat(core::Box2i format) { format_ = format; }
+    void setFormat(core::Box2i format) {
+        aboutToChange();
+        format_ = format;
+    }
     core::Box2i format() const { return format_; }
 
     // Scatter scripts: how writes resolve, and the relative depth tolerance (a depth-tested write
     // counts if z <= zNearest + tolerance * |zNearest|; throws std::invalid_argument if negative or
     // not finite).
-    void setMode(Mode mode) { mode_ = mode; }
+    void setMode(Mode mode) {
+        aboutToChange();
+        mode_ = mode;
+    }
     Mode mode() const { return mode_; }
     void setDepthTolerance(double tolerance);
     double depthTolerance() const { return depthTolerance_; }
@@ -137,7 +143,10 @@ public:
     }
     // Which backend runs the kernel (default Auto: the JIT when available). Not part of the cache
     // key: both backends produce identical pixels. For tests and benchmarks.
-    void setBackend(expr::Backend backend) { backend_ = backend; }
+    void setBackend(expr::Backend backend) {
+        aboutToChange();
+        backend_ = backend;
+    }
 
     const std::string& source() const { return source_; }
     // What scripts compile against: the declared uniforms and predeclared inputs (an editor checks

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QPointF>
 #include <QString>
@@ -18,6 +19,7 @@
 #include "tc/image/image_buffer.h"
 #include "tc/graph/node.h"
 #include "tc/image/tile_view.h"
+#include "tc/render/render_thread.h"
 
 namespace tc::render {
 class Evaluator;
@@ -25,10 +27,17 @@ class Evaluator;
 
 namespace tc::app {
 
-// Shows one node's image at a frame. Renders on the UI thread (through the evaluator's cache)
-// when told to refresh, and when zooming or panning brings in pixels it hasn't rendered. Image
-// coordinates are tech-comper's: origin bottom-left, y up, so the image's top row (highest y) is
-// drawn at the top.
+// Shows one node's image at a frame. Renders in the background (its own render::RenderThread,
+// through the evaluator's cache) when told to refresh, and when zooming or panning brings in pixels
+// it hasn't rendered; the UI never waits for pixels. A newer request cancels the render running, and
+// the last image stays on screen (with "rendering..." after a moment) until the new one arrives.
+// Nodes must not change while a render reads them: the graph's edit guard calls stopRendering()
+// (see MainWindow). Image coordinates are tech-comper's: origin bottom-left, y up, so the image's
+// top row (highest y) is drawn at the top.
+//
+// Coarse first: when the last full render took longer than kCoarseAfterMs and the node renders
+// sampled (Expression gathers), a request renders at 4x the step first (exact samples, 1/16 of the
+// pixels) and shows it, then the full step. Not while playing.
 //
 // It renders what's visible (zoomed out, plus a margin of a quarter of the view on each side, so
 // small pans only redraw). Zoomed out it renders every step-th pixel only (step = the largest power of two,
@@ -45,6 +54,11 @@ public:
     static constexpr const char* kRgb = "RGB";
 
     ViewerWidget(render::Evaluator& evaluator, QWidget* parent = nullptr);
+    ~ViewerWidget() override;
+
+    static constexpr double kCoarseAfterMs = 50.0;
+    // "rendering..." shows when a render has run this long.
+    static constexpr int kIndicatorMs = 150;
 
     void setNode(graph::Node* node);
     graph::Node* node() const { return node_; }
@@ -53,8 +67,19 @@ public:
     void setExposure(double stops);
     void setGamma(double gamma);
 
-    // Renders now (the node, frame, channel or display changed).
+    // Renders (the node, frame, channel or display changed): starts a background render, or shows
+    // the display cache's image at once.
     void refresh();
+    // Cancels the background render and waits until it has stopped (a strip of rows at most):
+    // afterwards nothing reads the nodes. The graph's edit guard. A render it cut short starts
+    // again in the next event-loop turn.
+    void stopRendering();
+    // A render is running or queued (results not shown yet).
+    bool isRendering() const { return rendering_ || renderPending_; }
+    // Processes events until the current render is shown (tests, benchmarks); false on timeout.
+    bool waitForRender(int timeoutMs = 120000);
+    // Coarse previews shown since construction (tests).
+    int coarseShown() const { return coarseShown_; }
     // Fits the image in the widget.
     void fit();
 
@@ -93,7 +118,7 @@ public:
     QString inspect(int x, int y) const;
 
 Q_SIGNALS:
-    void rendered();                    // after each refresh
+    void rendered();                    // after each refresh, once its final image shows (or failed)
     void hovered(const QString& info);  // pixel inspector line, under the cursor
 
 protected:
@@ -106,6 +131,29 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
+    // A background render's result, posted to the UI thread.
+    struct Result {
+        std::uint64_t generation = 0;
+        bool final = true;  // false: the coarse preview
+        image::TileView view;         // step 1
+        image::ImageBuffer samples;   // step > 1
+        core::Box2i shown, sampleBox;
+        int step = 1;
+        QStringList channels;
+        QImage image;
+        QString channel;  // the display settings the image was made with
+        double exposure = 0.0, gamma = 1.0;
+        core::Hash key = 0;
+        QString error;
+        double ms = 0.0;
+    };
+    void accept(Result& r);
+    void clearShown();
+    QString scriptMessage() const;  // "The script has errors ..." for a broken Expression, else empty
+    // view / samples -> a display image with the given settings, in parallel bands.
+    static QImage displayImage(render::Evaluator& evaluator, const image::TileView& view, const image::ImageBuffer& samples,
+                               const core::Box2i& sampleBox, int step, const QString& channel,
+                               const std::array<std::uint8_t, 4097>& lut, double exposure);
     void rebuildDisplay();  // view_ / samples_ -> image_, with the display settings
     void redisplay();       // after a display setting changed
     void buildLut();
@@ -137,6 +185,13 @@ private:
     core::Box2i sampleBox_;       // shown_ in sample units
     int step_ = 1;
     bool renderPending_ = false;
+    bool rendering_ = false;        // a background render for generation_ hasn't delivered its final image
+    std::uint64_t generation_ = 0;  // of the latest request; older results are dropped
+    core::Box2i requested_;         // what the running render will show (full resolution) ...
+    int requestedStep_ = 1;         // ... at this step
+    double lastFullMs_ = 0.0;       // the last full render's time (coarse first above kCoarseAfterMs)
+    int coarseShown_ = 0;
+    QElapsedTimer renderClock_;
     bool rendered_ = false;  // shown_ / step_ are valid for the node and frame
     bool fromCache_ = false;  // image_ came from the display cache: view_ / samples_ are empty
     bool playing_ = false;
@@ -162,6 +217,8 @@ private:
     bool userView_ = false;  // zoomed or panned by hand: resizes no longer re-fit
     bool panning_ = false;
     QPoint lastMouse_;
+
+    render::RenderThread renderer_;  // last: stopped (in the destructor) before the rest goes
 };
 
 }  // namespace tc::app
