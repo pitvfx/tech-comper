@@ -3,10 +3,12 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QCoreApplication>
+#include <QComboBox>
 #include <QElapsedTimer>
 #include <QImage>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 
@@ -17,6 +19,7 @@
 #include "tc/app/timeline.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
+#include "tc/color/color.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
@@ -318,4 +321,65 @@ TEST_CASE("Prefetch in the window: the timeline's range fills while paused, then
     // The checkbox turns it off.
     t->setPrefetch(false);
     CHECK_FALSE(v->prefetchEnabled());
+}
+
+TEST_CASE("Viewer with OCIO's built-in config: Display and View menus, pixels from displayProcessor", "[app][viewer][color]") {
+    if (!tc::color::kOcioAvailable) return;
+    std::string error;
+    const auto cg = tc::color::Config::load("ocio://default", error);
+    REQUIRE(cg);
+    tc::color::Config::setCurrent(cg);
+    struct Restore {
+        ~Restore() { tc::color::Config::setCurrent(tc::color::Config::builtinSrgb()); }
+    } restore;
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 200, 100});
+    REQUIRE(e.setSource("out = vec4(0.18, 0.5, 2.0, 1.0);").empty());
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    tc::app::ViewerPanel panel(ev);
+    panel.resize(500, 300);
+    ViewerWidget& v = *panel.viewer();
+    CHECK(v.display() == "sRGB - Display");
+    CHECK(v.displayView() == "ACES 1.0 - SDR Video");
+    auto* displays = panel.findChild<QComboBox*>("display");
+    auto* views = panel.findChild<QComboBox*>("view");
+    REQUIRE(displays);
+    REQUIRE(views);
+    CHECK(displays->count() == int(cg->displays().size()));
+    CHECK(views->findText("Un-tone-mapped") >= 0);
+    v.setNode(&e);
+    settle(v);
+    // What the viewer shows: the display transform, then 8 bits through the 4097-step table.
+    auto expected = [&](const char* view) {
+        float r = 0.18f, gg = 0.5f, b = 2.0f;
+        cg->displayProcessor("sRGB - Display", view).apply(&r, &gg, &b, 1);
+        auto q = [](float x) {
+            const float s = x * 4096.0f;
+            const int i = !(s > 0.0f) ? 0 : s >= 4096.0f ? 4096 : int(s);
+            return int(std::lround(i / 4096.0 * 255.0));
+        };
+        return std::array<int, 3>{q(r), q(gg), q(b)};
+    };
+    auto shownRgb = [&] {
+        const QRgb p = shown(v, 50, 50);
+        return std::array<int, 3>{qRed(p), qGreen(p), qBlue(p)};
+    };
+    auto near = [](std::array<int, 3> a, std::array<int, 3> b) {  // OCIO's vector vs scalar code: a step at most
+        for (int k = 0; k < 3; ++k)
+            if (std::abs(a[k] - b[k]) > 1) return false;
+        return true;
+    };
+    const auto aces = shownRgb();
+    CHECK(near(aces, expected("ACES 1.0 - SDR Video")));
+    // Another view: re-displayed from the same pixels (no render), different values.
+    REQUIRE(panel.setDisplayView("sRGB - Display", "Un-tone-mapped"));
+    CHECK(v.displayView() == "Un-tone-mapped");
+    CHECK(views->currentText() == "Un-tone-mapped");
+    CHECK(near(shownRgb(), expected("Un-tone-mapped")));
+    CHECK(shownRgb() != aces);
+    CHECK_FALSE(panel.setDisplayView("nope", "Raw"));
+    // The inspector still shows the scene-linear values.
+    CHECK(v.inspect(50, 50).contains("rgba.blue 2"));
 }

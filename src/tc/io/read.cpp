@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "tc/color/color.h"
 #include "tc/io/channel_names.h"
 #include "tc/render/parallel.h"
 
@@ -40,6 +41,8 @@ std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
     }
     const OIIO::ImageSpec& spec = in->spec();
     in->close();
+    h->floatData = spec.format.basetype == OIIO::TypeDesc::FLOAT || spec.format.basetype == OIIO::TypeDesc::HALF ||
+                   spec.format.basetype == OIIO::TypeDesc::DOUBLE;
 
     // File coords (y down) -> Nuke coords (y up, origin at display window bottom-left).
     h->fileX0 = spec.full_x;
@@ -65,6 +68,18 @@ void Read::setPath(std::string path) {
     aboutToChange();
     path_ = std::move(path);
     notifyChanged();
+}
+
+void Read::setColorspace(std::string colorspace) {
+    if (colorspace == colorspace_) return;
+    aboutToChange();
+    colorspace_ = std::move(colorspace);
+    notifyChanged();
+}
+
+std::string Read::resolvedColorspace(double frame) const {
+    if (!colorspace_.empty()) return colorspace_;
+    return color::Config::current()->autoSpace(header(frame)->floatData);
 }
 
 void Read::reload() {
@@ -127,6 +142,9 @@ core::Box2i Read::getFormat(const graph::RenderContext& ctx) const { return head
 void Read::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
     const auto hdr = header(ctx.frame);
     h.add(std::string_view(hdr->path)).add(hdr->mtime.time_since_epoch().count()).add(hdr->size);
+    // The conversion into the working space: the source colorspace and the config.
+    h.add(std::string_view(colorspace_.empty() ? color::Config::current()->autoSpace(hdr->floatData) : colorspace_));
+    h.add(std::string_view(color::Config::current()->id()));
 }
 
 void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::ImageBuffer>,
@@ -185,6 +203,27 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
                 float* dst = out.row(c, b.y2 - 1 - r);
                 for (int x = 0; x < w; ++x) dst[x] = src[std::size_t(x) * std::size_t(nch) + off];
             }
+        }
+    });
+
+    // Into the working space: rgb only (alpha and other layers are never colour), in row bands.
+    // EXR (float data, automatic) is already in it: no work.
+    const auto config = color::Config::current();
+    const std::string space = colorspace_.empty() ? config->autoSpace(hdr->floatData) : colorspace_;
+    const int cr = out.channels().indexOf("rgba.red"), cg = out.channels().indexOf("rgba.green"), cb = out.channels().indexOf("rgba.blue");
+    if (cr < 0 || cg < 0 || cb < 0 || config->isData(space)) return;  // greyscale or data files stay as they are
+    color::Processor toWorking;
+    try {
+        toWorking = config->processor(space, config->workingSpace());
+    } catch (const std::exception& e) {
+        throw std::runtime_error("tc::io::Read: " + hdr->path + ": " + e.what());
+    }
+    if (toWorking.isNoOp()) return;
+    render::detail::parallelFor((h + kRows - 1) / kRows, [&](int band) {
+        ctx.throwIfCancelled();
+        for (int r = band * kRows; r < std::min(h, (band + 1) * kRows); ++r) {
+            const int y = b.y2 - 1 - r;
+            toWorking.apply(out.row(cr, y), out.row(cg, y), out.row(cb, y), std::size_t(w));
         }
     });
 }

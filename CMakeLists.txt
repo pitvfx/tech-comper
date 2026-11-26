@@ -6,6 +6,7 @@ option(TC_BUILD_TOOLS "Build command-line tools (tc-sample)" ON)
 option(TC_ENABLE_IO "Build the io module (OpenImageIO Read node; vcpkg feature: io)" ON)
 option(TC_ENABLE_JIT "Build the LLVM ORC JIT for the expression DSL (vcpkg feature: jit)" ON)
 option(TC_ENABLE_THREADS "Render tiles in parallel with oneTBB (vcpkg feature: threads)" ON)
+option(TC_ENABLE_COLOR "Colour management with OpenColorIO >= 2.1 (vcpkg feature: color; or scripts/build-ocio.sh)" ON)
 option(TC_BUILD_APP "Build the Qt 6 application (vcpkg feature: app)" OFF)
 option(TC_SANITIZE "Enable ASan + UBSan (GCC/Clang only)" OFF)
 option(TC_NATIVE_ARCH "Optimise for the build machine's CPU (-march=native); binaries may not run on other CPUs" OFF)
@@ -22,6 +23,9 @@ if(TC_ENABLE_JIT)
 endif()
 if(TC_ENABLE_THREADS)
   list(APPEND VCPKG_MANIFEST_FEATURES threads)
+endif()
+if(TC_ENABLE_COLOR)
+  list(APPEND VCPKG_MANIFEST_FEATURES color)
 endif()
 if(TC_BUILD_APP)
   list(APPEND VCPKG_MANIFEST_FEATURES app)
@@ -56,6 +60,20 @@ if(TC_ENABLE_IO)
       endif()
     endif()
   endforeach()
+endif()
+
+if(TC_ENABLE_COLOR)
+  # OCIO >= 2.1 (2.2+ for its built-in configs). Ubuntu 22.04's apt has only 1.1:
+  # scripts/build-ocio.sh builds 2.4 into build/deps/ocio, searched here. Found after OIIO, so a
+  # static OCIO reuses the Imath target OIIO brought (one Imath in the process).
+  list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/build/deps/ocio")
+  enable_language(C)  # OCIO's find modules for its static dependencies
+  find_package(OpenColorIO 2.1 CONFIG)
+  if(NOT OpenColorIO_FOUND)
+    message(FATAL_ERROR "TC_ENABLE_COLOR needs OpenColorIO >= 2.1: run scripts/build-ocio.sh (builds 2.4 into "
+                        "build/deps/ocio), or vcpkg feature 'color'. Build without colour management with -DTC_ENABLE_COLOR=OFF.")
+  endif()
+  message(STATUS "Colour management: OpenColorIO ${OpenColorIO_VERSION} (${OpenColorIO_DIR})")
 endif()
 
 if(TC_ENABLE_JIT)

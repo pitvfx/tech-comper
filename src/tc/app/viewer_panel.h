@@ -31,13 +31,18 @@ public:
     void setFrame(double frame);
     // Something in the graph changed: re-render once the edit is done (coalesced).
     void scheduleRefresh();
+    // The OCIO display and view (the Display / View menus); false if the config lacks them.
+    bool setDisplayView(const QString& display, const QString& view);
 
 private:
     void updateChannels();
+    void fillViews();  // the views of the chosen display, keeping the view if it has it
     void updateStatus();
 
     ViewerWidget* viewer_;
     QComboBox* channel_;
+    QComboBox* display_;
+    QComboBox* view_;
     QDoubleSpinBox* exposure_;
     QDoubleSpinBox* gamma_;
     QLabel* status_;

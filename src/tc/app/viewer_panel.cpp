@@ -5,10 +5,12 @@
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include "tc/app/viewer_widget.h"
+#include "tc/color/color.h"
 
 namespace tc::app {
 
@@ -36,6 +38,17 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     gamma_->setSingleStep(0.1);
     gamma_->setValue(1.0);
     bar->addWidget(gamma_);
+    // OCIO: the display transform from the working space (color::Config::current()).
+    bar->addSpacing(12);
+    bar->addWidget(new QLabel("Display"));
+    display_ = new QComboBox;
+    display_->setObjectName("display");
+    bar->addWidget(display_);
+    view_ = new QComboBox;
+    view_->setObjectName("view");
+    view_->setMinimumContentsLength(12);
+    view_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    bar->addWidget(view_);
     bar->addStretch();
     status_ = new QLabel;
     bar->addWidget(status_);
@@ -55,12 +68,55 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     });
     connect(exposure_, qOverload<double>(&QDoubleSpinBox::valueChanged), viewer_, &ViewerWidget::setExposure);
     connect(gamma_, qOverload<double>(&QDoubleSpinBox::valueChanged), viewer_, &ViewerWidget::setGamma);
+    {
+        const auto config = color::Config::current();
+        for (const std::string& d : config->displays()) display_->addItem(QString::fromStdString(d));
+        display_->setCurrentText(viewer_->display());
+        fillViews();
+        QString tip = QString("OCIO config: %1").arg(QString::fromStdString(config->source()));
+        if (const std::string why = color::Config::fallbackReason(); !why.empty()) tip += QString("\n(%1)").arg(QString::fromStdString(why));
+        display_->setToolTip(tip);
+        view_->setToolTip(tip);
+    }
+    connect(display_, &QComboBox::currentTextChanged, this, [this](const QString&) { fillViews(); });
+    connect(view_, &QComboBox::currentTextChanged, this, [this](const QString& v) {
+        if (!v.isEmpty()) viewer_->setDisplayView(display_->currentText(), v);
+    });
     connect(viewer_, &ViewerWidget::hovered, inspector_, &QLabel::setText);
     connect(viewer_, &ViewerWidget::rendered, this, [this] {
         updateChannels();
         updateStatus();
     });
     updateChannels();
+}
+
+void ViewerPanel::fillViews() {
+    const auto config = color::Config::current();
+    const QString keep = viewer_->displayView();
+    const QSignalBlocker block(view_);
+    view_->clear();
+    const std::string display = display_->currentText().toStdString();
+    for (const std::string& v : config->views(display)) view_->addItem(QString::fromStdString(v));
+    if (view_->findText(keep) >= 0) view_->setCurrentText(keep);
+    else view_->setCurrentText(QString::fromStdString(config->defaultView(display)));
+    viewer_->setDisplayView(display_->currentText(), view_->currentText());
+}
+
+bool ViewerPanel::setDisplayView(const QString& display, const QString& view) {
+    if (display_->findText(display) < 0) return false;
+    {
+        const QSignalBlocker block(display_);
+        display_->setCurrentText(display);
+    }
+    const QSignalBlocker block(view_);
+    view_->clear();
+    for (const std::string& v : color::Config::current()->views(display.toStdString())) view_->addItem(QString::fromStdString(v));
+    if (view_->findText(view) < 0) {
+        fillViews();
+        return false;
+    }
+    view_->setCurrentText(view);
+    return viewer_->setDisplayView(display, view);
 }
 
 void ViewerPanel::showNode(graph::Node* node) { viewer_->setNode(node); }

@@ -16,6 +16,7 @@
 #include <optional>
 #include <vector>
 
+#include "tc/color/color.h"
 #include "tc/core/box.h"
 #include "tc/core/hash.h"
 #include "tc/image/image_buffer.h"
@@ -53,8 +54,10 @@ namespace tc::app {
 // up to 64, with step image pixels per screen pixel or fewer): exact pixel values of the image,
 // shown as blocks (Evaluator::sampled). Zoomed in (step 1) it views cached tiles.
 //
-// Display: the chosen channel(s), times 2^exposure, then ^(1/gamma), then the sRGB curve (a
-// lookup table), clamped to 8 bits. No colour management yet (OCIO later).
+// Display: the chosen channel(s) (one channel as grey in all three), times 2^exposure in the
+// working space, then the display transform of the chosen OCIO display and view
+// (color::Config::current()), then ^(1/gamma), clamped to 8 bits. With the built-in sRGB config
+// the transform is the sRGB curve, folded with gamma into one lookup table (exact, as before OCIO).
 class ViewerWidget final : public QWidget {
     Q_OBJECT
 public:
@@ -76,6 +79,11 @@ public:
     void setChannel(const QString& channel);
     void setExposure(double stops);
     void setGamma(double gamma);
+    // The OCIO display and view (of color::Config::current()); defaults: the config's. False, and
+    // nothing changes, if the config doesn't have them.
+    bool setDisplayView(const QString& display, const QString& view);
+    const QString& display() const { return display_; }
+    const QString& displayView() const { return displayView_; }
 
     // Renders (the node, frame, channel or display changed): starts a background render, or shows
     // the display cache's image at once.
@@ -165,6 +173,7 @@ private:
         QImage image;
         QString channel;  // the display settings the image was made with
         double exposure = 0.0, gamma = 1.0;
+        QString display, displayView;
         core::Hash key = 0;
         int frame = 0;  // prefetch: the frame it is of
         QString error;
@@ -173,6 +182,9 @@ private:
     struct Look {
         QString channel;
         double exposure = 0.0, gamma = 1.0;
+        QString display, view;
+        color::Processor transform;  // the display transform; no-op with the built-in config (in the lut)
+        bool ocio = false;           // the lut is gamma only, after `transform`
         std::array<std::uint8_t, 4097> lut{};
     };
     // One render of `want` at `step` and its display image (on the render thread).
@@ -186,8 +198,9 @@ private:
     QString scriptMessage() const;  // "The script has errors ..." for a broken Expression, else empty
     // view / samples -> a display image with the given settings, in parallel bands.
     static QImage displayImage(render::Evaluator& evaluator, const image::TileView& view, const image::ImageBuffer& samples,
-                               const core::Box2i& sampleBox, int step, const QString& channel,
-                               const std::array<std::uint8_t, 4097>& lut, double exposure);
+                               const core::Box2i& sampleBox, int step, const Look& look);
+    Look look() const;
+    bool sameLook(const Result& r) const;
     void rebuildDisplay();  // view_ / samples_ -> image_, with the display settings
     void redisplay();       // after a display setting changed
     void buildLut();
@@ -213,6 +226,10 @@ private:
     QString channel_ = kRgb;
     double exposure_ = 0.0, gamma_ = 1.0;
     std::array<std::uint8_t, 4097> lut_{};  // [0, 1] in 4096 steps -> 8-bit display
+    QString display_, displayView_;
+    color::Processor transform_;  // working space -> display_ / displayView_
+    bool ocio_ = false;           // transform_ is OCIO's (else the built-in sRGB curve, in lut_)
+    std::string configId_;
 
     image::TileView view_;       // the last render at step 1: pinned cached tiles
     image::ImageBuffer samples_;  // the last render at step > 1, in sample units

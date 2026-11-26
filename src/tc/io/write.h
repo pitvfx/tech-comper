@@ -21,7 +21,16 @@ struct WriteOptions {
     std::vector<std::string> channels;
     bool half = false;                 // 16-bit float (EXR half) instead of 32-bit
     std::string compression = "zip";  // EXR compression (OIIO names: none, zip, zips, piz, dwaa, ...)
+    // The colorspace to write (of color::Config::current()): rgb is converted from the working
+    // space as it is written; alpha and other layers never are. Empty: as it is (working space).
+    std::string colorspace;
 };
+
+// Whether a path's file format keeps float pixels (EXR, HDR, TIFF, PFM) by its extension.
+bool isFloatFormat(const std::string& path);
+// What an automatic Write colorspace is for `path`: empty (no conversion) for float formats,
+// else Config::autoSpace(false) (sRGB for 8/16-bit files), empty if that is the working space.
+std::string autoWriteColorspace(const std::string& path);
 
 // Writes `image` to `path` through OpenImageIO; the file type follows the extension (EXR for
 // multi-channel float data; 8/16-bit formats are converted by OIIO, without colour management).
@@ -57,6 +66,9 @@ public:
     // OIIO names: none, zip, zips, piz, dwaa, ...
     const std::string& compression() const { return compression_; }
     void setCompression(std::string compression);
+    // The colorspace to write in; empty (the default) is automatic: autoWriteColorspace(path).
+    const std::string& colorspace() const { return colorspace_; }
+    void setColorspace(std::string colorspace);
     // The frames a render writes (inclusive); setFrameRange throws std::invalid_argument if last < first.
     int firstFrame() const { return first_; }
     int lastFrame() const { return last_; }
@@ -82,6 +94,7 @@ private:
     std::vector<std::string> channels_;
     bool half_ = false;
     std::string compression_ = "zip";
+    std::string colorspace_;
     int first_ = 1, last_ = 1;
 };
 

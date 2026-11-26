@@ -3,18 +3,35 @@
 #include <OpenImageIO/imageio.h>
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 
+#include "tc/color/color.h"
 #include "tc/io/channel_names.h"
 #include "tc/render/evaluator.h"
 
 namespace tc::io {
 
 namespace fs = std::filesystem;
+
+bool isFloatFormat(const std::string& path) {
+    std::string ext = fs::path(path).extension().string();
+    for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* f : {".exr", ".sxr", ".mxr", ".hdr", ".rgbe", ".tif", ".tiff", ".pfm"})
+        if (ext == f) return true;
+    return false;
+}
+
+std::string autoWriteColorspace(const std::string& path) {
+    if (isFloatFormat(path)) return {};
+    const auto config = color::Config::current();
+    const std::string s = config->autoSpace(false);
+    return s == config->workingSpace() ? std::string() : s;
+}
 
 std::string writeImage(const std::string& path, const image::ImageBuffer& image, const WriteOptions& options) {
     const core::Box2i& data = image.bounds();
@@ -33,6 +50,25 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
         }
     }
     if (planes.empty()) return "nothing to write to " + path + ": the image has no channels";
+
+    // Out of the working space (rgb, as the rows are interleaved below).
+    color::Processor fromWorking;
+    int rgb[3] = {-1, -1, -1};  // positions in `planes`
+    if (!options.colorspace.empty()) {
+        const auto config = color::Config::current();
+        if (!config->isData(options.colorspace)) {
+            try {
+                fromWorking = config->processor(config->workingSpace(), options.colorspace);
+            } catch (const std::exception& e) {
+                return "can't write " + path + ": " + e.what();
+            }
+        }
+        const char* names[3] = {"rgba.red", "rgba.green", "rgba.blue"};
+        for (std::size_t i = 0; i < planes.size(); ++i)
+            for (int k = 0; k < 3; ++k)
+                if (image.channels()[static_cast<std::size_t>(planes[i])] == names[k]) rgb[k] = int(i);
+        if (rgb[0] < 0 || rgb[1] < 0 || rgb[2] < 0) fromWorking = {};  // not an rgb image: as it is
+    }
 
     // tech-comper (y up, format from (0, 0)) -> file (y down): file y = (format.y2 - 1) - y.
     const int flip = format.y2 - 1;
@@ -73,11 +109,18 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     // blocks of lines on several threads (one scanline per call would serialise it).
     const std::size_t w = static_cast<std::size_t>(data.width()), nch = planes.size();
     std::vector<float> pixels(w * static_cast<std::size_t>(data.height()) * nch);
+    std::vector<float> converted(fromWorking.isNoOp() ? 0 : 3 * w);  // one row of r, g, b
     for (int fy = 0; fy < data.height(); ++fy) {
         const int y = data.y2 - 1 - fy;  // file rows go top to bottom
         float* dst = pixels.data() + static_cast<std::size_t>(fy) * w * nch;
+        if (!converted.empty()) {
+            for (int k = 0; k < 3; ++k) std::copy_n(image.row(planes[std::size_t(rgb[k])], y), w, converted.data() + std::size_t(k) * w);
+            fromWorking.apply(converted.data(), converted.data() + w, converted.data() + 2 * w, w);
+        }
         for (std::size_t i = 0; i < nch; ++i) {
             const float* src = image.row(planes[i], y);
+            for (int k = 0; k < 3; ++k)
+                if (!converted.empty() && int(i) == rgb[k]) src = converted.data() + std::size_t(k) * w;
             for (std::size_t x = 0; x < w; ++x) dst[x * nch + i] = src[x];
         }
     }
@@ -125,6 +168,12 @@ void Write::setCompression(std::string compression) {
     notifyChanged();
 }
 
+void Write::setColorspace(std::string colorspace) {
+    aboutToChange();
+    colorspace_ = std::move(colorspace);
+    notifyChanged();
+}
+
 void Write::setFrameRange(int first, int last) {
     aboutToChange();
     if (last < first) throw std::invalid_argument("Write: the last frame (" + std::to_string(last) + ") is before the first (" + std::to_string(first) + ")");
@@ -139,6 +188,7 @@ WriteOptions Write::options(double frame) const {
     o.channels = channels_;
     o.half = half_;
     o.compression = compression_;
+    o.colorspace = colorspace_.empty() ? autoWriteColorspace(resolveFramePath(path_, frame)) : colorspace_;
     return o;
 }
 
