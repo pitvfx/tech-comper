@@ -1,5 +1,6 @@
 #include "tc/app/viewer_panel.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFontDatabase>
@@ -49,6 +50,11 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     view_->setMinimumContentsLength(12);
     view_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     bar->addWidget(view_);
+    exact_ = new QCheckBox("Exact");
+    exact_->setObjectName("exact");
+    exact_->setToolTip("OCIO's exact display transform instead of the baked 129^3 LUT (about 5x slower on ACES views; "
+                       "the LUT is off by an 8-bit step on a few percent of values, more near clips)");
+    bar->addWidget(exact_);
     bar->addStretch();
     status_ = new QLabel;
     bar->addWidget(status_);
@@ -82,6 +88,8 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     connect(view_, &QComboBox::currentTextChanged, this, [this](const QString& v) {
         if (!v.isEmpty()) viewer_->setDisplayView(display_->currentText(), v);
     });
+    exact_->setEnabled(!color::Config::current()->isBuiltin());  // the built-in sRGB curve is exact already
+    connect(exact_, &QCheckBox::toggled, viewer_, &ViewerWidget::setExactDisplay);
     connect(viewer_, &ViewerWidget::hovered, inspector_, &QLabel::setText);
     connect(viewer_, &ViewerWidget::rendered, this, [this] {
         updateChannels();

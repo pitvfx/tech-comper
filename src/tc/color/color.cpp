@@ -1,10 +1,13 @@
 #include "tc/color/color.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <vector>
 
 #if defined(TC_HAS_COLOR)
 #include <OpenColorIO/OpenColorIO.h>
@@ -23,15 +26,122 @@ constexpr const char* kSrgb = "sRGB";
 
 }  // namespace
 
+namespace {
+
+// log2 of a normal float > 0, to ~1e-6: exponent bits plus ln of the mantissa m in [1, 2) by the
+// series ln m = 2 (u + u^3/3 + u^5/5 + u^7/7 + u^9/9), u = (m - 1) / (m + 1) in [0, 1/3]. ~2x
+// faster than libm's log2f, which dominated the baked LUT's per-pixel cost.
+inline float fastLog2(float x) {
+    std::uint32_t i;
+    std::memcpy(&i, &x, sizeof i);
+    const float e = float(int(i >> 23) - 127);
+    i = (i & 0x007FFFFFu) | 0x3F800000u;
+    float m;
+    std::memcpy(&m, &i, sizeof m);
+    const float u = (m - 1.0f) / (m + 1.0f), u2 = u * u;
+    const float ln = 2.0f * u * (1.0f + u2 * (1.0f / 3.0f + u2 * (1.0f / 5.0f + u2 * (1.0f / 7.0f + u2 * (1.0f / 9.0f)))));
+    return e + ln * 1.44269504088896341f;
+}
+
+}  // namespace
+
+float lutShaper(float v) {
+    if (!(v > 0.0078125f)) {
+        const float c = v * 10.5402377416545f + 0.0729055341958355f;
+        return c > 0.0f ? c : 0.0f;  // also NaN
+    }
+    if (!(v < 3.0e38f)) v = 3.0e38f;  // inf
+    return (fastLog2(v) + 9.72f) / 17.52f;
+}
+
+float lutShaperInverse(float c) {
+    if (c <= 0.155251141552511f) return (c - 0.0729055341958355f) / 10.5402377416545f;
+    return std::exp2(c * 17.52f - 9.72f);
+}
+
+namespace {
+
+// The shaper's top: the encoding of 65504 (half float's largest).
+const float kShaperMax = lutShaper(65504.0f);
+
+}  // namespace
+
 struct Processor::Impl {
-    enum class Builtin { None, ToLinear, ToSrgb } builtin = Builtin::None;
+    enum class Builtin { None, ToLinear, ToSrgb, Baked } builtin = Builtin::None;
+    // Baked: rgb triples, r fastest, then g, then b; size^3 entries.
+    std::vector<float> lut;
+    int size = 0;
 #if defined(TC_HAS_COLOR)
     OCIO::ConstCPUProcessorRcPtr cpu;
 #endif
 };
 
+namespace {
+
+// Tetrahedral interpolation in a size^3 rgb LUT at shaped coordinates (lattice units).
+inline void tetrahedral(const float* lut, int size, float x, float y, float z, float out[3]) {
+    const int n1 = size - 1;
+    auto split = [&](float v, int& i, float& f) {
+        if (!(v > 0.0f)) v = 0.0f;
+        if (v >= float(n1)) {
+            i = n1 - 1;
+            f = 1.0f;
+            return;
+        }
+        i = int(v);
+        f = v - float(i);
+    };
+    int ir, ig, ib;
+    float fr, fg, fb;
+    split(x, ir, fr);
+    split(y, ig, fg);
+    split(z, ib, fb);
+    const std::size_t sr = 3, sg = std::size_t(size) * 3, sb = std::size_t(size) * std::size_t(size) * 3;
+    const float* c000 = lut + std::size_t(ib) * sb + std::size_t(ig) * sg + std::size_t(ir) * sr;
+    const float* c111 = c000 + sb + sg + sr;
+    // The tetrahedron the point lies in, by the order of its fractions.
+    const float *a, *bq;
+    float w0, w1, w2, w3;  // weights of c000, a, bq, c111
+    if (fr > fg) {
+        if (fg > fb) {  // r > g > b
+            a = c000 + sr, bq = c000 + sr + sg;
+            w0 = 1 - fr, w1 = fr - fg, w2 = fg - fb, w3 = fb;
+        } else if (fr > fb) {  // r > b >= g
+            a = c000 + sr, bq = c000 + sr + sb;
+            w0 = 1 - fr, w1 = fr - fb, w2 = fb - fg, w3 = fg;
+        } else {  // b >= r > g
+            a = c000 + sb, bq = c000 + sb + sr;
+            w0 = 1 - fb, w1 = fb - fr, w2 = fr - fg, w3 = fg;
+        }
+    } else {
+        if (fb > fg) {  // b > g >= r
+            a = c000 + sb, bq = c000 + sb + sg;
+            w0 = 1 - fb, w1 = fb - fg, w2 = fg - fr, w3 = fr;
+        } else if (fb > fr) {  // g >= b > r
+            a = c000 + sg, bq = c000 + sg + sb;
+            w0 = 1 - fg, w1 = fg - fb, w2 = fb - fr, w3 = fr;
+        } else {  // g >= r >= b
+            a = c000 + sg, bq = c000 + sg + sr;
+            w0 = 1 - fg, w1 = fg - fr, w2 = fr - fb, w3 = fb;
+        }
+    }
+    for (int k = 0; k < 3; ++k) out[k] = w0 * c000[k] + w1 * a[k] + w2 * bq[k] + w3 * c111[k];
+}
+
+}  // namespace
+
 void Processor::apply(float* r, float* g, float* b, std::size_t n) const {
     if (!impl_ || n == 0) return;
+    if (impl_->builtin == Impl::Builtin::Baked) {
+        const float scale = float(impl_->size - 1) / kShaperMax;
+        const float* lut = impl_->lut.data();
+        for (std::size_t i = 0; i < n; ++i) {
+            float o[3];
+            tetrahedral(lut, impl_->size, lutShaper(r[i]) * scale, lutShaper(g[i]) * scale, lutShaper(b[i]) * scale, o);
+            r[i] = o[0], g[i] = o[1], b[i] = o[2];
+        }
+        return;
+    }
     if (impl_->builtin != Impl::Builtin::None) {
         const bool toLinear = impl_->builtin == Impl::Builtin::ToLinear;
         for (float* p : {r, g, b})
@@ -42,6 +152,44 @@ void Processor::apply(float* r, float* g, float* b, std::size_t n) const {
     OCIO::PlanarImageDesc desc(r, g, b, nullptr, long(n), 1);
     impl_->cpu->apply(desc);
 #endif
+}
+
+bool Processor::isBaked() const { return impl_ && impl_->builtin == Impl::Builtin::Baked; }
+
+Processor Processor::baked(int size, float lo, float hi, const ParallelFor& parallel) const {
+    if (!impl_) return {};
+    if (size < 2) throw std::invalid_argument("a baked LUT needs at least 2 points per axis");
+    auto impl = std::make_shared<Impl>();
+    impl->builtin = Impl::Builtin::Baked;
+    impl->size = size;
+    impl->lut.resize(std::size_t(size) * std::size_t(size) * std::size_t(size) * 3);
+    // The lattice's inputs: the shaper's inverse at each point.
+    std::vector<float> in(static_cast<std::size_t>(size));
+    for (int i = 0; i < size; ++i) in[std::size_t(i)] = lutShaperInverse(kShaperMax * float(i) / float(size - 1));
+    // One (b, g) row of r values per item, through the exact conversion.
+    auto slice = [&](int bi) {
+        const auto n = static_cast<std::size_t>(size);
+        std::vector<float> R(n), G(n), B(n);
+        for (int gi = 0; gi < size; ++gi) {
+            for (int ri = 0; ri < size; ++ri) {
+                R[std::size_t(ri)] = in[std::size_t(ri)];
+                G[std::size_t(ri)] = in[std::size_t(gi)];
+                B[std::size_t(ri)] = in[std::size_t(bi)];
+            }
+            apply(R.data(), G.data(), B.data(), std::size_t(size));
+            float* dst = impl->lut.data() + (std::size_t(bi) * std::size_t(size) + std::size_t(gi)) * std::size_t(size) * 3;
+            auto out = [&](float v) { return v > lo ? (v < hi ? v : hi) : (v == v ? lo : 0.0f); };  // NaN: 0
+            for (int ri = 0; ri < size; ++ri) {
+                dst[std::size_t(ri) * 3 + 0] = out(R[std::size_t(ri)]);
+                dst[std::size_t(ri) * 3 + 1] = out(G[std::size_t(ri)]);
+                dst[std::size_t(ri) * 3 + 2] = out(B[std::size_t(ri)]);
+            }
+        }
+    };
+    if (parallel) parallel(size, slice);
+    else
+        for (int bi = 0; bi < size; ++bi) slice(bi);
+    return Processor(std::move(impl));
 }
 
 struct Config::Impl {

@@ -88,8 +88,9 @@ The sections below hold everything open, in no fixed order.
   (`nanobind_add_stub`) for editors, cancelling a render from Python (Ctrl+C mid-frame),
   wheels/packaging, knob callbacks or custom nodes written in Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
-  Later: a baked 3D LUT (or GPU) for heavy display transforms (ACES 1.0 SDR: 14 ms at 960x540,
-  56 ms at 1080p on 12 threads vs 1-3 ms for sRGB); looks (OCIO looks, CDLs); `colorspace()`
+  Done 2026-11-26: a baked 129^3 LUT for heavy display transforms (ACES 1.0 SDR at 960x540:
+  12 -> 3 ms; Exact checkbox). Later: a GPU viewer (OCIO's GPU shaders: exact and fast), a
+  smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error), looks (OCIO looks, CDLs); `colorspace()`
   conversions inside scripts; a per-scene config; un-premultiplying before colour conversions of
   images with alpha.
 - Multi-part EXR, deep data.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,6 +27,21 @@ public:
     bool isNoOp() const { return !impl_; }
     // In place on n pixels of planar rows (alpha untouched).
     void apply(float* r, float* g, float* b, std::size_t n) const;
+
+    // This conversion baked into a size^3 3D LUT (tetrahedral interpolation) over a log shaper
+    // (ACEScct's curve: inputs from about -0.0069 to 65504; below clamps, NaN reads as 0):
+    // approximate, for display (viewer). The lattice's outputs are clamped to [lo, hi] (see
+    // kLutLo). `parallel(n, body)` runs body(i) for i < n (the evaluator's threads); empty: serial.
+    // A no-op stays a no-op.
+    using ParallelFor = std::function<void(int n, const std::function<void(int)>& body)>;
+    Processor baked(int size = kLutSize, float lo = kLutLo, float hi = kLutHi, const ParallelFor& parallel = {}) const;
+    // The lattice's outputs clamped to [kLutLo, kLutHi]: the display's range (measured at 129^3:
+    // the most accurate of [0, 1], [-0.25, 1.25], ..., unclamped; it also bounds the cells where
+    // the exact transform runs away, e.g. bright out-of-gamut highlights).
+    static constexpr float kLutLo = 0.0f, kLutHi = 1.0f;
+    bool isBaked() const;
+    // 129: the user's choice (2026-11-26) after measuring 65 (see the colour tests); 25 MB.
+    static constexpr int kLutSize = 129;
 
     struct Impl;
 
@@ -99,5 +115,9 @@ private:
 // The sRGB curve (IEC 61966-2-1), the built-in config's conversions, in double.
 double srgbToLinear(double v);
 double linearToSrgb(double v);
+
+// The baked LUTs' shaper: ACEScct's encoding (linear segment below 2^-7), and its inverse.
+float lutShaper(float v);
+float lutShaperInverse(float c);
 
 }  // namespace tc::color

@@ -2,6 +2,8 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <functional>
+#include <random>
 #include <cmath>
 #include <vector>
 
@@ -79,4 +81,90 @@ TEST_CASE("Colour: OCIO's built-in config, conversions, planar = packed, threads
     CHECK(g2 == g1);
     CHECK(b2 == b1);
     CHECK(c->id() != Config::builtinSrgb()->id());
+}
+
+TEST_CASE("Colour: a display transform baked into a 129^3 LUT, against the exact one", "[color]") {
+    if (!tc::color::kOcioAvailable) {
+        SUCCEED("built without OpenColorIO");
+        return;
+    }
+    // The shaper round-trips over its range.
+    for (float v : {-0.005f, 0.0f, 0.001f, 0.0078125f, 0.18f, 1.0f, 16.0f, 1000.0f, 60000.0f})
+        CHECK(std::fabs(tc::color::lutShaperInverse(tc::color::lutShaper(v)) - v) <= 1e-5f * std::max(1.0f, std::fabs(v)));
+    std::string error;
+    const auto c = Config::load("ocio://default", error);
+    REQUIRE(c);
+    tc::render::TileCache cache(1 << 20);
+    tc::render::Evaluator ev(cache);
+    auto parallel = [&](int n, const std::function<void(int)>& body) { ev.parallelFor(n, body); };
+    for (const char* view : {"ACES 1.0 - SDR Video", "Un-tone-mapped"}) {
+        INFO(view);
+        const auto exact = c->displayProcessor("sRGB - Display", view);
+        const auto lut = exact.baked(tc::color::Processor::kLutSize, tc::color::Processor::kLutLo, tc::color::Processor::kLutHi, parallel);
+        CHECK(lut.isBaked());
+        // Two sets: plausible colours (each channel within 8x of the others, 2^-10 .. 2^6, plus
+        // greys and a few negatives), and extreme ones (channels independent over 20 stops).
+        // kind 0: like images (within 1.5 stops of each other, up to 16x mid-grey); 1: plausible;
+        // 2: extreme.
+        auto measure = [&](int kind, int& worst, double& offShare, double& mean, double& shown) {
+            const bool extreme = kind == 2;
+            std::mt19937 rng(7 + kind);
+            std::uniform_real_distribution<float> stops(extreme ? -12.0f : -10.0f, extreme ? 8.0f : kind == 0 ? 4.0f : 6.0f),
+                spread(kind == 0 ? -1.5f : -3.0f, kind == 0 ? 1.5f : 3.0f), s(0.0f, 1.0f);
+            constexpr int n = 200000;
+            std::vector<float> R(n), G(n), B(n);
+            for (int i = 0; i < n; ++i) {
+                if (extreme) {
+                    R[i] = std::exp2(stops(rng)), G[i] = std::exp2(stops(rng)), B[i] = std::exp2(stops(rng));
+                } else {
+                    const float base = std::exp2(stops(rng));
+                    const bool grey = s(rng) < 0.2f;
+                    R[i] = base;
+                    G[i] = grey ? base : base * std::exp2(spread(rng));
+                    B[i] = grey ? base : base * std::exp2(spread(rng));
+                    if (s(rng) < 0.01f) B[i] = -0.005f * s(rng);
+                }
+            }
+            std::vector<float> r1 = R, g1 = G, b1 = B, r2 = R, g2 = G, b2 = B;
+            exact.apply(r1.data(), g1.data(), b1.data(), n);
+            lut.apply(r2.data(), g2.data(), b2.data(), n);
+            // As the viewer shows them: 8 bits (gamma 1), NaN as 0.
+            auto code = [](float v) { return v > 0.0f ? int(std::lround(std::min(v, 1.0f) * 255.0f)) : 0; };
+            worst = 0;
+            int off = 0, counted = 0;
+            double sum = 0.0;
+            for (int i = 0; i < n; ++i) {
+                // Colours the display shows as they are (every channel of the exact result in 0..1):
+                // outside, an out-of-gamut highlight clips, and the exact transform can be
+                // arbitrarily steep there (no lattice follows it; the Exact toggle is for that).
+                auto in01 = [](float v) { return v >= 0.0f && v <= 1.0f; };
+                if (!(in01(r1[i]) && in01(g1[i]) && in01(b1[i]))) continue;
+                ++counted;
+                for (auto [x, y] : {std::pair{r1[i], r2[i]}, std::pair{g1[i], g2[i]}, std::pair{b1[i], b2[i]}}) {
+                    const int d = std::abs(code(x) - code(y));
+                    worst = std::max(worst, d);
+                    off += d > 0 ? 1 : 0;
+                    sum += d;
+                }
+            }
+            offShare = off / (3.0 * counted);
+            mean = sum / (3.0 * counted);
+            shown = double(counted) / n;
+        };
+        const char* names[3] = {"image-like", "plausible", "extreme"};
+        for (int kind = 0; kind < 3; ++kind) {
+            int worst = 0;
+            double share = 0, mean = 0, shown = 0;
+            measure(kind, worst, share, mean, shown);
+            INFO(view << ", " << names[kind] << " colours (" << shown * 100 << "% displayable): worst " << worst << " 8-bit steps, " << share * 100
+                      << "% off, mean " << mean << " steps");
+            // Measured (2026-11-26): image-like 5-7% of values off by >= 1 step, mean ~0.1 step,
+            // worst 10-35 steps (desaturated colours near a clip). Bounds a little above.
+            if (kind == 0) {
+                CHECK(share < 0.10);
+                CHECK(mean < 0.15);
+                CHECK(worst <= 45);
+            }
+        }
+    }
 }

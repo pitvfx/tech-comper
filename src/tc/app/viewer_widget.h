@@ -58,6 +58,9 @@ namespace tc::app {
 // working space, then the display transform of the chosen OCIO display and view
 // (color::Config::current()), then ^(1/gamma), clamped to 8 bits. With the built-in sRGB config
 // the transform is the sRGB curve, folded with gamma into one lookup table (exact, as before OCIO).
+// An OCIO display transform is baked into a 129^3 LUT when chosen (color::Processor::baked: ~5x
+// faster, approximate: a few percent of values off by an 8-bit step, more near clips);
+// setExactDisplay(true) uses OCIO's exact processor instead.
 class ViewerWidget final : public QWidget {
     Q_OBJECT
 public:
@@ -84,6 +87,16 @@ public:
     bool setDisplayView(const QString& display, const QString& view);
     const QString& display() const { return display_; }
     const QString& displayView() const { return displayView_; }
+    // OCIO's exact processor instead of the baked LUT (off by default; for QC).
+    void setExactDisplay(bool exact);
+    bool exactDisplay() const { return exact_; }
+    // The display transform in use is the baked LUT.
+    bool displayBaked() const { return ocio_ && !exact_ && baked_.isBaked(); }
+    // When a baked LUT is used: Auto (the default) times it against the exact processor when a
+    // view is chosen and keeps the faster (a Debug build's LUT code is slower than OCIO's
+    // optimised library); Always (tests) uses it whenever OCIO's transform isn't a no-op.
+    enum class LutChoice { Auto, Always };
+    static void setLutChoice(LutChoice choice) { lutChoice_ = choice; }
 
     // Renders (the node, frame, channel or display changed): starts a background render, or shows
     // the display cache's image at once.
@@ -174,6 +187,7 @@ private:
         QString channel;  // the display settings the image was made with
         double exposure = 0.0, gamma = 1.0;
         QString display, displayView;
+        bool exact = false;
         core::Hash key = 0;
         int frame = 0;  // prefetch: the frame it is of
         QString error;
@@ -183,6 +197,7 @@ private:
         QString channel;
         double exposure = 0.0, gamma = 1.0;
         QString display, view;
+        bool exact = false;
         color::Processor transform;  // the display transform; no-op with the built-in config (in the lut)
         bool ocio = false;           // the lut is gamma only, after `transform`
         std::array<std::uint8_t, 4097> lut{};
@@ -228,6 +243,9 @@ private:
     std::array<std::uint8_t, 4097> lut_{};  // [0, 1] in 4096 steps -> 8-bit display
     QString display_, displayView_;
     color::Processor transform_;  // working space -> display_ / displayView_
+    color::Processor baked_;      // transform_ as a 3D LUT (OCIO configs)
+    static inline LutChoice lutChoice_ = LutChoice::Auto;
+    bool exact_ = false;
     bool ocio_ = false;           // transform_ is OCIO's (else the built-in sRGB curve, in lut_)
     std::string configId_;
 
