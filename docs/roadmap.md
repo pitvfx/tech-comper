@@ -12,7 +12,10 @@ work started.
 3. Done 2026-11-25: script editor help: syntax highlighting, live checks with underlined
    errors (messages as tooltips), completion with function signatures.
 4. Language: done 2026-11-25 (user functions, camera helpers, optional inputs, input arrays).
-5. Background rendering with cancellation (needs evaluator support).
+5. Done 2026-11-26: background rendering with cancellation. The viewer renders on its own
+   thread; edits cancel and wait (a strip at most, ~4 ms); slow scripts show a coarse preview
+   first; Write renders run on a worker behind the modal dialog and cancel mid-frame. Next on
+   it: prefetch frames ahead of the playhead (lower priority than interactive renders).
 6. Pipeline: undo with stable node IDs, OCIO, Python bindings.
 
 The sections below hold everything open, in no fixed order.
@@ -51,7 +54,9 @@ The sections below hold everything open, in no fixed order.
 - Neighbourhood reads, next: SIMD across x for windowed reads (the strict addition order makes
   scalar code latency-bound: 9x9 blur 137 ms on 1 thread vs a 120 ms scalar bound); windows for
   filtered reads with bounded footprints; ranges for loops whose counter changes in the body.
-- Background rendering with cancellation (also in UI): heavy scripts shouldn't block knob drags.
+- Done 2026-11-26: background rendering with cancellation. Later: priorities (interactive over
+  prefetch), cancel checks inside long single-thread scatters, the coarse preview passing its
+  step upstream (today an upstream gather still renders at full resolution for it).
 - Per-frame hoisting: compute values that depend only on the frame loop counter and uniforms
   (camera math inside `for (f ...)`) once per call, not per pixel.
 - Flat-frame caching for read-heavy scripts: measured target 1.55x on the reprojection
@@ -88,6 +93,7 @@ The sections below hold everything open, in no fixed order.
   changes only with key 1, so upstream knobs can be edited while viewing downstream.
 - Done: script editor with highlighting, live checks and completion. Next there: signature
   help while typing a call's arguments, go to a param's knob, find/replace.
-- Next: a curve editor for keys; rendering in the background
-  with cancellation (needs evaluator support) so the UI never waits; OCIO display transforms;
+- Done 2026-11-26: the viewer renders in the background (cancel on edit, coarse preview first);
+  Write renders on a worker thread behind the modal dialog, Cancel mid-frame.
+- Next: prefetch ahead of the playhead; a curve editor for keys; OCIO display transforms;
   viewer: a zoom readout, wipes/compare.

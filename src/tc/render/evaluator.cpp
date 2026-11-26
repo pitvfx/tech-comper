@@ -112,6 +112,7 @@ image::ImageBuffer Evaluator::readRegionIn(const graph::Node* node, const graph:
     const std::vector<image::TileCoord> tiles = tilesOf(live);
     // Tiles are disjoint, so each task copies into its own part of `out`.
     detail::parallelFor(static_cast<int>(tiles.size()), [&](int i) {
+        ctx.throwIfCancelled();
         const TilePtr tile = getTile(*node, ctx, key, tiles[static_cast<std::size_t>(i)]);
         out.copyFrom(*tile, live);
     });
@@ -194,6 +195,7 @@ TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& 
     }
 
     detail::callOnce(flight->once, [&] {
+        ctx.throwIfCancelled();
         // Leaves the map when done, and also when the render throws (callers that already hold
         // the entry then retry the render themselves).
         struct Leave {
@@ -296,7 +298,10 @@ image::ImageBuffer Evaluator::sampled(const graph::Node* node, const graph::Rend
         const auto* viewNode = node->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(node) : nullptr;
         if (viewNode && viewNode->rendersSampled(ctx)) {
             const std::vector<TileView> views = inputViews(*node, ctx, full);
-            detail::parallelFor(strips, [&](int i) { viewNode->renderSampledViews(ctx, views, out, strip(i), step); });
+            detail::parallelFor(strips, [&](int i) {
+                ctx.throwIfCancelled();
+                viewNode->renderSampledViews(ctx, views, out, strip(i), step);
+            });
             return;
         }
         // Render through the cache, then pick the samples.
@@ -341,6 +346,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
         out = outputBuffer(node, ctx, box);
         const auto& viewNode = static_cast<const graph::ViewNode&>(node);
         if (node.rendersWholeImage()) {
+            ctx.throwIfCancelled();
             viewNode.renderTileViews(ctx, views, *out, box);
         } else {
             // Strips of rows, in parallel, sharing the tile's views and output buffer: heavy
@@ -348,6 +354,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
             // 15 tiles for 12 threads).
             const int strips = (box.height() + kStripRows - 1) / kStripRows;
             detail::parallelFor(strips, [&](int i) {
+                ctx.throwIfCancelled();
                 const int y1 = box.y1 + i * kStripRows;
                 viewNode.renderTileViews(ctx, views, *out, core::Box2i{box.x1, y1, box.x2, std::min(y1 + kStripRows, box.y2)});
             });
@@ -359,6 +366,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
                 readRegionIn(node.input(readAt(k).input), atFrame(ctx, readAt(k).frame), roiOf(readAt(k).input));
         });
         out = outputBuffer(node, ctx, box);
+        ctx.throwIfCancelled();
         node.renderTile(ctx, inputs, *out);
     }
     return out;

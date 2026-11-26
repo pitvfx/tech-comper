@@ -32,9 +32,10 @@ struct WriteOptions {
 std::string writeImage(const std::string& path, const image::ImageBuffer& image, const WriteOptions& options = {});
 
 // Renders `node` at `frame` (its whole RoD, through the cache) and writes it to `pathPattern`
-// with the frame resolved ("out.####.exr"). Returns an error message, empty on success.
+// with the frame resolved ("out.####.exr"). Returns an error message, empty on success. With
+// `cancel` set during the render, throws graph::RenderCancelled and writes nothing.
 std::string writeFrame(render::Evaluator& evaluator, const graph::Node& node, double frame, const std::string& pathPattern,
-                       const WriteOptions& options = {});
+                       const WriteOptions& options = {}, const std::atomic<bool>* cancel = nullptr);
 
 // The Write node: where and how its input goes to files, as settings in the graph (saved with
 // the scene). It passes its input through unchanged (isIdentity), so viewing it shows the input
@@ -64,8 +65,8 @@ public:
     // The options render() writes with at `frame` (format from the input).
     WriteOptions options(double frame) const;
     // Renders the input at `frame` and writes it to the resolved path. Returns an error message,
-    // empty on success (no input, no path, no image, or the write failed).
-    std::string render(render::Evaluator& evaluator, double frame) const;
+    // empty on success (no input, no path, no image, or the write failed). `cancel`: as writeFrame.
+    std::string render(render::Evaluator& evaluator, double frame, const std::atomic<bool>* cancel = nullptr) const;
 
     std::string_view typeName() const override { return "Write"; }
     std::string inputLabel(int) const override { return "in"; }

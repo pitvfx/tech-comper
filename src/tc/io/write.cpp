@@ -95,33 +95,38 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
 }
 
 std::string writeFrame(render::Evaluator& evaluator, const graph::Node& node, double frame, const std::string& pathPattern,
-                       const WriteOptions& options) {
-    const graph::RenderContext ctx{frame};
+                       const WriteOptions& options, const std::atomic<bool>* cancel) {
+    const graph::RenderContext ctx{frame, cancel};
     const image::ImageBuffer image = evaluator.readRegion(&node, ctx, node.getRegionOfDefinition(ctx));
     return writeImage(resolveFramePath(pathPattern, frame), image, options);
 }
 
 void Write::setPath(std::string path) {
+    aboutToChange();
     path_ = std::move(path);
     notifyChanged();
 }
 
 void Write::setChannels(std::vector<std::string> channels) {
+    aboutToChange();
     channels_ = std::move(channels);
     notifyChanged();
 }
 
 void Write::setHalf(bool half) {
+    aboutToChange();
     half_ = half;
     notifyChanged();
 }
 
 void Write::setCompression(std::string compression) {
+    aboutToChange();
     compression_ = std::move(compression);
     notifyChanged();
 }
 
 void Write::setFrameRange(int first, int last) {
+    aboutToChange();
     if (last < first) throw std::invalid_argument("Write: the last frame (" + std::to_string(last) + ") is before the first (" + std::to_string(first) + ")");
     first_ = first;
     last_ = last;
@@ -137,12 +142,12 @@ WriteOptions Write::options(double frame) const {
     return o;
 }
 
-std::string Write::render(render::Evaluator& evaluator, double frame) const {
+std::string Write::render(render::Evaluator& evaluator, double frame, const std::atomic<bool>* cancel) const {
     const std::string who = name().empty() ? std::string("Write") : name();
     if (path_.empty()) return who + ": no file path";
     if (!input(0)) return who + ": nothing connected to its input";
     if (getRegionOfDefinition(graph::RenderContext{frame}).empty()) return who + ": its input has no image at frame " + std::to_string(frame);
-    return writeFrame(evaluator, *input(0), frame, path_, options(frame));
+    return writeFrame(evaluator, *input(0), frame, path_, options(frame), cancel);
 }
 
 core::Box2i Write::getRegionOfDefinition(const graph::RenderContext& ctx) const {

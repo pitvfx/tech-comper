@@ -22,9 +22,11 @@ class TimelineBar;
 // without rendering), transport buttons (to the first frame, step back, play backwards, play /
 // pause, step forward, to the last frame), loop and a target speed.
 //
-// Playback steps one frame at a time on the UI thread: frameChanged is emitted, the viewer renders
-// it, and the next step is scheduled for 1/fps after the previous one (at once if rendering took
-// longer). So it plays as fast as frames render, up to the target, and shows the speed reached.
+// Playback steps one frame at a time: frameChanged is emitted, the viewer renders it (in the
+// background), and once frameShown() says it is on screen the next step is scheduled for 1/fps
+// after the previous one began (at once if rendering took longer). So it plays as fast as frames
+// render, up to the target, and shows the speed reached. Without setWaitForFrames(true) steps
+// follow the clock alone (what a viewer that renders synchronously needs).
 class Timeline final : public QWidget {
     Q_OBJECT
 public:
@@ -59,6 +61,10 @@ public:
 
     // One playback step now (what the timer does), for tests: false when playback stops here.
     bool advance();
+    // Each step waits for frameShown() before the next is scheduled.
+    void setWaitForFrames(bool wait) { waitForFrames_ = wait; }
+    // The frame of the last step is on screen (the viewer's rendered()).
+    void frameShown();
 
 Q_SIGNALS:
     void frameChanged(int frame);
@@ -83,6 +89,8 @@ private:
     QTimer timer_;
     QElapsedTimer clock_;
     qint64 lastStep_ = 0;
+    bool waitForFrames_ = false;
+    bool awaiting_ = false;  // a step's frame isn't shown yet
     std::deque<qint64> stepTimes_;  // ms, for the measured speed
     int direction_ = 0;
     double measuredFps_ = 0.0;

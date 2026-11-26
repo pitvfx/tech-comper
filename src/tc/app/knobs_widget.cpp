@@ -268,6 +268,7 @@ void KnobsWidget::updateValues() {
 
 void KnobsWidget::apply(Row& row, int i, double v) {
     graph::Knob& k = *row.knob;
+    node_->aboutToChange();  // stops a background render reading the knob
     if (k.animated()) k.setKey(frame_, i, v);  // auto-key, as in Nuke
     else k.setValue(i, v);
     node_->notifyChanged();  // re-renders; refresh() then shows the new state
@@ -276,6 +277,7 @@ void KnobsWidget::apply(Row& row, int i, double v) {
 
 void KnobsWidget::keyPressed(Row& row) {
     graph::Knob& k = *row.knob;
+    node_->aboutToChange();
     if (onKey(k)) {
         for (int i = 0; i < k.components(); ++i) k.removeKey(frame_, i);
     } else {
@@ -295,6 +297,7 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos) {
     clear->setEnabled(k.animated());
     QAction* chosen = m.exec(globalPos);
     if (!chosen) return;
+    node_->aboutToChange();
     if (chosen == set) {
         for (int i = 0; i < k.components(); ++i) k.setKey(frame_, i, k.value(frame_, i));
     } else if (chosen == del) {

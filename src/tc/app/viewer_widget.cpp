@@ -1,8 +1,10 @@
 #include "tc/app/viewer_widget.h"
 
+#include <QCoreApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QEventLoop>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -28,6 +30,8 @@ ViewerWidget::ViewerWidget(render::Evaluator& evaluator, QWidget* parent) : QWid
     setMinimumSize(200, 120);
     buildLut();
 }
+
+ViewerWidget::~ViewerWidget() { renderer_.stop(); }
 
 void ViewerWidget::setNode(graph::Node* node) {
     if (node == node_) return;
@@ -83,12 +87,7 @@ void ViewerWidget::buildLut() {
 
 void ViewerWidget::refresh() {
     message_.clear();
-    view_ = image::TileView();
-    samples_ = image::ImageBuffer();
-    box_ = shown_ = sampleBox_ = {};
-    rendered_ = false;
-    channels_.clear();
-    renderMs_ = 0.0;
+    box_ = {};
     if (!node_) {
         message_ = "Select a node to view it.";
     } else {
@@ -176,8 +175,12 @@ std::vector<int> ViewerWidget::cachedFrames(int first, int last) const {
     return out;
 }
 
-void ViewerWidget::renderVisible(bool force) {
-    renderPending_ = false;
+QString ViewerWidget::scriptMessage() const {
+    if (auto* e = dynamic_cast<const nodes::Expression*>(node_); e && !e->ok()) return "The script has errors (see Properties): it renders black.";
+    return {};
+}
+
+void ViewerWidget::clearShown() {
     view_ = image::TileView();
     samples_ = image::ImageBuffer();
     shown_ = sampleBox_ = {};
@@ -185,70 +188,206 @@ void ViewerWidget::renderVisible(bool force) {
     fromCache_ = false;
     shownKey_ = 0;
     channels_.clear();
-    if (node_ && !box_.empty()) {  // refresh()'s messages come with an empty box
-        message_.clear();
-        const graph::RenderContext ctx{frame_};
-        const int step = wantedStep();
-        // The visible part. Zoomed out, plus a quarter of the view on each side, so small pans only
-        // redraw (samples aren't cached); at step 1 a pan views cached tiles, so no margin is needed.
-        const double m = step > 1 ? 0.25 : 0.0;
-        const QPointF a = toImage(QPointF(-m * width(), (1 + m) * height())), b = toImage(QPointF((1 + m) * width(), -m * height()));
-        const core::Box2i want = core::Box2i{int(std::floor(a.x())), int(std::floor(a.y())), int(std::ceil(b.x())), int(std::ceil(b.y()))}.intersect(box_);
+    image_ = QImage();
+}
+
+void ViewerWidget::renderVisible(bool force) {
+    renderPending_ = false;
+    // Whatever runs now is for an older request.
+    ++generation_;
+    const std::uint64_t generation = generation_;
+    auto finishNow = [&] {  // shown without a background render
+        renderer_.cancel();
+        rendering_ = false;
+        update();
+        Q_EMIT rendered();
+    };
+    if (!node_ || box_.empty()) {  // refresh()'s messages come with an empty box
+        clearShown();
+        renderMs_ = 0.0;
+        return finishNow();
+    }
+    message_.clear();
+    const graph::RenderContext ctx{frame_};
+    const int step = wantedStep();
+    // The visible part. Zoomed out, plus a quarter of the view on each side, so small pans only
+    // redraw (samples aren't cached); at step 1 a pan views cached tiles, so no margin is needed.
+    const double m = step > 1 ? 0.25 : 0.0;
+    const QPointF a = toImage(QPointF(-m * width(), (1 + m) * height())), b = toImage(QPointF((1 + m) * width(), -m * height()));
+    const core::Box2i want = core::Box2i{int(std::floor(a.x())), int(std::floor(a.y())), int(std::ceil(b.x())), int(std::ceil(b.y()))}.intersect(box_);
+    if (want.empty()) {
+        clearShown();
+        renderMs_ = 0.0;
+        return finishNow();
+    }
+    core::Hash key = 0;
+    try {
+        key = cacheKey(frame_, step, want);
+    } catch (const std::exception& e) {
+        clearShown();
+        message_ = QString("Render failed: %1").arg(e.what());
+        return finishNow();
+    }
+    if (auto it = cache_.find(key); !force && it != cache_.end()) {
         const auto t0 = std::chrono::steady_clock::now();
+        const CacheEntry& c = it->second;
+        lru_.splice(lru_.begin(), lru_, c.lru);
+        view_ = image::TileView();
+        samples_ = image::ImageBuffer();
+        image_ = c.image;
+        channels_ = c.channels;
+        shown_ = c.shown;
+        sampleBox_ = c.sampleBox;
+        step_ = c.step;
+        rendered_ = fromCache_ = true;
+        shownKey_ = key;
+        renderMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        message_ = scriptMessage();
+        return finishNow();
+    }
+
+    // In the background. The job gets copies of everything it needs except the node (which the
+    // edit guard keeps unchanged while it runs) and the evaluator (thread-safe).
+    rendering_ = true;
+    requested_ = want;
+    requestedStep_ = step;
+    renderClock_.restart();
+    const auto* viewNode = node_->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(node_) : nullptr;
+    const bool coarse = !force && !playing_ && lastFullMs_ > kCoarseAfterMs && viewNode && viewNode->rendersSampled(ctx);
+    const graph::Node* node = node_;
+    const double frame = frame_;
+    const QString channel = channel_;
+    const double exposure = exposure_, gamma = gamma_;
+    const auto lut = lut_;
+    render::Evaluator& evaluator = evaluator_;
+    renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
+        const graph::RenderContext c{frame, &cancel};
+        auto post = [this](Result r) {
+            auto shared = std::make_shared<Result>(std::move(r));
+            QMetaObject::invokeMethod(this, [this, shared] { accept(*shared); }, Qt::QueuedConnection);
+        };
+        auto pass = [&](int s, bool final) {
+            const auto t0 = std::chrono::steady_clock::now();
+            Result r;
+            r.generation = generation;
+            r.final = final;
+            r.shown = want;
+            r.sampleBox = render::Evaluator::sampleBox(want, s);
+            r.step = s;
+            r.channel = channel;
+            r.exposure = exposure;
+            r.gamma = gamma;
+            r.key = final ? key : 0;
+            if (s == 1) {
+                r.view = evaluator.view(node, c, want);
+                for (const std::string& n : r.view.channels()) r.channels << QString::fromStdString(n);
+            } else {
+                r.samples = evaluator.sampled(node, c, want, s);
+                for (const std::string& n : r.samples.channels()) r.channels << QString::fromStdString(n);
+            }
+            c.throwIfCancelled();
+            r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
+            r.image = displayImage(evaluator, r.view, r.samples, r.sampleBox, s, channel, lut, exposure);
+            post(std::move(r));
+        };
         try {
-            if (!want.empty()) shownKey_ = cacheKey(frame_, step, want);
-            if (auto it = cache_.find(shownKey_); !force && shownKey_ != 0 && it != cache_.end()) {
-                const CacheEntry& c = it->second;
-                lru_.splice(lru_.begin(), lru_, c.lru);
-                image_ = c.image;
-                channels_ = c.channels;
-                shown_ = c.shown;
-                sampleBox_ = c.sampleBox;
-                step_ = c.step;
-                rendered_ = fromCache_ = true;
-                renderMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                if (auto* e = dynamic_cast<const nodes::Expression*>(node_); e && !e->ok())
-                    message_ = "The script has errors (see Properties): it renders black.";
-                update();
-                Q_EMIT rendered();
-                return;
-            }
-            if (!want.empty()) {
-                if (step == 1) {
-                    view_ = evaluator_.view(node_, ctx, want);
-                    for (const std::string& c : view_.channels()) channels_ << QString::fromStdString(c);
-                } else {
-                    samples_ = evaluator_.sampled(node_, ctx, want, step);
-                    for (const std::string& c : samples_.channels()) channels_ << QString::fromStdString(c);
-                }
-                shown_ = want;
-                sampleBox_ = render::Evaluator::sampleBox(want, step);
-                step_ = step;
-                rendered_ = true;
-            }
+            if (coarse) pass(step * 4, false);
+            c.throwIfCancelled();
+            pass(step, true);
+        } catch (const graph::RenderCancelled&) {
+            // a newer request (or an edit) took over
         } catch (const std::exception& e) {
-            message_ = QString("Render failed: %1").arg(e.what());
-            view_ = image::TileView();
-            samples_ = image::ImageBuffer();
-            shown_ = sampleBox_ = {};
-            rendered_ = false;
+            Result r;
+            r.generation = generation;
+            r.error = QString::fromUtf8(e.what());
+            post(std::move(r));
+        }
+    });
+    update();
+    // "rendering..." once it has taken a moment.
+    QTimer::singleShot(kIndicatorMs + 10, this, [this] { update(); });
+}
+
+void ViewerWidget::accept(Result& r) {
+    if (r.generation != generation_ || !rendering_) return;  // superseded
+    if (!r.error.isEmpty()) {
+        clearShown();
+        rendering_ = false;
+        message_ = QString("Render failed: %1").arg(r.error);
+        renderMs_ = r.ms;
+        update();
+        Q_EMIT rendered();
+        return;
+    }
+    view_ = std::move(r.view);
+    samples_ = std::move(r.samples);
+    shown_ = r.shown;
+    sampleBox_ = r.sampleBox;
+    step_ = r.step;
+    channels_ = r.channels;
+    image_ = r.image;
+    rendered_ = true;
+    fromCache_ = false;
+    message_ = scriptMessage();
+    // The display settings changed while it rendered: convert again with the current ones.
+    const bool sameLook = r.channel == channel_ && r.exposure == exposure_ && r.gamma == gamma_;
+    if (!sameLook) rebuildDisplay();
+    if (!r.final) {
+        shownKey_ = 0;  // previews aren't cached
+        ++coarseShown_;
+        update();
+        return;
+    }
+    rendering_ = false;
+    renderMs_ = r.ms;
+    lastFullMs_ = r.ms;
+    shownKey_ = r.key;
+    if (!sameLook) {
+        try {
+            shownKey_ = cacheKey(frame_, step_, shown_);
+        } catch (const std::exception&) {
             shownKey_ = 0;
         }
-        renderMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (auto* e = dynamic_cast<const nodes::Expression*>(node_); e && !e->ok())
-            message_ = "The script has errors (see Properties): it renders black.";
     }
-    rebuildDisplay();
     storeInCache();
     update();
     Q_EMIT rendered();
+}
+
+void ViewerWidget::stopRendering() {
+    renderer_.stop();
+    // Cut short (or its result is still on its way): render again once the edit is done.
+    if (rendering_ && !renderPending_) {
+        renderPending_ = true;
+        QTimer::singleShot(0, this, [this] {
+            if (renderPending_) renderVisible();
+        });
+    }
+}
+
+bool ViewerWidget::waitForRender(int timeoutMs) {
+    // Sleeps in an event loop (as the app does) until rendered() or the timeout.
+    QElapsedTimer t;
+    t.start();
+    while (isRendering() && t.elapsed() < timeoutMs) {
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        connect(this, &ViewerWidget::rendered, &loop, &QEventLoop::quit);
+        timeout.start(int(std::max<qint64>(1, timeoutMs - t.elapsed())));
+        loop.exec();
+    }
+    return !isRendering();
 }
 
 void ViewerWidget::viewChanged() {
     update();
     if (!node_ || box_.empty() || renderPending_) return;
     const core::Box2i vis = visibleBox();
-    if (rendered_ && wantedStep() == step_ && (vis.empty() || shown_.intersect(vis) == vis)) return;
+    const core::Box2i have = rendering_ ? requested_ : shown_;
+    const int haveStep = rendering_ ? requestedStep_ : step_;
+    if ((rendered_ || rendering_) && wantedStep() == haveStep && (vis.empty() || have.intersect(vis) == vis)) return;
     renderPending_ = true;
     QTimer::singleShot(0, this, [this] {
         if (renderPending_) renderVisible();
@@ -269,54 +408,57 @@ float ViewerWidget::value(int c, int i, int j) const {
 }
 
 void ViewerWidget::rebuildDisplay() {
-    const int nch = step_ == 1 ? int(view_.channels().size()) : samples_.channelCount();
-    if (!rendered_ || sampleBox_.empty() || nch == 0) {
-        image_ = QImage();
-        return;
-    }
-    const image::ChannelSet& names = step_ == 1 ? view_.channels() : samples_.channels();
-    const int w = sampleBox_.width(), h = sampleBox_.height();
-    image_ = QImage(w, h, QImage::Format_RGB32);
+    image_ = rendered_ ? displayImage(evaluator_, view_, samples_, sampleBox_, step_, channel_, lut_, exposure_) : QImage();
+}
+
+QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::TileView& view, const image::ImageBuffer& samples,
+                                  const core::Box2i& sampleBox, int step, const QString& channel,
+                                  const std::array<std::uint8_t, 4097>& lut, double exposure) {
+    const int nch = step == 1 ? int(view.channels().size()) : samples.channelCount();
+    if (sampleBox.empty() || nch == 0) return QImage();
+    const image::ChannelSet& names = step == 1 ? view.channels() : samples.channels();
+    const int w = sampleBox.width(), h = sampleBox.height();
+    QImage image(w, h, QImage::Format_RGB32);
     // Which channels go to red, green and blue.
     auto index = [&](const std::string& name) { return names.indexOf(name); };
     int ch[3];
-    if (channel_ == kRgb) {
+    if (channel == kRgb) {
         ch[0] = index("rgba.red"), ch[1] = index("rgba.green"), ch[2] = index("rgba.blue");
         if (ch[0] < 0 && ch[1] < 0 && ch[2] < 0) ch[0] = ch[1] = ch[2] = 0;  // no rgb: the first channel as grey
     } else {
-        const QString name = channel_ == "R" ? "rgba.red" : channel_ == "G" ? "rgba.green" : channel_ == "B" ? "rgba.blue" : channel_ == "A" ? "rgba.alpha" : channel_;
+        const QString name = channel == "R" ? "rgba.red" : channel == "G" ? "rgba.green" : channel == "B" ? "rgba.blue" : channel == "A" ? "rgba.alpha" : channel;
         ch[0] = ch[1] = ch[2] = index(name.toStdString());
     }
-    const float gain = static_cast<float>(std::exp2(exposure_));
+    const float gain = static_cast<float>(std::exp2(exposure));
     auto display = [&](float v) -> std::uint32_t {
         const float s = v * gain * 4096.0f;
-        if (!(s > 0.0f)) return lut_[0];  // also NaN
-        return lut_[s >= 4096.0f ? 4096 : static_cast<std::size_t>(s)];
+        if (!(s > 0.0f)) return lut[0];  // also NaN
+        return lut[s >= 4096.0f ? 4096 : static_cast<std::size_t>(s)];
     };
     auto pack = [&](const float* const src[3], int i) {
-        const std::uint32_t rv = src[0] ? display(src[0][i]) : lut_[0];
-        const std::uint32_t gv = src[1] ? display(src[1][i]) : lut_[0];
-        const std::uint32_t bv = src[2] ? display(src[2][i]) : lut_[0];
+        const std::uint32_t rv = src[0] ? display(src[0][i]) : lut[0];
+        const std::uint32_t gv = src[1] ? display(src[1][i]) : lut[0];
+        const std::uint32_t bv = src[2] ? display(src[2][i]) : lut[0];
         return 0xff000000u | (rv << 16) | (gv << 8) | bv;
     };
     // Bands of rows in parallel; along a row, one tile lookup per tile, then plain pointers.
     constexpr int kBand = 16;
-    const int bytesPerLine = static_cast<int>(image_.bytesPerLine());
-    std::uint8_t* bits = image_.bits();  // detaches once, here, not per thread
-    const core::Box2i sb = sampleBox_;
-    evaluator_.parallelFor((h + kBand - 1) / kBand, [&](int band) {
+    const int bytesPerLine = static_cast<int>(image.bytesPerLine());
+    std::uint8_t* bits = image.bits();  // detaches once, here, not per thread
+    const core::Box2i sb = sampleBox;
+    evaluator.parallelFor((h + kBand - 1) / kBand, [&](int band) {
         for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
             const int y = sb.y2 - 1 - r;  // the top row is the highest y
             auto* line = reinterpret_cast<std::uint32_t*>(bits + static_cast<std::ptrdiff_t>(r) * bytesPerLine);
-            if (step_ > 1) {
+            if (step > 1) {
                 const float* src[3];
-                for (int k = 0; k < 3; ++k) src[k] = ch[k] >= 0 ? samples_.row(ch[k], y) + (sb.x1 - samples_.bounds().x1) : nullptr;
+                for (int k = 0; k < 3; ++k) src[k] = ch[k] >= 0 ? samples.row(ch[k], y) + (sb.x1 - samples.bounds().x1) : nullptr;
                 for (int i = 0; i < w; ++i) line[i] = pack(src, i);
                 continue;
             }
             for (int x = sb.x1; x < sb.x2;) {
                 const int end = std::min(sb.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
-                const image::TileView::Pixel p = view_.pixel(x, y);
+                const image::TileView::Pixel p = view.pixel(x, y);
                 const float* src[3];
                 for (int k = 0; k < 3; ++k) src[k] = ch[k] >= 0 && p.planes ? p.planes[ch[k]] + p.offset : nullptr;
                 std::uint32_t* dst = line + (x - sb.x1);
@@ -325,6 +467,7 @@ void ViewerWidget::rebuildDisplay() {
             }
         }
     });
+    return image;
 }
 
 void ViewerWidget::fit() {
@@ -394,6 +537,10 @@ void ViewerWidget::paintEvent(QPaintEvent*) {
         p.setBrush(Qt::NoBrush);
         p.drawRect(rod.adjusted(-0.5, -0.5, 0.5, 0.5));
     }
+    if (rendering_ && renderClock_.isValid() && renderClock_.elapsed() >= kIndicatorMs) {
+        p.setPen(QColor(150, 190, 240));
+        p.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignTop | Qt::AlignRight, coarseShown_ && step_ > requestedStep_ ? "rendering (preview)..." : "rendering...");
+    }
     if (!message_.isEmpty()) {
         p.setPen(QColor(230, 200, 120));
         p.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignTop | Qt::AlignLeft | Qt::TextWordWrap, message_);
@@ -425,7 +572,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
         lastMouse_ = event->pos();
         viewChanged();
     }
-    if (fromCache_ && !playing_) renderVisible(true);  // the inspector needs the values
+    if (fromCache_ && !playing_ && !rendering_) renderVisible(true);  // the inspector needs the values
     const QPointF at = toImage(event->position());
     Q_EMIT hovered(inspect(int(std::floor(at.x())), int(std::floor(at.y()))));
 }

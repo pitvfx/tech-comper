@@ -62,11 +62,13 @@ std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
 std::string Read::resolvePath(double frame) const { return resolveFramePath(path_, frame); }
 
 void Read::setPath(std::string path) {
+    aboutToChange();
     path_ = std::move(path);
     notifyChanged();
 }
 
 void Read::reload() {
+    aboutToChange();
     {
         std::unique_lock lock(mutex_);
         headers_.clear();
@@ -151,6 +153,7 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
     const int bands = (h + kBandRows - 1) / kBandRows;
     std::vector<std::string> errors(static_cast<std::size_t>(bands));
     render::detail::parallelFor(bands, [&](int band) {
+        ctx.throwIfCancelled();  // a 4K plate is ~70 bands: stop between them
         auto in = OIIO::ImageInput::open(hdr->path);
         std::string& err = errors[static_cast<std::size_t>(band)];
         if (!in) {

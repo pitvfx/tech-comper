@@ -174,7 +174,8 @@ Timeline::Timeline(QWidget* parent) : QWidget(parent) {
     timer_.setSingleShot(true);
     timer_.setTimerType(Qt::PreciseTimer);
     connect(&timer_, &QTimer::timeout, this, [this] {
-        if (advance()) scheduleNext();
+        // A frame shown during advance() (the display cache) cleared awaiting_ already.
+        if (advance() && !awaiting_) scheduleNext();
     });
     clock_.start();
     updateButtons();
@@ -217,6 +218,7 @@ void Timeline::play(int direction) {
 
 void Timeline::pause() {
     timer_.stop();
+    awaiting_ = false;
     if (!isPlaying()) return;
     direction_ = 0;
     measuredFps_ = 0.0;
@@ -261,7 +263,8 @@ bool Timeline::advance() {
         next = direction_ > 0 ? first() : last();
     }
     lastStep_ = clock_.elapsed();
-    setFrame(next);  // the viewer renders it (synchronously)
+    awaiting_ = waitForFrames_ && next != frame();  // the same frame emits nothing, so nothing renders
+    setFrame(next);  // the viewer renders it; frameShown() when it is on screen
     // The speed reached: frames per second over the last second or so.
     const qint64 now = clock_.elapsed();
     stepTimes_.push_back(now);
@@ -272,6 +275,12 @@ bool Timeline::advance() {
         measured_->setStyleSheet(measuredFps_ < fps() * 0.95 ? "color: rgb(230, 190, 90);" : "");
     }
     return isPlaying();
+}
+
+void Timeline::frameShown() {
+    if (!awaiting_) return;
+    awaiting_ = false;
+    if (isPlaying()) scheduleNext();
 }
 
 void Timeline::scheduleNext() {
