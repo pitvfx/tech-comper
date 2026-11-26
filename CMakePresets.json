@@ -24,7 +24,8 @@
       "inherits": "base",
       "displayName": "Release (benchmarks)",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "TC_BUILD_PYTHON": "ON"
       }
     },
     {

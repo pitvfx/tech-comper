@@ -8,6 +8,7 @@ option(TC_ENABLE_JIT "Build the LLVM ORC JIT for the expression DSL (vcpkg featu
 option(TC_ENABLE_THREADS "Render tiles in parallel with oneTBB (vcpkg feature: threads)" ON)
 option(TC_ENABLE_COLOR "Colour management with OpenColorIO >= 2.1 (vcpkg feature: color; or scripts/build-ocio.sh)" ON)
 option(TC_BUILD_APP "Build the Qt 6 application (vcpkg feature: app)" OFF)
+option(TC_BUILD_PYTHON "Build the tech_comper Python module (nanobind, fetched)" OFF)
 option(TC_SANITIZE "Enable ASan + UBSan (GCC/Clang only)" OFF)
 option(TC_NATIVE_ARCH "Optimise for the build machine's CPU (-march=native); binaries may not run on other CPUs" OFF)
 
@@ -98,6 +99,24 @@ if(TC_ENABLE_THREADS)
                         "Build a serial evaluator with -DTC_ENABLE_THREADS=OFF.")
   endif()
   message(STATUS "Tile scheduler: oneTBB ${TBB_VERSION}")
+endif()
+
+if(TC_BUILD_PYTHON)
+  # The module is a shared library linking every static tc_* library: all code is PIC.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  if(TC_SANITIZE)
+    message(FATAL_ERROR "TC_BUILD_PYTHON with TC_SANITIZE: an ASan module can't be imported into a plain Python; "
+                        "build the module in release / release-native (it is on there)")
+  endif()
+  find_package(Python 3.9 COMPONENTS Interpreter Development.Module REQUIRED)
+  include(FetchContent)
+  FetchContent_Declare(nanobind
+    GIT_REPOSITORY https://github.com/wjakob/nanobind.git
+    GIT_TAG v2.12.0
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES ext/robin_map)
+  FetchContent_MakeAvailable(nanobind)
+  message(STATUS "Python module: ${Python_EXECUTABLE} (${Python_VERSION}), nanobind v2.12.0")
 endif()
 
 if(TC_BUILD_TESTS)

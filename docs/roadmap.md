@@ -17,7 +17,7 @@ work started.
    first; Write renders run on a worker behind the modal dialog and cancel mid-frame.
    Done 2026-11-26 on top: prefetch of the timeline range into the display cache, while idle and
    playing, preempted by interactive renders.
-6. Pipeline: undo with stable node IDs (done 2026-11-26), OCIO (done 2026-11-26), Python bindings.
+6. Pipeline: undo with stable node IDs, OCIO, Python bindings (all done 2026-11-26).
 
 The sections below hold everything open, in no fixed order.
 
@@ -83,7 +83,10 @@ The sections below hold everything open, in no fixed order.
   label. The `.tcs` keeps connections by name (readable, editable by hand) and saves `"id"` next
   to each node; `tc-render --node` takes a name or an ID. Until then a rename breaks only
   references from outside the file (`--node`).
-- Python bindings (nanobind) over graph/render.
+- Done 2026-11-26: Python bindings (`tech_comper`, nanobind). Later: Python inside the app (a
+  console and Script > Run on the open graph, one undo step per run), type stubs
+  (`nanobind_add_stub`) for editors, cancelling a render from Python (Ctrl+C mid-frame),
+  wheels/packaging, knob callbacks or custom nodes written in Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
   Later: a baked 3D LUT (or GPU) for heavy display transforms (ACES 1.0 SDR: 14 ms at 960x540,
   56 ms at 1080p on 12 threads vs 1-3 ms for sRGB); looks (OCIO looks, CDLs); `colorspace()`

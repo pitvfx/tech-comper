@@ -1,0 +1,729 @@
+// The tech_comper Python module: build graphs, edit scripts and knobs, load and save scenes,
+// render pixels or Write nodes, undo, and choose the OCIO config. Python never runs per-pixel
+// code: it drives the engine, which renders in C++ on its own threads (the GIL is released).
+//
+// Nodes are handles (graph, id): Python objects stay valid across renames, and using one whose
+// node was removed raises ValueError instead of touching freed memory. A handle keeps its graph
+// alive. Pixels come back as zero-copy 2D float32 arrays per channel (buffer protocol and
+// DLPack: numpy.asarray, torch.from_dlpack, memoryview), rows in tech-comper's order: row 0 is
+// the bottom (y up).
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
+#include <nanobind/stl/shared_ptr.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/variant.h>
+#include <nanobind/stl/vector.h>
+
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <variant>
+#include <vector>
+
+#include "tc/color/color.h"
+#include "tc/expr/compile.h"
+#include "tc/graph/graph.h"
+#include "tc/graph/knob.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
+#include "tc/render/tile_cache.h"
+#include "tc/scene/history.h"
+#include "tc/scene/scene_file.h"
+#if defined(TC_HAVE_IO)
+#include "tc/io/channel_names.h"
+#include "tc/io/read.h"
+#include "tc/io/write.h"
+#endif
+
+namespace nb = nanobind;
+using namespace nb::literals;
+using namespace tc;
+
+namespace {
+
+using Box = std::tuple<int, int, int, int>;
+Box toTuple(const core::Box2i& b) { return {b.x1, b.y1, b.x2, b.y2}; }
+core::Box2i toBox(const Box& t) { return {std::get<0>(t), std::get<1>(t), std::get<2>(t), std::get<3>(t)}; }
+
+class History;
+
+// A Python Graph: the graph plus what the bindings track about it.
+struct GraphHandle {
+    graph::Graph graph;
+    std::atomic<int> rendering{0};  // renders running on it (from other Python threads)
+    History* history = nullptr;     // the History bound to it, if any
+    GraphHandle() {
+        // A render reads the nodes: edits wait for none to run (they raise instead).
+        graph.setEditGuard([this] {
+            if (rendering.load() > 0)
+                throw std::runtime_error("the graph is being rendered (in another thread): edit it after the render");
+        });
+    }
+    ~GraphHandle() { graph.setEditGuard({}); }
+    void edited();  // after each Python edit: one undo step (outside History.step())
+};
+using GraphPtr = std::shared_ptr<GraphHandle>;
+
+struct RenderScope {
+    GraphHandle& g;
+    explicit RenderScope(GraphHandle& graph) : g(graph) { ++g.rendering; }
+    ~RenderScope() { --g.rendering; }
+};
+
+class History {
+public:
+    explicit History(GraphPtr g) : g_(std::move(g)), h_(g_->graph) {
+        if (g_->history) throw std::runtime_error("this graph has a History already");
+        g_->history = this;
+    }
+    ~History() {
+        if (g_->history == this) g_->history = nullptr;
+    }
+    scene::History& get() { return h_; }
+
+private:
+    GraphPtr g_;
+    scene::History h_;
+};
+
+void GraphHandle::edited() {
+    if (history && !history->get().restoring()) history->get().commit();
+}
+
+// A node: its graph and id.
+struct NodeRef {
+    GraphPtr g;
+    std::uint64_t id = 0;
+    graph::Node& node() const {
+        graph::Node* n = g->graph.findById(id);
+        if (!n) throw nb::value_error("this node was removed from its graph");
+        return *n;
+    }
+    template <class T>
+    T& as() const {
+        return static_cast<T&>(node());
+    }
+};
+struct ExpressionRef : NodeRef {};
+#if defined(TC_HAVE_IO)
+struct ReadRef : NodeRef {};
+struct WriteRef : NodeRef {};
+#endif
+
+nb::object wrap(const GraphPtr& g, graph::Node* n) {
+    if (!n) return nb::none();
+    if (dynamic_cast<nodes::Expression*>(n)) return nb::cast(ExpressionRef{{g, n->id()}});
+#if defined(TC_HAVE_IO)
+    if (dynamic_cast<io::Read*>(n)) return nb::cast(ReadRef{{g, n->id()}});
+    if (dynamic_cast<io::Write*>(n)) return nb::cast(WriteRef{{g, n->id()}});
+#endif
+    return nb::cast(NodeRef{g, n->id()});
+}
+
+graph::Interp interpFrom(const std::string& s) {
+    if (s == "smooth") return graph::Interp::Smooth;
+    if (s == "linear") return graph::Interp::Linear;
+    if (s == "constant") return graph::Interp::Constant;
+    throw nb::value_error(("unknown interpolation '" + s + "' (smooth, linear or constant)").c_str());
+}
+const char* interpName(graph::Interp i) {
+    switch (i) {
+    case graph::Interp::Constant: return "constant";
+    case graph::Interp::Linear: return "linear";
+    case graph::Interp::Smooth: return "smooth";
+    }
+    return "smooth";
+}
+
+// A number, or a sequence of numbers.
+std::vector<double> numbers(nb::handle v) {
+    if (nb::isinstance<nb::float_>(v) || nb::isinstance<nb::int_>(v) || nb::isinstance<nb::bool_>(v)) return {nb::cast<double>(v)};
+    std::vector<double> out;
+    for (nb::handle h : v) out.push_back(nb::cast<double>(h));
+    return out;
+}
+nb::object numbersOut(const std::vector<double>& v) {
+    if (v.size() == 1) return nb::float_(v[0]);
+    nb::list l;
+    for (double d : v) l.append(d);
+    return l;
+}
+
+// The input of `node` named `label` or numbered (an input array grows to reach "plates[3]").
+int inputOf(graph::Node& node, const std::variant<int, std::string>& input) {
+    if (const int* i = std::get_if<int>(&input)) {
+        if (*i < 0 || *i >= node.inputCount())
+            throw nb::index_error(("input " + std::to_string(*i) + " out of range (" + std::to_string(node.inputCount()) + " inputs)").c_str());
+        return *i;
+    }
+    const std::string& label = std::get<std::string>(input);
+    const int i = node.inputIndex(label);
+    if (i < 0) {
+        std::string names;
+        for (int k = 0; k < node.inputCount(); ++k) names += (names.empty() ? "" : ", ") + node.inputLabel(k);
+        throw nb::key_error(("'" + node.name() + "' has no input '" + label + "' (inputs: " + (names.empty() ? "none" : names) + ")").c_str());
+    }
+    return i;
+}
+
+GraphPtr loaded(const scene::LoadResult& r, const GraphPtr& g) {
+    if (!r.ok) throw std::runtime_error(r.error);
+    return g;
+}
+
+nb::dict uiDict(const scene::SceneUi& ui) {
+    nb::dict d;
+    d["frame"] = ui.frame;
+    d["viewed"] = ui.viewed;
+    d["range"] = std::make_pair(ui.first, ui.last);
+    d["fps"] = ui.fps;
+    d["loop"] = ui.loop;
+    d["display"] = ui.display;
+    d["view"] = ui.view;
+    return d;
+}
+
+// A rendered image: planar float32 channels over `bounds`.
+struct Image {
+    std::shared_ptr<image::ImageBuffer> buffer;
+    int channelIndex(const std::string& name) const {
+        const int c = buffer->channels().indexOf(name);
+        if (c < 0) {
+            std::string names;
+            for (const std::string& n : buffer->channels()) names += (names.empty() ? "" : ", ") + n;
+            throw nb::key_error(("no channel '" + name + "' (channels: " + (names.empty() ? "none" : names) + ")").c_str());
+        }
+        return c;
+    }
+};
+
+// array_api: an array object with the buffer protocol and DLPack (numpy.asarray, memoryview, torch.from_dlpack).
+using Plane = nb::ndarray<nb::array_api, float, nb::ndim<2>, nb::c_contig>;
+
+Plane plane(const Image& img, const std::string& name) {
+    const int c = img.channelIndex(name);
+    const core::Box2i& b = img.buffer->bounds();
+    // The array keeps the image's buffer alive.
+    auto* keep = new std::shared_ptr<image::ImageBuffer>(img.buffer);
+    nb::capsule owner(keep, [](void* p) noexcept { delete static_cast<std::shared_ptr<image::ImageBuffer>*>(p); });
+    float* data = b.empty() ? nullptr : img.buffer->row(c, b.y1);
+    return Plane(data, {std::size_t(std::max(0, b.height())), std::size_t(std::max(0, b.width()))}, owner);
+}
+
+struct Renderer {
+    std::unique_ptr<render::TileCache> cache;
+    std::unique_ptr<render::Evaluator> ev;
+    Renderer(int threads, int cacheMb) {
+        if (cacheMb < 16) throw nb::value_error("cache_mb must be >= 16");
+        cache = std::make_unique<render::TileCache>(std::size_t(cacheMb) << 20);
+        ev = std::make_unique<render::Evaluator>(*cache, render::EvaluatorOptions{threads});
+    }
+};
+
+}  // namespace
+
+NB_MODULE(tech_comper, m) {
+    m.doc() = "tech-comper: node-based compositing driven by expression scripts (graphs, scripts, scenes, rendering, undo, OCIO)";
+    m.attr("__version__") = "0.1.0";
+
+    // --- Nodes ---
+    nb::class_<NodeRef>(m, "Node", "A node of a Graph (a handle: valid while the node is in its graph)")
+        .def_prop_ro("type", [](const NodeRef& r) { return std::string(r.node().typeName()); })
+        .def_prop_ro("id", [](const NodeRef& r) { return r.node().id(); }, "Stable 64-bit id (kept through renames, saved in scenes)")
+        .def_prop_ro("graph", [](const NodeRef& r) { return r.g; })
+        .def_prop_rw(
+            "name", [](const NodeRef& r) { return r.node().name(); },
+            [](NodeRef& r, const std::string& name) {
+                if (!r.g->graph.rename(r.node(), name)) throw nb::value_error(("the name '" + name + "' is empty or taken").c_str());
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "position",
+            [](const NodeRef& r) {
+                const auto p = r.g->graph.position(r.node());
+                return std::make_pair(p.x, p.y);
+            },
+            [](NodeRef& r, std::pair<double, double> p) {
+                r.g->graph.setPosition(r.node(), p.first, p.second);
+                r.g->edited();
+            })
+        .def_prop_ro("alive", [](const NodeRef& r) { return r.g->graph.findById(r.id) != nullptr; }, "False once the node was removed")
+        .def_prop_ro(
+            "inputs",
+            [](const NodeRef& r) {
+                std::vector<std::string> out;
+                graph::Node& n = r.node();
+                for (int i = 0; i < n.inputCount(); ++i) out.push_back(n.inputLabel(i).empty() ? std::to_string(i) : n.inputLabel(i));
+                return out;
+            },
+            "Input names (an input array shows its elements and one free slot)")
+        .def(
+            "input",
+            [](const NodeRef& r, const std::variant<int, std::string>& input) {
+                graph::Node& n = r.node();
+                return wrap(r.g, const_cast<graph::Node*>(n.input(inputOf(n, input))));
+            },
+            "input"_a, "The node connected to an input (by name or index), or None")
+        .def_prop_ro("missing_inputs", [](const NodeRef& r) { return r.node().missingInputs(); },
+                     "Required inputs that aren't connected (the node's image is empty while there are any)")
+        .def("bounds", [](const NodeRef& r, double frame) { return toTuple(r.node().getRegionOfDefinition(graph::RenderContext{frame})); },
+             "frame"_a = 1.0, "The pixels it produces at a frame: (x1, y1, x2, y2), y up")
+        .def("format", [](const NodeRef& r, double frame) { return toTuple(r.node().getFormat(graph::RenderContext{frame})); }, "frame"_a = 1.0,
+             "The display window at a frame")
+        .def(
+            "channels",
+            [](const NodeRef& r, double frame) {
+                std::vector<std::string> out;
+                for (const std::string& c : r.node().getChannels(graph::RenderContext{frame})) out.push_back(c);
+                return out;
+            },
+            "frame"_a = 1.0)
+        .def("__eq__", [](const NodeRef& a, const NodeRef& b) { return a.g == b.g && a.id == b.id; })
+        .def("__hash__", [](const NodeRef& r) { return nb::hash(nb::int_(r.id)); })
+        .def("__repr__", [](const NodeRef& r) {
+            graph::Node* n = r.g->graph.findById(r.id);
+            return n ? "<" + std::string(n->typeName()) + " '" + n->name() + "'>" : std::string("<removed node>");
+        });
+
+    nb::class_<ExpressionRef, NodeRef>(m, "Expression", "A script node (gather or scatter)")
+        .def_prop_rw(
+            "script", [](const ExpressionRef& r) { return r.as<nodes::Expression>().source(); },
+            [](ExpressionRef& r, const std::string& s) {
+                r.as<nodes::Expression>().setSource(s);
+                r.g->edited();
+            },
+            "The script; setting it compiles (see ok, diagnostics, check())")
+        .def_prop_ro("ok", [](const ExpressionRef& r) { return r.as<nodes::Expression>().ok(); }, "The script compiled")
+        .def_prop_ro("is_scatter", [](const ExpressionRef& r) { return r.as<nodes::Expression>().isScatter(); })
+        .def_prop_ro(
+            "diagnostics",
+            [](const ExpressionRef& r) {
+                std::vector<std::tuple<std::string, int, int, std::string>> out;
+                for (const auto& d : r.as<nodes::Expression>().diagnostics())
+                    out.emplace_back(d.severity == expr::Diagnostic::Severity::Error ? "error" : "warning", d.line, d.column, d.message);
+                return out;
+            },
+            "(severity, line, column, message) of the last compile")
+        .def(
+            "check",
+            [](const ExpressionRef& r) {
+                const auto& e = r.as<nodes::Expression>();
+                if (!e.ok()) throw std::runtime_error(expr::formatDiagnostics(e.source(), e.diagnostics()));
+            },
+            "Raises RuntimeError with the messages (line:col and the source line) if the script doesn't compile")
+        .def_prop_ro(
+            "params",
+            [](const ExpressionRef& r) {
+                std::vector<std::string> out;
+                for (const auto& k : r.as<nodes::Expression>().knobs()) out.push_back(k->name());
+                return out;
+            },
+            "The script's params (knobs), in declaration order")
+        .def(
+            "get",
+            [](const ExpressionRef& r, const std::string& name, double frame) {
+                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+                if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
+                std::vector<double> v(std::size_t(k->components()));
+                k->values(frame, v);
+                return numbersOut(v);
+            },
+            "name"_a, "frame"_a = 1.0, "A param's value at a frame: a float, or a list for vectors, matrices, arrays, cameras")
+        .def(
+            "set",
+            [](ExpressionRef& r, const std::string& name, nb::handle value) {
+                r.as<nodes::Expression>().setParam(name, numbers(value));
+                r.g->edited();
+            },
+            "name"_a, "value"_a, "Sets a param to a constant (removes its animation)")
+        .def(
+            "set_key",
+            [](ExpressionRef& r, const std::string& name, double frame, nb::handle value, const std::string& interp) {
+                r.as<nodes::Expression>().setParamKey(name, frame, numbers(value), interpFrom(interp));
+                r.g->edited();
+            },
+            "name"_a, "frame"_a, "value"_a, "interp"_a = "smooth", "Keys a param at a frame (smooth, linear or constant)")
+        .def(
+            "keys",
+            [](const ExpressionRef& r, const std::string& name) {
+                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+                if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
+                std::vector<std::vector<std::tuple<double, double, std::string>>> out(std::size_t(k->components()));
+                for (int i = 0; i < k->components(); ++i)
+                    for (const graph::Key& key : k->curve(i).keys()) out[std::size_t(i)].emplace_back(key.frame, key.value, interpName(key.interp));
+                return out;
+            },
+            "name"_a, "Per component, its keys as (frame, value, interp); empty lists when not animated")
+        .def_prop_rw(
+            "format", [](const ExpressionRef& r) { return toTuple(r.as<nodes::Expression>().format()); },
+            [](ExpressionRef& r, const Box& b) {
+                r.as<nodes::Expression>().setFormat(toBox(b));
+                r.g->edited();
+            },
+            "The image without a first input: (x1, y1, x2, y2)")
+        .def_prop_rw(
+            "frame_window", [](const ExpressionRef& r) { return r.as<nodes::Expression>().frameWindow(); },
+            [](ExpressionRef& r, std::optional<std::pair<int, int>> w) {
+                auto& e = r.as<nodes::Expression>();
+                if (w) e.setFrameWindow(w->first, w->second);
+                else e.clearFrameWindow();
+                r.g->edited();
+            },
+            "Frames relative to the current one that computed-frame reads may use, or None")
+        .def_prop_rw(
+            "clamp_black", [](const ExpressionRef& r) { return r.as<nodes::Expression>().clampBlack(); },
+            [](ExpressionRef& r, bool on) {
+                r.as<nodes::Expression>().setClampBlack(on);
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "clamp_white", [](const ExpressionRef& r) { return r.as<nodes::Expression>().clampWhite(); },
+            [](ExpressionRef& r, bool on) {
+                r.as<nodes::Expression>().setClampWhite(on);
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "clamp_alpha", [](const ExpressionRef& r) { return r.as<nodes::Expression>().clampAlpha(); },
+            [](ExpressionRef& r, bool on) {
+                r.as<nodes::Expression>().setClampAlpha(on);
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "mode",
+            [](const ExpressionRef& r) { return std::string(r.as<nodes::Expression>().mode() == nodes::Expression::Mode::Additive ? "additive" : "normalized"); },
+            [](ExpressionRef& r, const std::string& m) {
+                if (m != "additive" && m != "normalized") throw nb::value_error("mode is 'normalized' or 'additive'");
+                r.as<nodes::Expression>().setMode(m == "additive" ? nodes::Expression::Mode::Additive : nodes::Expression::Mode::Normalized);
+                r.g->edited();
+            },
+            "Scatter scripts: how writes resolve")
+        .def_prop_rw(
+            "depth_tolerance", [](const ExpressionRef& r) { return r.as<nodes::Expression>().depthTolerance(); },
+            [](ExpressionRef& r, double t) {
+                r.as<nodes::Expression>().setDepthTolerance(t);
+                r.g->edited();
+            });
+
+#if defined(TC_HAVE_IO)
+    nb::class_<ReadRef, NodeRef>(m, "Read", "Reads image files (frame patterns: plate.####.exr)")
+        .def_prop_rw(
+            "path", [](const ReadRef& r) { return r.as<io::Read>().path(); },
+            [](ReadRef& r, const std::string& p) {
+                r.as<io::Read>().setPath(p);
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "colorspace", [](const ReadRef& r) { return r.as<io::Read>().colorspace(); },
+            [](ReadRef& r, const std::string& c) {
+                r.as<io::Read>().setColorspace(c);
+                r.g->edited();
+            },
+            "The files' colorspace; empty: automatic (float files the working space, 8/16-bit sRGB)")
+        .def("resolved_colorspace", [](const ReadRef& r, double frame) { return r.as<io::Read>().resolvedColorspace(frame); }, "frame"_a = 1.0)
+        .def("reload", [](ReadRef& r) { r.as<io::Read>().reload(); }, "Look at the files on disk again")
+        .def(
+            "file_info",
+            [](const ReadRef& r, double frame) {
+                const auto h = r.as<io::Read>().header(frame);
+                nb::dict d;
+                d["path"] = h->path;
+                d["error"] = h->error;
+                d["format"] = toTuple(h->format);
+                d["data_window"] = toTuple(h->dataWindow);
+                std::vector<std::string> ch;
+                for (const std::string& c : h->channels) ch.push_back(c);
+                d["channels"] = ch;
+                d["float"] = h->floatData;
+                return d;
+            },
+            "frame"_a = 1.0, "The file at a frame: path, error, format, data_window, channels, float");
+
+    nb::class_<WriteRef, NodeRef>(m, "Write", "Writes its input to files")
+        .def_prop_rw(
+            "path", [](const WriteRef& r) { return r.as<io::Write>().path(); },
+            [](WriteRef& r, const std::string& p) {
+                r.as<io::Write>().setPath(p);
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "frames", [](const WriteRef& r) { return std::make_pair(r.as<io::Write>().firstFrame(), r.as<io::Write>().lastFrame()); },
+            [](WriteRef& r, std::pair<int, int> f) {
+                r.as<io::Write>().setFrameRange(f.first, f.second);
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "channels", [](const WriteRef& r) { return r.as<io::Write>().channels(); },
+            [](WriteRef& r, std::vector<std::string> c) {
+                r.as<io::Write>().setChannels(std::move(c));
+                r.g->edited();
+            },
+            "Channels to write (empty: all)")
+        .def_prop_rw(
+            "half", [](const WriteRef& r) { return r.as<io::Write>().half(); },
+            [](WriteRef& r, bool h) {
+                r.as<io::Write>().setHalf(h);
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "compression", [](const WriteRef& r) { return r.as<io::Write>().compression(); },
+            [](WriteRef& r, const std::string& c) {
+                r.as<io::Write>().setCompression(c);
+                r.g->edited();
+            })
+        .def_prop_rw(
+            "colorspace", [](const WriteRef& r) { return r.as<io::Write>().colorspace(); },
+            [](WriteRef& r, const std::string& c) {
+                r.as<io::Write>().setColorspace(c);
+                r.g->edited();
+            },
+            "The colorspace to write; empty: automatic (as it is for EXR/TIFF, sRGB for 8/16-bit)");
+#endif
+
+    // --- Graphs and scenes ---
+    nb::class_<GraphHandle>(m, "Graph", "Nodes and their connections")
+        .def(nb::init<>())
+        .def(
+            "create",
+            [](const GraphPtr& g, const std::string& type, std::optional<std::string> name) {
+                graph::Node* n = scene::createNode(g->graph, type);
+                if (!n) {
+                    std::string types;
+                    for (const std::string& t : scene::nodeTypes()) types += (types.empty() ? "" : ", ") + t;
+                    throw nb::value_error(("unknown node type '" + type + "' (types: " + types + ")").c_str());
+                }
+                if (name && !g->graph.rename(*n, *name)) {
+                    g->graph.remove(*n);
+                    throw nb::value_error(("the name '" + *name + "' is empty or taken").c_str());
+                }
+                g->edited();
+                return wrap(g, n);
+            },
+            "type"_a, "name"_a = nb::none(), "A new node: 'Expression', 'Read' or 'Write'")
+        .def(
+            "expression",
+            [](const GraphPtr& g, const std::string& script, std::optional<std::string> name) {
+                if (g->history) g->history->get().begin();  // one step, labelled "Create <name>"
+                struct End {
+                    GraphHandle& g;
+                    ~End() {
+                        if (g.history) g.history->get().end();
+                    }
+                } end{*g};
+                graph::Node* n = scene::createNode(g->graph, "Expression");
+                if (name && !g->graph.rename(*n, *name)) {
+                    g->graph.remove(*n);
+                    throw nb::value_error(("the name '" + *name + "' is empty or taken").c_str());
+                }
+                static_cast<nodes::Expression*>(n)->setSource(script);
+                return wrap(g, n);
+            },
+            "script"_a, "name"_a = nb::none(), "A new Expression with a script (check .ok / .check())")
+        .def_prop_ro("nodes",
+                     [](const GraphPtr& g) {
+                         nb::list l;
+                         for (graph::Node* n : g->graph.nodes()) l.append(wrap(g, n));
+                         return l;
+                     })
+        .def("__len__", [](const GraphPtr& g) { return g->graph.size(); })
+        .def("find", [](const GraphPtr& g, const std::string& name) { return wrap(g, g->graph.find(name)); }, "name"_a, "A node by name, or None")
+        .def("find_id", [](const GraphPtr& g, std::uint64_t id) { return wrap(g, g->graph.findById(id)); }, "id"_a, "A node by id, or None")
+        .def(
+            "remove",
+            [](const GraphPtr& g, NodeRef& n) {
+                if (n.g != g) throw nb::value_error("the node belongs to another graph");
+                g->graph.remove(n.node());
+                g->edited();
+            },
+            "node"_a, "Removes a node (disconnecting what reads it)")
+        .def(
+            "connect",
+            [](const GraphPtr& g, NodeRef& node, const std::variant<int, std::string>& input, std::optional<NodeRef> source) {
+                if (node.g != g || (source && source->g != g)) throw nb::value_error("the nodes belong to another graph");
+                graph::Node& n = node.node();
+                const int i = inputOf(n, input);
+                if (!g->graph.connect(n, i, source ? &source->node() : nullptr)) throw nb::value_error("that connection would make a cycle");
+                g->edited();
+            },
+            "node"_a, "input"_a, "source"_a.none(), "Connects an input (name or index) to source (None disconnects)")
+        .def(
+            "save",
+            [](const GraphPtr& g, const std::string& path) {
+                const std::string err = scene::saveFile(path, g->graph);
+                if (!err.empty()) throw std::runtime_error(err);
+            },
+            "path"_a, "Saves a .tcs scene")
+        .def("to_string", [](const GraphPtr& g) { return scene::save(g->graph); }, "The scene as .tcs text");
+
+    m.def(
+        "load_scene",
+        [](const std::string& path) {
+            auto g = std::make_shared<GraphHandle>();
+            const auto r = scene::loadFile(path, g->graph);
+            loaded(r, g);
+            return std::make_tuple(g, uiDict(r.ui), r.warnings);
+        },
+        "path"_a, "Loads a .tcs scene: (graph, ui settings, warnings)");
+    m.def(
+        "scene_from_string",
+        [](const std::string& text) {
+            auto g = std::make_shared<GraphHandle>();
+            const auto r = scene::load(text, g->graph);
+            loaded(r, g);
+            return std::make_tuple(g, uiDict(r.ui), r.warnings);
+        },
+        "text"_a, "Loads .tcs text: (graph, ui settings, warnings)");
+    m.def("node_types", &scene::nodeTypes);
+
+    // --- Images and rendering ---
+    nb::class_<Image>(m, "Image", "Rendered pixels: img['rgba.red'] is a zero-copy float32 array (height, width), row 0 at the bottom")
+        .def_prop_ro("bounds", [](const Image& i) { return toTuple(i.buffer->bounds()); })
+        .def_prop_ro("width", [](const Image& i) { return i.buffer->bounds().width(); })
+        .def_prop_ro("height", [](const Image& i) { return i.buffer->bounds().height(); })
+        .def_prop_ro("channels",
+                     [](const Image& i) {
+                         std::vector<std::string> out;
+                         for (const std::string& c : i.buffer->channels()) out.push_back(c);
+                         return out;
+                     })
+        .def("__getitem__", &plane, "channel"_a)
+        .def("__contains__", [](const Image& i, const std::string& c) { return i.buffer->channels().contains(c); })
+        .def("__len__", [](const Image& i) { return i.buffer->channelCount(); })
+        .def(
+            "pixel",
+            [](const Image& i, int x, int y) {
+                if (!i.buffer->bounds().contains(x, y)) throw nb::index_error("the pixel is outside the image's bounds");
+                nb::dict d;
+                for (int c = 0; c < i.buffer->channelCount(); ++c) d[i.buffer->channels()[std::size_t(c)].c_str()] = i.buffer->at(c, x, y);
+                return d;
+            },
+            "x"_a, "y"_a, "Every channel's value at (x, y), y up");
+
+    nb::class_<Renderer>(m, "Renderer", "Renders nodes (threads: 0 = all CPUs; a tile cache of cache_mb)")
+        .def(nb::init<int, int>(), "threads"_a = 0, "cache_mb"_a = 4096)
+        .def_prop_ro("threads", [](const Renderer& r) { return r.ev->threads(); })
+        .def(
+            "render",
+            [](Renderer& r, const NodeRef& node, double frame, std::optional<Box> region) {
+                graph::Node& n = node.node();
+                const graph::RenderContext ctx{frame};
+                const core::Box2i roi = region ? toBox(*region) : n.getRegionOfDefinition(ctx);
+                RenderScope scope(*node.g);
+                nb::gil_scoped_release release;
+                return Image{std::make_shared<image::ImageBuffer>(r.ev->readRegion(&n, ctx, roi))};
+            },
+            "node"_a, "frame"_a = 1.0, "region"_a = nb::none(), "The node's pixels at a frame (its bounds, or region (x1, y1, x2, y2))")
+        .def(
+            "sample",
+            [](Renderer& r, const NodeRef& node, double frame, int x, int y, const std::string& channel) {
+                graph::Node& n = node.node();
+                RenderScope scope(*node.g);
+                nb::gil_scoped_release release;
+                return r.ev->sample(n, graph::RenderContext{frame}, x, y, channel);
+            },
+            "node"_a, "frame"_a, "x"_a, "y"_a, "channel"_a = "rgba.red", "One pixel's value (0 outside the image)")
+#if defined(TC_HAVE_IO)
+        .def(
+            "write",
+            [](Renderer& r, const WriteRef& w, std::optional<std::pair<int, int>> frames) {
+                const io::Write& node = w.as<io::Write>();
+                const int first = frames ? frames->first : node.firstFrame(), last = frames ? frames->second : node.lastFrame();
+                std::vector<std::string> written;
+                RenderScope scope(*w.g);
+                for (int f = first; f <= last; ++f) {
+                    std::string err;
+                    {
+                        nb::gil_scoped_release release;
+                        err = node.render(*r.ev, f);
+                    }
+                    if (!err.empty()) throw std::runtime_error("frame " + std::to_string(f) + ": " + err);
+                    written.push_back(io::resolveFramePath(node.path(), f));
+                    if (PyErr_CheckSignals() != 0) throw nb::python_error();  // Ctrl+C between frames
+                }
+                return written;
+            },
+            "write"_a, "frames"_a = nb::none(), "Renders a Write node's frames (or (first, last)); returns the files written")
+        .def(
+            "write_frame",
+            [](Renderer& r, const NodeRef& node, double frame, const std::string& path, std::vector<std::string> channels, bool half,
+               const std::string& compression, std::optional<std::string> colorspace) {
+                graph::Node& n = node.node();
+                io::WriteOptions o;
+                o.format = n.getFormat(graph::RenderContext{frame});
+                o.channels = std::move(channels);
+                o.half = half;
+                o.compression = compression;
+                o.colorspace = colorspace ? *colorspace : io::autoWriteColorspace(path);
+                RenderScope scope(*node.g);
+                std::string err;
+                {
+                    nb::gil_scoped_release release;
+                    err = io::writeFrame(*r.ev, n, frame, path, o);
+                }
+                if (!err.empty()) throw std::runtime_error(err);
+                return io::resolveFramePath(path, frame);
+            },
+            "node"_a, "frame"_a, "path"_a, "channels"_a = std::vector<std::string>{}, "half"_a = false, "compression"_a = "zip",
+            "colorspace"_a = nb::none(), "Renders any node at a frame into a file (path may hold ####); returns the file")
+#endif
+        ;
+
+    // --- Undo ---
+    struct Step {
+        scene::History* h;
+        std::string label;
+    };
+    nb::class_<Step>(m, "HistoryStep")
+        .def("__enter__", [](Step& s) { s.h->begin(s.label); })
+        .def("__exit__", [](Step& s, nb::args) { s.h->end(); });
+    nb::class_<History>(m, "History", "Undo and redo for a Graph: each edit from Python is one step, or one per 'with history.step(...)'")
+        .def(nb::init<GraphPtr>(), "graph"_a)
+        .def("undo", [](History& h) { return h.get().undo(); })
+        .def("redo", [](History& h) { return h.get().redo(); })
+        .def_prop_ro("can_undo", [](History& h) { return h.get().canUndo(); })
+        .def_prop_ro("can_redo", [](History& h) { return h.get().canRedo(); })
+        .def_prop_ro("undo_label", [](History& h) { return h.get().undoLabel(); })
+        .def_prop_ro("redo_label", [](History& h) { return h.get().redoLabel(); })
+        .def_prop_ro("undo_count", [](History& h) { return h.get().undoCount(); })
+        .def("clear", [](History& h) { h.get().clear(); })
+        .def("step", [](History& h, const std::string& label) { return Step{&h.get(), label}; }, "label"_a = "", nb::keep_alive<0, 1>(),
+             "A context manager: everything inside is one undo step");
+
+    // --- Colour (OCIO) ---
+    nb::module_ color = m.def_submodule("color", "OCIO configs: the colorspaces Reads, Writes and viewers convert between");
+    // Configs are immutable; nanobind holds them as non-const shared pointers.
+    using ConfigPtr = std::shared_ptr<color::Config>;
+    auto mut = [](std::shared_ptr<const color::Config> c) { return std::const_pointer_cast<color::Config>(std::move(c)); };
+    nb::class_<color::Config>(color, "Config")
+        .def_prop_ro("source", &color::Config::source)
+        .def_prop_ro("id", &color::Config::id)
+        .def_prop_ro("is_builtin", &color::Config::isBuiltin)
+        .def_prop_ro("working_space", &color::Config::workingSpace)
+        .def_prop_ro("colorspaces", &color::Config::colorSpaces)
+        .def_prop_ro("displays", &color::Config::displays)
+        .def("views", &color::Config::views, "display"_a)
+        .def_prop_ro("default_display", &color::Config::defaultDisplay)
+        .def("default_view", &color::Config::defaultView, "display"_a)
+        .def("role", &color::Config::role, "name"_a)
+        .def("auto_space", &color::Config::autoSpace, "float_data"_a);
+    color.attr("ocio_available") = color::kOcioAvailable;
+    color.def("current", [mut]() -> ConfigPtr { return mut(color::Config::current()); }, "The config in use ($OCIO, else OCIO's built-in, else sRGB)");
+    color.def("builtin_srgb", [mut]() -> ConfigPtr { return mut(color::Config::builtinSrgb()); });
+    color.def(
+        "load",
+        [mut](const std::string& path) -> ConfigPtr {
+            std::string error;
+            auto c = color::Config::load(path, error);
+            if (!c) throw std::runtime_error(error);
+            return mut(std::move(c));
+        },
+        "path"_a, "A config file or OCIO URI (ocio://default)");
+    color.def("set_current", [](std::optional<ConfigPtr> c) { color::Config::setCurrent(c ? *c : nullptr); }, "config"_a.none(),
+              "Use this config from now on (None: back to the default lookup)");
+}
