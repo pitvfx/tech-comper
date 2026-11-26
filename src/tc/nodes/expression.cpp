@@ -250,6 +250,13 @@ const expr::Diagnostics& Expression::setSource(std::string source) {
     return diags_;
 }
 
+void Expression::clearFrameWindow() {
+    if (!windowSet_) return;
+    aboutToChange();
+    windowSet_ = false;
+    if (!source_.empty()) recompile();
+}
+
 void Expression::setFrameWindow(int first, int last) {
     aboutToChange();
     windowSet_ = true;

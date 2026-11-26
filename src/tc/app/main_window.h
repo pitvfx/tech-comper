@@ -10,6 +10,7 @@
 #include "tc/graph/graph.h"
 #include "tc/render/evaluator.h"
 #include "tc/render/tile_cache.h"
+#include "tc/scene/history.h"
 
 namespace tc::io {
 class Write;
@@ -37,6 +38,11 @@ public:
     PropertiesBin* properties() const { return properties_; }
     ViewerPanel* viewer() const { return viewer_; }
     Timeline* timeline() const { return timeline_; }
+    // Undo and redo (Edit menu). A mouse press to its release is one step (a slider or node
+    // drag); other edits are one step per event-loop turn.
+    scene::History& history() { return *history_; }
+    void undo();
+    void redo();
 
     // Scene files (.tcs). openFile replaces the graph (false, with a message box unless quiet,
     // if the file can't be read); saveFile writes the graph and the view state.
@@ -59,6 +65,7 @@ public:
     void renderAll();
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
@@ -74,6 +81,10 @@ private:
     std::unique_ptr<render::TileCache> cache_;
     std::unique_ptr<render::Evaluator> evaluator_;
     std::unique_ptr<graph::Graph> graph_;
+    std::unique_ptr<scene::History> history_;  // after graph_: goes first
+    bool gesture_ = false;                     // a mouse button is down: one undo step
+    QAction* undoAction_ = nullptr;
+    QAction* redoAction_ = nullptr;
     NodeGraphScene* scene_ = nullptr;
     NodeGraphView* view_ = nullptr;
     PropertiesBin* properties_ = nullptr;

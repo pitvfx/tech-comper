@@ -2,6 +2,8 @@
 
 #include <QWidget>
 
+#include <string>
+
 #include "tc/graph/graph.h"
 
 class QCheckBox;
@@ -90,6 +92,7 @@ private:
     QCheckBox* clampWhite_;
     QCheckBox* clampAlpha_;
     bool fillingClamps_ = false;  // true while showClamps() sets the boxes
+    std::string shownSource_;     // the node's script when the editor last took it (undo changes it)
     QListWidget* diags_;
     QLineEdit* path_;
     QLabel* readInfo_;

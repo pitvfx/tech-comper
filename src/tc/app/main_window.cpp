@@ -1,6 +1,7 @@
 #include "tc/app/main_window.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QFileDialog>
@@ -47,7 +48,8 @@ MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
       cache_(std::make_unique<render::TileCache>(std::size_t{2} << 30)),
       evaluator_(std::make_unique<render::Evaluator>(*cache_)),
-      graph_(std::make_unique<graph::Graph>()) {
+      graph_(std::make_unique<graph::Graph>()),
+      history_(std::make_unique<scene::History>(*graph_)) {
     setWindowTitle("tech-comper");
     resize(1500, 950);
 
@@ -143,6 +145,19 @@ MainWindow::MainWindow(QWidget* parent)
     connect(scene_, &NodeGraphScene::graphChanged, this, [this] { setModified(true); });
     connect(scene_, &NodeGraphScene::layoutChanged, this, [this] { setModified(true); });
     QMenu* edit = menuBar()->addMenu("&Edit");
+    // Text fields keep Ctrl+Z for their own text (they take the shortcut while focused).
+    undoAction_ = edit->addAction("&Undo", this, &MainWindow::undo, QKeySequence::Undo);
+    redoAction_ = edit->addAction("&Redo", this, &MainWindow::redo);
+    redoAction_->setShortcuts({QKeySequence::Redo, QKeySequence(Qt::CTRL | Qt::Key_Y)});
+    edit->addSeparator();
+    history_->setImplicitCloser([this] { QTimer::singleShot(0, this, [this] { history_->commit(); }); });
+    history_->setOnChanged([this] {
+        undoAction_->setEnabled(history_->canUndo());
+        redoAction_->setEnabled(history_->canRedo());
+        undoAction_->setText(history_->canUndo() ? QString("&Undo %1").arg(QString::fromStdString(history_->undoLabel())) : QString("&Undo"));
+        redoAction_->setText(history_->canRedo() ? QString("&Redo %1").arg(QString::fromStdString(history_->redoLabel())) : QString("&Redo"));
+    });
+    qApp->installEventFilter(this);
     // No shortcut here: Delete in the graph view deletes nodes; elsewhere (text fields) it must not.
     edit->addAction("&Delete selected nodes", scene_, &NodeGraphScene::deleteSelected);
 #ifdef TC_HAVE_IO
@@ -158,7 +173,10 @@ MainWindow::MainWindow(QWidget* parent)
     viewMenu->addAction(dock->toggleViewAction());
 
     loading_ = true;
+    history_->setEnabled(false);
     buildStartGraph();
+    history_->setEnabled(true);
+    history_->clear();
     loading_ = false;
     modified_ = false;
     updateTitle();
@@ -197,7 +215,10 @@ bool MainWindow::maybeSave() {
 void MainWindow::newScene() {
     if (!maybeSave()) return;
     loading_ = true;
+    history_->setEnabled(false);
     clearGraph();
+    history_->setEnabled(true);
+    history_->clear();
     loading_ = false;
     file_.clear();
     setModified(false);
@@ -220,8 +241,11 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
         return false;
     }
     loading_ = true;
+    history_->setEnabled(false);
     clearGraph();
     const auto r = scene::loadFile(path.toStdString(), *graph_);
+    history_->setEnabled(true);
+    history_->clear();
     timeline_->pause();
     timeline_->setRange(r.ui.first, r.ui.last);
     timeline_->setFps(r.ui.fps);
@@ -370,6 +394,29 @@ void MainWindow::renderAll() {
 #endif
 }
 
+void MainWindow::undo() {
+    if (gesture_) return;  // not in the middle of a drag
+    history_->undo();
+}
+
+void MainWindow::redo() {
+    if (gesture_) return;
+    history_->redo();
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    // A press to its release is one undo step: a slider or node drag, a pipe drag. Mouse events
+    // can reach several objects (propagation to parents), so this counts presses, not deliveries.
+    if (event->type() == QEvent::MouseButtonPress && !gesture_) {
+        gesture_ = true;
+        history_->begin();
+    } else if (event->type() == QEvent::MouseButtonRelease && gesture_) {
+        gesture_ = false;
+        history_->end();
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 void MainWindow::closeEvent(QCloseEvent* event) {
     if (maybeSave()) event->accept();
     else event->ignore();
@@ -378,6 +425,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 MainWindow::~MainWindow() {
     // Items, panels and the viewer reference graph nodes (the viewer also pins cached tiles):
     // they go before the graph and the cache. The viewer's render stops first.
+    qApp->removeEventFilter(this);
     viewer_->viewer()->stopRendering();
     graph_->setEditGuard({});
     properties_->closeAll();

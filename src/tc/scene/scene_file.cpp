@@ -1,5 +1,7 @@
 #include "tc/scene/scene_file.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -61,6 +63,164 @@ Json knobJson(const graph::Knob& k) {
 
 }  // namespace
 
+std::string idString(std::uint64_t id) {
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(id));
+    return buf;
+}
+
+std::uint64_t parseId(std::string_view text) {
+    if (text.empty() || text.size() > 16) return 0;
+    std::uint64_t v = 0;
+    for (char c : text) {
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else return 0;
+        v = v * 16 + std::uint64_t(d);
+    }
+    return v;
+}
+
+Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sourcesById) {
+    const graph::Node* n = &node;
+    Json j = Json::object();
+    j.set("type", std::string(n->typeName()));
+    j.set("name", n->name());
+    j.set("id", idString(n->id()));
+    const auto p = graph.position(*n);
+    j.set("position", Json(Json::Array{p.x, p.y}));
+    if (const auto* e = dynamic_cast<const nodes::Expression*>(n)) {
+        j.set("script", e->source());
+        if (!e->format().empty()) j.set("format", box(e->format()));
+        if (const auto w = e->frameWindow()) j.set("frameWindow", Json(Json::Array{w->first, w->second}));
+        j.set("mode", e->mode() == nodes::Expression::Mode::Additive ? "additive" : "normalized");
+        j.set("depthTolerance", e->depthTolerance());
+        j.set("clampBlack", e->clampBlack());
+        j.set("clampWhite", e->clampWhite());
+        j.set("clampAlpha", e->clampAlpha());
+        Json params = Json::object();
+        for (const auto& k : e->knobs()) params.set(k->name(), knobJson(*k));
+        if (params.size()) j.set("params", std::move(params));
+    }
+#ifdef TC_HAVE_IO
+    else if (const auto* r = dynamic_cast<const io::Read*>(n)) {
+        j.set("path", r->path());
+    } else if (const auto* w = dynamic_cast<const io::Write*>(n)) {
+        j.set("path", w->path());
+        j.set("frames", Json(Json::Array{w->firstFrame(), w->lastFrame()}));
+        if (!w->channels().empty()) {
+            Json ch = Json::array();
+            for (const std::string& c : w->channels()) ch.push(c);
+            j.set("channels", std::move(ch));
+        }
+        j.set("half", w->half());
+        j.set("compression", w->compression());
+    }
+#endif
+    Json inputs = Json::array();
+    for (int i = 0; i < n->inputCount(); ++i) {
+        const graph::Node* src = n->input(i);
+        if (!src) continue;
+        Json c = Json::object();
+        const std::string label = n->inputLabel(i);
+        if (!label.empty()) c.set("input", label);
+        else c.set("input", i);
+        if (sourcesById) c.set("fromId", idString(src->id()));
+        else c.set("from", src->name());
+        inputs.push(std::move(c));
+    }
+    if (inputs.size()) j.set("inputs", std::move(inputs));
+    return j;
+}
+
+void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& warnings, const std::string& label) {
+    graph::Node* n = &node;
+    if (auto* e = dynamic_cast<nodes::Expression*>(n)) {
+        const Json& f = j["format"];
+        const core::Box2i format = f.size() == 4 ? core::Box2i{int(f.asArray()[0].asNumber()), int(f.asArray()[1].asNumber()),
+                                                               int(f.asArray()[2].asNumber()), int(f.asArray()[3].asNumber())}
+                                                 : core::Box2i{};
+        if (format != e->format()) e->setFormat(format);
+        const Json& w = j["frameWindow"];
+        if (w.size() == 2) {
+            const int a = int(w.asArray()[0].asNumber()), b = int(w.asArray()[1].asNumber());
+            if (e->frameWindow() != std::make_pair(std::min(a, b), std::max(a, b))) e->setFrameWindow(a, b);
+        } else if (e->frameWindow()) {
+            e->clearFrameWindow();
+        }
+        const auto mode = j["mode"].asString() == "additive" ? nodes::Expression::Mode::Additive : nodes::Expression::Mode::Normalized;
+        if (mode != e->mode()) e->setMode(mode);
+        if (j["depthTolerance"].isNumber() && j["depthTolerance"].asNumber() != e->depthTolerance()) {
+            try {
+                e->setDepthTolerance(j["depthTolerance"].asNumber());
+            } catch (const std::exception&) {
+                warnings.push_back(label + ": invalid depthTolerance, kept the default");
+            }
+        }
+        // Missing (scenes before 2026-11-25): the defaults, black and white off, alpha on.
+        if (j["clampBlack"].asBool(false) != e->clampBlack()) e->setClampBlack(j["clampBlack"].asBool(false));
+        if (j["clampWhite"].asBool(false) != e->clampWhite()) e->setClampWhite(j["clampWhite"].asBool(false));
+        if (j["clampAlpha"].asBool(true) != e->clampAlpha()) e->setClampAlpha(j["clampAlpha"].asBool(true));
+        if (j["script"].asString() != e->source() || !e->program()) e->setSource(j["script"].asString());
+        if (!e->ok()) warnings.push_back(label + ": the script doesn't compile (it renders black until fixed)");
+        bool changed = false;
+        for (const auto& [name, pj] : j["params"].asObject()) {
+            graph::Knob* k = e->knob(name);
+            if (!k) {
+                warnings.push_back(label + ": param '" + name + "' isn't declared by the script, dropped");
+                continue;
+            }
+            const Json::Array& value = pj["value"].asArray();
+            if (int(value.size()) != k->components()) {
+                warnings.push_back(label + ": param '" + name + "' has " + std::to_string(value.size()) + " values, the script wants " +
+                                   std::to_string(k->components()) + "; kept the default");
+                continue;
+            }
+            if (knobJson(*k).dump(0) == pj.dump(0)) continue;  // already so (undo of another knob)
+            if (!changed) e->aboutToChange();
+            changed = true;
+            for (int i = 0; i < k->components(); ++i) k->setValue(i, value[std::size_t(i)].asNumber(k->value(0.0, i)));
+            const Json::Array& keys = pj["keys"].asArray();
+            for (int i = 0; i < k->components() && i < int(keys.size()); ++i)
+                for (const Json& key : keys[std::size_t(i)].asArray()) {
+                    const Json::Array& kv = key.asArray();
+                    if (kv.size() < 2) continue;
+                    bool known = true;
+                    const graph::Interp interp = kv.size() > 2 ? interpFrom(kv[2].asString(), known) : graph::Interp::Smooth;
+                    if (!known) warnings.push_back(label + ": param '" + name + "': unknown interpolation '" + kv[2].asString() + "', smooth used");
+                    k->setKey(kv[0].asNumber(), i, kv[1].asNumber(), interp);
+                }
+        }
+        if (changed) e->notifyChanged();
+    }
+#ifdef TC_HAVE_IO
+    else if (auto* rd = dynamic_cast<io::Read*>(n)) {
+        if (j["path"].asString() != rd->path()) rd->setPath(j["path"].asString());
+    } else if (auto* w = dynamic_cast<io::Write*>(n)) {
+        if (j["path"].asString() != w->path()) w->setPath(j["path"].asString());
+        const Json& f = j["frames"];
+        if (f.size() == 2) {
+            const int a = int(f.asArray()[0].asNumber()), b = int(f.asArray()[1].asNumber());
+            if (a != w->firstFrame() || b != w->lastFrame()) {
+                try {
+                    w->setFrameRange(a, b);
+                } catch (const std::exception&) {
+                    warnings.push_back(label + ": invalid frame range, kept " + std::to_string(w->firstFrame()) + "-" + std::to_string(w->lastFrame()));
+                }
+            }
+        }
+        std::vector<std::string> channels;
+        for (const Json& c : j["channels"].asArray()) channels.push_back(c.asString());
+        if (channels != w->channels()) w->setChannels(std::move(channels));
+        const bool half = j["half"].isBool() && j["half"].asBool();
+        if (half != w->half()) w->setHalf(half);
+        if (j["compression"].isString() && j["compression"].asString() != w->compression()) w->setCompression(j["compression"].asString());
+    }
+#endif
+}
+
 std::vector<std::string> nodeTypes() {
     std::vector<std::string> t{"Expression"};
 #ifdef TC_HAVE_IO
@@ -90,54 +250,7 @@ Json toJson(const graph::Graph& graph, const SceneUi& ui) {
     u.set("loop", ui.loop);
     root.set("ui", std::move(u));
     Json list = Json::array();
-    for (const graph::Node* n : graph.nodes()) {
-        Json j = Json::object();
-        j.set("type", std::string(n->typeName()));
-        j.set("name", n->name());
-        const auto p = graph.position(*n);
-        j.set("position", Json(Json::Array{p.x, p.y}));
-        if (const auto* e = dynamic_cast<const nodes::Expression*>(n)) {
-            j.set("script", e->source());
-            if (!e->format().empty()) j.set("format", box(e->format()));
-            if (const auto w = e->frameWindow()) j.set("frameWindow", Json(Json::Array{w->first, w->second}));
-            j.set("mode", e->mode() == nodes::Expression::Mode::Additive ? "additive" : "normalized");
-            j.set("depthTolerance", e->depthTolerance());
-            j.set("clampBlack", e->clampBlack());
-            j.set("clampWhite", e->clampWhite());
-            j.set("clampAlpha", e->clampAlpha());
-            Json params = Json::object();
-            for (const auto& k : e->knobs()) params.set(k->name(), knobJson(*k));
-            if (params.size()) j.set("params", std::move(params));
-        }
-#ifdef TC_HAVE_IO
-        else if (const auto* r = dynamic_cast<const io::Read*>(n)) {
-            j.set("path", r->path());
-        } else if (const auto* w = dynamic_cast<const io::Write*>(n)) {
-            j.set("path", w->path());
-            j.set("frames", Json(Json::Array{w->firstFrame(), w->lastFrame()}));
-            if (!w->channels().empty()) {
-                Json ch = Json::array();
-                for (const std::string& c : w->channels()) ch.push(c);
-                j.set("channels", std::move(ch));
-            }
-            j.set("half", w->half());
-            j.set("compression", w->compression());
-        }
-#endif
-        Json inputs = Json::array();
-        for (int i = 0; i < n->inputCount(); ++i) {
-            const graph::Node* src = n->input(i);
-            if (!src) continue;
-            Json c = Json::object();
-            const std::string label = n->inputLabel(i);
-            if (!label.empty()) c.set("input", label);
-            else c.set("input", i);
-            c.set("from", src->name());
-            inputs.push(std::move(c));
-        }
-        if (inputs.size()) j.set("inputs", std::move(inputs));
-        list.push(std::move(j));
-    }
+    for (const graph::Node* n : graph.nodes()) list.push(nodeToJson(graph, *n));
     root.set("nodes", std::move(list));
     return root;
 }
@@ -205,73 +318,11 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
         }
         const Json& pos = j["position"];
         if (pos.size() == 2) graph.setPosition(*n, pos.asArray()[0].asNumber(), pos.asArray()[1].asNumber());
-        if (auto* e = dynamic_cast<nodes::Expression*>(n)) {
-            const Json& f = j["format"];
-            if (f.size() == 4)
-                e->setFormat(core::Box2i{int(f.asArray()[0].asNumber()), int(f.asArray()[1].asNumber()), int(f.asArray()[2].asNumber()),
-                                         int(f.asArray()[3].asNumber())});
-            const Json& w = j["frameWindow"];
-            if (w.size() == 2) e->setFrameWindow(int(w.asArray()[0].asNumber()), int(w.asArray()[1].asNumber()));
-            e->setMode(j["mode"].asString() == "additive" ? nodes::Expression::Mode::Additive : nodes::Expression::Mode::Normalized);
-            if (j["depthTolerance"].isNumber()) {
-                try {
-                    e->setDepthTolerance(j["depthTolerance"].asNumber());
-                } catch (const std::exception&) {
-                    r.warnings.push_back(label + ": invalid depthTolerance, kept the default");
-                }
-            }
-            // Missing (scenes before 2026-11-25): the defaults, black and white off, alpha on.
-            e->setClampBlack(j["clampBlack"].asBool(false));
-            e->setClampWhite(j["clampWhite"].asBool(false));
-            e->setClampAlpha(j["clampAlpha"].asBool(true));
-            e->setSource(j["script"].asString());
-            if (!e->ok()) r.warnings.push_back(label + ": the script doesn't compile (it renders black until fixed)");
-            for (const auto& [name, pj] : j["params"].asObject()) {
-                graph::Knob* k = e->knob(name);
-                if (!k) {
-                    r.warnings.push_back(label + ": param '" + name + "' isn't declared by the script, dropped");
-                    continue;
-                }
-                const Json::Array& value = pj["value"].asArray();
-                if (int(value.size()) != k->components()) {
-                    r.warnings.push_back(label + ": param '" + name + "' has " + std::to_string(value.size()) + " values, the script wants " +
-                                         std::to_string(k->components()) + "; kept the default");
-                    continue;
-                }
-                for (int i = 0; i < k->components(); ++i) k->setValue(i, value[std::size_t(i)].asNumber(k->value(0.0, i)));
-                const Json::Array& keys = pj["keys"].asArray();
-                for (int i = 0; i < k->components() && i < int(keys.size()); ++i)
-                    for (const Json& key : keys[std::size_t(i)].asArray()) {
-                        const Json::Array& kv = key.asArray();
-                        if (kv.size() < 2) continue;
-                        bool known = true;
-                        const graph::Interp interp = kv.size() > 2 ? interpFrom(kv[2].asString(), known) : graph::Interp::Smooth;
-                        if (!known) r.warnings.push_back(label + ": param '" + name + "': unknown interpolation '" + kv[2].asString() + "', smooth used");
-                        k->setKey(kv[0].asNumber(), i, kv[1].asNumber(), interp);
-                    }
-            }
-            if (j["params"].size()) e->notifyChanged();
+        if (const Json& id = j["id"]; id.isString()) {
+            const std::uint64_t want = parseId(id.asString());
+            if (!want || !graph.setId(*n, want)) r.warnings.push_back(label + ": the id '" + id.asString() + "' is invalid or taken, a new one given");
         }
-#ifdef TC_HAVE_IO
-        else if (auto* rd = dynamic_cast<io::Read*>(n)) {
-            rd->setPath(j["path"].asString());
-        } else if (auto* w = dynamic_cast<io::Write*>(n)) {
-            w->setPath(j["path"].asString());
-            const Json& f = j["frames"];
-            if (f.size() == 2) {
-                try {
-                    w->setFrameRange(int(f.asArray()[0].asNumber()), int(f.asArray()[1].asNumber()));
-                } catch (const std::exception&) {
-                    r.warnings.push_back(label + ": invalid frame range, kept 1-1");
-                }
-            }
-            std::vector<std::string> channels;
-            for (const Json& c : j["channels"].asArray()) channels.push_back(c.asString());
-            w->setChannels(std::move(channels));
-            w->setHalf(j["half"].isBool() && j["half"].asBool());
-            if (j["compression"].isString()) w->setCompression(j["compression"].asString());
-        }
-#endif
+        applySettings(*n, j, r.warnings, label);
         made.push_back({n, &j, label});
     }
 

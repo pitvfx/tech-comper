@@ -17,7 +17,7 @@ work started.
    first; Write renders run on a worker behind the modal dialog and cancel mid-frame.
    Done 2026-11-26 on top: prefetch of the timeline range into the display cache, while idle and
    playing, preempted by interactive renders.
-6. Pipeline: undo with stable node IDs, OCIO, Python bindings.
+6. Pipeline: undo with stable node IDs (done 2026-11-26), OCIO, Python bindings.
 
 The sections below hold everything open, in no fixed order.
 
@@ -74,6 +74,9 @@ The sections below hold everything open, in no fixed order.
   interactive viewer on large plates); `--threads 1` reads decompress on that one thread.
 
 ## Pipeline
+- Done 2026-11-26: undo/redo (`scene::History`, node snapshots, one step per gesture) and
+  stable node IDs. Later: an undo history panel, copy/paste of nodes (ids re-made on paste),
+  marking the scene unmodified when undo returns to the saved state. The plan as decided:
 - Undo (scene save/load done: `.tcs` JSON). Comes with stable node IDs (decided 2026-11-24):
   a random 64-bit ID per node, written as hex, made once and kept through renames and
   save/load. Undo steps, later knob links and node references use the ID; the name stays a free

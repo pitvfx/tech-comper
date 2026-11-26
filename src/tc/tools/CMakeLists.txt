@@ -81,7 +81,7 @@ if(TC_BUILD_TESTS)
       {"type": "Expression", "name": "gen", "format": [0, 0, 48, 24],
        "script": "param float gain = 1.0;\nout = vec4(0.25) * gain;",
        "params": {"gain": {"value": [1], "keys": [[[1, 1, "linear"], [3, 3, "linear"]]]}}},
-      {"type": "Write", "name": "out", "path": "@OUT@", "frames": [1, 3], "inputs": [{"input": "in", "from": "gen"}]}]}]=])
+      {"type": "Write", "name": "out", "id": "00000000000000aa", "path": "@OUT@", "frames": [1, 3], "inputs": [{"input": "in", "from": "gen"}]}]}]=])
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" "${_write_scene}")
     add_test(NAME tc-render.scene-writes COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs")
     set_tests_properties(tc-render.scene-writes PROPERTIES FIXTURES_SETUP tc_render_write
@@ -91,6 +91,9 @@ if(TC_BUILD_TESTS)
     # --node picks the Write; --frames overrides its range.
     add_test(NAME tc-render.scene-write-frames COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" --node out --frames 2)
     set_tests_properties(tc-render.scene-write-frames PROPERTIES FIXTURES_REQUIRED tc_render_write PASS_REGULAR_EXPRESSION "frames 2-2.*done +1 frame")
+    # --node by id (the scene file's "id": kept through renames).
+    add_test(NAME tc-render.scene-write-id COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" --node 00000000000000aa --frames 1)
+    set_tests_properties(tc-render.scene-write-id PROPERTIES FIXTURES_REQUIRED tc_render_write PASS_REGULAR_EXPRESSION "frames 1-1.*done +1 frame")
     add_test(NAME tc-render.scene-write-param COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" --param gain=2)
     set_tests_properties(tc-render.scene-write-param PROPERTIES WILL_FAIL TRUE)
     add_test(NAME tc-render.scene-bad-node COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_scene.tcs" --node nope --out ${_scene_out})

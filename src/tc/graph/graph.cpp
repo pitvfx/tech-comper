@@ -12,10 +12,15 @@ Graph::~Graph() {
 void Graph::adopt(std::unique_ptr<Node> node) {
     Node& ref = *node;
     ref.name_ = uniqueName(ref.typeName());
+    do ref.id_ = ids_();
+    while (ref.id_ == 0 || findById(ref.id_));
     ref.onChanged_ = [this](Node& n) {
         for (GraphListener* l : listeners_) l->nodeChanged(n);
     };
-    ref.onAboutToChange_ = [this] { guardEdit(); };
+    ref.onAboutToChange_ = [this, &ref] {
+        guardEdit();
+        aboutToChange(ref);
+    };
     nodes_.push_back(std::move(node));
     for (GraphListener* l : listeners_) l->nodeAdded(ref);
 }
@@ -40,6 +45,24 @@ Node* Graph::find(std::string_view name) const {
     return nullptr;
 }
 
+Node* Graph::findById(std::uint64_t id) const {
+    if (id == 0) return nullptr;
+    for (const auto& n : nodes_)
+        if (n->id_ == id) return n.get();
+    return nullptr;
+}
+
+bool Graph::setId(Node& node, std::uint64_t id) {
+    if (id == 0 || !contains(node)) return false;
+    if (Node* other = findById(id)) return other == &node;
+    node.id_ = id;
+    return true;
+}
+
+void Graph::aboutToChange(Node& node) {
+    for (GraphListener* l : listeners_) l->nodeAboutToChange(node);
+}
+
 bool Graph::contains(const Node& node) const {
     return std::any_of(nodes_.begin(), nodes_.end(), [&](const auto& n) { return n.get() == &node; });
 }
@@ -47,6 +70,8 @@ bool Graph::contains(const Node& node) const {
 bool Graph::rename(Node& node, std::string name) {
     if (name.empty() || !contains(node)) return false;
     if (Node* other = find(name); other && other != &node) return false;
+    if (node.name_ == name) return true;
+    aboutToChange(node);
     node.name_ = std::move(name);
     for (GraphListener* l : listeners_) l->nodeChanged(node);
     return true;
@@ -55,9 +80,11 @@ bool Graph::rename(Node& node, std::string name) {
 void Graph::remove(Node& node) {
     if (!contains(node)) return;
     guardEdit();
+    aboutToChange(node);
     for (const auto& n : nodes_)
         for (int i = 0; i < n->inputCount(); ++i)
             if (n->input(i) == &node) {
+                aboutToChange(*n);
                 n->setInput(i, nullptr);
                 for (GraphListener* l : listeners_) l->connectionChanged(*n, i);
             }
@@ -80,6 +107,7 @@ bool Graph::connect(Node& node, int input, const Node* source) {
     if (source && (!contains(*source) || dependsOn(*source, node))) return false;
     if (node.input(input) == source) return true;
     guardEdit();
+    aboutToChange(node);
     node.setInput(input, source);
     for (GraphListener* l : listeners_) l->connectionChanged(node, input);
     return true;
@@ -91,6 +119,8 @@ Graph::Position Graph::position(const Node& node) const {
 }
 
 void Graph::setPosition(Node& node, double x, double y) {
+    if (const auto it = positions_.find(&node); it != positions_.end() && it->second.x == x && it->second.y == y) return;
+    aboutToChange(node);
     positions_[&node] = {x, y};
     for (GraphListener* l : listeners_) l->nodeMoved(node);
 }

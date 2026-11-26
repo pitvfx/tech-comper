@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -59,6 +60,10 @@ public:
 
     // Unique within its Graph ("Read1", "Expression2"); empty for nodes made outside one.
     const std::string& name() const { return name_; }
+    // Stable identity within its Graph: a random nonzero 64-bit number given on creation, kept
+    // through renames, saved in scene files and used by undo (the name is a free label). 0 outside
+    // a Graph.
+    std::uint64_t id() const { return id_; }
     // What to call input i in a UI ("plate", "matte"); empty by default.
     virtual std::string inputLabel(int) const { return {}; }
     // The input labelled `label`, or -1. Nodes whose inputs grow on demand (an Expression's input
@@ -79,8 +84,9 @@ public:
     }
     // Call before changing anything a render reads (settings, knobs, inputs): the owning Graph's
     // edit guard runs (Graph::setEditGuard: e.g. a UI stops its background render and waits for
-    // it). Every setter of the built-in nodes calls it; code that edits a Knob directly calls it
-    // first, then notifyChanged(). No-op outside a Graph or without a guard.
+    // it), then its listeners' nodeAboutToChange (undo records the node's state there). Every
+    // setter of the built-in nodes calls it; code that edits a Knob directly calls it first, then
+    // notifyChanged(). No-op outside a Graph.
     void aboutToChange() {
         if (onAboutToChange_) onAboutToChange_();
     }
@@ -152,6 +158,7 @@ private:
     InputAccess access_;
     std::vector<const Node*> inputs_;
     std::string name_;
+    std::uint64_t id_ = 0;
     std::function<void(Node&)> onChanged_;
     std::function<void()> onAboutToChange_;
 };
