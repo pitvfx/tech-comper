@@ -37,6 +37,9 @@ public:
     int last() const;
     double fps() const;
     bool loops() const;
+    // Render the range's frames ahead in the background (the viewer's prefetch); on by default.
+    bool prefetches() const;
+    void setPrefetch(bool on);
     // 0 = paused, 1 = forward, -1 = backwards.
     int direction() const { return direction_; }
     bool isPlaying() const { return direction_ != 0; }
@@ -72,6 +75,7 @@ Q_SIGNALS:
     void playingChanged(bool playing);
     // The range, speed or loop setting changed (the scene is modified).
     void settingsChanged();
+    void prefetchToggled(bool on);
 
 private:
     void scheduleNext();
@@ -84,6 +88,7 @@ private:
     QToolButton* play_;
     QToolButton* back_;
     QCheckBox* loop_;
+    QCheckBox* prefetch_;
     QDoubleSpinBox* fps_;
     QLabel* measured_;
     QTimer timer_;

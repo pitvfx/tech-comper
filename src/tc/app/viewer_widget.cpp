@@ -29,6 +29,8 @@ ViewerWidget::ViewerWidget(render::Evaluator& evaluator, QWidget* parent) : QWid
     setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(200, 120);
     buildLut();
+    prefetchTimer_.setSingleShot(true);
+    connect(&prefetchTimer_, &QTimer::timeout, this, &ViewerWidget::startPrefetch);
 }
 
 ViewerWidget::~ViewerWidget() { renderer_.stop(); }
@@ -141,14 +143,20 @@ core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& reg
 
 void ViewerWidget::storeInCache() {
     if (!rendered_ || image_.isNull() || shownKey_ == 0) return;
-    if (auto it = cache_.find(shownKey_); it != cache_.end()) {
+    store(shownKey_, CacheEntry{image_, channels_, shown_, sampleBox_, step_, {}});
+}
+
+void ViewerWidget::store(core::Hash key, CacheEntry entry) {
+    if (entry.image.isNull() || key == 0) return;
+    if (auto it = cache_.find(key); it != cache_.end()) {
         cacheBytes_ -= std::size_t(it->second.image.sizeInBytes());
         lru_.erase(it->second.lru);
         cache_.erase(it);
     }
-    lru_.push_front(shownKey_);
-    cache_[shownKey_] = CacheEntry{image_, channels_, shown_, sampleBox_, step_, lru_.begin()};
-    cacheBytes_ += std::size_t(image_.sizeInBytes());
+    lru_.push_front(key);
+    entry.lru = lru_.begin();
+    cacheBytes_ += std::size_t(entry.image.sizeInBytes());
+    cache_[key] = std::move(entry);
     while (cacheBytes_ > kCacheBytes && lru_.size() > 1) {
         auto old = cache_.find(lru_.back());
         cacheBytes_ -= std::size_t(old->second.image.sizeInBytes());
@@ -158,6 +166,7 @@ void ViewerWidget::storeInCache() {
 }
 
 void ViewerWidget::clearCache() {
+    prefetchFailed_.clear();
     cache_.clear();
     lru_.clear();
     cacheBytes_ = 0;
@@ -196,11 +205,14 @@ void ViewerWidget::renderVisible(bool force) {
     // Whatever runs now is for an older request.
     ++generation_;
     const std::uint64_t generation = generation_;
+    prefetchTimer_.stop();  // an interactive request: prefetch waits until it's done
+    adoptPrefetch_ = false;
     auto finishNow = [&] {  // shown without a background render
-        renderer_.cancel();
+        if (!prefetchInFlight_) renderer_.cancel();  // a prefetch ahead goes on (playback from the cache)
         rendering_ = false;
         update();
         Q_EMIT rendered();
+        schedulePrefetch(playing_ ? 0 : kPrefetchIdleMs);
     };
     if (!node_ || box_.empty()) {  // refresh()'s messages come with an empty box
         clearShown();
@@ -252,13 +264,19 @@ void ViewerWidget::renderVisible(bool force) {
     requested_ = want;
     requestedStep_ = step;
     renderClock_.restart();
+    if (prefetchInFlight_ && prefetchKey_ == key && !force) {
+        // The prefetch is rendering exactly this image (playback caught up with it): wait for it.
+        adoptPrefetch_ = true;
+        update();
+        QTimer::singleShot(kIndicatorMs + 10, this, [this] { update(); });
+        return;
+    }
+    prefetchInFlight_ = false;  // the submit below cancels it
     const auto* viewNode = node_->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(node_) : nullptr;
     const bool coarse = !force && !playing_ && lastFullMs_ > kCoarseAfterMs && viewNode && viewNode->rendersSampled(ctx);
     const graph::Node* node = node_;
     const double frame = frame_;
-    const QString channel = channel_;
-    const double exposure = exposure_, gamma = gamma_;
-    const auto lut = lut_;
+    const Look look{channel_, exposure_, gamma_, lut_};
     render::Evaluator& evaluator = evaluator_;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         const graph::RenderContext c{frame, &cancel};
@@ -266,34 +284,18 @@ void ViewerWidget::renderVisible(bool force) {
             auto shared = std::make_shared<Result>(std::move(r));
             QMetaObject::invokeMethod(this, [this, shared] { accept(*shared); }, Qt::QueuedConnection);
         };
-        auto pass = [&](int s, bool final) {
-            const auto t0 = std::chrono::steady_clock::now();
-            Result r;
-            r.generation = generation;
-            r.final = final;
-            r.shown = want;
-            r.sampleBox = render::Evaluator::sampleBox(want, s);
-            r.step = s;
-            r.channel = channel;
-            r.exposure = exposure;
-            r.gamma = gamma;
-            r.key = final ? key : 0;
-            if (s == 1) {
-                r.view = evaluator.view(node, c, want);
-                for (const std::string& n : r.view.channels()) r.channels << QString::fromStdString(n);
-            } else {
-                r.samples = evaluator.sampled(node, c, want, s);
-                for (const std::string& n : r.samples.channels()) r.channels << QString::fromStdString(n);
+        try {
+            if (coarse) {
+                Result r = renderResult(evaluator, node, c, want, step * 4, look);
+                r.generation = generation;
+                r.final = false;
+                post(std::move(r));
             }
             c.throwIfCancelled();
-            r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
-            r.image = displayImage(evaluator, r.view, r.samples, r.sampleBox, s, channel, lut, exposure);
+            Result r = renderResult(evaluator, node, c, want, step, look);
+            r.generation = generation;
+            r.key = key;
             post(std::move(r));
-        };
-        try {
-            if (coarse) pass(step * 4, false);
-            c.throwIfCancelled();
-            pass(step, true);
         } catch (const graph::RenderCancelled&) {
             // a newer request (or an edit) took over
         } catch (const std::exception& e) {
@@ -308,6 +310,29 @@ void ViewerWidget::renderVisible(bool force) {
     QTimer::singleShot(kIndicatorMs + 10, this, [this] { update(); });
 }
 
+ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
+                                                const core::Box2i& want, int step, const Look& look) {
+    const auto t0 = std::chrono::steady_clock::now();
+    Result r;
+    r.shown = want;
+    r.sampleBox = render::Evaluator::sampleBox(want, step);
+    r.step = step;
+    r.channel = look.channel;
+    r.exposure = look.exposure;
+    r.gamma = look.gamma;
+    if (step == 1) {
+        r.view = evaluator.view(node, ctx, want);
+        for (const std::string& n : r.view.channels()) r.channels << QString::fromStdString(n);
+    } else {
+        r.samples = evaluator.sampled(node, ctx, want, step);
+        for (const std::string& n : r.samples.channels()) r.channels << QString::fromStdString(n);
+    }
+    ctx.throwIfCancelled();
+    r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
+    r.image = displayImage(evaluator, r.view, r.samples, r.sampleBox, step, look.channel, look.lut, look.exposure);
+    return r;
+}
+
 void ViewerWidget::accept(Result& r) {
     if (r.generation != generation_ || !rendering_) return;  // superseded
     if (!r.error.isEmpty()) {
@@ -317,6 +342,7 @@ void ViewerWidget::accept(Result& r) {
         renderMs_ = r.ms;
         update();
         Q_EMIT rendered();
+        schedulePrefetch(playing_ ? 0 : kPrefetchIdleMs);
         return;
     }
     view_ = std::move(r.view);
@@ -352,10 +378,115 @@ void ViewerWidget::accept(Result& r) {
     storeInCache();
     update();
     Q_EMIT rendered();
+    schedulePrefetch(playing_ ? 0 : kPrefetchIdleMs);
+}
+
+void ViewerWidget::setPrefetchRange(int first, int last) {
+    if (first == prefetchFirst_ && last == prefetchLast_) return;
+    prefetchFirst_ = first;
+    prefetchLast_ = last;
+    schedulePrefetch(kPrefetchIdleMs);
+}
+
+void ViewerWidget::setPrefetchEnabled(bool on) {
+    prefetchEnabled_ = on;
+    if (on) return schedulePrefetch(0);
+    prefetchTimer_.stop();
+    if (prefetchInFlight_ && !adoptPrefetch_) {  // an adopted one is the frame on screen: let it finish
+        renderer_.cancel();
+        prefetchInFlight_ = false;
+    }
+}
+
+void ViewerWidget::setPlaying(bool playing) {
+    playing_ = playing;
+    if (playing) schedulePrefetch(0);
+}
+
+void ViewerWidget::schedulePrefetch(int delayMs) {
+    if (!prefetchEnabled_ || prefetchLast_ < prefetchFirst_) return;
+    prefetchTimer_.start(delayMs);
+}
+
+void ViewerWidget::startPrefetch() {
+    if (!prefetchEnabled_ || rendering_ || renderPending_ || prefetchInFlight_ || !node_ || !rendered_ || shown_.empty()) return;
+    if (prefetchLast_ < prefetchFirst_) return;
+    // The next frame without an image, from the playhead in the play direction (forward when
+    // paused), wrapping around the range; the view as it is now (region, step, look).
+    const int n = prefetchLast_ - prefetchFirst_ + 1;
+    const int dir = playDirection_ < 0 ? -1 : 1;
+    const int start = std::clamp(int(std::lround(frame_)), prefetchFirst_, prefetchLast_) - prefetchFirst_;
+    // Full: stop rather than push out frames near the playhead.
+    const std::size_t bytes = std::size_t(sampleBox_.area()) * 4;
+    if (cacheBytes_ + bytes > kCacheBytes) return;
+    if (prefetchFailed_.size() > 10000) prefetchFailed_.clear();
+    for (int k = 0; k < n; ++k) {
+        const int f = prefetchFirst_ + ((start + dir * k) % n + n) % n;
+        core::Hash key = 0;
+        try {
+            key = cacheKey(f, step_, shown_);
+        } catch (const std::exception&) {
+            return;
+        }
+        if (cache_.count(key) || prefetchFailed_.count(key)) continue;
+        prefetchInFlight_ = true;
+        prefetchKey_ = key;
+        const graph::Node* node = node_;
+        const core::Box2i want = shown_;
+        const int step = step_;
+        const Look look{channel_, exposure_, gamma_, lut_};
+        render::Evaluator& evaluator = evaluator_;
+        renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
+            Result r;
+            try {
+                r = renderResult(evaluator, node, graph::RenderContext{double(f), &cancel}, want, step, look);
+            } catch (const graph::RenderCancelled&) {
+                return;  // an interactive request took over
+            } catch (const std::exception& e) {
+                r.error = QString::fromUtf8(e.what());
+            }
+            r.key = key;
+            r.frame = f;
+            auto shared = std::make_shared<Result>(std::move(r));
+            QMetaObject::invokeMethod(this, [this, shared] { acceptPrefetch(*shared); }, Qt::QueuedConnection);
+        });
+        return;
+    }
+}
+
+void ViewerWidget::acceptPrefetch(Result& r) {
+    if (!prefetchInFlight_ || r.key != prefetchKey_) return;  // cancelled by an interactive request
+    prefetchInFlight_ = false;
+    if (adoptPrefetch_ && rendering_) {
+        // The frame on screen was waiting for this one.
+        adoptPrefetch_ = false;
+        r.generation = generation_;
+        r.final = true;
+        return accept(r);
+    }
+    if (!r.error.isEmpty()) {
+        prefetchFailed_.insert(r.key);  // e.g. a missing file at that frame: don't retry it
+        return schedulePrefetch(0);
+    }
+    // Still the image the view would show (no edit, view or look change since it started)?
+    try {
+        if (cacheKey(r.frame, step_, shown_) != r.key || r.channel != channel_ || r.exposure != exposure_ || r.gamma != gamma_)
+            return schedulePrefetch(0);
+    } catch (const std::exception&) {
+        return;
+    }
+    store(r.key, CacheEntry{r.image, r.channels, r.shown, r.sampleBox, r.step, {}});
+    ++prefetched_;
+    Q_EMIT prefetched(r.frame);
+    schedulePrefetch(0);
 }
 
 void ViewerWidget::stopRendering() {
     renderer_.stop();
+    const bool wasPrefetching = prefetchInFlight_;
+    prefetchInFlight_ = false;
+    adoptPrefetch_ = false;
+    if (wasPrefetching && !rendering_) schedulePrefetch(kPrefetchIdleMs);
     // Cut short (or its result is still on its way): render again once the edit is done.
     if (rendering_ && !renderPending_) {
         renderPending_ = true;

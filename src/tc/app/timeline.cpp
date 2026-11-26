@@ -127,6 +127,9 @@ Timeline::Timeline(QWidget* parent) : QWidget(parent) {
     auto* toLast = button(">|", "Last frame (End)");
     loop_ = new QCheckBox("Loop");
     loop_->setChecked(true);
+    prefetch_ = new QCheckBox("Prefetch");
+    prefetch_->setChecked(true);
+    prefetch_->setToolTip("Render the range's frames ahead in the background, so they play from the cache");
     fps_ = new QDoubleSpinBox;
     fps_->setRange(1.0, 120.0);
     fps_->setDecimals(2);
@@ -147,6 +150,7 @@ Timeline::Timeline(QWidget* parent) : QWidget(parent) {
     for (QToolButton* b : {toFirst, stepBack, back_, play_, stepFwd, toLast}) row->addWidget(b);
     row->addSpacing(8);
     row->addWidget(loop_);
+    row->addWidget(prefetch_);
     row->addWidget(fps_);
     row->addWidget(measured_);
     row->addStretch(1);
@@ -164,6 +168,7 @@ Timeline::Timeline(QWidget* parent) : QWidget(parent) {
     connect(last_, qOverload<int>(&QSpinBox::valueChanged), this, rangeEdited);
     connect(fps_, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Timeline::settingsChanged);
     connect(loop_, &QCheckBox::toggled, this, &Timeline::settingsChanged);
+    connect(prefetch_, &QCheckBox::toggled, this, &Timeline::prefetchToggled);
     connect(toFirst, &QToolButton::clicked, this, &Timeline::toFirst);
     connect(toLast, &QToolButton::clicked, this, &Timeline::toLast);
     connect(stepBack, &QToolButton::clicked, this, &Timeline::stepBackward);
@@ -186,6 +191,8 @@ int Timeline::first() const { return first_->value(); }
 int Timeline::last() const { return last_->value(); }
 double Timeline::fps() const { return fps_->value(); }
 bool Timeline::loops() const { return loop_->isChecked(); }
+bool Timeline::prefetches() const { return prefetch_->isChecked(); }
+void Timeline::setPrefetch(bool on) { prefetch_->setChecked(on); }
 
 void Timeline::setFrame(int frame) { frame_->setValue(frame); }
 

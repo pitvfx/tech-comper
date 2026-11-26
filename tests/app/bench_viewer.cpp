@@ -153,6 +153,19 @@ TEST_CASE("Viewer: playback, rendering and from the display cache", "[!benchmark
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::printf("playback %s: %6.1f fps (%5.2f ms per frame)\n", pass == 0 ? "first pass (renders)" : "second pass (cached)", 48 / s, 1000 * s / 48);
     }
+    // Prefetch: an edit upstream (every tile renders again), then the viewer fills the 48 frames by
+    // itself while idle.
+    viewer.setPrefetchRange(1, 48);
+    REQUIRE(src.setSource("out = vec4(float((x + frame * 5) % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
+    const auto t0 = std::chrono::steady_clock::now();
+    viewer.refresh();
+    REQUIRE(viewer.waitForRender());
+    while (viewer.cachedFrames(1, 48).size() < 48 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60))
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+    const double fill = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    REQUIRE(viewer.cachedFrames(1, 48).size() == 48);
+    std::printf("prefetch after an edit: 48 frames in %.2f s (%.1f ms per frame, %d ms of it the idle wait before starting)\n", fill,
+                1000 * fill / 48, tc::app::ViewerWidget::kPrefetchIdleMs);
 }
 
 TEST_CASE("Viewer: a knob drag on a heavy script doesn't block the UI", "[!benchmark][app][viewer]") {
