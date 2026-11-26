@@ -17,7 +17,7 @@ work started.
    first; Write renders run on a worker behind the modal dialog and cancel mid-frame.
    Done 2026-11-26 on top: prefetch of the timeline range into the display cache, while idle and
    playing, preempted by interactive renders.
-6. Pipeline: undo with stable node IDs (done 2026-11-26), OCIO, Python bindings.
+6. Pipeline: undo with stable node IDs (done 2026-11-26), OCIO (done 2026-11-26), Python bindings.
 
 The sections below hold everything open, in no fixed order.
 
@@ -84,7 +84,11 @@ The sections below hold everything open, in no fixed order.
   to each node; `tc-render --node` takes a name or an ID. Until then a rename breaks only
   references from outside the file (`--node`).
 - Python bindings (nanobind) over graph/render.
-- OCIO in Read, Write and the viewer.
+- Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
+  Later: a baked 3D LUT (or GPU) for heavy display transforms (ACES 1.0 SDR: 14 ms at 960x540,
+  56 ms at 1080p on 12 threads vs 1-3 ms for sRGB); looks (OCIO looks, CDLs); `colorspace()`
+  conversions inside scripts; a per-scene config; un-premultiplying before colour conversions of
+  images with alpha.
 - Multi-part EXR, deep data.
 
 ## UI (started 2026-11-24)
@@ -103,5 +107,6 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-26: the viewer renders in the background (cancel on edit, coarse preview first);
   Write renders on a worker thread behind the modal dialog, Cancel mid-frame.
 - Done 2026-11-26: prefetch ahead of the playhead (timeline Prefetch checkbox).
-- Next: a curve editor for keys; OCIO display transforms;
+- Done 2026-11-26: OCIO display transforms (Display / View in the viewer).
+- Next: a curve editor for keys;
   viewer: a zoom readout, wipes/compare.

@@ -58,6 +58,9 @@ public:
     QCheckBox* clampWhiteBox() const { return clampWhite_; }
     QCheckBox* clampAlphaBox() const { return clampAlpha_; }
     QComboBox* compressionBox() const { return compression_; }
+    // The Read's / Write's colorspace: item 0 is automatic (data ""), then the config's spaces.
+    QComboBox* readColorspaceBox() const { return readColorspace_; }
+    QComboBox* writeColorspaceBox() const { return writeColorspace_; }
     QPushButton* renderButton() const { return render_; }
     void applyScript();
     // Copies the Write page's fields into the node.
@@ -96,6 +99,8 @@ private:
     QListWidget* diags_;
     QLineEdit* path_;
     QLabel* readInfo_;
+    QComboBox* readColorspace_;
+    QComboBox* writeColorspace_;
     QLineEdit* writePath_;
     QSpinBox* first_;
     QSpinBox* last_;
@@ -105,6 +110,8 @@ private:
     QPushButton* render_;
     QLabel* writeInfo_;
     bool fillingWrite_ = false;  // true while showWrite() sets the fields
+    bool fillingRead_ = false;   // true while the Read's colorspace box is set from the node
+    static void selectColorspace(QComboBox* box, const std::string& colorspace);
 };
 
 }  // namespace tc::app

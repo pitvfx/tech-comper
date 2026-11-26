@@ -3,5 +3,5 @@
 
 tc_add_module(io
   SOURCES chan.cpp channel_names.cpp read.cpp write.cpp
-  DEPS tc::graph tc::render)
+  DEPS tc::graph tc::render tc::color)
 target_link_libraries(tc_io PRIVATE OpenImageIO::OpenImageIO)

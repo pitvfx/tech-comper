@@ -37,6 +37,7 @@ public:
         std::uintmax_t size = 0;
         int fileX0 = 0;    // file x = x + fileX0
         int fileFlip = 0;  // file y = fileFlip - 1 - y
+        bool floatData = true;  // float/half pixels (EXR): what an automatic colorspace depends on
     };
 
     static constexpr std::chrono::milliseconds kRecheck{500};
@@ -48,6 +49,14 @@ public:
     void setPath(std::string path);
     std::string resolvePath(double frame) const;
     std::shared_ptr<const Header> header(double frame) const;
+    // The colorspace the file is in (an OCIO colorspace or role of color::Config::current()). Empty
+    // (the default) is automatic: Config::autoSpace(the file's data is float). The rgb channels
+    // are converted to the config's working space as they are read; alpha and other layers never
+    // are, and nothing is for a data colorspace. Notifies the graph.
+    const std::string& colorspace() const { return colorspace_; }
+    void setColorspace(std::string colorspace);
+    // The colorspace used at `frame` (the automatic one resolved).
+    std::string resolvedColorspace(double frame) const;
     // Forget what is known about the files: the next request checks them on disk. Notifies the
     // graph (pixels may change).
     void reload();
@@ -65,6 +74,7 @@ public:
 
 private:
     std::string path_;
+    std::string colorspace_;
     struct Entry {
         std::shared_ptr<const Header> header;
         std::chrono::steady_clock::time_point checked;

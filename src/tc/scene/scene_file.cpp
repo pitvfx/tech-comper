@@ -107,8 +107,10 @@ Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sources
 #ifdef TC_HAVE_IO
     else if (const auto* r = dynamic_cast<const io::Read*>(n)) {
         j.set("path", r->path());
+        if (!r->colorspace().empty()) j.set("colorspace", r->colorspace());
     } else if (const auto* w = dynamic_cast<const io::Write*>(n)) {
         j.set("path", w->path());
+        if (!w->colorspace().empty()) j.set("colorspace", w->colorspace());
         j.set("frames", Json(Json::Array{w->firstFrame(), w->lastFrame()}));
         if (!w->channels().empty()) {
             Json ch = Json::array();
@@ -198,6 +200,7 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
 #ifdef TC_HAVE_IO
     else if (auto* rd = dynamic_cast<io::Read*>(n)) {
         if (j["path"].asString() != rd->path()) rd->setPath(j["path"].asString());
+        if (j["colorspace"].asString() != rd->colorspace()) rd->setColorspace(j["colorspace"].asString());
     } else if (auto* w = dynamic_cast<io::Write*>(n)) {
         if (j["path"].asString() != w->path()) w->setPath(j["path"].asString());
         const Json& f = j["frames"];
@@ -217,6 +220,7 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
         const bool half = j["half"].isBool() && j["half"].asBool();
         if (half != w->half()) w->setHalf(half);
         if (j["compression"].isString() && j["compression"].asString() != w->compression()) w->setCompression(j["compression"].asString());
+        if (j["colorspace"].asString() != w->colorspace()) w->setColorspace(j["colorspace"].asString());
     }
 #endif
 }
@@ -248,6 +252,8 @@ Json toJson(const graph::Graph& graph, const SceneUi& ui) {
     u.set("range", Json(Json::Array{ui.first, ui.last}));
     u.set("fps", ui.fps);
     u.set("loop", ui.loop);
+    if (!ui.display.empty()) u.set("display", ui.display);
+    if (!ui.view.empty()) u.set("view", ui.view);
     root.set("ui", std::move(u));
     Json list = Json::array();
     for (const graph::Node* n : graph.nodes()) list.push(nodeToJson(graph, *n));
@@ -298,6 +304,8 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
     r.ui.fps = root["ui"]["fps"].asNumber(24.0);
     if (!(r.ui.fps >= 1.0 && r.ui.fps <= 120.0)) r.ui.fps = 24.0;
     r.ui.loop = root["ui"]["loop"].asBool(true);
+    r.ui.display = root["ui"]["display"].asString();
+    r.ui.view = root["ui"]["view"].asString();
 
     // Pass 1: nodes and their settings. Pass 2: connections (every source exists by then).
     struct Made {

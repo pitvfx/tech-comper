@@ -250,6 +250,7 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
     timeline_->setRange(r.ui.first, r.ui.last);
     timeline_->setFps(r.ui.fps);
     timeline_->setLoop(r.ui.loop);
+    if (!r.ui.display.empty()) viewer_->setDisplayView(QString::fromStdString(r.ui.display), QString::fromStdString(r.ui.view));
     timeline_->setFrame(static_cast<int>(std::lround(r.ui.frame)));
     loading_ = false;
     file_ = path;
@@ -278,6 +279,8 @@ bool MainWindow::saveFile(const QString& path, bool quiet) {
     ui.last = timeline_->last();
     ui.fps = timeline_->fps();
     ui.loop = timeline_->loops();
+    ui.display = viewer_->viewer()->display().toStdString();
+    ui.view = viewer_->viewer()->displayView().toStdString();
     if (graph::Node* shown = viewer_->viewer()->node()) ui.viewed = shown->name();
     const std::string err = scene::saveFile(path.toStdString(), *graph_, ui);
     if (!err.empty()) {

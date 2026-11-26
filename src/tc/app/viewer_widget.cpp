@@ -28,6 +28,11 @@ ViewerWidget::ViewerWidget(render::Evaluator& evaluator, QWidget* parent) : QWid
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(200, 120);
+    {
+        const auto config = color::Config::current();
+        const std::string d = config->defaultDisplay();
+        setDisplayView(QString::fromStdString(d), QString::fromStdString(config->defaultView(d)));
+    }
     buildLut();
     prefetchTimer_.setSingleShot(true);
     connect(&prefetchTimer_, &QTimer::timeout, this, &ViewerWidget::startPrefetch);
@@ -65,6 +70,30 @@ void ViewerWidget::setGamma(double gamma) {
     redisplay();
 }
 
+bool ViewerWidget::setDisplayView(const QString& display, const QString& view) {
+    const auto config = color::Config::current();
+    color::Processor t;
+    try {
+        t = config->displayProcessor(display.toStdString(), view.toStdString());
+    } catch (const std::exception&) {
+        return false;
+    }
+    display_ = display;
+    displayView_ = view;
+    transform_ = t;
+    ocio_ = !config->isBuiltin();
+    configId_ = config->id();
+    buildLut();
+    redisplay();
+    return true;
+}
+
+ViewerWidget::Look ViewerWidget::look() const { return Look{channel_, exposure_, gamma_, display_, displayView_, transform_, ocio_, lut_}; }
+
+bool ViewerWidget::sameLook(const Result& r) const {
+    return r.channel == channel_ && r.exposure == exposure_ && r.gamma == gamma_ && r.display == display_ && r.displayView == displayView_;
+}
+
 void ViewerWidget::redisplay() {
     // A cached image has no pixel values to convert again: look up or render the new look.
     if (fromCache_) return renderVisible();
@@ -83,7 +112,9 @@ void ViewerWidget::redisplay() {
 void ViewerWidget::buildLut() {
     for (std::size_t i = 0; i < lut_.size(); ++i) {
         const double v = std::pow(double(i) / 4096.0, 1.0 / gamma_);
-        lut_[i] = static_cast<std::uint8_t>(std::clamp(std::lround(srgb(v) * 255.0), 0L, 255L));
+        // OCIO's display transform comes before (display-referred values in): gamma only. The
+        // built-in config's sRGB curve is folded in here.
+        lut_[i] = static_cast<std::uint8_t>(std::clamp(std::lround((ocio_ ? v : srgb(v)) * 255.0), 0L, 255L));
     }
 }
 
@@ -138,6 +169,7 @@ core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& reg
     core::Hasher h;
     h.add(evaluator_.nodeHash(*node_, graph::RenderContext{frame}));
     h.add(step).add(region).add(channel_.toStdString()).add(exposure_).add(gamma_);
+    h.add(display_.toStdString()).add(displayView_.toStdString()).add(configId_);
     return h.value();
 }
 
@@ -276,7 +308,7 @@ void ViewerWidget::renderVisible(bool force) {
     const bool coarse = !force && !playing_ && lastFullMs_ > kCoarseAfterMs && viewNode && viewNode->rendersSampled(ctx);
     const graph::Node* node = node_;
     const double frame = frame_;
-    const Look look{channel_, exposure_, gamma_, lut_};
+    const Look look = this->look();
     render::Evaluator& evaluator = evaluator_;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         const graph::RenderContext c{frame, &cancel};
@@ -320,6 +352,8 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
     r.channel = look.channel;
     r.exposure = look.exposure;
     r.gamma = look.gamma;
+    r.display = look.display;
+    r.displayView = look.view;
     if (step == 1) {
         r.view = evaluator.view(node, ctx, want);
         for (const std::string& n : r.view.channels()) r.channels << QString::fromStdString(n);
@@ -329,7 +363,7 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
     }
     ctx.throwIfCancelled();
     r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
-    r.image = displayImage(evaluator, r.view, r.samples, r.sampleBox, step, look.channel, look.lut, look.exposure);
+    r.image = displayImage(evaluator, r.view, r.samples, r.sampleBox, step, look);
     return r;
 }
 
@@ -356,7 +390,7 @@ void ViewerWidget::accept(Result& r) {
     fromCache_ = false;
     message_ = scriptMessage();
     // The display settings changed while it rendered: convert again with the current ones.
-    const bool sameLook = r.channel == channel_ && r.exposure == exposure_ && r.gamma == gamma_;
+    const bool sameLook = this->sameLook(r);
     if (!sameLook) rebuildDisplay();
     if (!r.final) {
         shownKey_ = 0;  // previews aren't cached
@@ -434,7 +468,7 @@ void ViewerWidget::startPrefetch() {
         const graph::Node* node = node_;
         const core::Box2i want = shown_;
         const int step = step_;
-        const Look look{channel_, exposure_, gamma_, lut_};
+        const Look look = this->look();
         render::Evaluator& evaluator = evaluator_;
         renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
             Result r;
@@ -470,7 +504,7 @@ void ViewerWidget::acceptPrefetch(Result& r) {
     }
     // Still the image the view would show (no edit, view or look change since it started)?
     try {
-        if (cacheKey(r.frame, step_, shown_) != r.key || r.channel != channel_ || r.exposure != exposure_ || r.gamma != gamma_)
+        if (cacheKey(r.frame, step_, shown_) != r.key || !sameLook(r))
             return schedulePrefetch(0);
     } catch (const std::exception&) {
         return;
@@ -539,12 +573,14 @@ float ViewerWidget::value(int c, int i, int j) const {
 }
 
 void ViewerWidget::rebuildDisplay() {
-    image_ = rendered_ ? displayImage(evaluator_, view_, samples_, sampleBox_, step_, channel_, lut_, exposure_) : QImage();
+    image_ = rendered_ ? displayImage(evaluator_, view_, samples_, sampleBox_, step_, look()) : QImage();
 }
 
 QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::TileView& view, const image::ImageBuffer& samples,
-                                  const core::Box2i& sampleBox, int step, const QString& channel,
-                                  const std::array<std::uint8_t, 4097>& lut, double exposure) {
+                                  const core::Box2i& sampleBox, int step, const Look& look) {
+    const QString& channel = look.channel;
+    const auto& lut = look.lut;
+    const double exposure = look.exposure;
     const int nch = step == 1 ? int(view.channels().size()) : samples.channelCount();
     if (sampleBox.empty() || nch == 0) return QImage();
     const image::ChannelSet& names = step == 1 ? view.channels() : samples.channels();
@@ -577,6 +613,46 @@ QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::Til
     const int bytesPerLine = static_cast<int>(image.bytesPerLine());
     std::uint8_t* bits = image.bits();  // detaches once, here, not per thread
     const core::Box2i sb = sampleBox;
+    if (look.ocio && !look.transform.isNoOp()) {
+        // OCIO: each row's rgb (exposure applied) through the display transform, then gamma and
+        // 8 bits through the lut.
+        auto quantise = [&](float v) -> std::uint32_t {
+            const float s = v * 4096.0f;
+            if (!(s > 0.0f)) return lut[0];
+            return lut[s >= 4096.0f ? 4096 : static_cast<std::size_t>(s)];
+        };
+        evaluator.parallelFor((h + kBand - 1) / kBand, [&](int band) {
+            std::vector<float> rgb(std::size_t(w) * 3);
+            float* R = rgb.data();
+            float* G = R + w;
+            float* B = G + w;
+            float* dstRow[3] = {R, G, B};
+            for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
+                const int y = sb.y2 - 1 - r;
+                if (step > 1) {
+                    for (int k = 0; k < 3; ++k) {
+                        if (ch[k] < 0) std::fill_n(dstRow[k], w, 0.0f);
+                        else std::copy_n(samples.row(ch[k], y) + (sb.x1 - samples.bounds().x1), w, dstRow[k]);
+                    }
+                } else {
+                    for (int x = sb.x1; x < sb.x2;) {
+                        const int end = std::min(sb.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
+                        const image::TileView::Pixel p = view.pixel(x, y);
+                        for (int k = 0; k < 3; ++k) {
+                            if (ch[k] >= 0 && p.planes) std::copy_n(p.planes[ch[k]] + p.offset, end - x, dstRow[k] + (x - sb.x1));
+                            else std::fill_n(dstRow[k] + (x - sb.x1), end - x, 0.0f);
+                        }
+                        x = end;
+                    }
+                }
+                for (float& v : rgb) v *= gain;
+                look.transform.apply(R, G, B, std::size_t(w));
+                auto* line = reinterpret_cast<std::uint32_t*>(bits + static_cast<std::ptrdiff_t>(r) * bytesPerLine);
+                for (int i = 0; i < w; ++i) line[i] = 0xff000000u | (quantise(R[i]) << 16) | (quantise(G[i]) << 8) | quantise(B[i]);
+            }
+        });
+        return image;
+    }
     evaluator.parallelFor((h + kBand - 1) / kBand, [&](int band) {
         for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
             const int y = sb.y2 - 1 - r;  // the top row is the highest y

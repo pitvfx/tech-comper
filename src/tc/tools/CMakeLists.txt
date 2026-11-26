@@ -91,6 +91,14 @@ if(TC_BUILD_TESTS)
     # --node picks the Write; --frames overrides its range.
     add_test(NAME tc-render.scene-write-frames COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" --node out --frames 2)
     set_tests_properties(tc-render.scene-write-frames PROPERTIES FIXTURES_REQUIRED tc_render_write PASS_REGULAR_EXPRESSION "frames 2-2.*done +1 frame")
+    # Colour: an 8-bit output is written in sRGB (0.5 linear -> 188), and read back as linear.
+    set(_png_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_color.####.png")
+    add_test(NAME tc-render.color-png COMMAND tc-render --expr "out = vec4(0.5, 0.5, 0.5, 1.0);" --format 8,8 --out ${_png_out})
+    set_tests_properties(tc-render.color-png PROPERTIES FIXTURES_SETUP tc_render_png PASS_REGULAR_EXPRESSION "colour ")
+    add_test(NAME tc-render.color-png-readback COMMAND tc-sample --read ${_png_out} --expr "input s; out = s(x, y);" 2 2 rgba.red)
+    set_tests_properties(tc-render.color-png-readback PROPERTIES FIXTURES_REQUIRED tc_render_png PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.50")
+    add_test(NAME tc-render.bad-ocio COMMAND tc-render --ocio /nonexistent.ocio --expr "out = 1.0;" --format 8,8 --out ${_png_out})
+    set_tests_properties(tc-render.bad-ocio PROPERTIES WILL_FAIL TRUE)
     # --node by id (the scene file's "id": kept through renames).
     add_test(NAME tc-render.scene-write-id COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.tcs" --node 00000000000000aa --frames 1)
     set_tests_properties(tc-render.scene-write-id PROPERTIES FIXTURES_REQUIRED tc_render_write PASS_REGULAR_EXPRESSION "frames 1-1.*done +1 frame")

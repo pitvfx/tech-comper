@@ -3,8 +3,13 @@
 
 #include <QApplication>
 
+#include "tc/color/color.h"
+
 int main(int argc, char** argv) {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    // The built-in sRGB config, so displayed values are the exact sRGB curve whatever $OCIO says;
+    // colour tests choose their config themselves.
+    tc::color::Config::setCurrent(tc::color::Config::builtinSrgb());
     return Catch::Session().run(argc, argv);
 }

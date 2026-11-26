@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "tc/color/color.h"
 #include "tc/graph/graph.h"
 #include "tc/io/chan.h"
 #include "tc/io/channel_names.h"
@@ -45,6 +46,13 @@ options:
   --input NAME=PATH       A file for the script's input NAME (frame patterns: plate.####.exr,
                           plate.%04d.exr). Repeat for each input.
   --out PATTERN           Where to write: out.####.exr (EXR keeps every channel as float)
+  --ocio PATH             The OCIO config (a file or ocio://...; default $OCIO, else OCIO's
+                          built-in CG config)
+  --input-colorspace NAME=SPACE
+                          The colorspace of input NAME's files (default automatic: float files
+                          are the working space, 8/16-bit files sRGB)
+  --out-colorspace SPACE  The colorspace to write --out in (default automatic: as it is for
+                          EXR/TIFF, sRGB for 8/16-bit formats)
   --frames A[-B]          Frame or range                               (default 1)
   --param NAME=V[,V..]    Set a param (knob) to a constant
   --key NAME@F=V[,V..]    Key a param at frame F (repeat for more keys)
@@ -121,7 +129,9 @@ int main(int argc, char** argv) {
     bool haveWindow = false;
     int windowA = 0, windowB = 0;
     tc::io::WriteOptions writeOptions;
-    bool haveFrames = false, haveChannels = false;
+    bool haveFrames = false, haveChannels = false, haveOutColorspace = false;
+    std::string ocioPath;
+    std::vector<std::pair<std::string, std::string>> inputColorspaces;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -156,6 +166,15 @@ int main(int argc, char** argv) {
             inputs.emplace_back(sv.substr(0, eq), sv.substr(eq + 1));
         } else if (a == "--out") {
             outPattern = sv;
+        } else if (a == "--ocio") {
+            ocioPath = sv;
+        } else if (a == "--input-colorspace") {
+            const auto eq = sv.find('=');
+            if (eq == std::string::npos || eq == 0) return fail("--input-colorspace takes NAME=SPACE, got " + sv);
+            inputColorspaces.emplace_back(sv.substr(0, eq), sv.substr(eq + 1));
+        } else if (a == "--out-colorspace") {
+            writeOptions.colorspace = sv;
+            haveOutColorspace = true;
         } else if (a == "--frames") {
             haveFrames = true;
             const auto dash = sv.find('-', 1);  // a leading '-' is a negative frame
@@ -221,6 +240,18 @@ int main(int argc, char** argv) {
         return fail("--scene renders a node of a saved scene: don't combine it with --script, --expr or --input");
     if (scenePath.empty() && script.empty()) return fail("give a script with --script FILE or --expr, or a scene with --scene");
     if (outPattern.empty() && scenePath.empty()) return fail("give an output with --out PATTERN");
+    if (!ocioPath.empty()) {
+        std::string error;
+        auto config = tc::color::Config::load(ocioPath, error);
+        if (!config) return fail("--ocio " + ocioPath + ": " + error);
+        tc::color::Config::setCurrent(std::move(config));
+    }
+    {
+        const auto config = tc::color::Config::current();
+        const std::string why = tc::color::Config::fallbackReason();
+        std::printf("colour  %s (working space %s)%s\n", config->source().c_str(), config->workingSpace().c_str(),
+                    why.empty() ? "" : (" - " + why).c_str());
+    }
 
     tc::graph::Graph g;
     std::vector<tc::io::Read*> reads;
@@ -323,6 +354,8 @@ int main(int argc, char** argv) {
     if (haveWindow) expr.setFrameWindow(windowA, windowB);
     for (const auto& [name, path] : inputs) {
         auto& read = g.create<tc::io::Read>(path);
+        for (const auto& [n, space] : inputColorspaces)
+            if (n == name) read.setColorspace(space);
         try {
             // An input array's name adds the next element: --input plates=a.exr --input plates=b.exr.
             const auto* array = expr.program() && expr.program()->inputArray ? &*expr.program()->inputArray : nullptr;
@@ -411,6 +444,10 @@ int main(int argc, char** argv) {
     if (format.empty()) return fail("the script has no inputs: give its image size with --format W,H");
     if (expr.format().empty() || !expr.inputCount()) expr.setFormat(format);
     writeOptions.format = format;
+    if (!haveOutColorspace) writeOptions.colorspace = tc::io::autoWriteColorspace(outPattern);
+    for (const auto& [n, space] : inputColorspaces)
+        if (std::none_of(inputs.begin(), inputs.end(), [&](const auto& in) { return in.first == n; }))
+            return fail("--input-colorspace " + n + "=" + space + ": no --input " + n);
 
     // --- Render ---
     tc::render::TileCache cache(static_cast<std::size_t>(cacheMb) << 20);

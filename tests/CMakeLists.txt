@@ -38,6 +38,7 @@ add_executable(tc_tests
   test_expr_random.cpp
   test_cancel.cpp
   test_history.cpp
+  test_color.cpp
   bench_render.cpp
   bench_reproject.cpp
   # Small built-in nodes the engine tests need (cheap, known pixels). Artists write these as
@@ -47,7 +48,7 @@ add_executable(tc_tests
   fixtures/translate.cpp)
 target_include_directories(tc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
-target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr tc::scene Threads::Threads)
+target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr tc::scene tc::color Threads::Threads)
 tc_target_warnings(tc_tests)
 target_compile_definitions(tc_tests PRIVATE TC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 # These tests compare DSL results with C++ formulas bit for bit. The DSL never fuses a*b + c into
@@ -57,7 +58,7 @@ if(NOT MSVC)
 endif()
 
 if(TC_ENABLE_IO)
-  target_sources(tc_tests PRIVATE test_read.cpp test_write.cpp bench_io.cpp)
+  target_sources(tc_tests PRIVATE test_read.cpp test_write.cpp test_color_io.cpp bench_io.cpp)
   # Tests write their own fixture images with OIIO.
   target_link_libraries(tc_tests PRIVATE tc::io OpenImageIO::OpenImageIO)
   target_compile_definitions(tc_tests PRIVATE TC_HAVE_IO=1)

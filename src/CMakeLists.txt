@@ -4,6 +4,7 @@ add_subdirectory(tc/graph)
 add_subdirectory(tc/render)
 add_subdirectory(tc/expr)
 add_subdirectory(tc/nodes)
+add_subdirectory(tc/color)
 
 if(TC_ENABLE_IO)
   add_subdirectory(tc/io)

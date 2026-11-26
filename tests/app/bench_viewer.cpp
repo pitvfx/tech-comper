@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "tc/app/viewer_widget.h"
+#include "tc/color/color.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
@@ -207,5 +208,50 @@ TEST_CASE("Viewer: a knob drag on a heavy script doesn't block the UI", "[!bench
     std::printf("blur9 4K fitted drag, 60 edits in %.0f ms: UI blocked per edit median %.2f ms, max %.2f ms; "
                 "%d previews and %d final images shown during the drag; last edit -> final image %.1f ms\n",
                 drag, median(blocked), *std::max_element(blocked.begin(), blocked.end()), viewer.coarseShown() - coarse0, finals - 1, tail);
+}
+
+TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmark][app][viewer][color]") {
+    // The display conversion alone (no render): an exposure change re-displays the shown pixels.
+    // A 1080p image in a 960x540 viewer (step 2: 960x540 samples) and in a 1920x1080 one (step 1).
+    tc::render::TileCache cache(std::size_t{1} << 30);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
+    REQUIRE(e.setSource("out = vec4(float(x) / 1920.0 * 4.0, float(y) / 1080.0, 0.18, 1.0);").empty());
+    std::string error;
+    const auto cg = tc::color::kOcioAvailable ? tc::color::Config::load("ocio://default", error) : nullptr;
+    struct Case {
+        const char* name;
+        std::shared_ptr<const tc::color::Config> config;
+        const char* display;
+        const char* view;
+    };
+    std::vector<Case> cases{{"built-in sRGB", tc::color::Config::builtinSrgb(), "sRGB", "Standard"}};
+    if (cg) {
+        cases.push_back({"OCIO Un-tone-mapped", cg, "sRGB - Display", "Un-tone-mapped"});
+        cases.push_back({"OCIO ACES 1.0 SDR", cg, "sRGB - Display", "ACES 1.0 - SDR Video"});
+    }
+    for (const Case& c : cases)
+        for (const auto [w, h] : {std::pair{960, 540}, std::pair{1920, 1080}}) {
+            tc::color::Config::setCurrent(c.config);
+            tc::app::ViewerWidget viewer(ev);
+            viewer.resize(w, h);
+            REQUIRE(viewer.setDisplayView(c.display, c.view));
+            viewer.setNode(&e);
+            REQUIRE(viewer.waitForRender());
+            viewer.setView(w >= 1920 ? 1.0 : 0.5, QPointF(960, 540));
+            QCoreApplication::processEvents();
+            REQUIRE(viewer.waitForRender());
+            std::vector<double> ms;
+            for (int i = 0; i < 15; ++i) {
+                const auto t0 = std::chrono::steady_clock::now();
+                viewer.setExposure(0.01 * (i + 1));
+                ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+            std::printf("display %-20s %4dx%-4d viewer, step %d (%dx%d shown): %6.2f ms\n", c.name, w, h, viewer.step(), viewer.image().width(),
+                        viewer.image().height(), median(ms));
+        }
+    tc::color::Config::setCurrent(tc::color::Config::builtinSrgb());
 }
 #endif

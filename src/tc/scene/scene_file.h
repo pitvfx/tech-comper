@@ -18,6 +18,8 @@ struct SceneUi {
     int first = 1, last = 100;
     double fps = 24.0;
     bool loop = true;
+    // The viewer's OCIO display and view (empty: the config's defaults).
+    std::string display, view;
 };
 
 // A scene file (.tcs) is JSON:

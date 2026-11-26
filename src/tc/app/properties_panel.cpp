@@ -12,6 +12,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QScrollArea>
 #include <QStackedWidget>
@@ -19,6 +20,7 @@
 #include <QVBoxLayout>
 
 #include "tc/app/knobs_widget.h"
+#include "tc/color/color.h"
 #include "tc/app/script_editor.h"
 #include "tc/nodes/expression.h"
 #ifdef TC_HAVE_IO
@@ -112,6 +114,19 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     auto* browse = new QPushButton("...");
     pathRow->addWidget(browse);
     rl->addLayout(pathRow);
+    // Colorspaces of color::Config::current(): automatic first (resolved per file).
+    auto colorspaceBox = [] {
+        auto* box = new QComboBox;
+        box->addItem("auto", QString());
+        for (const std::string& s : color::Config::current()->colorSpaces()) box->addItem(QString::fromStdString(s), QString::fromStdString(s));
+        box->setToolTip("The file's colorspace (OCIO). Auto: float files (EXR) are the working space, 8/16-bit files sRGB.");
+        return box;
+    };
+    auto* csRow = new QHBoxLayout;
+    csRow->addWidget(new QLabel("Colorspace"));
+    readColorspace_ = colorspaceBox();
+    csRow->addWidget(readColorspace_, 1);
+    rl->addLayout(csRow);
     readInfo_ = new QLabel;
     readInfo_->setWordWrap(true);
     readInfo_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
@@ -119,6 +134,14 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     rl->addWidget(readInfo_, 1);
     stack_->addWidget(readPage);
     connect(path_, &QLineEdit::editingFinished, this, &PropertiesPanel::applyPath);
+    connect(readColorspace_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+#ifdef TC_HAVE_IO
+        if (auto* r = dynamic_cast<io::Read*>(node_); r && !fillingRead_) {
+            r->setColorspace(readColorspace_->currentData().toString().toStdString());
+            showReadInfo();
+        }
+#endif
+    });
     connect(browse, &QPushButton::clicked, this, &PropertiesPanel::browse);
 
     // Write
@@ -152,6 +175,8 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     compression_ = new QComboBox;
     compression_->addItems({"none", "zip", "zips", "piz", "rle", "pxr24", "b44", "b44a", "dwaa", "dwab"});
     form->addRow("Compression", compression_);
+    writeColorspace_ = colorspaceBox();
+    form->addRow("Colorspace", writeColorspace_);
     wl->addLayout(form);
     auto* renderRow = new QHBoxLayout;
     renderRow->addStretch();
@@ -177,6 +202,7 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     connect(channels_, &QLineEdit::editingFinished, this, &PropertiesPanel::applyWrite);
     connect(half_, &QCheckBox::toggled, this, &PropertiesPanel::applyWrite);
     connect(compression_, &QComboBox::currentTextChanged, this, &PropertiesPanel::applyWrite);
+    connect(writeColorspace_, qOverload<int>(&QComboBox::currentIndexChanged), this, &PropertiesPanel::applyWrite);
     connect(render_, &QPushButton::clicked, this, [this] {
 #ifdef TC_HAVE_IO
         applyWrite();
@@ -216,6 +242,9 @@ void PropertiesPanel::showNode(graph::Node* node) {
 #ifdef TC_HAVE_IO
     if (auto* r = dynamic_cast<io::Read*>(node)) {
         path_->setText(QString::fromStdString(r->path()));
+        fillingRead_ = true;
+        selectColorspace(readColorspace_, r->colorspace());
+        fillingRead_ = false;
         showReadInfo();
         stack_->setCurrentIndex(kRead);
         return;
@@ -248,8 +277,12 @@ void PropertiesPanel::nodeUpdated(graph::Node* node) {
         knobs_->refresh();
     }
 #ifdef TC_HAVE_IO
-    if (auto* r = dynamic_cast<io::Read*>(node); r && stack_->currentIndex() == kRead && !path_->hasFocus())
-        path_->setText(QString::fromStdString(r->path()));
+    if (auto* r = dynamic_cast<io::Read*>(node); r && stack_->currentIndex() == kRead) {
+        if (!path_->hasFocus()) path_->setText(QString::fromStdString(r->path()));
+        fillingRead_ = true;
+        selectColorspace(readColorspace_, r->colorspace());
+        fillingRead_ = false;
+    }
 #endif
     if (stack_->currentIndex() == kRead) showReadInfo();
     if (stack_->currentIndex() == kWrite) showWrite();
@@ -298,6 +331,16 @@ void PropertiesPanel::rename() {
     if (name != node_->name() && !graph_.rename(*node_, name)) name_->setText(QString::fromStdString(node_->name()));  // taken or empty
 }
 
+void PropertiesPanel::selectColorspace(QComboBox* box, const std::string& colorspace) {
+    const QSignalBlocker block(box);
+    int i = box->findData(QString::fromStdString(colorspace));
+    if (i < 0) {  // not in the config (a scene from elsewhere): shown, so it stays visible
+        box->addItem(QString::fromStdString(colorspace) + " (not in the config)", QString::fromStdString(colorspace));
+        i = box->count() - 1;
+    }
+    box->setCurrentIndex(i);
+}
+
 void PropertiesPanel::applyPath() {
 #ifdef TC_HAVE_IO
     if (auto* r = dynamic_cast<io::Read*>(node_)) {
@@ -330,6 +373,8 @@ void PropertiesPanel::applyWrite() {
     if (half_->isChecked() != w->half()) w->setHalf(half_->isChecked());
     const std::string comp = compression_->currentText().toStdString();
     if (comp != w->compression()) w->setCompression(comp);
+    const std::string cs = writeColorspace_->currentData().toString().toStdString();
+    if (cs != w->colorspace()) w->setColorspace(cs);
     showWriteInfo();
 #endif
 }
@@ -351,6 +396,7 @@ void PropertiesPanel::showWrite() {
     const QString comp = QString::fromStdString(w->compression());
     if (compression_->findText(comp) < 0) compression_->addItem(comp);  // a name from a scene file
     compression_->setCurrentText(comp);
+    selectColorspace(writeColorspace_, w->colorspace());
     fillingWrite_ = false;
     showWriteInfo();
 #endif
@@ -364,6 +410,12 @@ void PropertiesPanel::showWriteInfo() {
     const graph::RenderContext ctx{frame_};
     if (w->path().empty()) lines << "No file. Frame patterns: comp.####.exr, comp.%04d.exr";
     else lines << QString("frame %1 -> %2").arg(frame_).arg(QString::fromStdString(io::resolveFramePath(w->path(), frame_)).toHtmlEscaped());
+    if (!w->path().empty()) {
+        const std::string cs = w->options(frame_).colorspace;
+        lines << QString("colorspace: %1%2")
+                     .arg(cs.empty() ? QString("as it is (%1)").arg(QString::fromStdString(color::Config::current()->workingSpace())) : QString::fromStdString(cs).toHtmlEscaped())
+                     .arg(w->colorspace().empty() ? " (auto)" : "");
+    }
     if (!w->input(0)) {
         lines << "<span style='color:#eb645a'>Nothing connected to its input.</span>";
     } else {
@@ -427,7 +479,11 @@ void PropertiesPanel::showReadInfo() {
     }
     QStringList channels;
     for (const std::string& c : h1->channels) channels << QString::fromStdString(c);
-    readInfo_->setText(QString("%1<br>format %2 x %3, data window %4,%5 - %6,%7<br>channels: %8")
+    const QString space = QString("<br>colorspace: %1%2 -> %3")
+                              .arg(QString::fromStdString(r->resolvedColorspace(frame_)).toHtmlEscaped())
+                              .arg(r->colorspace().empty() ? QString(" (auto, %1 data)").arg(h1->floatData ? "float" : "integer") : QString())
+                              .arg(QString::fromStdString(color::Config::current()->workingSpace()).toHtmlEscaped());
+    readInfo_->setText(QString("%1<br>format %2 x %3, data window %4,%5 - %6,%7<br>channels: %8%9")
                            .arg(QString::fromStdString(h1->path).toHtmlEscaped())
                            .arg(h1->format.width())
                            .arg(h1->format.height())
@@ -435,7 +491,8 @@ void PropertiesPanel::showReadInfo() {
                            .arg(h1->dataWindow.y1)
                            .arg(h1->dataWindow.x2)
                            .arg(h1->dataWindow.y2)
-                           .arg(channels.join(", ")));
+                           .arg(channels.join(", "))
+                           .arg(space));
 #endif
 }
 
