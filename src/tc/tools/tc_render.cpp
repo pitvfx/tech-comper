@@ -38,7 +38,8 @@ options:
   --scene FILE            A scene saved by the app (.tcs), with its files and knobs. Without
                           --node and --out it renders every Write node in the scene; otherwise
                           --node NAME (default: the node the scene's viewer showed)
-  --node NAME             The Write or Expression to render from --scene
+  --node NAME             The Write or Expression to render from --scene (a name, or the
+                          node's id as the scene file saves it: 16 hex digits)
   --script FILE           The script, from a file (e.g. myscript.tcx)
   --expr SCRIPT           The script, inline
   --input NAME=PATH       A file for the script's input NAME (frame patterns: plate.####.exr,
@@ -232,9 +233,14 @@ int main(int argc, char** argv) {
             return 1;
         }
         for (const std::string& w : loaded.warnings) std::fprintf(stderr, "tc-render: warning: %s: %s\n", scenePath.c_str(), w.c_str());
+        // --node: a name, or a node id (16 hex digits, as the scene file saves it; kept through renames).
+        auto findNode = [&](const std::string& key) -> tc::graph::Node* {
+            if (tc::graph::Node* n = g.find(key)) return n;
+            return key.size() == 16 ? g.findById(tc::scene::parseId(key)) : nullptr;
+        };
         std::vector<tc::io::Write*> writes;
         if (!nodeName.empty()) {
-            if (auto* w = dynamic_cast<tc::io::Write*>(g.find(nodeName))) writes.push_back(w);
+            if (auto* w = dynamic_cast<tc::io::Write*>(findNode(nodeName))) writes.push_back(w);
         } else if (outPattern.empty()) {
             for (tc::graph::Node* n : g.nodes())
                 if (auto* w = dynamic_cast<tc::io::Write*>(n)) writes.push_back(w);
@@ -289,7 +295,7 @@ int main(int argc, char** argv) {
         }
         if (outPattern.empty()) return fail("give an output with --out PATTERN");
         const std::string want = nodeName.empty() ? loaded.ui.viewed : nodeName;
-        target = dynamic_cast<tc::nodes::Expression*>(g.find(want));
+        target = dynamic_cast<tc::nodes::Expression*>(findNode(want));
         if (!target) {
             std::string names;
             for (const tc::graph::Node* n : g.nodes())

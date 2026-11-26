@@ -1,6 +1,6 @@
 # Scene files: saving and loading graphs (Qt-free, so tools and bindings can use it).
 tc_add_module(scene
-  SOURCES scene_file.cpp
+  SOURCES scene_file.cpp history.cpp
   DEPS tc::graph tc::nodes tc::core)
 if(TC_ENABLE_IO)
   target_link_libraries(tc_scene PUBLIC tc::io)

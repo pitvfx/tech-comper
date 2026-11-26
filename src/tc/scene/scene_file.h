@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -49,6 +50,18 @@ struct LoadResult {
 // free). Keeps going past problems it can report as warnings.
 LoadResult load(std::string_view text, graph::Graph& graph);
 LoadResult loadFile(const std::string& path, graph::Graph& graph);
+
+// One node as a scene file saves it: type, name, id (16 hex digits), position, settings, and
+// its connected inputs ({"input": label or index, "from": source name}, or "fromId" with the
+// source's id when sourcesById: undo snapshots).
+core::Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sourcesById = false);
+// Sets the node's settings (not name, id, position or inputs) to those in `j`, a nodeToJson
+// object, calling only the setters whose value differs (so applying an unchanged script doesn't
+// recompile it). What can't be applied becomes a warning prefixed with `label`.
+void applySettings(graph::Node& node, const core::Json& j, std::vector<std::string>& warnings, const std::string& label);
+// Node ids as scene files write them: 16 lowercase hex digits. parseId gives 0 for anything else.
+std::string idString(std::uint64_t id);
+std::uint64_t parseId(std::string_view text);
 
 // The node types a scene can create.
 std::vector<std::string> nodeTypes();

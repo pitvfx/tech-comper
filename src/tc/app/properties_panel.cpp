@@ -206,6 +206,7 @@ void PropertiesPanel::showNode(graph::Node* node) {
             const QSignalBlocker block(script_);  // one check, below
             script_->setPlainText(QString::fromStdString(e->source()));
         }
+        shownSource_ = e->source();
         script_->setHost(e->hostInterface());  // checks the text
         showClamps();
         showDiagnostics();
@@ -232,10 +233,24 @@ void PropertiesPanel::nodeUpdated(graph::Node* node) {
     if (node != node_ || !node) return;
     if (!name_->hasFocus()) name_->setText(QString::fromStdString(node->name()));
     if (stack_->currentIndex() == kExpression) {
+        // The script changed from elsewhere (undo, a script binding): show it, unless the editor
+        // holds edits not applied yet (they stay, with the "not applied" note).
+        if (auto* e = dynamic_cast<nodes::Expression*>(node); e && e->source() != shownSource_) {
+            if (script_->toPlainText().toStdString() == shownSource_) {
+                const QSignalBlocker block(script_);
+                script_->setPlainText(QString::fromStdString(e->source()));
+                script_->setHost(e->hostInterface());
+            }
+            shownSource_ = e->source();
+        }
         showClamps();
         showDiagnostics();
         knobs_->refresh();
     }
+#ifdef TC_HAVE_IO
+    if (auto* r = dynamic_cast<io::Read*>(node); r && stack_->currentIndex() == kRead && !path_->hasFocus())
+        path_->setText(QString::fromStdString(r->path()));
+#endif
     if (stack_->currentIndex() == kRead) showReadInfo();
     if (stack_->currentIndex() == kWrite) showWrite();
 }
@@ -254,7 +269,8 @@ void PropertiesPanel::setFrame(double frame) {
 void PropertiesPanel::applyScript() {
     auto* e = dynamic_cast<nodes::Expression*>(node_);
     if (!e) return;
-    e->setSource(script_->toPlainText().toStdString());  // notifies: ports, status, our messages
+    shownSource_ = script_->toPlainText().toStdString();
+    e->setSource(shownSource_);  // notifies: ports, status, our messages
     script_->checkNow();  // the messages of exactly this text (a live check may still be pending)
 }
 

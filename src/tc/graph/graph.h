@@ -1,7 +1,9 @@
 #pragma once
 
 #include <functional>
+#include <cstdint>
 #include <memory>
+#include <random>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -17,6 +19,10 @@ namespace tc::graph {
 class GraphListener {
 public:
     virtual ~GraphListener() = default;
+    // Before any change of the node: its settings or knobs (Node::aboutToChange), an input
+    // (connect, or remove of a node it reads), its name, its position, or its removal. May come
+    // several times for one edit. Undo records the node's state here.
+    virtual void nodeAboutToChange(Node&) {}
     virtual void nodeAdded(Node&) {}
     virtual void nodeRemoved(Node&) {}
     virtual void nodeChanged(Node&) {}                // inputs, kind, errors: Node::notifyChanged
@@ -47,6 +53,10 @@ public:
     // In creation order.
     std::vector<Node*> nodes() const;
     Node* find(std::string_view name) const;
+    Node* findById(std::uint64_t id) const;
+    // Gives a node another id (loading a scene, undo bringing a node back). False, and nothing
+    // changes, for 0 or an id another node has.
+    bool setId(Node& node, std::uint64_t id);
     bool contains(const Node& node) const;
 
     // False if the name is empty or taken.
@@ -83,11 +93,13 @@ public:
 private:
     void adopt(std::unique_ptr<Node> node);
     std::string uniqueName(std::string_view base) const;
+    void aboutToChange(Node& node);  // listeners' nodeAboutToChange
 
     std::vector<std::unique_ptr<Node>> nodes_;
     std::unordered_map<const Node*, Position> positions_;
     std::vector<GraphListener*> listeners_;
     std::function<void()> guard_;
+    std::mt19937_64 ids_{std::random_device{}()};
 };
 
 }  // namespace tc::graph
