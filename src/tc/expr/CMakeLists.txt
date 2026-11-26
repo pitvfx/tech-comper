@@ -1,12 +1,12 @@
 # Expression DSL: lexer -> parser -> AST -> sema -> typed SSA IR -> interpreter / LLVM ORC JIT.
 set(_expr_sources
   diagnostic.cpp types.cpp lexer.cpp ast.cpp parser.cpp sema.cpp ir.cpp lower.cpp analysis.cpp
-  kernel_args.cpp filters.cpp camera.cpp noise.cpp interpreter.cpp compile.cpp)
+  kernel_args.cpp filters.cpp camera.cpp noise.cpp color_math.cpp interpreter.cpp compile.cpp)
 if(TC_ENABLE_JIT)
   list(APPEND _expr_sources jit.cpp)
 endif()
 
-tc_add_module(expr SOURCES ${_expr_sources} DEPS tc::image)
+tc_add_module(expr SOURCES ${_expr_sources} DEPS tc::image tc::color)
 
 # The interpreter and the filter weights define the DSL's arithmetic: a*b + c must stay two
 # roundings, as in the JIT's code, so compilers must not contract it into an FMA (-march=native

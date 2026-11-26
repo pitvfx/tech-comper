@@ -18,7 +18,7 @@ namespace tc::expr {
 // The three before it are created by sema too: Convert (implicit or explicit conversion, including
 // scalar -> vector splats), Construct (vecN/matN from components) and Sample (an input read with
 // its channels resolved, replacing the A(...).channel member chain).
-enum class ExprKind { IntLit, RealLit, BoolLit, Name, Unary, Binary, Ternary, Call, Member, Index,
+enum class ExprKind { IntLit, RealLit, BoolLit, StringLit, Name, Unary, Binary, Ternary, Call, Member, Index,
                       Convert, Construct, Sample, Output, AtFrame };
 
 // What a Name refers to, resolved by sema.
@@ -45,6 +45,8 @@ struct Expr {
     double realValue = 0.0;
     char realSuffix = 0;  // RealLit: 'f' (float), 'd' (double) or 0 (untyped until it meets a type)
     bool boolValue = false;
+    // StringLit: the text, unescaped (only names colorspaces, displays and views).
+    std::string text;
 
     // Name: identifier. Call: callee name. Member: member name ("rgb", "x", "depth").
     std::string_view name;
@@ -160,6 +162,10 @@ struct ParamDecl {
     std::string label;
     // `param camera cam;`: a camera knob (camera.h), not a value; `type` is unused.
     bool camera = false;
+    // `param colorspace src = "ACEScg";`: a text knob naming a colorspace, not a value (used in
+    // color_transform / color_display); `type` is unused, the default is a StringLit (or none:
+    // the working space).
+    bool colorspace = false;
 };
 
 // `input plate;` at the top of a script: an image input the node gets a slot for, read as
@@ -176,6 +182,17 @@ struct InputDecl {
 };
 
 // The parsed program: its inputs and params, then a Block of top-level statements (the body).
+// A color_transform / color_display call. The colorspaces are text, or a `param colorspace`
+// (its index in the params; -1: the text).
+struct ColorSite {
+    bool display = false;      // color_display, else color_transform
+    std::string from, to;      // transform: from -> to; display: from = the scene-side space ("" = the working space)
+    int fromParam = -1, toParam = -1;
+    std::string displayName, view;
+    bool inverse = false;      // display: display -> from
+    SourceLoc loc;
+};
+
 struct Ast {
     std::vector<InputDecl> inputs;
     std::vector<ParamDecl> params;
@@ -200,6 +217,9 @@ struct Ast {
         int minOffset = 0, maxOffset = 0;
         SourceLoc computedAt;
     } paramFrames;
+    // Filled in by sema: the color_transform / color_display calls, in order (their site index).
+    std::vector<ColorSite> colorSites;
+    bool usesColorMatrix = false;  // a CIE shorthand (rgb_to_lab, ...) reads the working space's XYZ matrix
 
     Expr* newExpr(ExprKind kind, SourceLoc loc) {
         Expr& e = exprs.emplace_back();

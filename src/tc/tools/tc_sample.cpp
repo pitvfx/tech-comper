@@ -95,6 +95,7 @@ int fail(const char* fmt, const char* arg = "") {
 
 struct ParamSet {
     std::string name;
+    std::string text;  // the value as written: a colorspace param takes it as a name
     bool key = false;
     double frame = 0.0;
     std::vector<double> values;
@@ -181,7 +182,8 @@ int main(int argc, char** argv) {
                 lhs.resize(at);
             }
             p.name = lhs;
-            if (!parseNumbers(eq + 1, p.values)) return fail("bad values in %s", v);
+            p.text = eq + 1;
+            if (!parseNumbers(eq + 1, p.values) && p.key) return fail("bad values in %s", v);
             o.params.push_back(std::move(p));
         }
         else if (a[0] == '-' && a[1] == '-') return fail("unknown option %s", a);
@@ -246,6 +248,10 @@ int main(int argc, char** argv) {
     }
     try {
         for (const ParamSet& p : o.params) {
+            if (const tc::graph::Knob* k = expr.knob(p.name); k && k->kind() == tc::graph::KnobKind::Text && !p.key) {
+                expr.setParamText(p.name, p.text);  // a colorspace param: --param src=ACEScg
+                continue;
+            }
             if (p.key) expr.setParamKey(p.name, p.frame, p.values, o.interp);
             else expr.setParam(p.name, p.values);
         }

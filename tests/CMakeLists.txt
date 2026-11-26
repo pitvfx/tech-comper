@@ -39,6 +39,7 @@ add_executable(tc_tests
   test_cancel.cpp
   test_history.cpp
   test_color.cpp
+  test_expr_color.cpp
   bench_render.cpp
   bench_reproject.cpp
   # Small built-in nodes the engine tests need (cheap, known pixels). Artists write these as

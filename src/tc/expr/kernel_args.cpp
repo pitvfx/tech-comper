@@ -60,6 +60,9 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.x2 = box.x2;
     a.y2 = box.y2;
     a.frame = ctx.frame;
+    a.colorProcs = ctx.colorProcs.empty() ? nullptr : ctx.colorProcs.data();
+    a.colorApply = ctx.colorApply;
+    a.colorMatrix = ctx.colorMatrix;
     a.width = ctx.width;
     a.height = ctx.height;
     if (out) {

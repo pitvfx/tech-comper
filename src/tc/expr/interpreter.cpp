@@ -9,6 +9,7 @@
 #include <limits>
 
 #include "tc/expr/host.h"
+#include "tc/expr/color_math.h"
 #include "tc/expr/noise.h"
 
 namespace tc::expr {
@@ -561,6 +562,23 @@ private:
                     }
                 }
                 d->f = hashToUnit(h);
+                return;
+            }
+            if (fn == BuiltinFn::ColorCall) {
+                // Through color_math.h's entry point, as JIT code calls it.
+                const auto& c = op(in, 0);
+                const std::int32_t cop = reg(op(in, 1))->i, arg = reg(op(in, 2))->i;
+                if (c.kind == Scalar::Double) {
+                    double v[4];
+                    for (int k = 0; k < c.comps; ++k) v[k] = reg(c)[k].d;
+                    colorCallD(&a_, cop, arg, v);
+                    for (int k = 0; k < c.comps; ++k) d[k].d = v[k];
+                } else {
+                    float v[4];
+                    for (int k = 0; k < c.comps; ++k) v[k] = reg(c)[k].f;
+                    colorCallF(&a_, cop, arg, v);
+                    for (int k = 0; k < c.comps; ++k) d[k].f = v[k];
+                }
                 return;
             }
             if (fn == BuiltinFn::Noise || fn == BuiltinFn::Fbm) {

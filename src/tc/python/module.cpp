@@ -331,18 +331,21 @@ NB_MODULE(tech_comper, m) {
             [](const ExpressionRef& r, const std::string& name, double frame) {
                 const graph::Knob* k = r.as<nodes::Expression>().knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
+                if (k->kind() == graph::KnobKind::Text) return nb::object(nb::str(k->text().c_str()));
                 std::vector<double> v(std::size_t(k->components()));
                 k->values(frame, v);
                 return numbersOut(v);
             },
-            "name"_a, "frame"_a = 1.0, "A param's value at a frame: a float, or a list for vectors, matrices, arrays, cameras")
+            "name"_a, "frame"_a = 1.0,
+            "A param's value at a frame: a float, a list for vectors, matrices, arrays, cameras, or a colorspace's name (str; '' = the default)")
         .def(
             "set",
             [](ExpressionRef& r, const std::string& name, nb::handle value) {
-                r.as<nodes::Expression>().setParam(name, numbers(value));
+                if (nb::isinstance<nb::str>(value)) r.as<nodes::Expression>().setParamText(name, nb::cast<std::string>(value));
+                else r.as<nodes::Expression>().setParam(name, numbers(value));
                 r.g->edited();
             },
-            "name"_a, "value"_a, "Sets a param to a constant (removes its animation)")
+            "name"_a, "value"_a, "Sets a param to a constant (removes its animation); a colorspace param takes a name (str)")
         .def(
             "set_key",
             [](ExpressionRef& r, const std::string& name, double frame, nb::handle value, const std::string& interp) {

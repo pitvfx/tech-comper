@@ -10,8 +10,9 @@
 namespace tc::graph {
 
 // How a knob's numbers are read. Values are stored and animated as doubles; Int and Bool knobs
-// round when read (an animated int steps at the halfway point between keys).
-enum class KnobKind : std::uint8_t { Real, Int, Bool };
+// round when read (an animated int steps at the halfway point between keys). Text knobs hold one
+// string instead (a colorspace's name): no components, not animatable.
+enum class KnobKind : std::uint8_t { Real, Int, Bool, Text };
 
 // A named parameter with N numeric components, each a constant or an animation curve: gain (1),
 // a position (2), a colour (4), a camera matrix per frame (189). Free of any UI toolkit, so it can
@@ -36,6 +37,11 @@ public:
     bool removeKey(double frame, int i);
 
     const std::string& name() const { return name_; }
+    // Text knobs: the value, and its default.
+    const std::string& text() const { return text_; }
+    void setText(std::string text) { text_ = std::move(text); }
+    const std::string& defaultText() const { return defaultText_; }
+    void setDefaultText(std::string text) { defaultText_ = std::move(text); }
     KnobKind kind() const { return kind_; }
     int components() const { return static_cast<int>(constants_.size()); }
     std::span<const double> defaults() const { return defaults_; }
@@ -72,6 +78,7 @@ private:
     std::vector<double> defaults_;
     std::vector<double> constants_;
     std::vector<Curve> curves_;  // per component; empty = the constant
+    std::string text_, defaultText_;  // Text knobs
 };
 
 }  // namespace tc::graph

@@ -58,6 +58,9 @@ enum class BuiltinFn {
     // noise.h. Random: 1-4 scalars (any kinds) -> float in [0, 1). Noise: [p (float/double,
     // 1-3 components), seed (int)] -> p's kind. Fbm: [p, octaves (int), seed (int)].
     Random, Noise, Fbm,
+    // color_math.h: [value (vec3/vec4, float or double), op (int ColorOp), arg (int: site or
+    // standard)] -> value's type. The script's names (rgb_to_hsv, color_transform, ...) map to it.
+    ColorCall,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
@@ -68,7 +71,8 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "project", "unproject", "rotation",
     "connected",
     "random", "noise", "fbm",
+    "@color",  // not a script name: rgb_to_hsv, color_transform, ... (sema)
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Fbm) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::ColorCall) + 1);
 
 }  // namespace tc::expr

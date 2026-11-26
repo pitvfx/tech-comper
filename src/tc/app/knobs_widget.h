@@ -8,6 +8,7 @@
 
 class QGridLayout;
 class QLabel;
+class QComboBox;
 class QSlider;
 class QToolButton;
 
@@ -44,6 +45,9 @@ public:
     // For tests and tools: as if the user typed `v` into component `i`, or pressed the key button.
     bool edit(const QString& knob, int i, double v);
     bool toggleKey(const QString& knob);
+    // Colorspace params: as if the user picked `text` ("" = the default); what is shown.
+    bool editText(const QString& knob, const QString& text);
+    QString shownText(const QString& knob) const;
     // What component i shows (NaN if there is no such field).
     double shown(const QString& knob, int i) const;
     // "constant", "animated" or "key" (at the current frame).
@@ -56,6 +60,7 @@ private:
         QToolButton* key = nullptr;
         QSlider* slider = nullptr;
         std::vector<QWidget*> fields;  // QDoubleSpinBox / QSpinBox / QCheckBox, one per component
+        QComboBox* text = nullptr;     // a colorspace param: the config's colorspaces (data: the name; "" = default)
         double sliderLo = 0.0, sliderHi = 1.0;
     };
 

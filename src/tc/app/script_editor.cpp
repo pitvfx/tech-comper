@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <iterator>
 
+#include "tc/expr/color_math.h"
 #include "tc/expr/compile.h"
 #include "tc/expr/filters.h"
 #include "tc/expr/camera.h"
@@ -29,7 +30,7 @@ const QStringList& keywords() {
     return k;
 }
 const QStringList& typeNames() {
-    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "camera"};
+    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "camera", "colorspace"};
     return t;
 }
 QStringList filterNames() {
@@ -37,15 +38,19 @@ QStringList filterNames() {
     for (std::size_t i = 1; i < std::size(expr::kFilterNames); ++i) f << QString::fromUtf8(expr::kFilterNames[i].data(), int(expr::kFilterNames[i].size()));
     return f;
 }
-QStringList rotOrderNames() {
+QStringList rotOrderNames() {  // and the colour keywords: bare words, coloured alike
     QStringList o;
     for (std::string_view n : expr::kRotOrderNames) o << QString::fromUtf8(n.data(), int(n.size()));
+    for (std::string_view n : expr::kColorStandardNames) o << QString::fromUtf8(n.data(), int(n.size()));
+    o << "forward" << "inverse";
     return o;
 }
 QStringList functionNames() {
     QStringList f;
-    for (std::string_view n : expr::kBuiltinFnNames) f << QString::fromUtf8(n.data(), int(n.size()));
-    f << "write";
+    for (std::string_view n : expr::kBuiltinFnNames)
+        if (n.front() != '@') f << QString::fromUtf8(n.data(), int(n.size()));
+    for (std::string_view n : expr::kColorOpNames) f << QString::fromUtf8(n.data(), int(n.size()));
+    f << "write" << "color_transform" << "color_display";
     return f;
 }
 QStringList variableNames() {
@@ -196,6 +201,26 @@ QString ScriptEditor::signature(const QString& name) {
         {"random", "random(a[, b, c, d])  [0, 1) from up to 4 numbers, e.g. random(x, y, frame, seed)"},
         {"noise", "noise(p[, seed])  gradient noise in about [-1, 1]; p: float, vec2 or vec3"},
         {"fbm", "fbm(p, octaves[, seed])  layered noise in about [-1, 1]"},
+        {"color_transform", "color_transform(c, from, to)  OCIO: colorspaces as \"names\" or colorspace params; c vec3/vec4"},
+        {"color_display", "color_display(c, display, view, forward|inverse[, colorspace])  OCIO display/view, from (or to) the working space"},
+        {"rgb_to_hsv", "rgb_to_hsv(c)  (h 0..1, s, v)"}, {"hsv_to_rgb", "hsv_to_rgb(hsv)"},
+        {"rgb_to_hsl", "rgb_to_hsl(c)  (h 0..1, s, l)"}, {"hsl_to_rgb", "hsl_to_rgb(hsl)"},
+        {"rgb_to_hsi", "rgb_to_hsi(c)  (h 0..1, s, i)"}, {"hsi_to_rgb", "hsi_to_rgb(hsi)"},
+        {"rgb_to_cmy", "rgb_to_cmy(c)  1 - rgb"}, {"cmy_to_rgb", "cmy_to_rgb(cmy)"},
+        {"rgb_to_xyz", "rgb_to_xyz(c)  CIE XYZ D65 from the working space"}, {"xyz_to_rgb", "xyz_to_rgb(xyz)  to the working space"},
+        {"rgb_to_yxy", "rgb_to_yxy(c)  (Y, x, y)"}, {"yxy_to_rgb", "yxy_to_rgb(Yxy)"},
+        {"rgb_to_lab", "rgb_to_lab(c)  CIE L*a*b* (D65; L 0..100)"}, {"lab_to_rgb", "lab_to_rgb(lab)"},
+        {"rgb_to_lch", "rgb_to_lch(c)  (L, C, h degrees) of Lab"}, {"lch_to_rgb", "lch_to_rgb(lch)"},
+        {"rgb_to_luv", "rgb_to_luv(c)  CIE L*u*v* (D65)"}, {"luv_to_rgb", "luv_to_rgb(luv)"},
+        {"rgb_to_lchuv", "rgb_to_lchuv(c)  (L, C, h degrees) of Luv"}, {"lchuv_to_rgb", "lchuv_to_rgb(lch)"},
+        {"rgb_to_oklab", "rgb_to_oklab(c)  Oklab (L 0..1)"}, {"oklab_to_rgb", "oklab_to_rgb(lab)"},
+        {"rgb_to_oklch", "rgb_to_oklch(c)  (L, C, h degrees) of Oklab"}, {"oklch_to_rgb", "oklch_to_rgb(lch)"},
+        {"rgb_to_ycbcr", "rgb_to_ycbcr(c[, rec601|rec709|rec2020])  video range, normalised; default rec709"},
+        {"ycbcr_to_rgb", "ycbcr_to_rgb(ycbcr[, standard])"},
+        {"rgb_to_ypbpr", "rgb_to_ypbpr(c[, rec601|rec709|rec2020])  Y 0..1, Pb/Pr -0.5..0.5"},
+        {"ypbpr_to_rgb", "ypbpr_to_rgb(ypbpr[, standard])"},
+        {"rgb_to_yiq", "rgb_to_yiq(c)  NTSC YIQ"}, {"yiq_to_rgb", "yiq_to_rgb(yiq)"},
+        {"rgb_to_yuv", "rgb_to_yuv(c)  analogue YUV (BT.470)"}, {"yuv_to_rgb", "yuv_to_rgb(yuv)"},
     };
     return s.value(name);
 }

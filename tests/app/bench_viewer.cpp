@@ -236,7 +236,7 @@ TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmar
         cases.push_back({"ACES 1.0 SDR exact", cg, "sRGB - Display", "ACES 1.0 - SDR Video", true});
     }
     for (const Case& c : cases)
-        for (const auto [w, h] : {std::pair{960, 540}, std::pair{1920, 1080}}) {
+        for (const auto& [w, h] : {std::pair{960, 540}, std::pair{1920, 1080}}) {
             tc::color::Config::setCurrent(c.config);
             tc::app::ViewerWidget viewer(ev);
             viewer.resize(w, h);

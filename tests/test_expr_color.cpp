@@ -1,0 +1,271 @@
+#include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "tc/color/color.h"
+#include "tc/expr/color_math.h"
+#include "tc/expr/compile.h"
+#include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
+#include "tc/scene/history.h"
+#include "tc/scene/scene_file.h"
+
+using namespace tc::expr;
+using tc::color::Config;
+using tc::core::Box2i;
+using tc::graph::RenderContext;
+using tc::nodes::Expression;
+
+namespace {
+
+struct UseConfig {
+    explicit UseConfig(std::shared_ptr<const Config> c) { Config::setCurrent(std::move(c)); }
+    ~UseConfig() { Config::setCurrent(nullptr); }
+};
+
+std::shared_ptr<const Config> cgConfig() {
+    std::string error;
+    return Config::load("ocio://default", error);
+}
+
+std::string firstError(const std::string& src) {
+    const CompileResult r = compile(src, {}, {.jit = false});
+    for (const Diagnostic& d : r.diagnostics.items())
+        if (d.severity == Diagnostic::Severity::Error) return d.message;
+    return {};
+}
+
+// The script on both backends over `box`; the interpreter's pixels (REQUIREs the JIT's are the same bits).
+tc::image::ImageBuffer render(const std::string& src, Box2i box) {
+    tc::graph::Graph g;
+    auto& e = g.create<Expression>();
+    e.setFormat(box);
+    e.setClampAlpha(false);
+    const auto& d = e.setSource(src);
+    INFO(formatDiagnostics(src, d));
+    REQUIRE_FALSE(d.hasErrors());
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    e.setBackend(Backend::Interpreter);
+    auto a = ev.readRegion(&e, RenderContext{1.0}, box);
+    if (kJitAvailable) {
+        tc::render::TileCache cache2(64ull << 20);
+        tc::render::Evaluator ev2(cache2);
+        e.setBackend(Backend::Jit);
+        const auto b = ev2.readRegion(&e, RenderContext{1.0}, box);
+        for (int c = 0; c < a.channelCount(); ++c)
+            for (int y = box.y1; y < box.y2; ++y)
+                for (int x = box.x1; x < box.x2; ++x) {
+                    const float u = a.at(c, x, y), v = b.at(c, x, y);
+                    if (std::memcmp(&u, &v, sizeof u) != 0) FAIL("JIT differs at " << x << "," << y << " channel " << c << ": " << u << " vs " << v);
+                }
+    }
+    return a;
+}
+
+// colour (x, y): a spread of colours in 0..1 with some saturated ones.
+const char* kColours = "vec3 c = vec3(float(x) / 31.0, float(y) / 15.0, fract(float(x * 7 + y * 3) / 13.0));\n";
+
+}  // namespace
+
+TEST_CASE("Colour shorthands: every pair round-trips", "[expr][color]") {
+    UseConfig use(Config::builtinSrgb());
+    constexpr Box2i box{0, 0, 32, 16};
+    const std::vector<std::pair<std::string, double>> pairs = {
+        {"hsv", 1e-5}, {"hsl", 1e-5}, {"hsi", 1e-4}, {"cmy", 1e-6}, {"xyz", 1e-5}, {"yxy", 1e-5}, {"lab", 1e-4}, {"lch", 1e-4},
+        {"luv", 1e-4}, {"lchuv", 1e-4}, {"oklab", 1e-4}, {"oklch", 1e-4}, {"ycbcr", 1e-5}, {"ypbpr", 1e-5}, {"yiq", 1e-5}, {"yuv", 1e-5}};
+    for (const auto& [space, tol] : pairs) {
+        INFO(space);
+        const auto img = render(std::string(kColours) + "out.rgb = " + space + "_to_rgb(rgb_to_" + space + "(c));\nout.a = 1.0;", box);
+        double worst = 0.0;
+        for (int y = 1; y < box.y2; ++y)  // row 0: blacks (HSI / Luv of black lose hue, which is fine)
+            for (int x = 1; x < box.x2; ++x) {
+                const double c[3] = {x / 31.0, y / 15.0, std::fmod((x * 7 + y * 3) / 13.0, 1.0)};
+                for (int k = 0; k < 3; ++k) worst = std::max(worst, std::fabs(img.at(k, x, y) - c[k]));
+            }
+        CHECK(worst < tol);
+    }
+    // The double kinds and vec4 (alpha untouched) work too.
+    const auto img = render("dvec4 c = dvec4(0.2, 0.4, 0.6, 0.5);\nout = vec4(lab_to_rgb(rgb_to_lab(c)));", Box2i{0, 0, 4, 4});
+    CHECK(std::fabs(img.at(1, 1, 1) - 0.4f) < 1e-6f);
+    CHECK(img.at(3, 1, 1) == 0.5f);
+}
+
+TEST_CASE("Colour shorthands: reference values", "[expr][color]") {
+    const auto& m = Config::builtinSrgb()->xyz();
+    double M[18];
+    std::copy(m.toXyz.begin(), m.toXyz.end(), M);
+    std::copy(m.fromXyz.begin(), m.fromXyz.end(), M + 9);
+    auto at = [&](ColorOp op, std::array<double, 3> v, int standard = 1) {
+        colorMath(op, standard, M, v.data());
+        return v;
+    };
+    auto near = [](std::array<double, 3> a, std::array<double, 3> b, double tol) {
+        for (int k = 0; k < 3; ++k)
+            if (std::fabs(a[k] - b[k]) > tol) return false;
+        return true;
+    };
+    // Linear Rec.709 red, the standard references (D65).
+    CHECK(near(at(ColorOp::RgbToXyz, {1, 0, 0}), {0.4124, 0.2126, 0.0193}, 1e-3));
+    CHECK(near(at(ColorOp::RgbToLab, {1, 1, 1}), {100, 0, 0}, 1e-3));
+    CHECK(near(at(ColorOp::RgbToLab, {1, 0, 0}), {53.24, 80.09, 67.20}, 0.05));
+    CHECK(near(at(ColorOp::RgbToLuv, {1, 0, 0}), {53.24, 175.01, 37.76}, 0.1));
+    CHECK(near(at(ColorOp::RgbToOklab, {1, 0, 0}), {0.62796, 0.22486, 0.12585}, 2e-4));
+    CHECK(near(at(ColorOp::RgbToOklab, {1, 1, 1}), {1, 0, 0}, 2e-4));
+    CHECK(near(at(ColorOp::RgbToYxy, {1, 1, 1}), {1, 0.3127, 0.3290}, 1e-4));
+    CHECK(near(at(ColorOp::RgbToHsv, {1, 0, 0}), {0, 1, 1}, 1e-12));
+    CHECK(near(at(ColorOp::RgbToHsv, {0, 0, 1}), {2.0 / 3.0, 1, 1}, 1e-12));
+    CHECK(near(at(ColorOp::RgbToHsl, {1, 0, 0}), {0, 1, 0.5}, 1e-12));
+    CHECK(near(at(ColorOp::RgbToYpbpr, {1, 0, 0}), {0.2126, -0.114572, 0.5}, 1e-5));
+    CHECK(near(at(ColorOp::RgbToYpbpr, {1, 0, 0}, 0), {0.299, -0.168736, 0.5}, 1e-5));
+    CHECK(near(at(ColorOp::RgbToYcbcr, {1, 1, 1}), {235.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0}, 1e-9));
+    CHECK(near(at(ColorOp::RgbToYiq, {1, 0, 0}), {0.299, 0.595716, 0.211456}, 1e-6));
+    CHECK(near(at(ColorOp::RgbToCmy, {0.25, 0.5, 1}), {0.75, 0.5, 0}, 1e-12));
+    const auto lch = at(ColorOp::RgbToLch, {1, 0, 0});
+    CHECK(std::fabs(lch[1] - std::hypot(80.09, 67.20)) < 0.1);
+    CHECK(std::fabs(lch[2] - 39.999) < 0.05);  // degrees
+}
+
+TEST_CASE("Colour: the working space's XYZ matrix comes from the config", "[expr][color]") {
+    if (!tc::color::kOcioAvailable) return;
+    const auto cg = cgConfig();
+    REQUIRE(cg);
+    const auto& m = cg->xyz();
+    CHECK_THAT(m.note, Catch::Matchers::ContainsSubstring("aces_interchange"));
+    // ACEScg white (D60) lands on D65 white (Bradford-adapted).
+    const double w[3] = {m.toXyz[0] + m.toXyz[1] + m.toXyz[2], m.toXyz[3] + m.toXyz[4] + m.toXyz[5], m.toXyz[6] + m.toXyz[7] + m.toXyz[8]};
+    CHECK(std::fabs(w[0] - 0.3127 / 0.3290) < 1e-3);
+    CHECK(std::fabs(w[1] - 1.0) < 1e-4);
+    CHECK(std::fabs(w[2] - (1 - 0.3127 - 0.3290) / 0.3290) < 1e-3);
+    // Lab of Rec.709 red is the same whatever space it arrives in.
+    UseConfig use(cg);
+    const auto img = render("vec3 c = color_transform(vec3(1.0, 0.0, 0.0), \"Linear Rec.709 (sRGB)\", \"ACEScg\");\nout.rgb = rgb_to_lab(c);", Box2i{0, 0, 2, 2});
+    CHECK(std::fabs(img.at(0, 0, 0) - 53.24f) < 0.1f);
+    CHECK(std::fabs(img.at(1, 0, 0) - 80.09f) < 0.2f);
+    CHECK(std::fabs(img.at(2, 0, 0) - 67.20f) < 0.2f);
+}
+
+TEST_CASE("color_transform and color_display: OCIO's processors, colorspace params", "[expr][color]") {
+    {  // The built-in config: sRGB <-> linear.
+        UseConfig use(Config::builtinSrgb());
+        const auto img = render("out.rgb = color_transform(vec3(0.5, 0.25, 1.0), \"sRGB\", \"linear\");", Box2i{0, 0, 2, 2});
+        CHECK(std::fabs(img.at(0, 0, 0) - float(tc::color::srgbToLinear(0.5))) < 1e-6f);
+        CHECK(std::fabs(img.at(1, 0, 0) - float(tc::color::srgbToLinear(0.25))) < 1e-6f);
+    }
+    if (!tc::color::kOcioAvailable) return;
+    const auto cg = cgConfig();
+    REQUIRE(cg);
+    UseConfig use(cg);
+    float r = 0.18f, g = 0.5f, b = 0.9f;
+    cg->processor("ACEScg", "sRGB Encoded Rec.709 (sRGB)").apply(&r, &g, &b, 1);
+    const auto img = render("out.rgb = color_transform(vec3(0.18, 0.5, 0.9), \"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");", Box2i{0, 0, 2, 2});
+    CHECK(std::fabs(img.at(0, 1, 1) - r) < 1e-6f);
+    CHECK(std::fabs(img.at(2, 1, 1) - b) < 1e-6f);
+    // A display and back (Un-tone-mapped inverts).
+    const auto round = render(std::string(kColours) + "vec3 d = color_display(c * 0.8, \"sRGB - Display\", \"Un-tone-mapped\", forward);\n"
+                                                      "out.rgb = color_display(d, \"sRGB - Display\", \"Un-tone-mapped\", inverse);",
+                              Box2i{0, 0, 32, 16});
+    double worst = 0.0;
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 32; ++x) worst = std::max(worst, std::fabs(round.at(1, x, y) - 0.8 * y / 15.0));
+    CHECK(worst < 1e-4);
+    float dr = 0.18f, dg = 0.18f, db = 0.18f;
+    cg->displayProcessor("sRGB - Display", "ACES 1.0 - SDR Video").apply(&dr, &dg, &db, 1);
+    const auto disp = render("out.rgb = color_display(vec3(0.18), \"sRGB - Display\", \"ACES 1.0 - SDR Video\", forward);", Box2i{0, 0, 2, 2});
+    CHECK(std::fabs(disp.at(0, 0, 0) - dr) < 1e-6f);
+
+    // A colorspace param: the knob, its default, edits (re-render), scenes and undo.
+    tc::graph::Graph gr;
+    auto& e = gr.create<Expression>();
+    e.setFormat(Box2i{0, 0, 4, 4});
+    REQUIRE(e.setSource("param colorspace src = \"sRGB Encoded Rec.709 (sRGB)\" \"Source\";\nout.rgb = color_transform(vec3(0.5), src, \"Linear Rec.709 (sRGB)\");").empty());
+    tc::graph::Knob* k = e.knob("src");
+    REQUIRE(k);
+    CHECK(k->kind() == tc::graph::KnobKind::Text);
+    CHECK(k->text() == "sRGB Encoded Rec.709 (sRGB)");
+    CHECK(k->hints().typeName == "colorspace");
+    CHECK(k->hints().label == "Source");
+    tc::render::TileCache cache(16ull << 20);
+    tc::render::Evaluator ev(cache);
+    const RenderContext ctx{1.0};
+    CHECK(std::fabs(ev.sample(e, ctx, 1, 1, "rgba.red") - 0.214041f) < 1e-5f);
+    const auto key = ev.nodeHash(e, ctx);
+    tc::scene::History h(gr);
+    e.setParamText("src", "Linear Rec.709 (sRGB)");
+    h.commit();
+    CHECK(ev.nodeHash(e, ctx) != key);
+    CHECK(std::fabs(ev.sample(e, ctx, 1, 1, "rgba.red") - 0.5f) < 1e-6f);
+    const std::string text = tc::scene::save(gr);
+    CHECK(text.find("\"text\": \"Linear Rec.709 (sRGB)\"") != std::string::npos);
+    tc::graph::Graph g2;
+    REQUIRE(tc::scene::load(text, g2).ok);
+    CHECK(static_cast<Expression*>(g2.nodes()[0])->knob("src")->text() == "Linear Rec.709 (sRGB)");
+    REQUIRE(h.undo());
+    CHECK(e.knob("src")->text() == "sRGB Encoded Rec.709 (sRGB)");
+    CHECK_THROWS(e.setParamText("nope", "x"));
+    e.setParamText("src", "Nope");
+    CHECK_THROWS_WITH(ev.sample(e, ctx, 1, 1, "rgba.red"), Catch::Matchers::ContainsSubstring("no colorspace 'Nope'"));
+}
+
+TEST_CASE("Colour functions: messages", "[expr][color]") {
+    if (!tc::color::kOcioAvailable) return;
+    UseConfig use(cgConfig());
+    CHECK_THAT(firstError("out.rgb = color_transform(vec3(1.0), \"sRGB Encoded Rec.709\", \"ACEScg\");"),
+               Catch::Matchers::Equals("the colorspace to convert from: no colorspace 'sRGB Encoded Rec.709' in the OCIO config (ocio://default); "
+                                       "did you mean 'sRGB Encoded Rec.709 (sRGB)'?"));
+    CHECK_THAT(firstError("float t = 1.0;\nout.rgb = color_transform(vec3(1.0), t, \"ACEScg\");"),
+               Catch::Matchers::StartsWith("the colorspace to convert from is a colorspace: its name in quotes"));
+    CHECK_THAT(firstError("out.rgb = \"ACEScg\";"), Catch::Matchers::StartsWith("text in quotes only names a colorspace"));
+    CHECK_THAT(firstError("out.rgb = color_display(vec3(1.0), \"sRGB - Display\", \"ACES\", forward);"),
+               Catch::Matchers::StartsWith("the display 'sRGB - Display' has no view 'ACES'; did you mean 'ACES 1.0 - SDR Video'?"));
+    CHECK_THAT(firstError("out.rgb = color_display(vec3(1.0), \"sRGB\", \"Raw\", forward);"), Catch::Matchers::StartsWith("no display 'sRGB'"));
+    CHECK_THAT(firstError("out.rgb = color_display(vec3(1.0), \"sRGB - Display\", \"Raw\", backwards);"),
+               Catch::Matchers::StartsWith("the direction of 'color_display' is forward"));
+    CHECK_THAT(firstError("param colorspace src;\nout.rgb = vec3(src);"), Catch::Matchers::StartsWith("'src' is a colorspace, not a value"));
+    CHECK_THAT(firstError("param colorspace src;\nout.rgb = color_transform(vec3(src@(1)), src, src);"), Catch::Matchers::ContainsSubstring("no @(...)"));
+    CHECK_THAT(firstError("param colorspace src = \"nope\";\nout = in;"), Catch::Matchers::StartsWith("the default of 'src': no colorspace 'nope'"));
+    CHECK_THAT(firstError("param colorspace src = 1.0;\nout = in;"), Catch::Matchers::StartsWith("a colorspace param's default is a colorspace's name in quotes"));
+    CHECK_THAT(firstError("out.rgb = rgb_to_hsv(vec2(1.0)).xyy;"), Catch::Matchers::StartsWith("'rgb_to_hsv' takes a colour: a vec3 or vec4"));
+    CHECK_THAT(firstError("out.rgb = rgb_to_ycbcr(vec3(1.0), rec999);"), Catch::Matchers::StartsWith("the standard of 'rgb_to_ycbcr' is rec601"));
+    CHECK_THAT(firstError("out.rgb = rgb_to_hsv(vec3(1.0), rec601);"), Catch::Matchers::StartsWith("'rgb_to_hsv' takes one colour"));
+    CHECK_THAT(firstError("float inverse = 1.0;\nout = vec4(inverse);"), Catch::Matchers::StartsWith("'inverse' is a colour keyword"));
+    CHECK(firstError("input A;\nparam colorspace src;\nparam colorspace dst = \"ACEScct\";\nvec4 c = in;\n"
+                     "out = color_transform(c, src, dst);\nout.rgb = rgb_to_oklch(color_display(c.rgb, \"sRGB - Display\", \"Raw\", inverse, dst));")
+              .empty());
+}
+
+TEST_CASE("Colour functions cost at 1080p", "[!benchmark][expr][color]") {
+    const auto cg = cgConfig();
+    if (!cg) return;
+    UseConfig use(cg);
+    constexpr Box2i hd{0, 0, 1920, 1080};
+    tc::graph::Graph g;
+    tc::render::TileCache cache(1ull << 30);
+    tc::render::Evaluator ev(cache);
+    const char* scripts[][2] = {
+        {"plain", "param float k = 1.0;\nout = vec4(float(x) / 1920.0 * k, float(y) / 1080.0, 0.25, 1.0);"},
+        {"rgb_to_hsv", "param float k = 1.0;\nout.rgb = rgb_to_hsv(vec3(float(x) / 1920.0 * k, float(y) / 1080.0, 0.25));"},
+        {"rgb_to_lab", "param float k = 1.0;\nout.rgb = rgb_to_lab(vec3(float(x) / 1920.0 * k, float(y) / 1080.0, 0.25));"},
+        {"rgb_to_oklch", "param float k = 1.0;\nout.rgb = rgb_to_oklch(vec3(float(x) / 1920.0 * k, float(y) / 1080.0, 0.25));"},
+        {"color_transform ACEScg->sRGB tex", "param float k = 1.0;\nout.rgb = color_transform(vec3(float(x) / 1920.0 * k, float(y) / 1080.0, 0.25), "
+                                              "\"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");"},
+        {"color_display ACES SDR", "param float k = 1.0;\nout.rgb = color_display(vec3(float(x) / 1920.0 * k, float(y) / 1080.0, 0.25), "
+                                    "\"sRGB - Display\", \"ACES 1.0 - SDR Video\", forward);"},
+    };
+    double v = 1.0;
+    for (const auto& [name, src] : scripts) {
+        auto& e = g.create<Expression>();
+        e.setFormat(hd);
+        REQUIRE(e.setSource(src).empty());
+        BENCHMARK(name) {
+            e.setParam("k", {v += 1e-6});
+            return ev.readRegion(&e, RenderContext{1.0}, hd).at(0, 10, 10);
+        };
+    }
+}
