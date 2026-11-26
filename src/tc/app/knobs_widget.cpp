@@ -1,5 +1,7 @@
 #include "tc/app/knobs_widget.h"
 
+#include "tc/color/color.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QContextMenuEvent>
@@ -115,6 +117,28 @@ void KnobsWidget::rebuild() {
             l->setContentsMargins(0, 0, 0, 0);
             l->addWidget(new QLabel(QString("%1 x %2 (from key files or code)").arg(h.arrayLength).arg(QString::fromStdString(h.typeName))));
             row.key->setEnabled(false);
+        } else if (k.kind() == graph::KnobKind::Text) {
+            // A colorspace: the config's colorspaces, the script's default first.
+            auto* l = new QHBoxLayout(editors);
+            l->setContentsMargins(0, 0, 0, 0);
+            auto* box = new QComboBox;
+            const auto config = color::Config::current();
+            const std::string def = k.defaultText().empty() ? config->workingSpace() : k.defaultText();
+            box->addItem(QString("default (%1)").arg(QString::fromStdString(def)), QString());
+            for (const std::string& c : config->colorSpaces()) box->addItem(QString::fromStdString(c), QString::fromStdString(c));
+            box->setToolTip("A colorspace of the OCIO config (" + QString::fromStdString(config->source()) + ")");
+            const QString name = QString::fromStdString(k.name());
+            connect(box, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, name](int) {
+                Row* rr = rowFor(name);
+                if (!rr || !rr->text) return;
+                node_->aboutToChange();
+                rr->knob->setText(rr->text->currentData().toString().toStdString());
+                node_->notifyChanged();
+            });
+            l->addWidget(box, 1);
+            row.text = box;
+            row.key->setEnabled(false);  // not animatable
+            row.key->setToolTip("A colorspace isn't animatable");
         } else if (h.typeName == "camera" && k.components() == expr::kCameraComponents) {
             // translate / rotate (x y z), the rotation order, focal and haperture, labelled.
             auto* g = new QGridLayout(editors);
@@ -241,6 +265,17 @@ bool KnobsWidget::onKey(const graph::Knob& k) const {
 void KnobsWidget::updateValues() {
     for (Row& row : rows_) {
         const graph::Knob& k = *row.knob;
+        if (row.text) {
+            const QSignalBlocker block(row.text);
+            const QString t = QString::fromStdString(k.text());
+            int i = row.text->findData(t);
+            if (i < 0) {  // not in the config (a scene from elsewhere): shown so it stays visible
+                row.text->addItem(t + " (not in the config)", t);
+                i = row.text->count() - 1;
+            }
+            row.text->setCurrentIndex(i);
+            continue;
+        }
         const QString st = !k.animated() ? "constant" : onKey(k) ? "key" : "animated";
         row.key->setStyleSheet(st == "key" ? "color: #6fd0e0;" : st == "animated" ? "color: #7f9be0;" : QString());
         for (std::size_t i = 0; i < row.fields.size(); ++i) {
@@ -346,6 +381,21 @@ double KnobsWidget::shown(const QString& knob, int i) const {
 QString KnobsWidget::state(const QString& knob) const {
     for (const Row& r : rows_)
         if (QString::fromStdString(r.knob->name()) == knob) return !r.knob->animated() ? "constant" : onKey(*r.knob) ? "key" : "animated";
+    return {};
+}
+
+bool KnobsWidget::editText(const QString& knob, const QString& text) {
+    Row* r = rowFor(knob);
+    if (!r || !r->text) return false;
+    int i = r->text->findData(text);
+    if (i < 0) return false;
+    r->text->setCurrentIndex(i);
+    return true;
+}
+
+QString KnobsWidget::shownText(const QString& knob) const {
+    for (const Row& r : rows_)
+        if (r.text && QString::fromStdString(r.knob->name()) == knob) return r.text->currentData().toString();
     return {};
 }
 

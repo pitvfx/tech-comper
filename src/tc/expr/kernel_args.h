@@ -32,6 +32,10 @@ struct ExecContext {
     int height = 0;
     std::span<const InputFrames> inputs;  // one per input
     const UniformValues* uniforms = nullptr;
+    // Colour functions (KernelArgs::colorProcs, colorApply, colorMatrix): set by the host.
+    std::span<const void* const> colorProcs;
+    void (*colorApply)(const void* proc, float* rgb) = nullptr;
+    const double* colorMatrix = nullptr;
 };
 
 // Frame -> view lookup for one input: view index frameToView[f - frameBase] for
@@ -106,6 +110,12 @@ struct KernelArgs {
     const std::intptr_t* windowPlanes = nullptr;
     const std::int64_t* windowStride = nullptr;
     const std::int32_t* windowBox = nullptr;
+    // Colour functions (color_math.h): per colour site, the node's processor for this call (null:
+    // the identity), and how to apply one to three floats in place; and the working space's
+    // linear RGB -> CIE XYZ D65 matrix followed by its inverse (18 numbers, row-major).
+    const void* const* colorProcs = nullptr;
+    void (*colorApply)(const void* proc, float* rgb) = nullptr;
+    const double* colorMatrix = nullptr;
 };
 
 // One write() as recorded by a threaded scatter, replayed later per output tile with splatInto.
@@ -213,7 +223,8 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) ==
               offsetof(KernelArgs, splatF) == 216 && offsetof(KernelArgs, splatD) == 224 && offsetof(KernelArgs, zNear) == 232 &&
               offsetof(KernelArgs, depthTolerance) == 240 && offsetof(KernelArgs, splatPass) == 248 &&
               offsetof(KernelArgs, windowPlanes) == 256 && offsetof(KernelArgs, windowStride) == 264 &&
-              offsetof(KernelArgs, windowBox) == 272 && sizeof(KernelArgs) == 280);
+              offsetof(KernelArgs, windowBox) == 272 && offsetof(KernelArgs, colorProcs) == 280 &&
+              offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && sizeof(KernelArgs) == 304);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr

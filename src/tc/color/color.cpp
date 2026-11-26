@@ -154,6 +154,17 @@ void Processor::apply(float* r, float* g, float* b, std::size_t n) const {
 #endif
 }
 
+void Processor::applyPixel(float* rgb) const {
+    if (!impl_) return;
+#if defined(TC_HAS_COLOR)
+    if (impl_->cpu) {
+        impl_->cpu->applyRGB(rgb);
+        return;
+    }
+#endif
+    apply(&rgb[0], &rgb[1], &rgb[2], 1);
+}
+
 bool Processor::isBaked() const { return impl_ && impl_->builtin == Impl::Builtin::Baked; }
 
 Processor Processor::baked(int size, float lo, float hi, const ParallelFor& parallel) const {
@@ -201,6 +212,7 @@ struct Config::Impl {
 struct Config::Cache {
     std::mutex mutex;
     std::map<std::string, Processor> processors;
+    std::unique_ptr<XyzMatrices> xyz;
 };
 
 Config::Config() : cache_(std::make_unique<Cache>()) {}
@@ -418,8 +430,8 @@ Processor Config::processor(const std::string& src, const std::string& dst) cons
     return p;
 }
 
-Processor Config::displayProcessor(const std::string& display, const std::string& view) const {
-    const std::string key = "dv|" + display + "|" + view;
+Processor Config::displayProcessor(const std::string& display, const std::string& view, bool inverse, const std::string& space) const {
+    const std::string key = "dv|" + display + "|" + view + "|" + (inverse ? "inv" : "fwd") + "|" + space;
     {
         std::lock_guard lock(cache_->mutex);
         if (auto it = cache_->processors.find(key); it != cache_->processors.end()) return it->second;
@@ -428,15 +440,18 @@ Processor Config::displayProcessor(const std::string& display, const std::string
     if (!impl_) {
         if (display != kSrgb || view != "Standard")
             throw std::runtime_error("no display '" + display + "' / view '" + view + "' in the built-in sRGB config (it has sRGB / Standard)");
-        auto impl = std::make_shared<Processor::Impl>();
-        impl->builtin = Processor::Impl::Builtin::ToSrgb;
-        p = Processor(std::move(impl));
+        // The display is the sRGB curve from linear: a conversion to or from "sRGB".
+        const std::string s = space.empty() ? std::string(kLinear) : space;
+        p = inverse ? processor(kSrgb, s) : processor(s, kSrgb);
     } else {
 #if defined(TC_HAS_COLOR)
+        if (!space.empty() && !impl_->config->getColorSpace(space.c_str()))
+            throw std::runtime_error("no colorspace '" + space + "' in the OCIO config " + source_);
         auto t = OCIO::DisplayViewTransform::Create();
-        t->setSrc(OCIO::ROLE_SCENE_LINEAR);
+        t->setSrc(space.empty() ? OCIO::ROLE_SCENE_LINEAR : space.c_str());
         t->setDisplay(display.c_str());
         t->setView(view.c_str());
+        if (inverse) t->setDirection(OCIO::TRANSFORM_DIR_INVERSE);
         try {
             const auto proc = impl_->config->getProcessor(t);
             if (!proc->isNoOp()) {
@@ -452,6 +467,101 @@ Processor Config::displayProcessor(const std::string& display, const std::string
     std::lock_guard lock(cache_->mutex);
     cache_->processors.emplace(key, p);
     return p;
+}
+
+namespace {
+
+using M3 = std::array<double, 9>;
+M3 mul(const M3& a, const M3& b) {
+    M3 r{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j];
+    return r;
+}
+M3 inverse(const M3& m) {
+    const double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
+    const double A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+    const double det = a * A + b * B + c * C;
+    if (det == 0.0) throw std::runtime_error("a colour matrix isn't invertible");
+    return {A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det,
+            C / det, -(a * h - b * g) / det, (a * e - b * d) / det};
+}
+// Primaries (x, y of r, g, b) and white -> RGB to XYZ (white has Y = 1).
+M3 rgbToXyz(const double xy[8]) {
+    auto XYZ = [](double x, double y) { return std::array<double, 3>{x / y, 1.0, (1.0 - x - y) / y}; };
+    const auto r = XYZ(xy[0], xy[1]), g = XYZ(xy[2], xy[3]), b = XYZ(xy[4], xy[5]), w = XYZ(xy[6], xy[7]);
+    const M3 P{r[0], g[0], b[0], r[1], g[1], b[1], r[2], g[2], b[2]};
+    const M3 Pi = inverse(P);
+    const double s[3] = {Pi[0] * w[0] + Pi[1] * w[1] + Pi[2] * w[2], Pi[3] * w[0] + Pi[4] * w[1] + Pi[5] * w[2],
+                         Pi[6] * w[0] + Pi[7] * w[1] + Pi[8] * w[2]};
+    M3 m{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) m[i * 3 + j] = P[i * 3 + j] * s[j];
+    return m;
+}
+constexpr double kRec709[8] = {0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290};
+constexpr double kAp0[8] = {0.7347, 0.2653, 0.0, 1.0, 0.0001, -0.0770, 0.32168, 0.33767};
+// Bradford adaptation from white (x1, y1) to (x2, y2).
+M3 bradford(double x1, double y1, double x2, double y2) {
+    const M3 B{0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
+    auto cone = [&](double x, double y) {
+        const double X = x / y, Z = (1.0 - x - y) / y;
+        return std::array<double, 3>{B[0] * X + B[1] + B[2] * Z, B[3] * X + B[4] + B[5] * Z, B[6] * X + B[7] + B[8] * Z};
+    };
+    const auto s = cone(x1, y1), d = cone(x2, y2);
+    const M3 D{d[0] / s[0], 0, 0, 0, d[1] / s[1], 0, 0, 0, d[2] / s[2]};
+    return mul(inverse(B), mul(D, B));
+}
+
+}  // namespace
+
+const Config::XyzMatrices& Config::xyz() const {
+    std::lock_guard lock(cache_->mutex);
+    if (cache_->xyz) return *cache_->xyz;
+    auto m = std::make_unique<XyzMatrices>();
+    const M3 rec709 = rgbToXyz(kRec709);
+    m->toXyz = rec709;
+    m->note = "linear Rec.709 (the built-in config's working space)";
+#if defined(TC_HAS_COLOR)
+    if (impl_) {
+        m->note = "assumed linear Rec.709 (the config has no aces_interchange role or linear Rec.709 colorspace)";
+        // The working space -> `target` as a matrix, by sending the unit vectors through (and a
+        // check that it is linear).
+        auto probe = [&](const std::string& target, M3& out) {
+            try {
+                const auto proc = impl_->config->getProcessor(OCIO::ROLE_SCENE_LINEAR, target.c_str())->getDefaultCPUProcessor();
+                float v[4][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.5f, 0.25f, 0.125f}};
+                for (auto& p : v) proc->applyRGB(p);
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) out[i * 3 + j] = v[j][i];
+                for (int i = 0; i < 3; ++i) {
+                    const double lin = out[i * 3] * 0.5 + out[i * 3 + 1] * 0.25 + out[i * 3 + 2] * 0.125;
+                    if (std::fabs(lin - v[3][i]) > 1e-4 * std::max(1.0, std::fabs(lin))) return false;
+                }
+                return true;
+            } catch (const std::exception&) {
+                return false;
+            }
+        };
+        M3 w{};
+        const char* interchange = impl_->config->hasRole("aces_interchange") ? impl_->config->getColorSpace("aces_interchange")->getName() : nullptr;
+        if (interchange && probe(interchange, w)) {
+            m->toXyz = mul(bradford(kAp0[6], kAp0[7], kRec709[6], kRec709[7]), mul(rgbToXyz(kAp0), w));
+            m->note = std::string("through the aces_interchange role (") + interchange + ", AP0, Bradford D60 -> D65)";
+        } else {
+            for (const char* name : {"Linear Rec.709 (sRGB)", "lin_rec709", "Utility - Linear - sRGB", "linear"})
+                if (impl_->config->getColorSpace(name) && probe(name, w)) {
+                    m->toXyz = mul(rec709, w);
+                    m->note = std::string("through ") + name;
+                    break;
+                }
+        }
+    }
+#endif
+    m->fromXyz = inverse(m->toXyz);
+    cache_->xyz = std::move(m);
+    return *cache_->xyz;
 }
 
 }  // namespace tc::color

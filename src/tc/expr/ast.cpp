@@ -69,6 +69,7 @@ std::string dump(const Expr& e, bool types) {
     case ExprKind::IntLit: return leaf(std::to_string(e.intValue));
     case ExprKind::RealLit: return leaf(realText(e.realValue));
     case ExprKind::BoolLit: return leaf(e.boolValue ? "true" : "false");
+    case ExprKind::StringLit: return leaf("\"" + e.text + "\"");
     case ExprKind::Name: return leaf(std::string(e.name));
     case ExprKind::Unary: return list(std::string(opSpelling(e.unaryOp)), e.operands);
     case ExprKind::Binary: return list(std::string(opSpelling(e.binaryOp)), e.operands);

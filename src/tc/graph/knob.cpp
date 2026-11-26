@@ -36,6 +36,7 @@ void Knob::setKeys(double frame, std::span<const double> values, Interp interp) 
 bool Knob::removeKey(double frame, int i) { return curves_.at(static_cast<std::size_t>(i)).removeKey(frame); }
 
 void Knob::reset() {
+    text_ = defaultText_;
     constants_ = defaults_;
     for (Curve& c : curves_) c.clear();
 }
@@ -44,7 +45,7 @@ bool Knob::animated() const {
     return std::any_of(curves_.begin(), curves_.end(), [](const Curve& c) { return !c.empty(); });
 }
 
-bool Knob::isDefault() const { return !animated() && constants_ == defaults_; }
+bool Knob::isDefault() const { return !animated() && constants_ == defaults_ && text_ == defaultText_; }
 
 double Knob::read(double v) const {
     if (kind_ == KnobKind::Real) return v;

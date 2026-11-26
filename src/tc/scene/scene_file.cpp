@@ -44,6 +44,10 @@ Json box(const core::Box2i& b) { return Json(Json::Array{b.x1, b.y1, b.x2, b.y2}
 
 Json knobJson(const graph::Knob& k) {
     Json j = Json::object();
+    if (k.kind() == graph::KnobKind::Text) {  // a colorspace param
+        j.set("text", k.text());
+        return j;
+    }
     Json value = Json::array();
     for (int i = 0; i < k.components(); ++i) value.push(k.animated(i) ? k.curve(i).keys().front().value : k.value(0.0, i));
     // The constants: for animated components the stored constant isn't visible, so the first key's
@@ -172,6 +176,19 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
             graph::Knob* k = e->knob(name);
             if (!k) {
                 warnings.push_back(label + ": param '" + name + "' isn't declared by the script, dropped");
+                continue;
+            }
+            if (k->kind() == graph::KnobKind::Text || pj["text"].isString()) {
+                if (k->kind() != graph::KnobKind::Text || !pj["text"].isString()) {
+                    warnings.push_back(label + ": param '" + name + "' is " + (k->kind() == graph::KnobKind::Text ? "a colorspace in the script but numbers in the file"
+                                                                                                                 : "numbers in the script but a colorspace in the file") + "; kept the default");
+                    continue;
+                }
+                if (pj["text"].asString() != k->text()) {
+                    if (!changed) e->aboutToChange();
+                    changed = true;
+                    k->setText(pj["text"].asString());
+                }
                 continue;
             }
             const Json::Array& value = pj["value"].asArray();

@@ -85,11 +85,18 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
     for (std::size_t k = 0; k < ast.params.size(); ++k) {
         const ParamDecl& d = ast.params[k];
         ParamInfo p{std::string(d.name), d.type, d.arrayLength, {}, uniform, d.nameLoc,
-                    d.hasRange, d.hasRange ? d.rangeLo : 0.0, d.hasRange ? d.rangeHi : 1.0, d.label};
+                    d.hasRange, d.hasRange ? d.rangeLo : 0.0, d.hasRange ? d.rangeHi : 1.0, d.label, false, false, {}};
         if (d.camera) {
             p.camera = true;
             p.defaults.assign(kCameraDefaults.begin(), kCameraDefaults.end());
             uniform += static_cast<int>(std::size(kCameraMembers));
+            out.push_back(std::move(p));
+            continue;
+        }
+        if (d.colorspace) {  // a text knob: no uniform
+            p.colorspace = true;
+            p.uniform = -1;
+            if (d.init && d.init->kind == ExprKind::StringLit) p.defaultText = d.init->text;
             out.push_back(std::move(p));
             continue;
         }
@@ -156,7 +163,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         if (d.camera)  // what the node derives from the camera knob: cam.rotation, cam.position, ...
             for (std::size_t m = 0; m < std::size(kCameraMembers); ++m)
                 full.uniforms.push_back({cameraMemberName(d.name, m), cameraMemberType(m), 0, true});
-        else
+        else if (!d.colorspace)  // colorspace params are text: the node resolves them per call
             full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
     }
     // `gain@(f)`: per-frame tables of those params, plus the first frame of the tables. The names
@@ -210,6 +217,8 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->inputOptional = std::move(optional);
     p->inputArray = std::move(array);
     p->connected = std::move(connected);
+    p->colorSites = ast.colorSites;
+    p->usesColorMatrix = ast.usesColorMatrix;
     if (!atParams.empty()) {
         ParamFrames& pf = p->paramFrames;
         pf.frame0Uniform = frame0Uniform;

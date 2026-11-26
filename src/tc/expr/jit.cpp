@@ -40,6 +40,7 @@
 #endif
 
 #include "tc/expr/host.h"
+#include "tc/expr/color_math.h"
 #include "tc/expr/noise.h"
 
 namespace tc::expr {
@@ -639,6 +640,25 @@ private:
         return b.CreateCall(fnTy, callee, {first, b.getInt32(int(p.size())), seed, octaves});
     }
 
+    // ColorCall: color_math.h's colorCallF/D by address, the colour in a stack array.
+    Comps colorCall(const ir::Inst& I) {
+        const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
+        llvm::Type* t = dbl ? f64 : f32;
+        const Comps& c = operand(I, 0);
+        auto* arr = llvm::ArrayType::get(t, 4);
+        llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+        llvm::Value* buf = entry.CreateAlloca(arr);
+        for (std::size_t k = 0; k < c.size(); ++k) b.CreateStore(c[k], b.CreateConstInBoundsGEP2_32(arr, buf, 0, unsigned(k)));
+        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {ptrTo(b.getInt8Ty()), i32, i32, ptrTo(t)}, false);
+        const auto address = dbl ? reinterpret_cast<std::uint64_t>(&colorCallD) : reinterpret_cast<std::uint64_t>(&colorCallF);
+        llvm::Value* callee = b.CreateIntToPtr(b.getInt64(address), ptrTo(fnTy));
+        llvm::Value* argsPtr = b.CreateBitCast(args_, ptrTo(b.getInt8Ty()));
+        b.CreateCall(fnTy, callee, {argsPtr, operand(I, 1)[0], operand(I, 2)[0], b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)});
+        Comps r(c.size());
+        for (std::size_t k = 0; k < c.size(); ++k) r[k] = b.CreateLoad(t, b.CreateConstInBoundsGEP2_32(arr, buf, 0, unsigned(k)));
+        return r;
+    }
+
     llvm::Value* dot(const Comps& a, const Comps& c) {
         llvm::Value* s = b.CreateFMul(a[0], c[0]);
         for (std::size_t i = 1; i < a.size(); ++i) s = b.CreateFAdd(s, b.CreateFMul(a[i], c[i]));
@@ -783,6 +803,7 @@ private:
         case BuiltinFn::Connected: break;  // expanded by lowering / rewritten by sema
         case BuiltinFn::Random: return {random(I)};
         case BuiltinFn::Noise: case BuiltinFn::Fbm: return {noise(I, fn == BuiltinFn::Fbm)};
+        case BuiltinFn::ColorCall: return colorCall(I);
         }
         throw std::logic_error("JIT: unknown built-in");
     }

@@ -387,6 +387,7 @@ private:
         case ExprKind::IntLit: return constant(e->type, {static_cast<double>(e->intValue)});
         case ExprKind::RealLit: return constant(e->type, {e->realValue});
         case ExprKind::BoolLit: return constant(e->type, {e->boolValue ? 1.0 : 0.0});
+        case ExprKind::StringLit: throw std::logic_error("lower: text reached lowering (sema rewrites colour calls)");
         case ExprKind::Name:
             switch (e->ref) {
             case NameRef::Local: return readVar(e->refIndex, cur_);

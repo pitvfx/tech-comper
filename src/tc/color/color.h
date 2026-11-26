@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -27,6 +28,9 @@ public:
     bool isNoOp() const { return !impl_; }
     // In place on n pixels of planar rows (alpha untouched).
     void apply(float* r, float* g, float* b, std::size_t n) const;
+    // One pixel (rgb) in place: OCIO's single-pixel path (an image description per call costs
+    // ~1 us; this is what scripts calling color_transform per pixel use).
+    void applyPixel(float* rgb) const;
 
     // This conversion baked into a size^3 3D LUT (tetrahedral interpolation) over a log shaper
     // (ACEScct's curve: inputs from about -0.0069 to 65504; below clamps, NaN reads as 0):
@@ -99,8 +103,21 @@ public:
     // src -> dst (names or roles). Throws std::runtime_error naming an unknown colorspace.
     // Cached: a second call is a lookup.
     Processor processor(const std::string& src, const std::string& dst) const;
-    // The working space -> a display's view. Throws std::runtime_error for unknown names.
-    Processor displayProcessor(const std::string& display, const std::string& view) const;
+    // A display's view: `space` (empty: the working space) -> the display, or inverse: the
+    // display -> `space`. Throws std::runtime_error for unknown names.
+    Processor displayProcessor(const std::string& display, const std::string& view, bool inverse = false,
+                               const std::string& space = {}) const;
+
+    // The working space's linear RGB -> CIE XYZ (D65 white, Y = 1 for RGB white), and back,
+    // row-major. From the config: the working space -> its aces_interchange role (ACES2065-1,
+    // whose AP0 primaries and D60 white are known; Bradford-adapted to D65), else -> a linear
+    // Rec.709 colorspace it has, else assumed linear Rec.709 (`note` says which). The built-in
+    // config's working space is linear Rec.709.
+    struct XyzMatrices {
+        std::array<double, 9> toXyz{}, fromXyz{};
+        std::string note;  // how it was found
+    };
+    const XyzMatrices& xyz() const;
 
     struct Impl;
 

@@ -289,6 +289,14 @@ void Expression::setParam(std::string_view name, const std::vector<double>& valu
     notifyChanged();
 }
 
+void Expression::setParamText(std::string_view name, std::string text) {
+    graph::Knob& k = knobOrThrow(name);
+    if (k.kind() != graph::KnobKind::Text) throw std::invalid_argument("param '" + std::string(name) + "' isn't a colorspace (it holds numbers)");
+    aboutToChange();
+    k.setText(std::move(text));
+    notifyChanged();
+}
+
 void Expression::setParamKey(std::string_view name, double frame, const std::vector<double>& values, graph::Interp interp) {
     aboutToChange();
     knobOrThrow(name).setKeys(frame, values, interp);
@@ -298,7 +306,8 @@ void Expression::setParamKey(std::string_view name, double frame, const std::vec
 void Expression::rebuildKnobs() {
     std::vector<std::unique_ptr<graph::Knob>> next;
     for (const expr::ParamInfo& p : program_->params) {
-        const graph::KnobKind kind = p.type.scalar == expr::Scalar::Bool  ? graph::KnobKind::Bool
+        const graph::KnobKind kind = p.colorspace                         ? graph::KnobKind::Text
+                                     : p.type.scalar == expr::Scalar::Bool  ? graph::KnobKind::Bool
                                      : p.type.scalar == expr::Scalar::Int ? graph::KnobKind::Int
                                                                           : graph::KnobKind::Real;
         auto old = std::find_if(knobs_.begin(), knobs_.end(), [&](const auto& k) { return k && k->name() == p.name; });
@@ -306,16 +315,20 @@ void Expression::rebuildKnobs() {
         const bool sameShape = old != knobs_.end() && (*old)->kind() == kind &&
                                static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
                                ((*old)->hints().typeName == "camera") == p.camera;  // a dmat3 isn't a camera
-        if (sameShape && !(*old)->isDefault())
+        if (sameShape && !(*old)->isDefault()) {
             next.push_back(std::move(*old));
-        else
+            next.back()->setDefaultText(p.defaultText);
+        } else {
             next.push_back(std::make_unique<graph::Knob>(p.name, kind, p.defaults));
+            next.back()->setDefaultText(p.defaultText);
+            next.back()->setText(p.defaultText);
+        }
         graph::Knob::UiHints hints;
         hints.hasRange = p.hasRange;
         hints.rangeLo = p.rangeLo;
         hints.rangeHi = p.rangeHi;
         hints.label = p.label;
-        hints.typeName = p.camera ? "camera" : expr::typeName(p.type);
+        hints.typeName = p.camera ? "camera" : p.colorspace ? "colorspace" : expr::typeName(p.type);
         hints.rows = p.camera ? 1 : p.type.rows;
         hints.cols = p.camera ? 1 : p.type.cols;
         hints.arrayLength = p.arrayLength;
@@ -473,7 +486,10 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
     for (const auto& k : knobs_) {
         h.add(std::string_view(k->name())).add(k->components());
         for (int i = 0; i < k->components(); ++i) h.add(k->value(ctx.frame, i));
+        if (k->kind() == graph::KnobKind::Text) h.add(std::string_view(k->text()));
     }
+    // Colour functions convert through the config: another config, other pixels.
+    if (program_ && program_->usesColor()) h.add(std::string_view(color::Config::current()->id()));
     // Params read at other frames: their values at every frame of the table.
     if (program_ && program_->paramFrames.used() && knobs_.size() == program_->params.size()) {
         const auto [first, last] = paramFrameRange(ctx);
@@ -539,6 +555,41 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
         }
         exec.uniforms = &uniforms;
     }
+    // Colour functions: one processor per site, and the working space's XYZ matrices.
+    if (node.program_ && node.program_->usesColor()) {
+        const auto config = color::Config::current();
+        const auto& sites = node.program_->colorSites;
+        colorProcessors.reserve(sites.size());
+        for (const expr::ColorSite& s : sites) {
+            const std::string from = s.fromParam >= 0 ? node.colorspaceOf(s.fromParam) : s.from;
+            try {
+                if (s.display) {
+                    colorProcessors.push_back(config->displayProcessor(s.displayName, s.view, s.inverse, from));
+                } else {
+                    const std::string to = s.toParam >= 0 ? node.colorspaceOf(s.toParam) : s.to;
+                    colorProcessors.push_back(config->processor(from, to));
+                }
+            } catch (const std::exception& e) {
+                throw std::runtime_error("line " + std::to_string(s.loc.line) + ": " + e.what());
+            }
+        }
+        for (const color::Processor& p : colorProcessors) colorProcs.push_back(p.isNoOp() ? nullptr : &p);
+        exec.colorProcs = colorProcs;
+        exec.colorApply = [](const void* p, float* rgb) { static_cast<const color::Processor*>(p)->applyPixel(rgb); };
+        if (node.program_->usesColorMatrix) {
+            const auto& m = config->xyz();
+            std::copy(m.toXyz.begin(), m.toXyz.end(), colorMatrix.begin());
+            std::copy(m.fromXyz.begin(), m.fromXyz.end(), colorMatrix.begin() + 9);
+            exec.colorMatrix = colorMatrix.data();
+        }
+    }
+}
+
+std::string Expression::colorspaceOf(int param) const {
+    const std::size_t k = static_cast<std::size_t>(param);
+    std::string s = k < knobs_.size() ? knobs_[k]->text() : std::string();
+    if (s.empty() && program_ && k < program_->params.size()) s = program_->params[k].defaultText;
+    return s.empty() ? color::Config::current()->workingSpace() : s;
 }
 
 expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) const {
@@ -557,6 +608,7 @@ expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) cons
     }
     for (std::size_t k = 0; k < program_->params.size() && k < knobs_.size(); ++k) {
         const graph::Knob& knob = *knobs_[k];
+        if (program_->params[k].colorspace) continue;  // text: resolved into colour processors per call
         std::vector<double>* dst = &uniforms[static_cast<std::size_t>(program_->params[k].uniform)];
         if (program_->params[k].camera && knob.components() == expr::kCameraComponents) {
             double v[expr::kCameraComponents];

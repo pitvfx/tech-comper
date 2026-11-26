@@ -178,3 +178,24 @@ TEST_CASE("Knobs: a camera param gets translate, rotate, order, focal and hapert
     CHECK(k.state("cam") == "key");
     CHECK(e.knob("cam")->animated(tc::expr::kCamRy));
 }
+
+TEST_CASE("Knobs: a colorspace param is a menu of the config's colorspaces", "[app][knobs][color]") {
+    // The app tests run with the built-in sRGB config (main.cpp): colorspaces linear and sRGB.
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(tc::core::Box2i{0, 0, 8, 8});
+    REQUIRE(e.setSource("param colorspace src = \"sRGB\" \"Source\";\nout.rgb = color_transform(vec3(0.5), src, \"linear\");").empty());
+    tc::app::KnobsWidget k;
+    k.setNode(&e);
+    REQUIRE(k.rowCount() == 1);
+    CHECK(k.shownText("src") == "sRGB");
+    REQUIRE(k.editText("src", "linear"));
+    CHECK(e.knob("src")->text() == "linear");
+    REQUIRE(k.editText("src", ""));  // the default entry
+    CHECK(e.knob("src")->text().empty());
+    CHECK_FALSE(k.editText("src", "ACEScg"));  // not in this config
+    // A name from elsewhere stays visible.
+    e.setParamText("src", "ACEScg");
+    k.refresh();
+    CHECK(k.shownText("src") == "ACEScg");
+}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -8,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "tc/color/color.h"
 #include "tc/expr/compile.h"
 #include "tc/graph/knob.h"
 #include "tc/graph/node.h"
@@ -130,6 +132,9 @@ public:
     void setParam(std::string_view name, const std::vector<double>& values);
     void setParamKey(std::string_view name, double frame, const std::vector<double>& values,
                      graph::Interp interp = graph::Interp::Smooth);
+    // A colorspace param's value (`param colorspace src;`): a colorspace's name (empty: the
+    // default, or the working space). Throws std::invalid_argument for other params.
+    void setParamText(std::string_view name, std::string text);
 
     // Compiles. On errors the node renders black; the diagnostics say why (line:col).
     const expr::Diagnostics& setSource(std::string source);
@@ -187,8 +192,16 @@ private:
         std::vector<std::vector<int>> frames;
         std::vector<expr::InputFrames> inputs;
         expr::UniformValues uniforms;  // the host's values, then the knobs' at the frame (if any)
+        // Colour functions: a processor per colour site (kept alive for the call) and the working
+        // space's XYZ matrices, from color::Config::current().
+        std::vector<color::Processor> colorProcessors;
+        std::vector<const void*> colorProcs;
+        std::array<double, 18> colorMatrix{};
         expr::ExecContext exec;
     };
+    // A colorspace param's colorspace: its knob's text, else the script's default, else the
+    // working space.
+    std::string colorspaceOf(int param) const;
 
     static int kernelFrame(const graph::RenderContext& ctx);
     // The host's uniform values, then the knobs' at ctx's frame (param@(f) tables not included).

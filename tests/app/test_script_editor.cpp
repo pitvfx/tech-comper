@@ -13,6 +13,7 @@
 #include "tc/app/properties_panel.h"
 #include "tc/app/script_editor.h"
 #include "tc/expr/filters.h"
+#include "tc/expr/color_math.h"
 #include "tc/expr/host.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
@@ -73,7 +74,11 @@ TEST_CASE("Script editor: highlighting", "[app][editor]") {
     CHECK(colourAt(e, posOf(e, "rgb =")) != builtin);
     CHECK_FALSE(colourAt(e, posOf(e, "v =")).isValid());  // a local: plain
     // Every built-in function has a signature for completion and tooltips.
-    for (std::string_view f : tc::expr::kBuiltinFnNames) CHECK_FALSE(ScriptEditor::signature(QString::fromUtf8(f.data(), int(f.size()))).isEmpty());
+    for (std::string_view f : tc::expr::kBuiltinFnNames)
+        if (f.front() != '@') CHECK_FALSE(ScriptEditor::signature(QString::fromUtf8(f.data(), int(f.size()))).isEmpty());
+    for (std::string_view f : tc::expr::kColorOpNames) CHECK_FALSE(ScriptEditor::signature(QString::fromUtf8(f.data(), int(f.size()))).isEmpty());
+    CHECK_FALSE(ScriptEditor::signature("color_transform").isEmpty());
+    CHECK_FALSE(ScriptEditor::signature("color_display").isEmpty());
 }
 
 TEST_CASE("Script editor: live checks underline problems, with their message", "[app][editor]") {
@@ -152,7 +157,7 @@ TEST_CASE("Script editor: the script's own functions", "[app][editor]") {
     REQUIRE(e.compiles());
     CHECK(e.functionSignatures().value("luma") == "float luma(vec3 c)");
     CHECK(colourAt(e, posOf(e, "luma(vec3(1")) == colourAt(e, posOf(e, "dot")));  // coloured as a function
-    CHECK(e.completions("lu") == QStringList{"luma"});
+    CHECK(e.completions("lum") == QStringList{"luma"});
 }
 
 TEST_CASE("Script editor: completion", "[app][editor]") {

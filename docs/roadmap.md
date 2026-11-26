@@ -36,6 +36,12 @@ The sections below hold everything open, in no fixed order.
   required) and input arrays (`input plates[];`, `plates[i](x, y)`, `plates.length`; a port per
   connection). Later: several input arrays, or one not declared last; an array element's own
   default when unconnected.
+- Done 2026-11-26: colour functions (color_transform, color_display, `param colorspace`, the
+  rgb_to_* / *_to_rgb shorthands for HSV, HSL, HSI, CMY, XYZ, Yxy, Lab, LCh, Luv, LChuv, Oklab,
+  OkLCh, YCbCr, YPbPr, YIQ, YUV). Later: OCIO looks and CDLs in scripts, ICtCp / u'v',
+  display and view params (menus like colorspace), batching OCIO calls per row when a site's
+  input doesn't depend on other sites (the ACES display costs 88 ms at 1080p per pixel vs ~47
+  batched).
 - User functions, later: `out` / `inout` parameters, array parameters.
 - Knob expressions and links (`gain = other.gain * 2`).
 

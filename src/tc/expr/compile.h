@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "tc/expr/analysis.h"
+#include "tc/expr/ast.h"
 #include "tc/expr/diagnostic.h"
 #include "tc/expr/host.h"
 #include "tc/expr/interpreter.h"
@@ -34,6 +35,10 @@ struct ParamInfo {
     // `uniform` is the first of the four uniforms the node derives from them per frame
     // (cameraUniforms: rotation, position, focal, haperture, as "cam.rotation", ...). `type` is unused.
     bool camera = false;
+    // `param colorspace src = "ACEScg";`: a text knob, no uniform (uniform = -1); defaultText
+    // empty = the working space. Colour sites name it (ColorSite::fromParam / toParam).
+    bool colorspace = false;
+    std::string defaultText;
 };
 
 // `param@(f)` reads: the host fills, per call, the first frame of the tables (host uniform
@@ -81,6 +86,12 @@ struct Program {
     std::vector<ConnectedUniform> connected;
     // The script's own functions: name and signature ("float luma(vec3 c)"), in definition order.
     std::vector<std::pair<std::string, std::string>> functions;
+    // color_transform / color_display calls (sites, in order): the host prepares a processor per
+    // site per call (ExecContext::colorProcs). Param indices are into `params`.
+    std::vector<ColorSite> colorSites;
+    // A CIE shorthand reads the working space's XYZ matrix (ExecContext::colorMatrix).
+    bool usesColorMatrix = false;
+    bool usesColor() const { return usesColorMatrix || !colorSites.empty(); }
     InterpCode interp;
     std::shared_ptr<const JitKernel> jit;  // null without the JIT (or if it failed: then a warning says so)
     bool splatUsesDepth = false;           // a splat kernel with depth-tested splats: runs in two passes

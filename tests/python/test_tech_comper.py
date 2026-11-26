@@ -117,6 +117,27 @@ class ExpressionTest(unittest.TestCase):
         self.assertFalse(e.is_scatter)
 
 
+class ColorFunctionsTest(unittest.TestCase):
+    def test_colorspace_params_and_colour_functions(self):
+        tc.color.set_current(tc.color.builtin_srgb())
+        try:
+            g = tc.Graph()
+            e = g.expression('param colorspace src = "sRGB";\nout.rgb = color_transform(vec3(0.5), src, "linear");\nout.a = rgb_to_hsv(vec3(1.0, 0.0, 0.0)).y;')
+            e.check()
+            e.format = (0, 0, 4, 4)
+            self.assertEqual(e.get("src"), "sRGB")
+            r = tc.Renderer()
+            self.assertAlmostEqual(r.sample(e, 1, 1, 1), 0.2140411, places=6)
+            self.assertEqual(r.sample(e, 1, 1, 1, "rgba.alpha"), 1.0)
+            e.set("src", "linear")
+            self.assertEqual(e.get("src"), "linear")
+            self.assertAlmostEqual(r.sample(e, 1, 1, 1), 0.5, places=6)
+            with self.assertRaises(ValueError):
+                e.set("src", 1.0)  # a colorspace takes a name
+        finally:
+            tc.color.set_current(None)
+
+
 class RenderTest(unittest.TestCase):
     def setUp(self):
         self.g = tc.Graph()
