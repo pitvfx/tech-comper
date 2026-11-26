@@ -3,4 +3,5 @@ vcpkg_installed/
 CMakeUserPresets.json
 compile_commands.json
 .cache/
-test_scripts/
+test_scripts/__pycache__/
+*.pyc
