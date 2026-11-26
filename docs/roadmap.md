@@ -14,8 +14,9 @@ work started.
 4. Language: done 2026-11-25 (user functions, camera helpers, optional inputs, input arrays).
 5. Done 2026-11-26: background rendering with cancellation. The viewer renders on its own
    thread; edits cancel and wait (a strip at most, ~4 ms); slow scripts show a coarse preview
-   first; Write renders run on a worker behind the modal dialog and cancel mid-frame. Next on
-   it: prefetch frames ahead of the playhead (lower priority than interactive renders).
+   first; Write renders run on a worker behind the modal dialog and cancel mid-frame.
+   Done 2026-11-26 on top: prefetch of the timeline range into the display cache, while idle and
+   playing, preempted by interactive renders.
 6. Pipeline: undo with stable node IDs, OCIO, Python bindings.
 
 The sections below hold everything open, in no fixed order.
@@ -61,7 +62,10 @@ The sections below hold everything open, in no fixed order.
   (camera math inside `for (f ...)`) once per call, not per pixel.
 - Flat-frame caching for read-heavy scripts: measured target 1.55x on the reprojection
   (tiled reads 729 ms vs flat frames 469 ms, scalar, 1 thread); costs memory.
-- Prefetch the next frames (playback, renders) at lower priority than interactive requests.
+- Done 2026-11-26: prefetch of the timeline range (display images as viewed). Later: several
+  frames in flight at once for light kernels (memory-bound, one frame doesn't fill 12 threads),
+  prefetching tiles only so a pan or zoom after it is cheap too, a separate memory budget for
+  prefetched frames.
 - Scatter: overlap one chunk's replay with the next chunk's recording; record from JIT code
   without the call.
 - SIMD (8-wide SPMD JIT): deferred; ~1.1x on read-heavy kernels. Revisit for math-heavy float
@@ -95,5 +99,6 @@ The sections below hold everything open, in no fixed order.
   help while typing a call's arguments, go to a param's knob, find/replace.
 - Done 2026-11-26: the viewer renders in the background (cancel on edit, coarse preview first);
   Write renders on a worker thread behind the modal dialog, Cancel mid-frame.
-- Next: prefetch ahead of the playhead; a curve editor for keys; OCIO display transforms;
+- Done 2026-11-26: prefetch ahead of the playhead (timeline Prefetch checkbox).
+- Next: a curve editor for keys; OCIO display transforms;
   viewer: a zoom readout, wipes/compare.

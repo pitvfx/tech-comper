@@ -5,12 +5,14 @@
 #include <QPointF>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QWidget>
 
 #include <array>
 #include <cstdint>
 #include <list>
 #include <unordered_map>
+#include <unordered_set>
 #include <optional>
 #include <vector>
 
@@ -39,6 +41,13 @@ namespace tc::app {
 // sampled (Expression gathers), a request renders at 4x the step first (exact samples, 1/16 of the
 // pixels) and shows it, then the full step. Not while playing.
 //
+// Prefetch: while it has nothing interactive to do (kPrefetchIdleMs after the last image when
+// paused, at once while playing), it renders the frames of the prefetch range that the display
+// cache doesn't have, as the view is now, into the display cache: from the playhead in the play
+// direction (forward when paused), wrapping around, one frame at a time, until every frame is in or
+// the cache is full (it never pushes frames out). Any interactive render cancels it; playback that
+// reaches the frame being prefetched waits for that render instead of starting another.
+//
 // It renders what's visible (zoomed out, plus a margin of a quarter of the view on each side, so
 // small pans only redraw). Zoomed out it renders every step-th pixel only (step = the largest power of two,
 // up to 64, with step image pixels per screen pixel or fewer): exact pixel values of the image,
@@ -57,6 +66,7 @@ public:
     ~ViewerWidget() override;
 
     static constexpr double kCoarseAfterMs = 50.0;
+    static constexpr int kPrefetchIdleMs = 300;
     // "rendering..." shows when a render has run this long.
     static constexpr int kIndicatorMs = 150;
 
@@ -103,8 +113,19 @@ public:
     std::vector<int> cachedFrames(int first, int last) const;
     // The last refresh came from the display cache.
     bool fromCache() const { return fromCache_; }
-    // While playing, hovering doesn't render cached frames again.
-    void setPlaying(bool playing) { playing_ = playing; }
+    // While playing, hovering doesn't render cached frames again, and prefetch starts at once.
+    void setPlaying(bool playing);
+    // The prefetch order: 1 forward, -1 backwards (0: paused, forward).
+    void setPlayDirection(int direction) { playDirection_ = direction; }
+    // Frames to prefetch (first > last: none; the default).
+    void setPrefetchRange(int first, int last);
+    // On by default (it does nothing without a range).
+    void setPrefetchEnabled(bool on);
+    bool prefetchEnabled() const { return prefetchEnabled_; }
+    // A prefetch render is running or about to start.
+    bool isPrefetching() const { return prefetchInFlight_ || prefetchTimer_.isActive(); }
+    // Frames prefetched into the display cache since construction (tests, benchmarks).
+    int prefetchedFrames() const { return prefetched_; }
     void clearCache();
     const QString& message() const { return message_; }
     double renderMs() const { return renderMs_; }
@@ -120,6 +141,7 @@ public:
 Q_SIGNALS:
     void rendered();                    // after each refresh, once its final image shows (or failed)
     void hovered(const QString& info);  // pixel inspector line, under the cursor
+    void prefetched(int frame);         // a frame's image went into the display cache in the background
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -144,10 +166,22 @@ private:
         QString channel;  // the display settings the image was made with
         double exposure = 0.0, gamma = 1.0;
         core::Hash key = 0;
+        int frame = 0;  // prefetch: the frame it is of
         QString error;
         double ms = 0.0;
     };
+    struct Look {
+        QString channel;
+        double exposure = 0.0, gamma = 1.0;
+        std::array<std::uint8_t, 4097> lut{};
+    };
+    // One render of `want` at `step` and its display image (on the render thread).
+    static Result renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
+                               const core::Box2i& want, int step, const Look& look);
     void accept(Result& r);
+    void acceptPrefetch(Result& r);
+    void schedulePrefetch(int delayMs);
+    void startPrefetch();
     void clearShown();
     QString scriptMessage() const;  // "The script has errors ..." for a broken Expression, else empty
     // view / samples -> a display image with the given settings, in parallel bands.
@@ -162,6 +196,8 @@ private:
     void renderVisible(bool force = false);
     core::Hash cacheKey(double frame, int step, const core::Box2i& region) const;
     void storeInCache();
+    struct CacheEntry;
+    void store(core::Hash key, CacheEntry entry);
     // After a zoom, pan or resize: renders later in this event-loop turn if new pixels show.
     void viewChanged();
     int wantedStep() const;
@@ -191,6 +227,15 @@ private:
     int requestedStep_ = 1;         // ... at this step
     double lastFullMs_ = 0.0;       // the last full render's time (coarse first above kCoarseAfterMs)
     int coarseShown_ = 0;
+    bool prefetchEnabled_ = true;
+    int prefetchFirst_ = 1, prefetchLast_ = 0;
+    int playDirection_ = 0;
+    bool prefetchInFlight_ = false;  // a prefetch job runs (or its result is on its way)
+    bool adoptPrefetch_ = false;     // the request on screen waits for that job
+    core::Hash prefetchKey_ = 0;
+    int prefetched_ = 0;
+    std::unordered_set<core::Hash> prefetchFailed_;  // keys whose render failed: not retried
+    QTimer prefetchTimer_;
     QElapsedTimer renderClock_;
     bool rendered_ = false;  // shown_ / step_ are valid for the node and frame
     bool fromCache_ = false;  // image_ came from the display cache: view_ / samples_ are empty

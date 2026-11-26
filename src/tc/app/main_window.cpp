@@ -96,12 +96,25 @@ MainWindow::MainWindow(QWidget* parent)
     // The timeline drives the frame everywhere; playback steps once the viewer shows each frame.
     timeline_->setWaitForFrames(true);
     connect(timeline_, &Timeline::frameChanged, this, [this](int f) {
+        viewer_->viewer()->setPlayDirection(timeline_->direction());
         scene_->setFrame(f);
         properties_->setFrame(f);
         viewer_->setFrame(f);
     });
-    connect(timeline_, &Timeline::playingChanged, this, [this](bool playing) { viewer_->viewer()->setPlaying(playing); });
-    connect(timeline_, &Timeline::settingsChanged, this, [this] { setModified(true); });
+    connect(timeline_, &Timeline::playingChanged, this, [this](bool playing) {
+        viewer_->viewer()->setPlayDirection(timeline_->direction());
+        viewer_->viewer()->setPlaying(playing);
+    });
+    // Prefetch: the viewer fills the timeline's range in the background.
+    viewer_->viewer()->setPrefetchRange(timeline_->first(), timeline_->last());
+    connect(timeline_, &Timeline::settingsChanged, this, [this] {
+        viewer_->viewer()->setPrefetchRange(timeline_->first(), timeline_->last());
+        setModified(true);
+    });
+    connect(timeline_, &Timeline::prefetchToggled, viewer_->viewer(), &ViewerWidget::setPrefetchEnabled);
+    connect(viewer_->viewer(), &ViewerWidget::prefetched, this, [this] {
+        timeline_->setCachedFrames(viewer_->viewer()->cachedFrames(timeline_->first(), timeline_->last()));
+    });
     connect(viewer_->viewer(), &ViewerWidget::rendered, this, [this] {
         timeline_->frameShown();
         timeline_->setCachedFrames(viewer_->viewer()->cachedFrames(timeline_->first(), timeline_->last()));

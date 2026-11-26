@@ -3,8 +3,10 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QImage>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 
@@ -12,6 +14,7 @@
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_graph_view.h"
 #include "tc/app/node_item.h"
+#include "tc/app/timeline.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/graph.h"
@@ -227,4 +230,92 @@ TEST_CASE("Viewer renders in the background: no waiting, edits stop the render, 
     // A slow script showed a coarse preview (step 16) on the way.
     if (slow) CHECK(v.coarseShown() > coarseBefore);
     else WARN("render took " << v.renderMs() << " ms: too fast for the coarse preview");
+}
+
+namespace {
+
+// Runs the event loop until `done` or the timeout.
+template <class F>
+bool until(F done, int timeoutMs = 60000) {
+    QElapsedTimer t;
+    t.start();
+    while (!done() && t.elapsed() < timeoutMs) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    return done();
+}
+
+}  // namespace
+
+TEST_CASE("Viewer prefetch: fills the range from the playhead, wraps, follows edits, can be turned off", "[app][viewer][prefetch]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    ViewerWidget v(ev);
+    g.setEditGuard([&] { v.stopRendering(); });
+    v.resize(400, 200);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 800, 400});
+    REQUIRE(e.setSource("param float k = 1.0;\nout = vec4(float(frame) * 0.1 * k, 0.0, 0.0, 1.0);").empty());
+    std::vector<int> order;
+    QObject::connect(&v, &ViewerWidget::prefetched, [&](int f) { order.push_back(f); });
+    v.setNode(&e);
+    v.setFrame(3);
+    settle(v);
+    CHECK(order.empty());  // no range yet
+    v.setPrefetchRange(1, 6);
+    REQUIRE(until([&] { return v.cachedFrames(1, 6).size() == 6; }));
+    CHECK(order == std::vector<int>{4, 5, 6, 1, 2});  // after the playhead, wrapping
+    CHECK_FALSE(v.isPrefetching());
+    // Those frames show from the display cache, with the right pixels.
+    v.setFrame(5);
+    CHECK(v.fromCache());
+    CHECK_FALSE(v.isRendering());
+    CHECK(qRed(shown(v, 10, 10)) == srgb8(0.5));
+
+    // An edit changes every frame's key: the range fills again (backwards when playing backwards).
+    order.clear();
+    v.setPlayDirection(-1);
+    e.setParam("k", {0.5});
+    v.refresh();
+    settle(v);
+    REQUIRE(until([&] { return v.cachedFrames(1, 6).size() == 6; }));
+    CHECK(order == std::vector<int>{4, 3, 2, 1, 6});
+    v.setFrame(2);
+    CHECK(v.fromCache());
+    CHECK(qRed(shown(v, 10, 10)) == srgb8(0.1));
+
+    // Off: nothing in the background.
+    v.setPrefetchEnabled(false);
+    order.clear();
+    e.setParam("k", {0.25});
+    v.refresh();
+    settle(v);
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 2 * ViewerWidget::kPrefetchIdleMs) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    CHECK(order.empty());
+    CHECK(v.cachedFrames(1, 6) == std::vector<int>{2});
+}
+
+TEST_CASE("Prefetch in the window: the timeline's range fills while paused, then plays from the cache", "[app][viewer][prefetch][timeline]") {
+    tc::app::MainWindow window;
+    window.resize(1200, 800);
+    tc::app::Timeline* t = window.timeline();
+    tc::app::ViewerWidget* v = window.viewer()->viewer();
+    REQUIRE(v->node());
+    REQUIRE(t->prefetches());
+    t->setRange(1, 8);
+    t->setFrame(1);
+    settle(*v);
+    REQUIRE(until([&] { return v->cachedFrames(1, 8).size() == 8; }));
+    std::vector<bool> cached;
+    const auto conn = QObject::connect(v, &tc::app::ViewerWidget::rendered, [&] { cached.push_back(v->fromCache()); });
+    t->setFps(120.0);
+    t->play(1);
+    REQUIRE(until([&] { return cached.size() >= 7; }));
+    t->pause();
+    QObject::disconnect(conn);
+    CHECK(std::all_of(cached.begin(), cached.end(), [](bool c) { return c; }));
+    // The checkbox turns it off.
+    t->setPrefetch(false);
+    CHECK_FALSE(v->prefetchEnabled());
 }
