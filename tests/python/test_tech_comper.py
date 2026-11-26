@@ -1,0 +1,298 @@
+"""Tests of the tech_comper Python module (run by ctest: python -m unittest, PYTHONPATH=<build>/python).
+
+Plain unittest and memoryview: no numpy needed.
+"""
+import os
+import tempfile
+import threading
+import time
+import unittest
+
+import tech_comper as tc
+
+HAVE_IO = "Read" in tc.node_types()
+
+
+def rows(array):
+    """A 2D array as a list of rows (row 0 = the bottom, y up)."""
+    return memoryview(array).tolist()
+
+
+class GraphTest(unittest.TestCase):
+    def test_nodes_names_ids_and_removed_handles(self):
+        g = tc.Graph()
+        a = g.create("Expression")
+        b = g.create("Expression", name="grade")
+        self.assertIsInstance(a, tc.Expression)
+        self.assertEqual((a.name, b.name), ("Expression1", "grade"))
+        self.assertEqual(len(g), 2)
+        self.assertNotEqual(a.id, b.id)
+        self.assertEqual(g.find("grade"), b)
+        self.assertEqual(g.find_id(b.id), b)
+        self.assertIsNone(g.find("nope"))
+        b.name = "comp"
+        self.assertEqual(g.find_id(b.id).name, "comp")
+        with self.assertRaises(ValueError):
+            a.name = "comp"  # taken
+        a.position = (10.0, 20.5)
+        self.assertEqual(a.position, (10.0, 20.5))
+        with self.assertRaises(ValueError):
+            g.create("Blur")
+        g.remove(a)
+        self.assertFalse(a.alive)
+        with self.assertRaises(ValueError):
+            a.name  # the node is gone: an error, not a crash
+        self.assertEqual(repr(a), "<removed node>")
+        self.assertEqual(repr(b), "<Expression 'comp'>")
+        self.assertIs(b.graph, g)
+
+    def test_connections_by_name_and_index_cycles_and_input_arrays(self):
+        g = tc.Graph()
+        src = g.expression("out = vec4(1.0);")
+        comp = g.expression("input plate;\noptional input matte;\nout = plate(x, y);")
+        self.assertEqual(comp.inputs, ["plate", "matte"])
+        self.assertEqual(comp.missing_inputs, ["plate"])
+        g.connect(comp, "plate", src)
+        self.assertEqual(comp.input("plate"), src)
+        self.assertEqual(comp.input(0), src)
+        self.assertIsNone(comp.input("matte"))
+        self.assertEqual(comp.missing_inputs, [])
+        with self.assertRaises(KeyError):
+            g.connect(comp, "plates", src)
+        with self.assertRaises(IndexError):
+            g.connect(src, 0, comp)  # a generator has no inputs
+        loop = g.expression("input a;\nout = a(x, y);")
+        g.connect(loop, "a", comp)
+        with self.assertRaises(ValueError):
+            g.connect(comp, "matte", loop)  # comp -> loop -> comp
+        g.connect(comp, "plate", None)
+        self.assertIsNone(comp.input("plate"))
+        merge = g.expression("input plates[];\nvec4 s = vec4(0.0);\nfor (int i = 0; i < plates.length; i++) s += plates[i](x, y);\nout = s;")
+        self.assertEqual(merge.inputs, ["plates[0]"])
+        g.connect(merge, "plates[0]", src)
+        g.connect(merge, "plates[1]", src)
+        self.assertEqual(merge.inputs, ["plates[0]", "plates[1]", "plates[2]"])
+
+
+class ExpressionTest(unittest.TestCase):
+    def test_scripts_diagnostics_params_and_keys(self):
+        g = tc.Graph()
+        e = g.expression("out = gian;")
+        self.assertFalse(e.ok)
+        sev, line, col, msg = e.diagnostics[0]
+        self.assertEqual((sev, line, col), ("error", 1, 7))
+        self.assertIn("gian", msg)
+        with self.assertRaises(RuntimeError) as cm:
+            e.check()
+        self.assertIn("1:7", str(cm.exception))
+        e.script = "param float gain = 1.0 [0, 4];\nparam vec3 tint = vec3(1.0, 0.5, 0.25);\nout.rgb = tint * gain;"
+        e.check()
+        self.assertEqual(e.params, ["gain", "tint"])
+        self.assertEqual(e.get("gain"), 1.0)
+        self.assertEqual(e.get("tint"), [1.0, 0.5, 0.25])
+        e.set("gain", 2)
+        e.set("tint", (0.1, 0.2, 0.3))
+        self.assertAlmostEqual(e.get("tint")[2], 0.3)
+        with self.assertRaises(ValueError):
+            e.set("tint", [1.0])  # wrong count
+        with self.assertRaises(KeyError):
+            e.get("nope")
+        e.set_key("gain", 1, 0.0, "linear")
+        e.set_key("gain", 11, 10.0, "linear")
+        self.assertAlmostEqual(e.get("gain", frame=6), 5.0)
+        self.assertEqual(e.keys("gain"), [[(1.0, 0.0, "linear"), (11.0, 10.0, "linear")]])
+        with self.assertRaises(ValueError):
+            e.set_key("gain", 1, 0.0, "bezier")
+        e.set("gain", 3.0)  # a constant again
+        self.assertEqual(e.keys("gain"), [[]])
+        e.format = (0, 0, 64, 32)
+        self.assertEqual(e.format, (0, 0, 64, 32))
+        self.assertIsNone(e.frame_window)
+        e.frame_window = (-2, 2)
+        self.assertEqual(e.frame_window, (-2, 2))
+        e.frame_window = None
+        self.assertFalse(e.clamp_white)
+        e.clamp_white = True
+        self.assertTrue(e.clamp_white)
+        self.assertFalse(e.is_scatter)
+
+
+class RenderTest(unittest.TestCase):
+    def setUp(self):
+        self.g = tc.Graph()
+        self.ramp = self.g.expression("param float k = 1.0;\nout = vec4(float(x) * k, float(y), 0.5, 1.0);", name="ramp")
+        self.ramp.format = (0, 0, 300, 260)  # across tiles
+        self.r = tc.Renderer()
+
+    def test_pixels_as_arrays_row_zero_at_the_bottom(self):
+        img = self.r.render(self.ramp, 1)
+        self.assertEqual(img.bounds, (0, 0, 300, 260))
+        self.assertEqual((img.width, img.height), (300, 260))
+        self.assertEqual(img.channels, ["rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"])
+        self.assertIn("rgba.red", img)
+        red, green = rows(img["rgba.red"]), rows(img["rgba.green"])
+        self.assertEqual(len(red), 260)
+        self.assertEqual(len(red[0]), 300)
+        self.assertEqual(red[5][299], 299.0)
+        self.assertEqual(green[259][0], 259.0)  # the last row is the top (y = 259)
+        m = memoryview(img["rgba.blue"])
+        self.assertEqual((m.format, m.shape, m.strides), ("f", (260, 300), (1200, 4)))
+        self.assertEqual(img.pixel(7, 3), {"rgba.red": 7.0, "rgba.green": 3.0, "rgba.blue": 0.5, "rgba.alpha": 1.0})
+        with self.assertRaises(KeyError):
+            img["depth.Z"]
+        # An array keeps the pixels alive after the image is gone.
+        alpha = img["rgba.alpha"]
+        del img
+        self.assertEqual(rows(alpha)[100][100], 1.0)
+
+    def test_regions_samples_frames_and_knobs(self):
+        part = self.r.render(self.ramp, 1, region=(250, 10, 270, 12))
+        self.assertEqual(part.bounds, (250, 10, 270, 12))
+        self.assertEqual(rows(part["rgba.red"])[1][3], 253.0)
+        self.assertEqual(self.r.sample(self.ramp, 1, 42, 9), 42.0)
+        self.assertEqual(self.r.sample(self.ramp, 1, 42, 9, "rgba.green"), 9.0)
+        self.ramp.set("k", 2.0)
+        self.assertEqual(self.r.sample(self.ramp, 1, 42, 9), 84.0)
+        self.assertGreater(self.r.threads, 0)
+
+    def test_editing_while_another_thread_renders_raises(self):
+        slow = self.g.expression("param float k = 1.0;\nfloat s = 0.0;\nfor (int i = 0; i < 400; i++) s += sin(float(i + x));\nout = vec4(s * k);")
+        slow.format = (0, 0, 1920, 1080)
+        done = threading.Event()
+
+        def render():
+            self.r.render(slow, 1)
+            done.set()
+
+        t = threading.Thread(target=render)
+        t.start()
+        time.sleep(0.05)
+        if done.is_set():
+            t.join()
+            self.skipTest("the render finished before the edit")
+        with self.assertRaises(RuntimeError) as cm:
+            slow.set("k", 2.0)
+        self.assertIn("being rendered", str(cm.exception))
+        t.join()
+        slow.set("k", 2.0)  # fine afterwards
+
+
+class SceneAndHistoryTest(unittest.TestCase):
+    def test_scene_round_trip_keeps_ids_and_settings(self):
+        g = tc.Graph()
+        a = g.expression("param float gain = 1.0;\nout = vec4(gain);", name="a")
+        a.set("gain", 4.0)
+        b = g.expression("input src;\nout = src(x, y) * 2.0;", name="b")
+        g.connect(b, "src", a)
+        text = g.to_string()
+        h, ui, warnings = tc.scene_from_string(text)
+        self.assertEqual(warnings, [])
+        self.assertEqual(h.to_string(), text)
+        self.assertEqual(h.find("a").id, a.id)
+        self.assertEqual(h.find("b").input("src"), h.find("a"))
+        self.assertEqual(h.find("a").get("gain"), 4.0)
+        self.assertEqual(ui["range"], (1, 100))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.tcs")
+            g.save(path)
+            k, _, _ = tc.load_scene(path)
+            self.assertEqual(k.to_string(), text)
+            with self.assertRaises(RuntimeError):
+                tc.load_scene(os.path.join(d, "missing.tcs"))
+
+    def test_each_edit_is_one_step_and_with_step_groups(self):
+        g = tc.Graph()
+        h = tc.History(g)
+        with self.assertRaises(RuntimeError):
+            tc.History(g)  # one per graph
+        e = g.expression("param float k = 0.0;\nout = vec4(k);", name="e")
+        self.assertEqual(h.undo_label, "Create e")
+        e.set("k", 1.0)
+        e.set("k", 2.0)
+        self.assertEqual(h.undo_count, 3)
+        with h.step("Many"):
+            for i in range(10):
+                e.set("k", 10.0 + i)
+            e.position = (5.0, 5.0)
+        self.assertEqual(h.undo_label, "Many")
+        self.assertEqual(h.undo_count, 4)
+        self.assertTrue(h.undo())
+        self.assertEqual(e.get("k"), 2.0)
+        self.assertEqual(e.position, (0.0, 0.0))
+        self.assertTrue(h.undo())
+        self.assertEqual(e.get("k"), 1.0)
+        self.assertTrue(h.redo())
+        self.assertEqual(e.get("k"), 2.0)
+        while h.can_undo:
+            h.undo()
+        self.assertEqual(len(g), 0)
+        while h.can_redo:
+            h.redo()
+        self.assertEqual(g.find("e").get("k"), 19.0)  # everything redone, the group's last value
+        self.assertEqual(g.find("e").position, (5.0, 5.0))
+
+
+class ColorTest(unittest.TestCase):
+    def test_configs(self):
+        b = tc.color.builtin_srgb()
+        self.assertTrue(b.is_builtin)
+        self.assertEqual(b.working_space, "linear")
+        self.assertEqual(b.auto_space(False), "sRGB")
+        self.assertEqual(b.displays, ["sRGB"])
+        self.assertEqual(b.views("sRGB"), ["Standard"])
+        current = tc.color.current()
+        self.assertTrue(current.source)
+        if tc.color.ocio_available:
+            cg = tc.color.load("ocio://default")
+            self.assertEqual(cg.working_space, "ACEScg")
+            self.assertEqual(cg.role("texture_paint"), "sRGB Encoded Rec.709 (sRGB)")
+            self.assertIn("ACES 1.0 - SDR Video", cg.views(cg.default_display))
+        with self.assertRaises(RuntimeError):
+            tc.color.load("/nonexistent.ocio")
+        tc.color.set_current(b)
+        self.assertTrue(tc.color.current().is_builtin)
+        tc.color.set_current(None)
+
+
+@unittest.skipUnless(HAVE_IO, "built without file I/O")
+class FilesTest(unittest.TestCase):
+    def test_write_nodes_frames_and_reading_back(self):
+        tc.color.set_current(tc.color.builtin_srgb())
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                g = tc.Graph()
+                e = g.expression("param float gain = 1.0;\nout = vec4(0.25 * gain, float(frame), 0.0, 1.0);")
+                e.format = (0, 0, 32, 16)
+                e.set_key("gain", 1, 1.0, "linear")
+                e.set_key("gain", 3, 3.0, "linear")
+                w = g.create("Write")
+                self.assertIsInstance(w, tc.Write)
+                g.connect(w, "in", e)
+                w.path = os.path.join(d, "out.####.exr")
+                w.frames = (1, 3)
+                w.channels = ["rgba.red", "rgba.green"]
+                r = tc.Renderer()
+                files = r.write(w)
+                self.assertEqual([os.path.basename(f) for f in files], ["out.0001.exr", "out.0002.exr", "out.0003.exr"])
+                rd = g.create("Read")
+                rd.path = os.path.join(d, "out.####.exr")
+                info = rd.file_info(2)
+                self.assertEqual(info["channels"], ["rgba.red", "rgba.green"])
+                self.assertTrue(info["float"])
+                self.assertEqual(r.sample(rd, 2, 3, 3), 0.5)
+                self.assertEqual(r.sample(rd, 3, 3, 3, "rgba.green"), 3.0)
+                # Any node to a PNG: sRGB on the way out, linear again when read.
+                png = r.write_frame(e, 2, os.path.join(d, "e.####.png"))
+                p = g.create("Read")
+                p.path = png
+                self.assertEqual(p.resolved_colorspace(), "sRGB")
+                self.assertAlmostEqual(r.sample(p, 1, 0, 0), 0.5, delta=0.004)
+                with self.assertRaises(RuntimeError):
+                    w.path = ""
+                    r.write(w)
+        finally:
+            tc.color.set_current(None)
+
+
+if __name__ == "__main__":
+    unittest.main()

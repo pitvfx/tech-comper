@@ -18,3 +18,7 @@ endif()
 if(TC_BUILD_APP)
   add_subdirectory(tc/app)
 endif()
+
+if(TC_BUILD_PYTHON)
+  add_subdirectory(tc/python)
+endif()
