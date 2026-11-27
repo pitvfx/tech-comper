@@ -629,14 +629,16 @@ private:
         }
         case Op::Splat: {
             const auto& p = op(in, 0);
-            double value[4];
-            for (int i = 0; i < 4; ++i) value[i] = reg(op(in, 2))[i].d;
-            const double weight = reg(op(in, 3))->d;
-            const std::int32_t hasDepth = in.numOperands > 4 ? 1 : 0;
-            const double z = hasDepth ? reg(op(in, 4))->d : 0.0;
+            double value[kMaxSplatChannels];
+            const std::uint32_t n = in.numOperands - 4;
+            for (std::uint32_t i = 0; i < n; ++i) value[i] = reg(op(in, 4 + i))->d;
+            const double weight = reg(op(in, 2))->d;
+            const std::int32_t hasDepth = (in.imm & ir::kSplatDepth) ? 1 : 0;
+            const double z = reg(op(in, 3))->d;
+            const std::int32_t filter = ir::splatFilter(in.imm);
             // Through the pointers, as JIT code does: a threaded scatter swaps in its recorder.
-            if (p.kind == Scalar::Double) a_.splatD(&a_, in.imm, reg(p)->d, reg(op(in, 1))->d, value, weight, hasDepth, z);
-            else a_.splatF(&a_, in.imm, reg(p)->f, reg(op(in, 1))->f, value, weight, hasDepth, z);
+            if (p.kind == Scalar::Double) a_.splatD(&a_, filter, reg(p)->d, reg(op(in, 1))->d, value, weight, hasDepth, z, x_, y_);
+            else a_.splatF(&a_, filter, reg(p)->f, reg(op(in, 1))->f, value, weight, hasDepth, z, x_, y_);
             return;
         }
         case Op::Phi:

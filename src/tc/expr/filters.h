@@ -117,10 +117,11 @@ void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, 
 void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, std::int32_t n, double px, double py,
                     std::int32_t frame, std::int32_t filter, double* dst);
 
-// splat(px, py, value, weight, filter): accumulates into KernelArgs::accum. Taps outside the
-// accumulation box are dropped. For tap (i, j), in this order:
+// splat(px, py, value, weight, filter): accumulates into KernelArgs::accum. The values are the
+// numValues given, then the numPass pass channels at the source pixel (srcX, srcY), as double.
+// Taps outside the accumulation box are dropped. For tap (i, j), in this order:
 //   w = wx_i * wy_j (in the positions' type),  wd = double(w) * weight,
-//   accum[c] += wd * value[c] for c = 0..3,  accum[4] += wd
+//   accum[c] += wd * value[c] for every channel c,  weightAcc += wd
 // taps j-major, then i. A splat at a NaN or infinite position is dropped. The interpreter calls
 // these; JIT code calls them off its fast path.
 //
@@ -129,11 +130,12 @@ void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, 
 // accumulates. Pass 1: a tap accumulates only if z <= zNear + depthTolerance * |zNear|.
 // Splats without depth do nothing in pass 0 and always accumulate in pass 1.
 void splatInto(const KernelArgs* a, std::int32_t filter, float px, float py, const double* value, double weight,
-               std::int32_t hasDepth, double z);
+               std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY);
 void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, const double* value, double weight,
-               std::int32_t hasDepth, double z);
-// A recorded write() (SplatRecord, kernel_args.h) replayed exactly as splatInto would have run it.
+               std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY);
+// A recorded write() (SplatRecord, kernel_args.h) replayed exactly as splatInto would have run it;
+// `values` is the recorder's value storage (numValues + numPass per record).
 struct SplatRecord;
-void replaySplat(const KernelArgs* a, const SplatRecord& r);
+void replaySplat(const KernelArgs* a, const SplatRecord& r, const double* values);
 
 }  // namespace tc::expr

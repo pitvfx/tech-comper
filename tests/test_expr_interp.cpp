@@ -109,16 +109,31 @@ struct Fixture {
         ctx.height = 200;
         ctx.inputs = std::span<const InputFrames>(&in, 1);
         ctx.uniforms = &uniforms;
+        // Returned: rgba (in that order), the weight, zNear, then the kernel's other out channels in
+        // Function::outputs order.
+        const std::vector<std::string>& outputs = r.program->function.outputs;
+        std::vector<std::size_t> order;
+        for (const char* ch : {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"})
+            order.push_back(static_cast<std::size_t>(std::find(outputs.begin(), outputs.end(), ch) - outputs.begin()));
         auto runOn = [&](Backend backend, const ParallelFor& parallel = {}) {
-            std::vector<std::vector<double>> planes(6, std::vector<double>(static_cast<std::size_t>(target.area()), 0.0));
-            std::fill(planes[5].begin(), planes[5].end(), std::numeric_limits<double>::infinity());
+            const std::size_t n = outputs.size();
+            std::vector<std::vector<double>> acc(n + 2, std::vector<double>(static_cast<std::size_t>(target.area()), 0.0));
+            std::fill(acc[n + 1].begin(), acc[n + 1].end(), std::numeric_limits<double>::infinity());
             SplatTarget t;
             t.box = target;
             t.stride = target.width();
-            for (int c = 0; c < 5; ++c) t.planes[c] = planes[static_cast<std::size_t>(c)].data();
-            t.zNear = planes[5].data();
+            t.numValues = static_cast<int>(n);
+            for (std::size_t c = 0; c < n; ++c) t.planes.push_back(acc[c].data());
+            t.weight = acc[n].data();
+            t.zNear = acc[n + 1].data();
             t.depthTolerance = tolerance;
             executeSplat(*r.program, ctx, source, t, backend, parallel);
+            std::vector<std::vector<double>> planes;
+            for (std::size_t c : order) planes.push_back(acc[c]);
+            planes.push_back(acc[n]);
+            planes.push_back(acc[n + 1]);
+            for (std::size_t c = 0; c < n; ++c)
+                if (std::find(order.begin(), order.end(), c) == order.end()) planes.push_back(acc[c]);
             return planes;
         };
         // The threaded path (record, then replay per output tile) must match the serial one bit for
@@ -128,7 +143,7 @@ struct Fixture {
             for (int i = n - 1; i >= 0; --i) body(i);
         };
         auto requireSame = [](const std::vector<std::vector<double>>& a, const std::vector<std::vector<double>>& b, const char* what) {
-            for (std::size_t c = 0; c < 6; ++c) {
+            for (std::size_t c = 0; c < a.size(); ++c) {
                 if (std::memcmp(a[c].data(), b[c].data(), a[c].size() * sizeof(double)) == 0) continue;
                 for (std::size_t i = 0; i < a[c].size(); ++i)
                     if (std::memcmp(&a[c][i], &b[c][i], sizeof(double)) != 0)

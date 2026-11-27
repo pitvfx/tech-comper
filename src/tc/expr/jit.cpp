@@ -167,7 +167,8 @@ constexpr int64_t x1 = 0, y1 = 4, x2 = 8, y2 = 12, frame = 16, width = 20, heigh
 constexpr int64_t out = 32, rowTables = 48, outStride = 64, outX1 = 72, outY1 = 76, inputs = 80, numInputs = 88;
 constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120, zeroPlane = 128;
 constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
-constexpr int64_t accum = 152, accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
+constexpr int64_t accum = 152, weightAcc = 160, passPlanes = 168, numPass = 180, passStride = 184, passX1 = 304, passY1 = 308;
+constexpr int64_t accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
 constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248, windowPlanes = 256, windowStride = 264, windowBox = 272;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
@@ -401,8 +402,20 @@ private:
             r.views = field(bytePtr, in, off::inViews);
             inputs_.push_back(r);
         }
-        // Splat accumulators (only splat kernels have them).
-        for (int c = 0; c < 5; ++c) accum_[c] = field(bytePtr, args_, off::accum + 8 * c);
+        // Splat accumulators and pass channels (only splat kernels have them).
+        bool splats = false;
+        for (const ir::Inst& I : f_.insts) splats = splats || I.op == Op::Splat;
+        if (splats) {
+            llvm::Value* accArr = field(bytePtr, args_, off::accum);
+            for (std::size_t c = 0; c < f_.outputs.size(); ++c) accum_.push_back(element(bytePtr, accArr, b.getInt64(int64_t(c))));
+            accArr_ = accArr;
+            weightAcc_ = field(bytePtr, args_, off::weightAcc);
+            passPlanes_ = field(bytePtr, args_, off::passPlanes);
+            numPass_ = field(i32, args_, off::numPass);
+            passStride_ = field(i64, args_, off::passStride);
+            passX1_ = field(i32, args_, off::passX1);
+            passY1_ = field(i32, args_, off::passY1);
+        }
         accStride_ = field(i64, args_, off::accStride);
         accX1_ = field(i32, args_, off::accX1);
         accY1_ = field(i32, args_, off::accY1);
@@ -1238,9 +1251,9 @@ private:
     // Accumulator loads are not invariant: the kernel writes them.
     void splat(const ir::Inst& I) {
         const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
-        const bool depth = I.operands.size() > 4;
+        const bool depth = (I.imm & ir::kSplatDepth) != 0;
         llvm::Type* t = dbl ? f64 : f32;
-        const auto filter = static_cast<Filter>(I.imm);
+        const auto filter = static_cast<Filter>(ir::splatFilter(I.imm));
         llvm::Value* px = operand(I, 0)[0];
         llvm::Value* py = operand(I, 1)[0];
         llvm::Value* inf = llvm::ConstantFP::getInfinity(t);
@@ -1248,7 +1261,7 @@ private:
                                       b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, py), inf));
         llvm::Value* z = nullptr;
         if (depth) {  // a NaN or infinite depth drops the splat
-            z = operand(I, 4)[0];
+            z = operand(I, 3)[0];
             go = b.CreateAnd(go, b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, z), llvm::ConstantFP::getInfinity(f64)));
         } else {  // without depth there is nothing to do in the depth pass
             go = b.CreateAnd(go, b.CreateICmpNE(splatPass_, b.getInt32(0)));
@@ -1306,27 +1319,60 @@ private:
         b.SetInsertPoint(fast);
         llvm::Value* base = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(iy0, accY1_), i64), accStride_),
                                         b.CreateSExt(b.CreateSub(ix0, accX1_), i64));
-        const Comps& value = operand(I, 2);
-        llvm::Value* weight = operand(I, 3)[0];
+        const std::size_t nv = I.operands.size() - 4;
+        llvm::Value* weight = operand(I, 2)[0];
+        auto acceptAt = [&](llvm::Value* o) -> llvm::Value* {  // depth test: a hidden tap leaves the accumulators as they are
+            if (!depth) return nullptr;
+            llvm::Value* zn = b.CreateLoad(f64, planePtr(zNear_, o));
+            return b.CreateFCmpOLE(z, b.CreateFAdd(zn, b.CreateFMul(depthTolerance_, b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, zn))));
+        };
+        auto add = [&](llvm::Value* plane, llvm::Value* o, llvm::Value* v, llvm::Value* accept) {
+            llvm::Value* p = planePtr(plane, o);
+            llvm::Value* old = b.CreateLoad(f64, p);
+            llvm::Value* sum = b.CreateFAdd(old, v);
+            b.CreateStore(accept ? b.CreateSelect(accept, sum, old) : sum, p);
+        };
+        std::vector<llvm::Value*> wds;  // per tap, j-major
         for (int j = 0; j < taps; ++j)
             for (int i = 0; i < taps; ++i) {
                 llvm::Value* w = tapWeight(i, j);
                 llvm::Value* o = offsetOf(base, i, j);
-                // Depth test: a hidden tap leaves the accumulators as they are.
-                llvm::Value* accept = nullptr;
-                if (depth) {
-                    llvm::Value* zn = b.CreateLoad(f64, planePtr(zNear_, o));
-                    accept = b.CreateFCmpOLE(z, b.CreateFAdd(zn, b.CreateFMul(depthTolerance_, b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, zn))));
-                }
+                llvm::Value* accept = acceptAt(o);
                 if (!dbl) w = b.CreateFPExt(w, f64);
                 llvm::Value* wd = b.CreateFMul(w, weight);
-                for (int c = 0; c < 5; ++c) {
-                    llvm::Value* p = planePtr(accum_[c], o);
-                    llvm::Value* old = b.CreateLoad(f64, p);
-                    llvm::Value* sum = b.CreateFAdd(old, c < 4 ? b.CreateFMul(wd, value[static_cast<std::size_t>(c)]) : wd);
-                    b.CreateStore(accept ? b.CreateSelect(accept, sum, old) : sum, p);
-                }
+                wds.push_back(wd);
+                for (std::size_t c = 0; c < nv; ++c) add(accum_[c], o, b.CreateFMul(wd, operand(I, 4 + c)[0]), accept);
+                add(weightAcc_, o, wd, accept);
             }
+        // The pass channels (the source pixel's other channels, a count known per call): a loop
+        // over them around the taps.
+        {
+            auto* head = llvm::BasicBlock::Create(C, "sp.pass", fn_);
+            auto* loop = llvm::BasicBlock::Create(C, "sp.passk", fn_);
+            auto* after = llvm::BasicBlock::Create(C, "sp.passdone", fn_);
+            llvm::Value* srcOff = b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(y_, passY1_), i64), passStride_),
+                                              b.CreateSExt(b.CreateSub(x_, passX1_), i64));
+            llvm::BasicBlock* from = b.GetInsertBlock();
+            b.CreateBr(head);
+            b.SetInsertPoint(head);
+            llvm::PHINode* k = b.CreatePHI(i32, 2, "k");
+            k->addIncoming(b.getInt32(0), from);
+            b.CreateCondBr(b.CreateICmpSLT(k, numPass_), loop, after);
+            b.SetInsertPoint(loop);
+            llvm::Value* src = element(bytePtr, passPlanes_, b.CreateSExt(k, i64));
+            llvm::Value* v = b.CreateFPExt(b.CreateLoad(f32, b.CreateBitCast(elementPtr(f32, src, srcOff), ptrTo(f32))), f64);
+            llvm::Value* plane = b.CreateLoad(bytePtr, b.CreateInBoundsGEP(bytePtr, b.CreateBitCast(accArr_, ptrTo(bytePtr)),
+                                                                            b.CreateSExt(b.CreateAdd(k, b.getInt32(int(nv))), i64)));
+            std::size_t tap = 0;
+            for (int j = 0; j < taps; ++j)
+                for (int i = 0; i < taps; ++i) {
+                    llvm::Value* o = offsetOf(base, i, j);
+                    add(plane, o, b.CreateFMul(wds[tap++], v), acceptAt(o));
+                }
+            k->addIncoming(b.CreateAdd(k, b.getInt32(1)), b.GetInsertBlock());
+            b.CreateBr(head);
+            b.SetInsertPoint(after);
+        }
         b.CreateBr(done);
 
         b.SetInsertPoint(slow);
@@ -1339,13 +1385,18 @@ private:
     void splatCall(const ir::Inst& I) {
         const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
         llvm::Type* t = dbl ? f64 : f32;
-        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, t, t, ptrTo(f64), f64, i32, f64}, false);
+        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, t, t, ptrTo(f64), f64, i32, f64, i32, i32}, false);
         llvm::Value* fn = field(ptrTo(fnTy), args_, dbl ? off::splatD : off::splatF);
-        llvm::Value* value = b.CreateBitCast(scratch(), ptrTo(f64));
-        for (int c = 0; c < 4; ++c) b.CreateStore(operand(I, 2)[static_cast<std::size_t>(c)], b.CreateInBoundsGEP(f64, value, b.getInt64(c)));
-        const bool depth = I.operands.size() > 4;
-        b.CreateCall(fnTy, fn, {args_, b.getInt32(I.imm), operand(I, 0)[0], operand(I, 1)[0], value, operand(I, 3)[0],
-                                b.getInt32(depth ? 1 : 0), depth ? operand(I, 4)[0] : llvm::ConstantFP::get(f64, 0.0)});
+        const std::size_t nv = I.operands.size() - 4;
+        if (!splatScratch_) {
+            llvm::IRBuilder<> eb(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+            splatScratch_ = eb.CreateAlloca(llvm::ArrayType::get(f64, std::max<std::size_t>(f_.outputs.size(), 1)));
+        }
+        llvm::Value* value = b.CreateBitCast(splatScratch_, ptrTo(f64));
+        for (std::size_t c = 0; c < nv; ++c) b.CreateStore(operand(I, 4 + c)[0], b.CreateInBoundsGEP(f64, value, b.getInt64(int64_t(c))));
+        const bool depth = (I.imm & ir::kSplatDepth) != 0;
+        b.CreateCall(fnTy, fn, {args_, b.getInt32(ir::splatFilter(I.imm)), operand(I, 0)[0], operand(I, 1)[0], value, operand(I, 2)[0],
+                                b.getInt32(depth ? 1 : 0), operand(I, 3)[0], x_, y_});
     }
 
     // The first sample site with the same input and channels: its channel table is identical.
@@ -1512,7 +1563,9 @@ private:
     llvm::Value* step_ = nullptr;
     llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *rowTables_;
     std::vector<llvm::Value*> out_;
-    llvm::Value* accum_[5];
+    std::vector<llvm::Value*> accum_;  // per output channel: its accumulator plane
+    llvm::Value *accArr_ = nullptr, *weightAcc_ = nullptr, *passPlanes_ = nullptr, *numPass_ = nullptr, *passStride_ = nullptr;
+    llvm::Value *passX1_ = nullptr, *passY1_ = nullptr, *splatScratch_ = nullptr;
     llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_, *splatPass_, *zNear_, *depthTolerance_;
     std::vector<Input> inputs_;
     std::vector<llvm::Value*> siteBase_, uPtr_, uLen_;

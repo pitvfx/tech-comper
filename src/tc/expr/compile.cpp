@@ -249,7 +249,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->access = analyzeAccess(p->function, full.numInputs());
     p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)
-        if (I.op == ir::Op::Splat && I.operands.size() > 4) p->splatUsesDepth = true;
+        if (I.op == ir::Op::Splat && (I.imm & ir::kSplatDepth)) p->splatUsesDepth = true;
 #if defined(TC_HAS_JIT)
     if (options.jit) {
         try {
@@ -322,8 +322,13 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
                   Backend backend, const ParallelFor& parallel) {
     if (box.empty()) return;
     if (program.host.kind != KernelKind::Splat) throw std::invalid_argument("executeSplat: not a splat kernel");
+    const std::size_t numValues = program.function.outputs.size();
+    if (target.numValues != static_cast<int>(numValues) || target.planes.size() != numValues + target.passPlanes.size() ||
+        static_cast<int>(target.planes.size()) > kMaxSplatChannels)
+        throw std::invalid_argument("executeSplat: the target needs a plane per output channel, then one per pass channel");
     for (double* p : target.planes)
-        if (!p && !target.box.empty()) throw std::invalid_argument("executeSplat: the target needs 5 planes");
+        if (!p && !target.box.empty()) throw std::invalid_argument("executeSplat: a target plane is missing");
+    if (!target.weight && !target.box.empty()) throw std::invalid_argument("executeSplat: the target needs a weight plane");
     if (backend == Backend::Jit && !program.jit) throw std::runtime_error("executeSplat: this program has no machine code");
     if (program.splatUsesDepth && !target.zNear) throw std::invalid_argument("executeSplat: depth-tested splats need a zNear plane");
     auto runCall = [&](const KernelCall& call) {
@@ -344,7 +349,14 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
             std::vector<std::uint32_t> binStart;  // [numTiles + 1]: bin b holds index[binStart[b] .. binStart[b + 1])
             std::vector<std::uint32_t> index;     // record indices grouped by bin, in record order
         };
-        const SplatTarget none;  // empty box: JIT code never accumulates inline, every write() calls out
+        // Empty box: JIT code never accumulates inline, every write() calls out (the recorder);
+        // the pass channels are still read from it.
+        SplatTarget none;
+        none.numValues = target.numValues;
+        none.planes.assign(target.planes.size(), nullptr);
+        none.passPlanes = target.passPlanes;
+        none.passBox = target.passBox;
+        none.passStride = target.passStride;
         for (int pass = program.splatUsesDepth ? 0 : 1; pass <= 1; ++pass)
             for (int cy = box.y1; cy < box.y2; cy += kSplatChunkRows) {
                 const int cy2 = std::min(cy + kSplatChunkRows, box.y2);
@@ -363,6 +375,7 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
                     band.rec.binsX = tilesX;
                     band.rec.binCounts.assign(static_cast<std::size_t>(numTiles), 0);
                     band.rec.records.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows);
+                    band.rec.values.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows * target.planes.size());
                     call.setRecorder(&band.rec);
                     runCall(call);
                     // Counting sort of the records into bins (stable: record order kept per bin); the
@@ -387,7 +400,12 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
                     KernelArgs a{};
                     const std::int64_t origin =
                         std::int64_t(tile.y1 - target.box.y1) * target.stride + (tile.x1 - target.box.x1);
-                    for (int c = 0; c < 5; ++c) a.accum[c] = target.planes[c] + origin;
+                    std::vector<double*> planes(target.planes.size());
+                    for (std::size_t c = 0; c < planes.size(); ++c) planes[c] = target.planes[c] + origin;
+                    a.accum = planes.data();
+                    a.weightAcc = target.weight + origin;
+                    a.numValues = target.numValues;
+                    a.numPass = static_cast<std::int32_t>(target.passPlanes.size());
                     a.accStride = target.stride;
                     a.accX1 = tile.x1;
                     a.accY1 = tile.y1;
@@ -398,7 +416,7 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
                     a.splatPass = pass;
                     for (const Band& band : bands)
                         for (std::uint32_t k = band.binStart[static_cast<std::size_t>(t)]; k < band.binStart[static_cast<std::size_t>(t) + 1]; ++k)
-                            replaySplat(&a, band.rec.records[band.index[k]]);
+                            replaySplat(&a, band.rec.records[band.index[k]], band.rec.values.data());
                 });
             }
         return;

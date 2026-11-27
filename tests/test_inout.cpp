@@ -167,7 +167,7 @@ TEST_CASE("in/out: errors", "[expr][out]") {
     CHECK(firstError("out = in;", 0) == "1:7 'in' is the first input at (x, y), but the script declares no inputs; declare one, e.g. 'input src;'");
     CHECK(firstError("out.rgb = vec4(1.0);") == "1:11 assigning to 'out' needs a vec3, found a vec4");
     CHECK(firstError("float v = A(x, y);") == "1:11 the initial value of 'v' needs a float, found a vec4");
-    CHECK(firstError("write(0.5, 0.5, vec4(1.0));\nout = 1.0;") == "2:1 this script writes pixels with write(...), so it can't also set 'out'");
+    CHECK(firstError("write(0.5, 0.5, vec4(1.0));\nout = 1.0;").empty());  // scatters set out too: the pixel a write adds
 }
 
 TEST_CASE("out: a channel overwritten on every path costs no read of A", "[expr][out]") {

@@ -85,14 +85,25 @@ struct KernelArgs {
                             std::int32_t, float*) = nullptr;
     void (*sampleFilteredD)(const KernelArgs*, std::int32_t, std::int32_t, std::int32_t, double, double, std::int32_t,
                             std::int32_t, double*) = nullptr;
-    // Splat kernels: accumulators r, g, b, a, weight over [accX1, accX2) x [accY1, accY2); pixel
-    // (x, y) is accum[c][(y - accY1) * accStride + (x - accX1)]. The kernel writes these.
-    double* accum[5] = {};
+    // Splat kernels: accumulators over [accX1, accX2) x [accY1, accY2), one per value channel
+    // (numValues: the kernel's out channels, Function::outputs order) then one per pass channel
+    // (numPass: the source's other channels, read from passPlanes at the source pixel), and the
+    // summed weight; pixel (x, y) is accum[c][(y - accY1) * accStride + (x - accX1)]. The kernel
+    // writes these. Pass channel k at source pixel (x, y) is
+    // passPlanes[k][(y - passY1) * passStride + (x - passX1)].
+    double* const* accum = nullptr;
+    double* weightAcc = nullptr;
+    const float* const* passPlanes = nullptr;
+    std::int32_t numValues = 0, numPass = 0;
+    std::int64_t passStride = 0;
     std::int64_t accStride = 0;
     std::int32_t accX1 = 0, accY1 = 0, accX2 = 0, accY2 = 0;
-    // The reference splat (filters.h), for JIT code: (args, filter, px, py, value, weight, hasDepth, z).
-    void (*splatF)(const KernelArgs*, std::int32_t, float, float, const double*, double, std::int32_t, double) = nullptr;
-    void (*splatD)(const KernelArgs*, std::int32_t, double, double, const double*, double, std::int32_t, double) = nullptr;
+    // The reference splat (filters.h), for JIT code: (args, filter, px, py, values (numValues),
+    // weight, hasDepth, z, source x, source y).
+    void (*splatF)(const KernelArgs*, std::int32_t, float, float, const double*, double, std::int32_t, double, std::int32_t,
+                   std::int32_t) = nullptr;
+    void (*splatD)(const KernelArgs*, std::int32_t, double, double, const double*, double, std::int32_t, double, std::int32_t,
+                   std::int32_t) = nullptr;
     // Depth-tested splats: nearest depth per accumulator pixel (+inf = none), the relative
     // tolerance, and the pass: 0 = depth pass (find zNear), 1 = accumulate.
     double* zNear = nullptr;
@@ -116,14 +127,18 @@ struct KernelArgs {
     const void* const* colorProcs = nullptr;
     void (*colorApply)(const void* proc, float* rgb) = nullptr;
     const double* colorMatrix = nullptr;
+    std::int32_t passX1 = 0, passY1 = 0;  // see passPlanes
 };
+
+// At most this many channels per write (value and pass channels together).
+inline constexpr int kMaxSplatChannels = 256;
 
 // One write() as recorded by a threaded scatter, replayed later per output tile with splatInto.
 // Positions are stored as double; isFloat says the kernel computed them (and their weights) in float.
 struct SplatRecord {
     double px = 0.0, py = 0.0;
-    double value[4] = {};
     double weight = 0.0, z = 0.0;
+    std::uint32_t valueAt = 0;  // its values (numValues + numPass) in SplatRecorder::values
     std::int32_t filter = 0;
     std::int8_t hasDepth = 0, isFloat = 0;
     // Output bins (SplatRecorder's grid) the footprint may touch, relative to the grid; bx2 < bx1
@@ -137,14 +152,22 @@ struct SplatRecorder {
     core::Box2i target;
     int binSize = 64, gx1 = 0, gy1 = 0, binsX = 0;
     std::vector<SplatRecord> records;
+    std::vector<double> values;
     std::vector<std::uint32_t> binCounts;
 };
 
-// Where a splat kernel accumulates: 5 double planes (r, g, b, a, weight) over `box`.
+// Where a splat kernel accumulates: a double plane per channel (the program's outputs, then the
+// pass channels) and the weight, over `box`; and where the pass channels come from (float planes
+// over passBox, one per pass channel, at source pixels).
 struct SplatTarget {
     core::Box2i box;
-    double* planes[5] = {};
+    std::vector<double*> planes;
+    double* weight = nullptr;
     std::int64_t stride = 0;
+    int numValues = 0;  // planes[0 .. numValues) are the program's outputs, the rest pass channels
+    std::vector<const float*> passPlanes;
+    core::Box2i passBox;
+    std::int64_t passStride = 0;
     double* zNear = nullptr;  // for kernels with depth-tested splats: a plane like the others
     double depthTolerance = 0.02;
 };
@@ -218,13 +241,15 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) ==
               offsetof(KernelArgs, uniforms) == 96 && offsetof(KernelArgs, uniformLength) == 104 &&
               offsetof(KernelArgs, channelBase) == 112 && offsetof(KernelArgs, channels) == 120 &&
               offsetof(KernelArgs, zeroPlane) == 128 && offsetof(KernelArgs, sampleFilteredF) == 136 &&
-              offsetof(KernelArgs, sampleFilteredD) == 144 && offsetof(KernelArgs, accum) == 152 &&
+              offsetof(KernelArgs, sampleFilteredD) == 144 && offsetof(KernelArgs, accum) == 152 && offsetof(KernelArgs, weightAcc) == 160 &&
+              offsetof(KernelArgs, passPlanes) == 168 && offsetof(KernelArgs, numValues) == 176 && offsetof(KernelArgs, numPass) == 180 &&
+              offsetof(KernelArgs, passStride) == 184 &&
               offsetof(KernelArgs, accStride) == 192 && offsetof(KernelArgs, accX1) == 200 && offsetof(KernelArgs, accY2) == 212 &&
               offsetof(KernelArgs, splatF) == 216 && offsetof(KernelArgs, splatD) == 224 && offsetof(KernelArgs, zNear) == 232 &&
               offsetof(KernelArgs, depthTolerance) == 240 && offsetof(KernelArgs, splatPass) == 248 &&
               offsetof(KernelArgs, windowPlanes) == 256 && offsetof(KernelArgs, windowStride) == 264 &&
               offsetof(KernelArgs, windowBox) == 272 && offsetof(KernelArgs, colorProcs) == 280 &&
-              offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && sizeof(KernelArgs) == 304);
+              offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && offsetof(KernelArgs, passX1) == 304 && sizeof(KernelArgs) == 312);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr

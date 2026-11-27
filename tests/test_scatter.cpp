@@ -223,3 +223,125 @@ TEST_CASE("Scatter: int positions write exact pixels; negative-lobe filters matc
     }
     s.splat.setMode(Expression::Mode::Normalized);
 }
+
+namespace {
+
+// rgba as RgbRamp, plus depth.Z = x * 0.01 + y and motion.u = -x.
+class AovRamp final : public tc::graph::Node {
+public:
+    explicit AovRamp(Box2i rod) : Node(0), rod_(rod) {}
+    std::string_view typeName() const override { return "test.AovRamp"; }
+    Box2i getRegionOfDefinition(const RenderContext&) const override { return rod_; }
+    tc::image::ChannelSet getChannels(const RenderContext&) const override {
+        return {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z", "motion.u"};
+    }
+    void hashParams(tc::core::Hasher& h, const RenderContext&) const override { h.add(rod_); }
+    void renderTile(const RenderContext& ctx, std::span<const tc::image::ImageBuffer>, tc::image::ImageBuffer& out) const override {
+        const Box2i& b = out.bounds();
+        for (int y = b.y1; y < b.y2; ++y)
+            for (int x = b.x1; x < b.x2; ++x) {
+                out.at(0, x, y) = float(x) + 0.5f;
+                out.at(1, x, y) = float(y);
+                out.at(2, x, y) = float(ctx.frame);
+                out.at(3, x, y) = 1.0f;
+                out.at(4, x, y) = float(x) * 0.01f + float(y);
+                out.at(5, x, y) = -float(x);
+            }
+    }
+
+private:
+    Box2i rod_;
+};
+
+struct AovScene {
+    tc::graph::Graph g;
+    AovRamp& ramp = g.create<AovRamp>(Box2i{-20, -10, 600, 300});
+    Expression& splat = g.create<Expression>();
+    tc::render::TileCache cache{512ull << 20};
+    tc::render::Evaluator ev{cache};
+    const RenderContext ctx{5.0};
+    AovScene() { splat.setInput("A", &ramp); }
+    tc::image::ImageBuffer all(tc::render::Evaluator& e) { return e.readRegion(&splat, ctx, Box2i{-20, -10, 600, 300}); }
+    tc::image::ImageBuffer all() { return all(ev); }
+};
+
+float ch(const tc::image::ImageBuffer& img, const char* name, int x, int y) {
+    const int c = img.channels().indexOf(name);
+    if (c < 0) throw std::runtime_error(std::string("no channel ") + name);
+    return img.at(c, x, y);
+}
+
+}  // namespace
+
+TEST_CASE("Scatter: write(px, py) moves the whole pixel, every channel of the source", "[splat][node]") {
+    AovScene s;
+    REQUIRE(s.splat.setSource("input A;\nwrite(x + 3, y - 1);").empty());
+    const auto out = s.all();
+    CHECK(out.channels() == tc::image::ChannelSet{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z", "motion.u",
+                                                  "write.weight", "write.depth"});
+    for (int y : {-10, 0, 150, 297})
+        for (int x : {-17, 0, 255, 256, 599}) {
+            const int sx = x - 3, sy = y + 1;
+            INFO(x << "," << y);
+            REQUIRE(ch(out, "write.weight", x, y) == 1.0f);
+            CHECK(ch(out, "rgba.red", x, y) == float(sx) + 0.5f);
+            CHECK(ch(out, "rgba.green", x, y) == float(sy));
+            CHECK(ch(out, "depth.Z", x, y) == float(sx) * 0.01f + float(sy));
+            CHECK(ch(out, "motion.u", x, y) == -float(sx));
+        }
+    CHECK(ch(out, "write.weight", -19, 100) == 0.0f);  // a hole: every channel 0
+    CHECK(ch(out, "depth.Z", -19, 100) == 0.0f);
+}
+
+TEST_CASE("Scatter: out sets what a write adds; a vec4 value replaces rgba only", "[splat][node]") {
+    AovScene s;
+    REQUIRE(s.splat.setSource("input A;\nout.id.v = 7.0;\nout.depth.Z *= 2.0;\nwrite(x + 3, y - 1);\nout.motion.u = 100.0;").empty());
+    auto out = s.all();
+    CHECK(out.channels().contains("id.v"));
+    CHECK(ch(out, "id.v", 50, 50) == 7.0f);
+    CHECK(ch(out, "depth.Z", 50, 50) == (float(47) * 0.01f + 51.0f) * 2.0f);
+    CHECK(ch(out, "motion.u", 50, 50) == -47.0f);  // set after the write: not what it added
+    CHECK(ch(out, "rgba.red", 50, 50) == 47.5f);
+
+    REQUIRE(s.splat.setSource("input A;\nwrite(x + 3, y - 1, vec4(0.25));").empty());
+    out = s.all();
+    CHECK(ch(out, "rgba.red", 50, 50) == 0.25f);
+    CHECK(ch(out, "rgba.alpha", 50, 50) == 0.25f);
+    CHECK(ch(out, "depth.Z", 50, 50) == float(47) * 0.01f + 51.0f);  // the source's other channels still move
+
+    // `out` as the value, with a weight: normalised, so the value is unchanged.
+    REQUIRE(s.splat.setSource("input A;\nwrite(x + 3, y - 1, out, 0.5);").empty());
+    out = s.all();
+    CHECK(ch(out, "write.weight", 50, 50) == 0.5f);
+    CHECK(ch(out, "motion.u", 50, 50) == -47.0f);
+}
+
+TEST_CASE("Scatter: every channel is identical across backends and thread counts", "[splat][node][threads]") {
+    AovScene s;
+    // A filtered, depth-tested write: overlapping footprints, pass channels and script channels.
+    REQUIRE(s.splat.setSource("input A;\nout.id.v = float(x % 7);\n"
+                              "write(float(x) * 0.9 + 3.3, float(y) + 0.6 + float(x % 3), in.depth.Z, out, 1.0, cubic);")
+                .empty());
+    tc::render::TileCache c1{512ull << 20};
+    tc::render::Evaluator one(c1, tc::render::EvaluatorOptions{1});
+    std::vector<tc::image::ImageBuffer> results;
+    for (auto backend : {tc::expr::Backend::Interpreter, tc::expr::Backend::Jit}) {
+        if (backend == tc::expr::Backend::Jit && !s.splat.program()->jit) continue;
+        s.splat.setBackend(backend);
+        s.cache.clear();  // the backend isn't part of the key
+        c1.clear();
+        results.push_back(s.all());
+        results.push_back(s.all(one));
+    }
+    const auto& ref = results[0];
+    REQUIRE(ref.channels().size() == 9);
+    for (std::size_t k = 1; k < results.size(); ++k)
+        for (std::size_t c = 0; c < ref.channels().size(); ++c)
+            for (int y = ref.bounds().y1; y < ref.bounds().y2; ++y) {
+                const auto* a = ref.row(int(c), y);
+                const auto* b = results[k].row(int(c), y);
+                if (std::memcmp(a, b, sizeof(float) * std::size_t(ref.bounds().width())) != 0)
+                    FAIL("result " << k << " differs in " << ref.channels()[c] << " at row " << y);
+            }
+    CHECK(ch(ref, "write.weight", 100, 60) > 0.0f);
+}

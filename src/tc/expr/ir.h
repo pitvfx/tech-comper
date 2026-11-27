@@ -38,7 +38,8 @@ enum class Op : std::uint8_t {
     Insert,                   // [v, scalar]: v with component imm replaced
     MatVec, VecMat, MatMat,   // row-major mat3 products
     Call,                     // imm = BuiltinFn
-    Splat,                    // [px, py, value (dvec4), weight (double)[, z (double)]], imm = Filter: a side effect
+    Splat,                    // [px, py, weight (double), z (double), one double per Function::outputs channel],
+                              // imm = Filter | kSplatDepth (depth-tested): a side effect
     Phi,                      // one operand per predecessor of the block, in Block::preds order
     Br,                       // -> target[0]
     CondBr,                   // [cond] -> target[0] if true, target[1] if false
@@ -56,6 +57,10 @@ inline std::int32_t packSwizzle(const std::vector<int>& comps) {
 }
 inline int swizzleCount(std::int32_t packed) { return packed & 7; }
 inline int swizzleIndex(std::int32_t packed, int i) { return (packed >> (3 + 2 * i)) & 3; }
+
+// Op::Splat's imm: the filter, plus this bit for depth-tested writes.
+inline constexpr std::int32_t kSplatDepth = 1 << 16;
+inline constexpr std::int32_t splatFilter(std::int32_t imm) { return imm & (kSplatDepth - 1); }
 
 struct Inst {
     Op op = Op::Const;

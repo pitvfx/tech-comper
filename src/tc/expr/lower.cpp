@@ -356,8 +356,22 @@ private:
             startUnreachable();
             return;
         case StmtKind::Splat: {
+            // [px, py, weight, z], then every output channel's value as double: out as it is, with
+            // rgba from the vec4 value when one was given.
+            const auto& ops = s->value->operands;
             std::vector<ValueId> args;
-            for (const Expr* a : s->value->operands) args.push_back(expr(a));
+            for (std::size_t k = 0; k < 4; ++k) args.push_back(expr(ops[k]));
+            const ValueId value = ops.size() > 4 ? expr(ops[4]) : kNone;
+            static constexpr std::string_view kRgba[] = {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+            for (const Ast::OutputChannel& o : ast_.outputs) {
+                int c = -1;
+                for (int i = 0; i < 4; ++i)
+                    if (o.name == kRgba[i]) c = i;
+                if (value != kNone && c >= 0)
+                    args.push_back(emit(Op::Extract, Type::doubleType(), {value}, s->loc, packSwizzle({c})));
+                else
+                    args.push_back(emit(Op::Convert, Type::doubleType(), {readVar(o.var, cur_)}, s->loc));
+            }
             emit(Op::Splat, Type::voidType(), std::move(args), s->loc, s->value->builtin);
             return;
         }
