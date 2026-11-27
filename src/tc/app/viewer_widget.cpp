@@ -39,7 +39,10 @@ ViewerWidget::ViewerWidget(render::Evaluator& evaluator, QWidget* parent) : QWid
     connect(&prefetchTimer_, &QTimer::timeout, this, &ViewerWidget::startPrefetch);
 }
 
-ViewerWidget::~ViewerWidget() { renderer_.stop(); }
+ViewerWidget::~ViewerWidget() {
+    if (b_) b_->renderer_.stop();
+    renderer_.stop();
+}
 
 void ViewerWidget::setNode(graph::Node* node) {
     if (node == node_) return;
@@ -128,6 +131,10 @@ bool ViewerWidget::sameLook(const Result& r) const {
 }
 
 void ViewerWidget::redisplay() {
+    if (b_ && b_->node_ && compare_ != Compare::Off) {
+        b_->copyLook(*this);
+        b_->redisplay();
+    }
     // A cached image has no pixel values to convert again: look up or render the new look.
     if (fromCache_) return renderVisible();
     rebuildDisplay();
@@ -152,6 +159,13 @@ void ViewerWidget::buildLut() {
 }
 
 void ViewerWidget::refresh() {
+    updateBox();
+    if ((fitPending_ || !userView_) && !box_.empty()) fit();
+    renderVisible();
+    syncCompare(true);
+}
+
+void ViewerWidget::updateBox() {
     message_.clear();
     box_ = {};
     if (!node_) {
@@ -181,8 +195,136 @@ void ViewerWidget::refresh() {
             message_ = QString("Render failed: %1").arg(e.what());
         }
     }
-    if ((fitPending_ || !userView_) && !box_.empty()) fit();
+}
+
+// Compare ------------------------------------------------------------------------------------
+
+void ViewerWidget::setCompareNode(graph::Node* node) {
+    if (!node) {
+        if (b_) {
+            b_->stopRendering();
+            b_->renderPending_ = false;
+            b_->node_ = nullptr;
+            b_->clearShown();
+            b_->clearCache();
+        }
+        compare_ = Compare::Off;
+        update();
+        Q_EMIT viewMoved();
+        return;
+    }
+    if (!b_) {
+        b_ = std::make_unique<ViewerWidget>(evaluator_);
+        b_->setAttribute(Qt::WA_DontShowOnScreen);
+        b_->setPrefetchEnabled(false);
+        connect(b_.get(), &ViewerWidget::rendered, this, [this] { update(); });
+    }
+    if (b_->node_ != node) {
+        b_->stopRendering();
+        b_->renderPending_ = false;
+        b_->node_ = node;
+        b_->clearShown();
+    }
+    // B never fits itself: it follows A.
+    b_->userView_ = true;
+    b_->fitPending_ = false;
+    if (compare_ == Compare::SideBySide && !userView_) fit();
+    syncCompare(true);
+    update();
+}
+
+graph::Node* ViewerWidget::compareNode() const { return b_ ? b_->node_ : nullptr; }
+
+void ViewerWidget::setCompare(Compare mode) {
+    if (mode == compare_) return;
+    const bool layout = mode == Compare::SideBySide || compare_ == Compare::SideBySide;
+    compare_ = mode;
+    // Side by side shows both images: fit them (unless the user has a view of their own).
+    if (layout && !userView_) fit();
+    syncCompare(true);
+    renderVisible();  // the visible part of A changes with the layout
+    update();
+    Q_EMIT viewMoved();
+}
+
+void ViewerWidget::setWipe(double fraction) {
+    wipe_ = std::clamp(fraction, 0.0, 1.0);
+    update();
+}
+
+void ViewerWidget::copyLook(const ViewerWidget& a) {
+    channel_ = a.channel_;
+    exposure_ = a.exposure_;
+    gamma_ = a.gamma_;
+    lut_ = a.lut_;
+    display_ = a.display_;
+    displayView_ = a.displayView_;
+    transform_ = a.transform_;
+    baked_ = a.baked_;
+    exact_ = a.exact_;
+    ocio_ = a.ocio_;
+    configId_ = a.configId_;
+}
+
+double ViewerWidget::sideOffset() const {
+    if (!b_ || !b_->node_ || box_.empty() || b_->box_.empty()) return 0.0;
+    const double gap = std::max(8.0, std::round(0.02 * box_.width()));
+    return double(box_.x2) - double(b_->box_.x1) + gap;
+}
+
+void ViewerWidget::followView(const ViewerWidget& a, double offsetX) {
+    zoom_ = a.zoom_;
+    pan_ = a.toWidget(QPointF(box_.x1 + offsetX, box_.y2));
+}
+
+void ViewerWidget::syncCompare(bool refresh) {
+    if (!b_ || !b_->node_ || compare_ == Compare::Off) return;
+    ViewerWidget& b = *b_;
+    if (b.size() != size()) b.resize(size());
+    b.copyLook(*this);
+    b.roi_ = roi_;
+    b.playing_ = playing_;
+    if (refresh || b.frame_ != frame_) {
+        b.frame_ = frame_;
+        b.updateBox();
+        b.followView(*this, compare_ == Compare::SideBySide ? sideOffset() : 0.0);
+        b.renderVisible();
+        return;
+    }
+    b.followView(*this, compare_ == Compare::SideBySide ? sideOffset() : 0.0);
+    b.viewChanged();
+}
+
+void ViewerWidget::setRoi(const core::Box2i& roi) {
+    roi_ = roi.empty() ? core::Box2i{} : roi;
     renderVisible();
+    syncCompare(true);
+    update();
+    Q_EMIT viewMoved();
+}
+
+QString ViewerWidget::zoomText() const {
+    auto number = [](double v) {
+        const double r = std::round(v * 10.0) / 10.0;
+        return r == std::round(r) ? QString::number(qint64(std::llround(r))) : QString::number(r, 'f', 1);
+    };
+    if (zoom_ >= 1.0 - 1e-9) return number(zoom_) + ":1";
+    return "1:" + number(1.0 / zoom_);
+}
+
+void ViewerWidget::zoomBy(double factor) {
+    if (factor == 1.0) return;
+    // The next power of two in that direction.
+    const double l = std::log2(zoom_);
+    const double next = factor > 1.0 ? std::floor(l + 1e-9) + 1.0 : std::ceil(l - 1e-9) - 1.0;
+    setView(std::exp2(std::clamp(next, -6.0, 6.0)), toImage(QPointF(width() / 2.0, height() / 2.0)));
+}
+
+core::Box2i ViewerWidget::boxFromWidget(QPointF a, QPointF b) const {
+    const QPointF p = toImage(a), q = toImage(b);
+    const core::Box2i r{int(std::floor(std::min(p.x(), q.x()))), int(std::floor(std::min(p.y(), q.y()))), int(std::ceil(std::max(p.x(), q.x()))),
+                        int(std::ceil(std::max(p.y(), q.y())))};
+    return r.intersect(box_);
 }
 
 int ViewerWidget::wantedStep() const {
@@ -195,7 +337,7 @@ int ViewerWidget::wantedStep() const {
 core::Box2i ViewerWidget::visibleBox() const {
     const QPointF a = toImage(QPointF(0, height())), b = toImage(QPointF(width(), 0));  // bottom-left, top-right
     const core::Box2i v{int(std::floor(a.x())), int(std::floor(a.y())), int(std::ceil(b.x())), int(std::ceil(b.y()))};
-    return v.intersect(box_);
+    return roi_.empty() ? v.intersect(box_) : v.intersect(box_).intersect(roi_);
 }
 
 core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& region) const {
@@ -291,7 +433,8 @@ void ViewerWidget::renderVisible(bool force) {
     // redraw (samples aren't cached); at step 1 a pan views cached tiles, so no margin is needed.
     const double m = step > 1 ? 0.25 : 0.0;
     const QPointF a = toImage(QPointF(-m * width(), (1 + m) * height())), b = toImage(QPointF((1 + m) * width(), -m * height()));
-    const core::Box2i want = core::Box2i{int(std::floor(a.x())), int(std::floor(a.y())), int(std::ceil(b.x())), int(std::ceil(b.y()))}.intersect(box_);
+    core::Box2i want = core::Box2i{int(std::floor(a.x())), int(std::floor(a.y())), int(std::ceil(b.x())), int(std::ceil(b.y()))}.intersect(box_);
+    if (!roi_.empty()) want = want.intersect(roi_);  // only the region of interest renders
     if (want.empty()) {
         clearShown();
         renderMs_ = 0.0;
@@ -468,6 +611,7 @@ void ViewerWidget::setPrefetchEnabled(bool on) {
 
 void ViewerWidget::setPlaying(bool playing) {
     playing_ = playing;
+    if (b_) b_->playing_ = playing;
     if (playing) schedulePrefetch(0);
 }
 
@@ -550,6 +694,7 @@ void ViewerWidget::acceptPrefetch(Result& r) {
 }
 
 void ViewerWidget::stopRendering() {
+    if (b_) b_->stopRendering();
     renderer_.stop();
     const bool wasPrefetching = prefetchInFlight_;
     prefetchInFlight_ = false;
@@ -582,6 +727,8 @@ bool ViewerWidget::waitForRender(int timeoutMs) {
 
 void ViewerWidget::viewChanged() {
     update();
+    Q_EMIT viewMoved();
+    syncCompare(false);
     if (!node_ || box_.empty() || renderPending_) return;
     const core::Box2i vis = visibleBox();
     const core::Box2i have = rendering_ ? requested_ : shown_;
@@ -718,9 +865,23 @@ void ViewerWidget::fit() {
         fitPending_ = true;
         return;
     }
-    zoom_ = 0.95 * std::min(double(width()) / box_.width(), double(height()) / box_.height());
-    pan_ = QPointF((width() - box_.width() * zoom_) / 2, (height() - box_.height() * zoom_) / 2);
+    // Side by side: A and B (B shifted right) together.
+    core::Box2i fb = box_;
+    if (compare_ == Compare::SideBySide && b_ && b_->node_) {
+        b_->frame_ = frame_;
+        b_->updateBox();
+        if (!b_->box_.empty()) {
+            const int off = int(std::lround(sideOffset()));
+            const core::Box2i& bb = b_->box_;
+            fb = {std::min(box_.x1, bb.x1 + off), std::min(box_.y1, bb.y1), std::max(box_.x2, bb.x2 + off), std::max(box_.y2, bb.y2)};
+        }
+    }
+    zoom_ = 0.95 * std::min(double(width()) / fb.width(), double(height()) / fb.height());
+    // fb's top-left corner where it centres fb, then the pan of box_'s top-left corner.
+    const QPointF corner((width() - fb.width() * zoom_) / 2, (height() - fb.height() * zoom_) / 2);
+    pan_ = corner + QPointF((box_.x1 - fb.x1) * zoom_, (fb.y2 - box_.y2) * zoom_);
     update();
+    Q_EMIT viewMoved();
 }
 
 QPointF ViewerWidget::toWidget(QPointF image) const {
@@ -757,28 +918,80 @@ QString ViewerWidget::inspect(int x, int y) const {
     return s;
 }
 
+void ViewerWidget::drawLayer(QPainter& p, const ViewerWidget& w) const {
+    if (w.box_.empty()) return;
+    const QRectF rod(w.toWidget(QPointF(w.box_.x1, w.box_.y2)), w.toWidget(QPointF(w.box_.x2, w.box_.y1)));
+    if (!w.image_.isNull()) {
+        // Sample blocks centred on their pixels, clipped to the RoD.
+        const double o = 0.5 - w.step_ / 2.0;
+        const QRectF target(w.toWidget(QPointF(w.sampleBox_.x1 * w.step_ + o, w.sampleBox_.y2 * w.step_ + o)),
+                            w.toWidget(QPointF(w.sampleBox_.x2 * w.step_ + o, w.sampleBox_.y1 * w.step_ + o)));
+        p.save();
+        p.setClipRect(rod, p.hasClipping() ? Qt::IntersectClip : Qt::ReplaceClip);
+        // Zoomed out the blocks are exact samples: no smoothing. Between 1:2 and 1:1, smooth as before.
+        p.setRenderHint(QPainter::SmoothPixmapTransform, w.step_ == 1 && w.zoom_ < 1.0);
+        p.drawImage(target, w.image_);
+        p.restore();
+    }
+    p.save();
+    p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    p.setPen(QPen(QColor(120, 120, 130), 1, Qt::DashLine));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(rod.adjusted(-0.5, -0.5, 0.5, 0.5));
+    p.restore();
+}
+
 void ViewerWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(24, 24, 26));
-    if (!box_.empty()) {
-        const QRectF rod(toWidget(QPointF(box_.x1, box_.y2)), toWidget(QPointF(box_.x2, box_.y1)));
-        if (!image_.isNull()) {
-            // Sample blocks centred on their pixels, clipped to the RoD.
-            const double o = 0.5 - step_ / 2.0;
-            const QRectF target(toWidget(QPointF(sampleBox_.x1 * step_ + o, sampleBox_.y2 * step_ + o)),
-                                toWidget(QPointF(sampleBox_.x2 * step_ + o, sampleBox_.y1 * step_ + o)));
-            p.save();
-            p.setClipRect(rod);
-            // Zoomed out the blocks are exact samples: no smoothing. Between 1:2 and 1:1, smooth as before.
-            p.setRenderHint(QPainter::SmoothPixmapTransform, step_ == 1 && zoom_ < 1.0);
-            p.drawImage(target, image_);
-            p.restore();
-        }
-        p.setPen(QPen(QColor(120, 120, 130), 1, Qt::DashLine));
-        p.setBrush(Qt::NoBrush);
-        p.drawRect(rod.adjusted(-0.5, -0.5, 0.5, 0.5));
+    const bool withB = b_ && b_->node_ && compare_ != Compare::Off;
+    const double wipeX = wipe_ * width();
+    if (withB && compare_ == Compare::Wipe) {
+        p.save();
+        p.setClipRect(QRectF(0, 0, wipeX, height()));
+        drawLayer(p, *this);
+        p.setClipRect(QRectF(wipeX, 0, width() - wipeX, height()));
+        drawLayer(p, *b_);
+        p.restore();
+    } else if (withB && compare_ == Compare::Difference) {
+        // |A - B| of the displayed images: black where they match.
+        p.fillRect(rect(), Qt::black);
+        drawLayer(p, *this);
+        p.save();
+        p.setCompositionMode(QPainter::CompositionMode_Difference);
+        drawLayer(p, *b_);
+        p.restore();
+    } else {
+        drawLayer(p, *this);
+        if (withB) drawLayer(p, *b_);  // side by side
     }
-    if (rendering_ && renderClock_.isValid() && renderClock_.elapsed() >= kIndicatorMs) {
+    // Labels: which image is where.
+    if (withB) {
+        p.setPen(QColor(200, 200, 210));
+        const QString a = QString::fromStdString(node_ ? node_->name() : std::string());
+        const QString b = QString::fromStdString(b_->node_->name());
+        const QRect r = rect().adjusted(12, 12, -12, -12);
+        if (compare_ == Compare::Wipe) {
+            p.setPen(QPen(QColor(240, 240, 240), 1));
+            p.drawLine(QPointF(wipeX, 0), QPointF(wipeX, height()));
+            p.drawText(QRectF(0, height() - 28, std::max(0.0, wipeX - 8), 20), Qt::AlignRight | Qt::AlignVCenter, "A  " + a);
+            p.drawText(QRectF(wipeX + 8, height() - 28, std::max(0.0, width() - wipeX - 8), 20), Qt::AlignLeft | Qt::AlignVCenter, "B  " + b);
+        } else if (compare_ == Compare::Difference) {
+            p.drawText(r, Qt::AlignBottom | Qt::AlignLeft, QString("difference  A  %1  -  B  %2").arg(a, b));
+        } else if (!box_.empty() && !b_->box_.empty()) {
+            p.drawText(toWidget(QPointF(box_.x1, box_.y1)) + QPointF(0, 16), "A  " + a);
+            p.drawText(b_->toWidget(QPointF(b_->box_.x1, b_->box_.y1)) + QPointF(0, 16), "B  " + b);
+        }
+    }
+    // The region of interest (and the one being drawn).
+    auto drawRoi = [&](const QRectF& r, const QColor& c) {
+        p.setPen(QPen(c, 1, Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(r);
+    };
+    if (!roi_.empty()) drawRoi(QRectF(toWidget(QPointF(roi_.x1, roi_.y2)), toWidget(QPointF(roi_.x2, roi_.y1))), QColor(240, 170, 60));
+    if (roiDragging_) drawRoi(QRectF(roiStart_, roiEnd_).normalized(), QColor(240, 200, 120));
+    if ((rendering_ || (withB && b_->rendering_)) && renderClock_.isValid() && renderClock_.elapsed() >= kIndicatorMs) {
         p.setPen(QColor(150, 190, 240));
         p.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignTop | Qt::AlignRight, coarseShown_ && step_ > requestedStep_ ? "rendering (preview)..." : "rendering...");
     }
@@ -804,6 +1017,17 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
         userView_ = true;
         lastMouse_ = event->pos();
         setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
+        roiDragging_ = true;
+        roiStart_ = roiEnd_ = event->position();
+        update();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && compare_ == Compare::Wipe && compareNode()) {
+        draggingWipe_ = true;
+        setWipe(width() > 0 ? event->position().x() / width() : 0.5);
     }
 }
 
@@ -813,9 +1037,28 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
         lastMouse_ = event->pos();
         viewChanged();
     }
+    if (roiDragging_) {
+        roiEnd_ = event->position();
+        update();
+    }
+    if (draggingWipe_) setWipe(width() > 0 ? event->position().x() / width() : 0.5);
     if (fromCache_ && !playing_ && !rendering_) renderVisible(true);  // the inspector needs the values
+    // The inspector: the image under the cursor (both in Difference).
+    const bool withB = compareNode() && compare_ != Compare::Off;
+    if (withB && b_->fromCache_ && !playing_ && !b_->rendering_) b_->renderVisible(true);
     const QPointF at = toImage(event->position());
-    Q_EMIT hovered(inspect(int(std::floor(at.x())), int(std::floor(at.y()))));
+    const QString a = inspect(int(std::floor(at.x())), int(std::floor(at.y())));
+    if (!withB) return Q_EMIT hovered(a);
+    const QPointF bt = b_->toImage(event->position());
+    const QString b = b_->inspect(int(std::floor(bt.x())), int(std::floor(bt.y())));
+    switch (compare_) {
+        case Compare::Wipe:
+            return Q_EMIT hovered(event->position().x() < wipe_ * width() ? "A  " + a : "B  " + b);
+        case Compare::Difference:
+            return Q_EMIT hovered("A  " + a + "\nB  " + b);
+        default:
+            return Q_EMIT hovered(b_->box_.contains(int(std::floor(bt.x())), int(std::floor(bt.y()))) ? "B  " + b : "A  " + a);
+    }
 }
 
 void ViewerWidget::mouseReleaseEvent(QMouseEvent*) {
@@ -823,9 +1066,24 @@ void ViewerWidget::mouseReleaseEvent(QMouseEvent*) {
         panning_ = false;
         unsetCursor();
     }
+    draggingWipe_ = false;
+    if (roiDragging_) {
+        roiDragging_ = false;
+        // A click (no box) clears it.
+        const QPointF d = roiEnd_ - roiStart_;
+        setRoi(std::abs(d.x()) < 3 && std::abs(d.y()) < 3 ? core::Box2i{} : boxFromWidget(roiStart_, roiEnd_));
+    }
 }
 
 void ViewerWidget::keyPressEvent(QKeyEvent* event) {
+    const auto mods = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier);
+    if ((event->key() == Qt::Key_Equal || event->key() == Qt::Key_Plus) && (mods & Qt::ControlModifier)) return zoomBy(2.0);
+    if (event->key() == Qt::Key_Minus && (mods & Qt::ControlModifier)) return zoomBy(0.5);
+    if (event->key() == Qt::Key_R && mods == Qt::AltModifier) return setRoi({});
+    if (event->key() == Qt::Key_W && mods == Qt::NoModifier) {
+        if (!compareNode()) return;
+        return setCompare(compare_ == Compare::Wipe ? Compare::Off : Compare::Wipe);
+    }
     if (event->key() == Qt::Key_F) {
         fit();
         return viewChanged();
@@ -833,6 +1091,7 @@ void ViewerWidget::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_H) {  // 1:1, centred
         zoom_ = 1.0;
         userView_ = true;
+        fitPending_ = false;
         pan_ = QPointF((width() - box_.width()) / 2.0, (height() - box_.height()) / 2.0);
         return viewChanged();
     }

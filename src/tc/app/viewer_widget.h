@@ -152,6 +152,30 @@ public:
     double renderMs() const { return renderMs_; }
     QStringList channels() const { return channels_; }  // of the node shown
 
+    // Compare (A = node(), B = compareNode()): B renders like A (its own background renders and
+    // display cache, the same look, frame and region of interest) in a hidden viewer that maps
+    // image points as A does, and A draws it: Wipe (A left of a vertical line dragged with the
+    // mouse, B right; W toggles), Difference (|A - B| of the displayed images: black where they
+    // match) or SideBySide (B to the right of A, fitted together). The inspector shows the values
+    // of the image under the cursor (both in Difference).
+    enum class Compare { Off, Wipe, Difference, SideBySide };
+    void setCompareNode(graph::Node* node);  // null: no B (compare off)
+    graph::Node* compareNode() const;
+    void setCompare(Compare mode);
+    Compare compare() const { return compare_; }
+    void setWipe(double fraction);  // the wipe line, 0..1 of the width
+    double wipe() const { return wipe_; }
+    ViewerWidget* compareViewer() const { return b_.get(); }  // B's (hidden) viewer
+    // The region of interest, in image pixels: only it renders (Ctrl+drag draws one, Alt+R clears).
+    // Empty: none.
+    void setRoi(const core::Box2i& roi);
+    const core::Box2i& roi() const { return roi_; }
+    // The zoom as a ratio of screen to image pixels: "1:1", "1:4", "2:1", "1:2.5".
+    QString zoomText() const;
+    double zoom() const { return zoom_; }
+    // Zooms around the view's centre by `factor`, snapped to a power of two (Ctrl+= / Ctrl+-).
+    void zoomBy(double factor);
+
     // Image coordinates (continuous, y up) <-> widget coordinates.
     QPointF toWidget(QPointF image) const;
     QPointF toImage(QPointF widget) const;
@@ -163,6 +187,7 @@ Q_SIGNALS:
     void rendered();                    // after each refresh, once its final image shows (or failed)
     void hovered(const QString& info);  // pixel inspector line, under the cursor
     void prefetched(int frame);         // a frame's image went into the display cache in the background
+    void viewMoved();                   // zoom or pan changed (the zoom readout)
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -234,6 +259,23 @@ private:
     QPoint sampleAt(int x, int y) const;
     // Copies of the channel values of sample (i, j) (sample units): from view_ or samples_.
     float value(int c, int i, int j) const;
+    void updateBox();  // box_ and the messages, from the node at the frame
+    // B follows A (this): look, region of interest, the view mapping, and (refresh) the frame.
+    void syncCompare(bool refresh);
+    // This viewer maps image point p where `a` maps p + (offsetX, 0).
+    void followView(const ViewerWidget& a, double offsetX);
+    void copyLook(const ViewerWidget& a);
+    double sideOffset() const;  // SideBySide: B's image points are drawn this far right (image pixels)
+    void drawLayer(QPainter& p, const ViewerWidget& w) const;  // w's image as w maps it, clipped to its RoD
+    core::Box2i boxFromWidget(QPointF a, QPointF b) const;     // image pixels under a widget rectangle
+
+    std::unique_ptr<ViewerWidget> b_;
+    Compare compare_ = Compare::Off;
+    double wipe_ = 0.5;
+    bool draggingWipe_ = false;
+    core::Box2i roi_;
+    bool roiDragging_ = false;
+    QPointF roiStart_, roiEnd_;
 
     render::Evaluator& evaluator_;
     graph::Node* node_ = nullptr;
