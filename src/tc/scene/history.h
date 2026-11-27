@@ -56,6 +56,10 @@ public:
     bool undo();
     bool redo();
     void clear();
+    // Every step's label: undoLabels() oldest first (the last is undone next), redoLabels() the
+    // next redo first (a history list shows undoLabels() then redoLabels()).
+    std::vector<std::string> undoLabels() const;
+    std::vector<std::string> redoLabels() const;
     std::size_t undoCount() const { return undo_.size(); }
     std::size_t redoCount() const { return redo_.size(); }
     // While undo/redo restores nodes (listeners can tell the restore's changes from edits).

@@ -48,6 +48,10 @@ public:
     bool connectPorts(PortItem* a, PortItem* b);
     // The only selected node, else null.
     graph::Node* selectedNode() const;
+    // Every selected node (in the graph's order).
+    std::vector<graph::Node*> selectedNodes() const;
+    // Selects exactly these nodes.
+    void selectNodes(const std::vector<graph::Node*>& nodes);
 
     // From NodeItem: it was moved.
     void nodeItemMoved(NodeItem* item);

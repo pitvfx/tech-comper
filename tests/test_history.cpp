@@ -277,3 +277,67 @@ TEST_CASE("Undo Read and Write settings", "[scene][undo][io]") {
     CHECK(w.channels() == std::vector<std::string>{"rgba.red"});
 }
 #endif
+
+TEST_CASE("Copy and paste of nodes: connections inside the copy, new ids and names, placed, one undo step", "[scene][undo][clipboard]") {
+    tc::graph::Graph g;
+    auto& src = script(g, "out = vec4(0.25);");
+    auto& grade = script(g, "input plate;\nparam float gain = 1.0;\nout = plate(x, y) * gain;");
+    auto& blur = script(g, "input src;\nout = src(x, y);");
+    g.rename(grade, "grade");
+    g.rename(blur, "blur2");
+    REQUIRE(g.connect(grade, 0, &src));
+    REQUIRE(g.connect(blur, 0, &grade));
+    grade.setParam("gain", {2.0});
+    g.setPosition(grade, 100, 200);
+    g.setPosition(blur, 100, 300);
+
+    // grade and blur: the connection between them is kept, the one from src isn't.
+    const std::string text = tc::scene::copyNodes(g, {&blur, &grade});
+    CHECK(text.find("\"from\": \"grade\"") != std::string::npos);
+    CHECK(text.find(src.name()) == std::string::npos);
+    CHECK(text.find("\"ui\"") == std::string::npos);
+
+    History h(g);
+    h.begin("Paste");
+    const tc::scene::PasteResult r = tc::scene::pasteNodes(text, g, std::make_pair(500.0, 50.0));
+    h.end();
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    REQUIRE(r.nodes.size() == 2);
+    CHECK(g.size() == 5);
+    auto* g2 = static_cast<Expression*>(r.nodes[0]);  // the graph's order: grade first
+    auto* b2 = static_cast<Expression*>(r.nodes[1]);
+    CHECK(g2->name() == "grade1");
+    CHECK(b2->name() == "blur3");
+    CHECK(g2->id() != grade.id());
+    CHECK(b2->id() != blur.id());
+    CHECK(b2->input(0) == g2);
+    CHECK(g2->input(0) == nullptr);
+    CHECK(g2->knob("gain")->value(1.0) == 2.0);
+    // Top-left at (500, 50), the layout kept.
+    CHECK(g.position(*g2).x == 500.0);
+    CHECK(g.position(*g2).y == 50.0);
+    CHECK(g.position(*b2).y == 150.0);
+    // Pasting again: more free names.
+    const tc::scene::PasteResult again = tc::scene::pasteNodes(text, g);
+    REQUIRE(again.nodes.size() == 2);
+    CHECK(again.nodes[0]->name() == "grade2");
+    CHECK(again.nodes[1]->name() == "blur4");
+    CHECK(g.position(*again.nodes[0]).x == 100.0);  // no `at`: where they were
+    h.commit();
+
+    // The labels, and one step per paste.
+    CHECK(h.undoLabels() == std::vector<std::string>{"Paste", h.undoLabel()});
+    REQUIRE(h.undo());
+    REQUIRE(h.undo());
+    CHECK(g.size() == 3);
+    CHECK(h.redoLabels().front() == "Paste");
+    CHECK(h.redoLabels().size() == 2);
+    REQUIRE(h.redo());
+    CHECK(g.size() == 5);
+    CHECK(g.find("grade1"));
+
+    // Not a scene: nothing pasted.
+    CHECK_FALSE(tc::scene::pasteNodes("hello", g).ok);
+    CHECK(g.size() == 5);
+}

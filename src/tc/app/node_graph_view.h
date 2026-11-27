@@ -27,6 +27,11 @@ Q_SIGNALS:
     void nodeCreated(tc::graph::Node* node);  // from the create menu
     void viewRequested();                     // key 1
     void compareRequested();                  // key 2
+    // Ctrl+C / X / V / D: copy, cut, paste, duplicate the selected nodes (MainWindow does them).
+    void copyRequested();
+    void cutRequested();
+    void pasteRequested();
+    void duplicateRequested();
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
