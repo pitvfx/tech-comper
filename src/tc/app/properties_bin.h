@@ -50,6 +50,8 @@ public:
 
 Q_SIGNALS:
     void renderRequested(tc::io::Write* write);
+    // A panel opened, moved to the top or closed (the curve editor lists these nodes).
+    void panelsChanged();
 
 private:
     struct Entry {

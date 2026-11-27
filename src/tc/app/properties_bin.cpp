@@ -54,6 +54,7 @@ PropertiesPanel* PropertiesBin::open(graph::Node* node) {
         stack_->removeWidget(e.frame);
         stack_->insertWidget(0, e.frame);
         setCollapsed(node, false);
+        Q_EMIT panelsChanged();
         return e.panel;
     }
     if (static_cast<int>(entries_.size()) >= kMaxPanels) close(entries_.back().node);
@@ -91,6 +92,7 @@ PropertiesPanel* PropertiesBin::open(graph::Node* node) {
     stack_->insertWidget(0, frame);
     updateTitle(entries_.front());
     updateHint();
+    Q_EMIT panelsChanged();
     return panel;
 }
 
@@ -102,6 +104,7 @@ void PropertiesBin::close(const graph::Node* node) {
     delete it->frame;
     entries_.erase(it);
     updateHint();
+    Q_EMIT panelsChanged();
 }
 
 void PropertiesBin::closeAll() {
