@@ -125,7 +125,9 @@ std::string dump(const Stmt& s, bool types) {
     case StmtKind::Return: return "(return " + ex(s.value) + ")";
     case StmtKind::FuncDef: return "(func " + std::to_string(s.func) + ")";
     case StmtKind::Splat: {
-        std::string out = "(splat " + std::string(filterName(static_cast<Filter>(s.value->builtin)));
+        // builtin: the filter, plus ir::kSplatDepth (1 << 16) for depth-tested writes.
+        std::string out = "(splat " + std::string(filterName(static_cast<Filter>(s.value->builtin & 0xffff)));
+        if (s.value->builtin & (1 << 16)) out += " depth";
         for (const Expr* o : s.value->operands) out += " " + ex(o);
         return out + ")";
     }

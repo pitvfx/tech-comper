@@ -4,6 +4,7 @@
 #include "tc/expr/camera.h"
 #include "tc/expr/color_math.h"
 #include "tc/expr/filters.h"
+#include "tc/expr/ir.h"
 
 #include <algorithm>
 #include <cctype>
@@ -161,7 +162,7 @@ private:
             for (const auto& [n, id] : scope) names.emplace_back(n);
         for (std::string_view n : kBuiltinVarNames) names.emplace_back(n);
         names.emplace_back("in");
-        if (host_.kind == KernelKind::Gather) names.emplace_back("out");
+        names.emplace_back("out");
         for (const UniformDecl& u : host_.uniforms) names.push_back(u.name);
         for (const std::string& in : host_.inputs) names.push_back(in);
         return names;
@@ -1031,10 +1032,6 @@ private:
             fail(e, e->loc, "a function can't use 'out': return the value, and set 'out' in the script");
             return;
         }
-        if (host_.kind == KernelKind::Splat) {
-            fail(e, e->loc, "this script writes pixels with write(...), so it can't also set 'out'");
-            return;
-        }
         e->kind = ExprKind::Output;
         e->name = "out";
         e->operands.clear();
@@ -1254,39 +1251,64 @@ private:
         return true;
     }
 
-    // write(px, py[, z], value[, weight][, filter]): a number in the third position is depth
-    // (depth-tested), a vec4 (or one number for all four) is the value. Rewritten to a Splat
-    // statement whose call has exactly [px, py, value as dvec4, weight as double] plus z (double)
-    // for the depth form, and builtin = the filter. Int positions write that exact pixel (impulse
-    // at the pixel's centre, i + 0.5); real positions default to bilinear, and take any filter.
+    // write(px, py[, z][, value[, weight]][, filter]): adds the pixel `out` (every channel the
+    // script uses, starting as the source pixel; the source's other channels are added by the
+    // node) at (px, py). A number before the value is depth (depth-tested); the value is `out` or
+    // a vec4, which replaces rgba in what this write adds (out itself is unchanged); a number after
+    // it is the weight. Rewritten to a Splat statement whose call has exactly [px, py, weight
+    // (double), z (double, 0 without depth)] plus the vec4 value as dvec4 when one was given;
+    // builtin = the filter | kSplatDepth for depth-tested writes. Int positions write that exact
+    // pixel (impulse at the pixel's centre, i + 0.5); real positions default to bilinear, and take
+    // any filter.
     void splatStmt(Stmt* s) {
         Expr* c = s->value;
         const SourceLoc loc = c->loc;
         std::vector<Expr*> args = c->operands;
         Filter filter = Filter::None;
-        if (!trailingFilter(c, args, 4, filter)) return;
+        if (!trailingFilter(c, args, 3, filter)) return;
         const auto usage = [&] {
-            d_.error(loc, "write takes a position, optionally a depth, a vec4 value, optionally a weight and a filter: write(px, py, value), write(px, py, z, value), write(px, py, z, value, weight, cubic)");
+            d_.error(loc, "write takes a position, optionally a depth, optionally a value (out or a vec4) and a weight, and "
+                          "a filter: write(px, py), write(px, py, z), write(px, py, out, weight), write(px, py, z, in, 1.0, cubic)");
         };
-        if (args.size() < 3 || args.size() > 5) return usage();
+        if (args.size() < 2 || args.size() > 5) return usage();
+        // `out` as the value: the pixel as it is (the same as leaving the value out).
+        int outAt = -1;
         bool ok = true;
-        for (Expr*& a : args) {
-            expr(a);
-            ok = ok && !isError(a->type);
+        for (std::size_t k = 0; k < args.size(); ++k) {
+            if (k >= 2 && isOutName(args[k]) && outAt < 0) {
+                outAt = static_cast<int>(k);
+                continue;
+            }
+            expr(args[k]);
+            ok = ok && !isError(args[k]->type);
         }
         if (!ok) return;
-        // Depth form if the third argument is a number (the value is always a vec4).
-        const bool depth = args[2]->type.isScalar() && args[2]->type.isNumeric();
-        if (depth ? args.size() < 4 : args.size() > 4) return usage();
-        Expr* z = nullptr;
-        if (depth) {
-            z = args[2];
-            args.erase(args.begin() + 2);
+        // The value: `out`, or the first vector after the position.
+        int valueAt = outAt;
+        if (valueAt < 0)
+            for (std::size_t k = 2; k < args.size(); ++k)
+                if (!args[k]->type.isScalar()) {
+                    valueAt = static_cast<int>(k);
+                    break;
+                }
+        const int numArgs = static_cast<int>(args.size());
+        const int before = (valueAt < 0 ? numArgs : valueAt) - 2;  // numbers between the position and the value
+        const int after = valueAt < 0 ? 0 : numArgs - valueAt - 1;
+        if (before > 1 || after > 1) return usage();
+        if (valueAt < 0 && func_) {
+            d_.error(loc, "inside a function, write needs a vec4 value: write(px, py, value) ('out' belongs to the script)");
+            return;
         }
-        if (args.size() > 4) return usage();
-        c->operands = args;
-        Expr*& px = c->operands[0];
-        Expr*& py = c->operands[1];
+        Expr* z = before == 1 ? args[2] : nullptr;
+        Expr* w = after == 1 ? args[static_cast<std::size_t>(valueAt) + 1] : nullptr;
+        Expr* value = valueAt >= 0 && valueAt != outAt ? args[static_cast<std::size_t>(valueAt)] : nullptr;
+        if (outAt >= 0 && outAt != valueAt) return usage();
+        if (outAt >= 0 && func_) {
+            d_.error(args[static_cast<std::size_t>(outAt)]->loc, "a function can't use 'out': give write a vec4 value");
+            return;
+        }
+        Expr* px = args[0];
+        Expr* py = args[1];
         for (Expr* p : {px, py})
             if (!p->type.isScalar() || !p->type.isNumeric()) {
                 finish(p);
@@ -1322,33 +1344,35 @@ private:
         const Scalar kind = px->type.scalar == Scalar::Double || py->type.scalar == Scalar::Double ? Scalar::Double : Scalar::Float;
         coerce(px, Type{kind, 1, 1});
         coerce(py, Type{kind, 1, 1});
-        Expr*& value = c->operands[2];
-        if (!value->type.isVector() || value->type.rows != 4 || !value->type.isReal()) {
+        if (value && (!value->type.isVector() || value->type.rows != 4 || !value->type.isReal())) {
             finish(value);
-            d_.error(value->loc, "write takes a vec4 value (r, g, b, a), found " + typeName(value->type) +
-                                     (depth ? "" : "; for a depth-tested write, the depth goes before it: write(px, py, z, value)"));
+            d_.error(value->loc, "write takes a vec4 value (r, g, b, a) or out, found " + typeName(value->type) +
+                                     (z ? "" : "; for a depth-tested write, the depth goes before it: write(px, py, z, value)"));
             return;
         }
-        coerce(value, Type::vec(Scalar::Double, 4));
-        if (c->operands.size() == 3) {
-            Expr* one = ast_.newExpr(ExprKind::RealLit, loc);
-            one->realValue = 1.0;
-            one->type = Type::doubleType();
-            c->operands.push_back(one);
-        } else {
-            Expr*& w = c->operands[3];
-            if (!w->type.isScalar() || !w->type.isNumeric()) {
-                finish(w);
-                d_.error(w->loc, "a write weight must be a number, found " + typeName(w->type));
+        for (Expr* n : {z, w})
+            if (n && (!n->type.isScalar() || !n->type.isNumeric())) {
+                finish(n);
+                d_.error(n->loc, std::string(n == z ? "a write depth" : "a write weight") + " must be a number, found " + typeName(n->type));
                 return;
             }
-            coerce(w, Type::doubleType());
+        auto real = [&](double v) {
+            Expr* e = ast_.newExpr(ExprKind::RealLit, loc);
+            e->realValue = v;
+            e->type = Type::doubleType();
+            return e;
+        };
+        if (w) coerce(w, Type::doubleType());
+        else w = real(1.0);
+        if (z) coerce(z, Type::doubleType());
+        c->operands = {px, py, w, z ? z : real(0.0)};
+        if (value) {
+            coerce(value, Type::vec(Scalar::Double, 4));
+            c->operands.push_back(value);
         }
-        if (z) {
-            c->operands.push_back(z);
-            coerce(c->operands.back(), Type::doubleType());
-        }
-        c->builtin = static_cast<int>(filter);
+        // Every scatter adds rgba (the value replaces it); out's other channels as the script uses them.
+        for (const char* ch : {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"}) outVar(ch);
+        c->builtin = static_cast<int>(filter) | (z ? ir::kSplatDepth : 0);
         c->type = Type::voidType();
         s->kind = StmtKind::Splat;
     }

@@ -28,7 +28,9 @@ The sections below hold everything open, in no fixed order.
   Nuke's rotation orders, `cam@(f)`, .chan keys); `mat4` / `dmat4` and `inverse` done
   2026-11-27. Later for cameras: project onto the format rather than the RoD (overscan), window
   translate/scale, vertical or fill film fit, lens distortion.
-- `write()` into any channel (scatter motion vectors, AOVs); needs a syntax decision.
+- Done 2026-11-27: `write()` of every channel (`out` is the pixel a write adds, starting as the
+  source pixel; `out.motion.u = ...; write(px, py);`). Later: a weight per layer (today one
+  write.weight normalises every channel).
 - Param UI hints beyond range and label (done): tooltip, hidden, colour pickers for vec3/vec4.
 - Done 2026-11-25: `random(...)`, `noise(p[, seed])`, `fbm(p, octaves[, seed])` (deterministic
   everywhere). Later: cellular/Worley noise, curl noise, noise inlined in the JIT.

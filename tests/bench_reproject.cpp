@@ -133,14 +133,18 @@ WarpStats compareWarp(const tc::image::ImageBuffer& warped, const tc::image::Ima
     long n = 0, valid = 0, wrong = 0;
     double err = 0;
     const Box2i& b = warped.bounds();
+    // By name: the warp's channels are the scene's (warped with it) plus write.weight and write.depth.
+    const int wc = warped.channels().indexOf("write.weight");
+    int rgb[3];
+    for (int c = 0; c < 3; ++c) rgb[c] = warped.channels().indexOf(truth.channels()[static_cast<std::size_t>(c)]);
     for (int y = b.y1; y < b.y2; ++y)
         for (int x = b.x1; x < b.x2; ++x) {
             if (!(truth.at(3, x, y) < 1e30f)) continue;  // sky in the next frame: nothing should land
             ++n;
-            if (!(warped.at(4, x, y) >= minWeight)) continue;
+            if (!(warped.at(wc, x, y) >= minWeight)) continue;
             ++valid;
             double e = 0;
-            for (int c = 0; c < 3; ++c) e += std::abs(double(warped.at(c, x, y)) - truth.at(c, x, y));
+            for (int c = 0; c < 3; ++c) e += std::abs(double(warped.at(rgb[c], x, y)) - truth.at(c, x, y));
             err += e;
             if (e / 3.0 > 0.1) ++wrong;
         }

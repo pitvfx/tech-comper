@@ -1,5 +1,6 @@
 #include "tc/expr/filters.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -100,9 +101,15 @@ void sampleFilteredT(const KernelArgs& a, std::int32_t site, std::int32_t input,
     }
 }
 
-template <class T>
-void splatIntoT(const KernelArgs& a, Filter filter, T px, T py, const double* value, double weight, bool hasDepth,
+// value: every channel's value (numValues + numPass). N > 0: exactly N channels (the common
+// counts, unrolled: a runtime count cost 7-13% on a 2K rgba scatter); N = 0: any count.
+template <int N, class T>
+void splatIntoN(const KernelArgs& a, Filter filter, T px, T py, const double* value, double weight, bool hasDepth,
                 double z) {
+    const int nch = N > 0 ? N : a.numValues + a.numPass;
+    double* planes[N > 0 ? N : kMaxSplatChannels];
+    for (int c = 0; c < nch; ++c) planes[c] = a.accum[c];
+    double* const wacc = a.weightAcc;
     if (!(std::fabs(px) < std::numeric_limits<T>::infinity()) || !(std::fabs(py) < std::numeric_limits<T>::infinity()))
         return;  // NaN or infinite position: dropped
     if (hasDepth && !(std::fabs(z) < std::numeric_limits<double>::infinity())) return;  // NaN or infinite depth
@@ -128,29 +135,55 @@ void splatIntoT(const KernelArgs& a, Filter filter, T px, T py, const double* va
                 if (!(z <= zn + a.depthTolerance * std::fabs(zn))) continue;  // hidden behind a nearer surface
             }
             const double wd = double(w) * weight;
-            for (int c = 0; c < 4; ++c) a.accum[c][off] += wd * value[c];
-            a.accum[4][off] += wd;
+            for (int c = 0; c < nch; ++c) planes[c][off] += wd * value[c];
+            wacc[off] += wd;
         }
+    }
+}
+
+template <class T>
+void splatIntoT(const KernelArgs& a, Filter filter, T px, T py, const double* value, double weight, bool hasDepth,
+                double z) {
+    switch (a.numValues + a.numPass) {
+    case 4: return splatIntoN<4>(a, filter, px, py, value, weight, hasDepth, z);
+    case 5: return splatIntoN<5>(a, filter, px, py, value, weight, hasDepth, z);
+    case 6: return splatIntoN<6>(a, filter, px, py, value, weight, hasDepth, z);
+    default: return splatIntoN<0>(a, filter, px, py, value, weight, hasDepth, z);
     }
 }
 
 }  // namespace
 
+namespace {
+// The values plus the pass channels at the source pixel.
+template <class T>
+void splatWithPass(const KernelArgs* a, std::int32_t filter, T px, T py, const double* value, double weight,
+                   std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY) {
+    if (a->numPass == 0) return splatIntoT(*a, static_cast<Filter>(filter), px, py, value, weight, hasDepth != 0, z);
+    double all[kMaxSplatChannels];
+    std::copy(value, value + a->numValues, all);
+    const std::int64_t o = std::int64_t(srcY - a->passY1) * a->passStride + (srcX - a->passX1);
+    for (int k = 0; k < a->numPass; ++k) all[a->numValues + k] = double(a->passPlanes[k][o]);
+    splatIntoT(*a, static_cast<Filter>(filter), px, py, all, weight, hasDepth != 0, z);
+}
+}  // namespace
+
 void splatInto(const KernelArgs* a, std::int32_t filter, float px, float py, const double* value, double weight,
-               std::int32_t hasDepth, double z) {
-    splatIntoT(*a, static_cast<Filter>(filter), px, py, value, weight, hasDepth != 0, z);
+               std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY) {
+    splatWithPass(a, filter, px, py, value, weight, hasDepth, z, srcX, srcY);
 }
 void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, const double* value, double weight,
-               std::int32_t hasDepth, double z) {
-    splatIntoT(*a, static_cast<Filter>(filter), px, py, value, weight, hasDepth != 0, z);
+               std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY) {
+    splatWithPass(a, filter, px, py, value, weight, hasDepth, z, srcX, srcY);
 }
 
-void replaySplat(const KernelArgs* a, const SplatRecord& r) {
+void replaySplat(const KernelArgs* a, const SplatRecord& r, const double* values) {
+    const double* v = values + r.valueAt;
     if (r.isFloat)
-        splatIntoT(*a, static_cast<Filter>(r.filter), static_cast<float>(r.px), static_cast<float>(r.py), r.value, r.weight,
+        splatIntoT(*a, static_cast<Filter>(r.filter), static_cast<float>(r.px), static_cast<float>(r.py), v, r.weight,
                    r.hasDepth != 0, r.z);
     else
-        splatIntoT(*a, static_cast<Filter>(r.filter), r.px, r.py, r.value, r.weight, r.hasDepth != 0, r.z);
+        splatIntoT(*a, static_cast<Filter>(r.filter), r.px, r.py, v, r.weight, r.hasDepth != 0, r.z);
 }
 
 void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, std::int32_t n, float px, float py,

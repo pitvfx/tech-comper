@@ -386,10 +386,11 @@ TEST_CASE("Sema: splat kernels", "[expr][sema][splat]") {
     Checked c = runSplat("float u = float(x) + 0.5;\nwrite(u, double(y) + 0.5, A(x, y).rgba);\nwrite(u, 3.5, vec4(1.0), 0.5, parzen);");
     INFO(formatDiagnostics(c.src, c.diags));
     REQUIRE(c.diags.empty());  // no return needed
+    // [px, py, weight, z (0 without depth)], then the vec4 value when one is given.
     CHECK(dump(*c.ast.root->body[1], true) ==
-          "(splat bilinear (conv:double u:float) (+:double (conv:double y:int) 0.5:double) "
-          "(conv:dvec4 (sample A rgba.red,rgba.green,rgba.blue,rgba.alpha:vec4 x:int y:int)) 1.0:double)");
-    CHECK(dump(*c.ast.root->body[2]).rfind("(splat parzen u 3.5", 0) == 0);  // weight and filter taken
+          "(splat bilinear (conv:double u:float) (+:double (conv:double y:int) 0.5:double) 1.0:double 0.0:double "
+          "(conv:dvec4 (sample A rgba.red,rgba.green,rgba.blue,rgba.alpha:vec4 x:int y:int)))");
+    CHECK(dump(*c.ast.root->body[2]).rfind("(splat parzen u 3.5 0.5 0.0", 0) == 0);  // weight and filter taken
 
     CHECK(splatErrors("if (x > 3) return;\nwrite(1.5, 1.5, vec4(1.0));").empty());
     CHECK(splatErrors("return vec4(1.0);") ==
@@ -400,19 +401,27 @@ TEST_CASE("Sema: splat kernels", "[expr][sema][splat]") {
           "a filter needs real positions, e.g. write(float(x) + 0.5, float(y) + 0.5, v, cubic)\n");
     CHECK(splatErrors("write(1.5, 1.5, vec4(1.0), 1.0, keys);").empty());  // negative lobes are fine
     CHECK(splatErrors("write(1.5, 1.5, vec3(1.0));") ==
-          "write takes a vec4 value (r, g, b, a), found vec3; for a depth-tested write, the depth goes before it: write(px, py, z, value)\n");
+          "write takes a vec4 value (r, g, b, a) or out, found vec3; for a depth-tested write, the depth goes before it: write(px, py, z, value)\n");
     const std::string usage =
-        "write takes a position, optionally a depth, a vec4 value, optionally a weight and a filter: "
-        "write(px, py, value), write(px, py, z, value), write(px, py, z, value, weight, cubic)\n";
-    CHECK(splatErrors("write(1.5, 1.5);") == usage);
-    CHECK(splatErrors("write(1.5, 1.5, 2.0);") == usage);                                 // depth, no value
+        "write takes a position, optionally a depth, optionally a value (out or a vec4) and a weight, and a filter: "
+        "write(px, py), write(px, py, z), write(px, py, out, weight), write(px, py, z, in, 1.0, cubic)\n";
+    // out as the value: written as it is (no value operand), with or without depth and weight.
+    CHECK(splatErrors("write(1.5, 1.5);").empty());
+    CHECK(splatErrors("write(1.5, 1.5, 2.0);").empty());                    // depth
+    CHECK(splatErrors("write(1.5, 1.5, out, 0.5, cubic);").empty());       // weight
+    CHECK(splatErrors("write(1.5, 1.5, 2.0, out, 0.5);").empty());         // depth and weight
+    CHECK(splatErrors("out.motion.u = 1.0;\nwrite(1.5, 1.5);").empty());   // out is set in scatters too
+    CHECK(splatErrors("write(1.5);") == usage);
     CHECK(splatErrors("write(1.5, 1.5, 2.0, vec4(1.0), 1.0, 1.0);") == usage);            // too many
-    CHECK(splatErrors("write(1.5, 1.5, vec4(1.0), 1.0, 2.0);") == usage);                 // no-depth form: 4 at most
-    CHECK(splatErrors("write(1.5, 1.5, 2.0, 3.0);") == "write takes a vec4 value (r, g, b, a), found float\n");
-    // The depth form, typed: z moves to the end.
+    CHECK(splatErrors("write(1.5, 1.5, vec4(1.0), 1.0, 2.0);") == usage);                 // one number after the value
+    CHECK(splatErrors("write(1.5, 1.5, 2.0, 3.0);") == usage);                            // two numbers, no value
+    CHECK(splatErrors("write(1.5, 1.5, out, vec4(1.0));") == "a write weight must be a number, found vec4\n");  // two values
+    CHECK(splatErrors("void f() { write(1.5, 1.5); }\nf();") ==
+          "inside a function, write needs a vec4 value: write(px, py, value) ('out' belongs to the script)\n");
+    // The depth form, typed: [px, py, weight, z, value].
     Checked d = runSplat("write(1.5, 2.5, 3, vec4(1.0), 0.5, parzen);");
     REQUIRE(d.diags.empty());
-    CHECK(dump(*d.ast.root->body[0]) == "(splat parzen 1.5 2.5 (conv (conv 1.0)) 0.5 (conv 3))");
+    CHECK(dump(*d.ast.root->body[0]) == "(splat parzen depth 1.5 2.5 0.5 (conv 3) (conv (conv 1.0)))");
     CHECK(splatErrors("write(1.5, 1.5, vec4(1.0), vec2(1.0));") == "a write weight must be a number, found vec2\n");
     CHECK(splatErrors("float w = write(1.5, 1.5, vec4(1.0));") ==
           "write(...) is a statement: put it on its own, not inside an expression\n");

@@ -16,17 +16,22 @@ namespace {
 
 template <class T>
 void recordSplat(const KernelArgs* a, std::int32_t filter, T px, T py, const double* value, double weight, std::int32_t hasDepth,
-                 double z) {
+                 double z, std::int32_t srcX, std::int32_t srcY) {
+    SplatRecorder& rec = *static_cast<SplatRecorder*>(a->splatRecorder);
     SplatRecord r;
     r.px = static_cast<double>(px);
     r.py = static_cast<double>(py);
-    for (int c = 0; c < 4; ++c) r.value[c] = value[c];
+    r.valueAt = static_cast<std::uint32_t>(rec.values.size());
+    rec.values.insert(rec.values.end(), value, value + a->numValues);
+    if (a->numPass > 0) {
+        const std::int64_t o = std::int64_t(srcY - a->passY1) * a->passStride + (srcX - a->passX1);
+        for (int k = 0; k < a->numPass; ++k) rec.values.push_back(double(a->passPlanes[k][o]));
+    }
     r.weight = weight;
     r.z = z;
     r.filter = filter;
     r.hasDepth = static_cast<std::int8_t>(hasDepth != 0);
     r.isFloat = std::is_same_v<T, float> ? 1 : 0;
-    SplatRecorder& rec = *static_cast<SplatRecorder*>(a->splatRecorder);
     // Bins the footprint may touch, conservatively (the replay clips taps exactly).
     if (std::fabs(r.px) < 1e9 && std::fabs(r.py) < 1e9) {
         const int reach = filterRadius(static_cast<Filter>(filter)) + 1;
@@ -80,7 +85,14 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
         a.outY1 = ob.y1 * step;
     }
     if (splat) {
-        for (int c = 0; c < 5; ++c) a.accum[c] = splat->planes[c];
+        a.accum = splat->planes.data();
+        a.weightAcc = splat->weight;
+        a.numValues = splat->numValues;
+        a.numPass = static_cast<std::int32_t>(splat->passPlanes.size());
+        a.passPlanes = splat->passPlanes.data();
+        a.passStride = splat->passStride;
+        a.passX1 = splat->passBox.x1;
+        a.passY1 = splat->passBox.y1;
         a.accStride = splat->stride;
         a.accX1 = splat->box.x1;
         a.accY1 = splat->box.y1;

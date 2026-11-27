@@ -464,10 +464,12 @@ std::pair<int, int> Expression::paramFrameRange(const graph::RenderContext& ctx)
 
 std::vector<std::string> Expression::passThroughChannels(const graph::RenderContext& ctx) const {
     std::vector<std::string> out;
-    if (!program_ || isScatter() || !firstInput()) return out;
+    if (!program_ || !firstInput()) return out;
     const auto& written = program_->function.outputs;
-    for (const std::string& c : input(0)->getChannels(ctx))
+    for (const std::string& c : input(0)->getChannels(ctx)) {
+        if (isScatter() && (c == "write.weight" || c == "write.depth")) continue;  // a scatter makes its own
         if (std::find(written.begin(), written.end(), c) == written.end()) out.push_back(c);
+    }
     return out;
 }
 
@@ -715,7 +717,18 @@ core::Box2i Expression::getFormat(const graph::RenderContext& ctx) const {
 
 image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const {
     if (!program_) return image::rgbaChannels();  // a compile error renders black rgba
-    if (isScatter()) return {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "write.weight", "write.depth"};
+    if (isScatter()) {
+        // Every channel a write adds: the source's (warped with it), the script's new ones, then
+        // the summed weight and nearest depth.
+        image::ChannelSet out;
+        if (firstInput())
+            for (const std::string& c : firstInput()->getChannels(ctx))
+                if (c != "write.weight" && c != "write.depth") out.insert(c);
+        for (const std::string& c : program_->function.outputs) out.insert(c);
+        out.insert("write.weight");
+        out.insert("write.depth");
+        return out;
+    }
     // The first input's channels (passed through or rewritten), then the new ones the script writes.
     image::ChannelSet out = firstInput() ? firstInput()->getChannels(ctx) : image::ChannelSet{};
     for (const std::string& c : program_->function.outputs) out.insert(c);
@@ -816,26 +829,63 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
         });
     };
 
-    // Accumulators: r, g, b, a, weight in double over the output (plus the nearest depth for
-    // depth-tested writes), allocated uninitialised and cleared in parallel: ~100 MB at 2K.
+    const CallSetup call(*this, ctx, inputs);
+    const core::Box2i source = firstInput() ? firstInput()->getRegionOfDefinition(ctx) : core::Box2i{};
+    // The channels each write adds: the script's out channels, then the source's other channels
+    // (pass channels, read at the source pixel from flat copies of the first input).
+    const std::vector<std::string>& values = program_->function.outputs;
+    const std::vector<std::string> pass = passThroughChannels(ctx);
+    const std::size_t nch = values.size() + pass.size();
+    if (static_cast<int>(nch) > expr::kMaxSplatChannels)
+        throw std::runtime_error("Expression: a scatter adds at most " + std::to_string(expr::kMaxSplatChannels) + " channels, this one " +
+                                 std::to_string(nch));
+    const image::TileView* view = nullptr;
+    if (!call.inputs.empty()) {
+        const expr::InputFrames& a = call.inputs[0];
+        const auto f = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
+        if (f != a.frames.end()) view = &a.views[static_cast<std::size_t>(f - a.frames.begin())];
+    }
+    const std::size_t sw = static_cast<std::size_t>(source.width()), sn = static_cast<std::size_t>(std::max<std::int64_t>(source.area(), 0));
+    std::unique_ptr<float[]> passBuf(pass.empty() ? nullptr : new float[sn * pass.size()]);
+
+    // Accumulators: one double plane per channel plus the weight over the output (and the nearest
+    // depth for depth-tested writes), allocated uninitialised and cleared in parallel: ~100 MB for
+    // rgba at 2K.
     const std::size_t w = static_cast<std::size_t>(box.width());
     const std::size_t n = static_cast<std::size_t>(box.area());
     const bool depth = program_->splatUsesDepth;
-    std::unique_ptr<double[]> acc(new double[n * 5]);
+    std::unique_ptr<double[]> acc(new double[n * (nch + 1)]);
     std::unique_ptr<double[]> zNear(depth ? new double[n] : nullptr);
     forRows([&](int y1, int y2) {
         const std::size_t a = static_cast<std::size_t>(y1 - box.y1) * w, e = static_cast<std::size_t>(y2 - box.y1) * w;
-        for (int c = 0; c < 5; ++c) std::fill(acc.get() + c * n + a, acc.get() + c * n + e, 0.0);
+        for (std::size_t c = 0; c <= nch; ++c) std::fill(acc.get() + c * n + a, acc.get() + c * n + e, 0.0);
     });
+    // The pass channels' copies, rows in parallel (0 where the source view has no such channel).
+    if (!pass.empty() && sn > 0) {
+        constexpr int kRows = 16;
+        const int bands = (source.height() + kRows - 1) / kRows;
+        render::detail::parallelFor(bands, [&](int bi) {
+            ctx.throwIfCancelled();
+            for (int y = source.y1 + bi * kRows; y < std::min(source.y2, source.y1 + (bi + 1) * kRows); ++y)
+                for (std::size_t k = 0; k < pass.size(); ++k) {
+                    float* row = passBuf.get() + k * sn + static_cast<std::size_t>(y - source.y1) * sw;
+                    const int vc = view ? view->channelIndex(pass[k]) : -1;
+                    for (int x = source.x1; x < source.x2; ++x) row[x - source.x1] = vc < 0 ? 0.0f : view->at(vc, x, y);
+                }
+        });
+    }
     expr::SplatTarget target;
     target.box = box;
     target.stride = box.width();
-    for (int c = 0; c < 5; ++c) target.planes[c] = acc.get() + static_cast<std::size_t>(c) * n;
+    target.numValues = static_cast<int>(values.size());
+    for (std::size_t c = 0; c < nch; ++c) target.planes.push_back(acc.get() + c * n);
+    target.weight = acc.get() + nch * n;
+    for (std::size_t k = 0; k < pass.size(); ++k) target.passPlanes.push_back(passBuf.get() + k * sn);
+    target.passBox = source;
+    target.passStride = source.width();
     target.zNear = zNear.get();  // executeSplat resets it
     target.depthTolerance = depthTolerance_;
 
-    const CallSetup call(*this, ctx, inputs);
-    const core::Box2i source = firstInput() ? firstInput()->getRegionOfDefinition(ctx) : core::Box2i{};
     expr::ParallelFor parallel;
     // Every record and replay item checks for cancellation first (the serial path can't stop).
     if (threaded)
@@ -848,25 +898,32 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     expr::executeSplat(*program_, call.exec, source, target, backend_, parallel);
 
     // Resolve.
+    std::vector<int> outCh(nch);
+    for (std::size_t c = 0; c < nch; ++c) outCh[c] = out.channels().indexOf(c < values.size() ? values[c] : pass[c - values.size()]);
+    const int ow = out.channels().indexOf("write.weight"), oz = out.channels().indexOf("write.depth");
     forRows([&](int y1, int y2) {
         for (int y = y1; y < y2; ++y) {
             const std::size_t row = static_cast<std::size_t>(y - box.y1) * w;
-            const double* wt = target.planes[4] + row;
-            for (int c = 0; c < 4; ++c) {
+            const double* wt = target.weight + row;
+            for (std::size_t c = 0; c < nch; ++c) {
+                if (outCh[c] < 0) continue;
                 const double* v = target.planes[c] + row;
-                float* o = out.row(c, y);
+                float* o = out.row(outCh[c], y);
                 for (std::size_t x = 0; x < w; ++x)
                     // Normalised: only where the weights add up to something (negative lobes can cancel).
                     o[x] = mode_ == Mode::Additive ? float(v[x]) : (std::fabs(wt[x]) > 1e-6 ? float(v[x] / wt[x]) : 0.0f);
-                static constexpr std::string_view kRgba[] = {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
-                const auto [lo, hi] = clampRange(kRgba[c]);
-                if (lo != -kInf || hi != kInf) clampRow(o, static_cast<int>(w), lo, hi);
+                if (c < values.size()) {  // the clamps apply to the script's channels (by name: rgba)
+                    const auto [lo, hi] = clampRange(values[c]);
+                    if (lo != -kInf || hi != kInf) clampRow(o, static_cast<int>(w), lo, hi);
+                }
             }
-            float* ow = out.row(4, y);
-            float* oz = out.row(5, y);
-            for (std::size_t x = 0; x < w; ++x) {
-                ow[x] = float(wt[x]);
-                oz[x] = depth ? float(zNear[row + x]) : std::numeric_limits<float>::infinity();
+            if (ow >= 0) {
+                float* o = out.row(ow, y);
+                for (std::size_t x = 0; x < w; ++x) o[x] = float(wt[x]);
+            }
+            if (oz >= 0) {
+                float* o = out.row(oz, y);
+                for (std::size_t x = 0; x < w; ++x) o[x] = depth ? float(zNear[row + x]) : std::numeric_limits<float>::infinity();
             }
         }
     });
