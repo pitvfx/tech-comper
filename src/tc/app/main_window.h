@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 #include <QMenu>
+#include <QTabWidget>
 #include <QString>
 
 
@@ -19,6 +20,7 @@ class Write;
 
 namespace tc::app {
 
+class CurveEditor;
 class NodeGraphScene;
 class NodeGraphView;
 class PropertiesBin;
@@ -41,6 +43,9 @@ public:
     ViewerPanel* viewer() const { return viewer_; }
     Timeline* timeline() const { return timeline_; }
     ScriptEditorPanel* scriptEditor() const { return scriptEditor_; }
+    CurveEditor* curveEditor() const { return curveEditor_; }
+    // The lower area's tabs: Node Graph, Curve Editor.
+    QTabWidget* lowerTabs() const { return lowerTabs_; }
 
     // Python (the Script Editor, Script > Run file, the startup script): runs `code` on the open
     // graph as one undo step ("Script"); its output and errors go to the Script Editor. False on an
@@ -103,6 +108,8 @@ private:
     ViewerPanel* viewer_ = nullptr;
     Timeline* timeline_ = nullptr;
     ScriptEditorPanel* scriptEditor_ = nullptr;
+    CurveEditor* curveEditor_ = nullptr;
+    QTabWidget* lowerTabs_ = nullptr;
     QMenu* recentScripts_ = nullptr;
     void updateRecentScripts();
     struct PythonBridge;  // tc.app for scripts (python::App)

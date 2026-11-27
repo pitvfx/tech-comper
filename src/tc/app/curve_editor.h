@@ -1,0 +1,145 @@
+#pragma once
+
+#include <QColor>
+#include <QPointF>
+#include <QRectF>
+#include <QString>
+#include <QWidget>
+
+#include <string>
+#include <vector>
+
+#include "tc/graph/curve.h"
+
+class QTreeWidget;
+class QTreeWidgetItem;
+
+namespace tc::nodes {
+class Expression;
+}
+
+namespace tc::app {
+
+class CurveView;
+
+// The curve editor (a tab beside the node graph, as in Nuke): a tree of the nodes whose
+// properties panels are open, their animated params and those params' components (checkboxes
+// choose the curves drawn; the node opened last is expanded with its curves shown), and a view
+// of the curves.
+//
+// Editing (CurveView): click a key to select it (Shift: add / toggle), drag empty space for a box,
+// drag keys to move them (frames snap to whole frames; hold Shift for free frames), Ctrl+click on
+// a curve adds a key, Delete removes the selected keys, right-click sets their interpolation
+// (smooth, linear, constant). F frames the selected keys (or all), the wheel zooms (Ctrl: frames
+// only, Shift: values only), middle or Alt+drag pans; the ruler on top sets the frame. Edits go
+// through the knobs (Node::aboutToChange, notifyChanged): undoable (a drag is one step), and
+// renders see them. Knobs are looked up by name on every use (a recompile replaces them).
+class CurveEditor final : public QWidget {
+    Q_OBJECT
+public:
+    explicit CurveEditor(QWidget* parent = nullptr);
+
+    // The nodes listed (properties panels' order, top first; only Expressions have knobs). The
+    // first one's curves are shown when it is new to the list or moved to the top.
+    void setNodes(const std::vector<nodes::Expression*>& nodes);
+    // A node changed (keys, a recompile): the tree and the curves follow.
+    void nodeUpdated(const nodes::Expression* node);
+    void setFrame(double frame);
+
+    CurveView* view() const { return view_; }
+    QTreeWidget* tree() const { return tree_; }
+
+    // One drawn curve: a node's param component.
+    struct Shown {
+        nodes::Expression* node = nullptr;
+        std::string knob;
+        int component = 0;
+        QColor colour;
+    };
+    const std::vector<Shown>& shown() const { return shown_; }
+    // Shows exactly the curves of (node, param) (all components), for tests and tools.
+    void showOnly(const nodes::Expression* node, const std::string& knob);
+
+Q_SIGNALS:
+    void frameRequested(int frame);  // the ruler was clicked or dragged
+
+private:
+    void rebuildTree();
+    void collectShown();
+
+    QTreeWidget* tree_;
+    CurveView* view_;
+    std::vector<nodes::Expression*> nodes_;
+    std::vector<Shown> shown_;
+    bool filling_ = false;
+    // What is checked, by "node address/param/component" (kept across rebuilds).
+    std::vector<std::string> checked_;
+};
+
+// The drawing and editing area of the curve editor.
+class CurveView final : public QWidget {
+    Q_OBJECT
+public:
+    explicit CurveView(CurveEditor& editor);
+
+    // Data space shown: frames [f1, f2] across, values [v1, v2] up.
+    QRectF range() const { return QRectF(f1_, v1_, f2_ - f1_, v2_ - v1_); }
+    void setRange(double f1, double f2, double v1, double v2);
+    void frameAll(bool selectedOnly);
+    void setFrame(double frame);
+    void curvesChanged();  // the shown curves or their keys changed
+
+    // Keys: (curve index in CurveEditor::shown(), frame).
+    struct KeyRef {
+        int curve = 0;
+        double frame = 0.0;
+        bool operator==(const KeyRef& o) const { return curve == o.curve && frame == o.frame; }
+    };
+    const std::vector<KeyRef>& selection() const { return selection_; }
+    void select(std::vector<KeyRef> keys);
+    // Edits on the selection (also what the mouse and menu do).
+    void moveSelected(double dFrame, double dValue);
+    void deleteSelected();
+    void setSelectedInterp(graph::Interp interp);
+    // Adds a key on curve `curve` at `frame` with the curve's value there (false: no such curve).
+    bool addKey(int curve, double frame);
+
+    // Widget <-> data coordinates.
+    QPointF toWidget(double frame, double value) const;
+    QPointF toData(QPointF widget) const;
+    QRectF plot() const;  // the curves' area (below the ruler, right of the value labels)
+    static constexpr int kRuler = 20, kLabels = 54;
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+
+private:
+    struct DragKey {
+        KeyRef ref;
+        graph::Key original;
+        double current = 0.0;  // the frame it is at now
+    };
+    // The key under widget position p (within a few pixels), if any.
+    bool keyAt(QPointF p, KeyRef& out) const;
+    // The curve passing near widget position p, or -1.
+    int curveAt(QPointF p) const;
+    void applyDrag(QPointF now, bool freeFrames);
+
+    CurveEditor& editor_;
+    double f1_ = 0.0, f2_ = 100.0, v1_ = -0.1, v2_ = 1.1;
+    double frame_ = 1.0;
+    bool framedOnce_ = false;
+    std::vector<KeyRef> selection_;
+    enum class Mode { None, Pan, Box, MoveKeys, Ruler } mode_ = Mode::None;
+    QPointF pressAt_, lastAt_;
+    QRectF box_;
+    std::vector<DragKey> drag_;
+};
+
+}  // namespace tc::app

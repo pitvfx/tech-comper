@@ -22,9 +22,11 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
 
+#include "tc/app/curve_editor.h"
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_graph_view.h"
 #include "tc/app/node_item.h"
@@ -72,7 +74,14 @@ MainWindow::MainWindow(QWidget* parent)
     topLayout->addWidget(timeline_);
     auto* split = new QSplitter(Qt::Vertical, this);
     split->addWidget(top);
-    split->addWidget(view_);
+    // Below the viewer: the node graph and the curve editor, as tabs (as in Nuke).
+    lowerTabs_ = new QTabWidget;
+    lowerTabs_->setDocumentMode(true);
+    lowerTabs_->setTabPosition(QTabWidget::North);
+    curveEditor_ = new CurveEditor;
+    lowerTabs_->addTab(view_, "Node Graph");
+    lowerTabs_->addTab(curveEditor_, "Curve Editor");
+    split->addWidget(lowerTabs_);
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 2);
     split->setSizes({560, 360});
@@ -97,6 +106,17 @@ MainWindow::MainWindow(QWidget* parent)
     connect(view_, &NodeGraphView::nodeCreated, properties_, &PropertiesBin::open);
     connect(scene_, &NodeGraphScene::nodeUpdated, properties_, &PropertiesBin::nodeUpdated);
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, properties_, &PropertiesBin::nodeAboutToBeRemoved);
+    // The curve editor lists the nodes with open panels and follows their changes.
+    connect(properties_, &PropertiesBin::panelsChanged, this, [this] {
+        std::vector<nodes::Expression*> list;
+        for (PropertiesPanel* panel : properties_->panels())
+            if (auto* e = dynamic_cast<nodes::Expression*>(panel->node())) list.push_back(e);
+        curveEditor_->setNodes(list);
+    });
+    connect(scene_, &NodeGraphScene::nodeUpdated, this, [this](graph::Node* n) {
+        if (auto* e = dynamic_cast<nodes::Expression*>(n)) curveEditor_->nodeUpdated(e);
+    });
+    connect(curveEditor_, &CurveEditor::frameRequested, this, [this](int f) { timeline_->setFrame(f); });
 #ifdef TC_HAVE_IO
     connect(properties_, &PropertiesBin::renderRequested, this, [this](io::Write* w) { renderWrites({w}); });
 #endif
@@ -107,6 +127,7 @@ MainWindow::MainWindow(QWidget* parent)
         viewer_->viewer()->setPlayDirection(timeline_->direction());
         scene_->setFrame(f);
         properties_->setFrame(f);
+        curveEditor_->setFrame(f);
         viewer_->setFrame(f);
     });
     connect(timeline_, &Timeline::playingChanged, this, [this](bool playing) {
@@ -128,7 +149,7 @@ MainWindow::MainWindow(QWidget* parent)
         timeline_->setCachedFrames(viewer_->viewer()->cachedFrames(timeline_->first(), timeline_->last()));
     });
     // Playback keys where they can't clash with typing: in the viewer and the node graph.
-    for (QWidget* w : {static_cast<QWidget*>(viewer_), static_cast<QWidget*>(view_)}) {
+    for (QWidget* w : {static_cast<QWidget*>(viewer_), static_cast<QWidget*>(view_), static_cast<QWidget*>(curveEditor_)}) {
         auto key = [&](QKeySequence k, auto fn) {
             auto* sc = new QShortcut(k, w);
             sc->setContext(Qt::WidgetWithChildrenShortcut);

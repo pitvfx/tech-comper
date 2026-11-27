@@ -1,0 +1,199 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <QApplication>
+#include <QMouseEvent>
+#include <QTabWidget>
+#include <QTreeWidget>
+
+#include <cmath>
+
+#include "tc/app/curve_editor.h"
+#include "tc/app/main_window.h"
+#include "tc/app/node_graph_scene.h"
+#include "tc/app/properties_bin.h"
+#include "tc/app/timeline.h"
+#include "tc/graph/graph.h"
+#include "tc/graph/knob.h"
+#include "tc/nodes/expression.h"
+
+using tc::app::CurveEditor;
+using tc::app::CurveView;
+using tc::graph::Interp;
+
+namespace {
+
+void mouse(QWidget* w, QEvent::Type type, QPointF at, Qt::KeyboardModifiers mods = Qt::NoModifier, Qt::MouseButton button = Qt::LeftButton) {
+    const Qt::MouseButtons buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::MouseButtons(button);
+    QMouseEvent e(type, at, w->mapToGlobal(at.toPoint()), type == QEvent::MouseMove ? Qt::NoButton : button, buttons, mods);
+    QApplication::sendEvent(w, &e);
+}
+
+std::vector<std::pair<double, double>> keysOf(const tc::graph::Knob& k, int comp = 0) {
+    std::vector<std::pair<double, double>> out;
+    for (const auto& key : k.curve(comp).keys()) out.emplace_back(key.frame, key.value);
+    return out;
+}
+
+struct Fixture {
+    tc::graph::Graph g;
+    tc::nodes::Expression& e = g.create<tc::nodes::Expression>();
+    CurveEditor editor;
+    Fixture() {
+        e.setFormat(tc::core::Box2i{0, 0, 8, 8});
+        REQUIRE(e.setSource("param float gain = 1.0;\nparam vec3 tint = vec3(1.0);\nparam float flat = 0.5;\nout = vec4(tint * gain, 1.0);").empty());
+        e.setParamKey("gain", 1.0, {0.0}, Interp::Linear);
+        e.setParamKey("gain", 11.0, {10.0}, Interp::Linear);
+        e.knob("tint")->setKey(5.0, 1, 0.25);  // only green animated
+        e.knob("tint")->setKey(15.0, 1, 0.75);
+        editor.resize(900, 400);
+        editor.setNodes({&e});
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Curve editor: lists animated params and components, shows the top node's curves", "[app][curves]") {
+    Fixture f;
+    QTreeWidget* tree = f.editor.tree();
+    REQUIRE(tree->topLevelItemCount() == 1);
+    QTreeWidgetItem* node = tree->topLevelItem(0);
+    CHECK(node->text(0).toStdString() == f.e.name());
+    REQUIRE(node->childCount() == 2);  // gain and tint; flat isn't animated
+    CHECK(node->child(0)->text(0) == "gain");
+    CHECK(node->child(1)->text(0) == "tint");
+    REQUIRE(node->child(1)->childCount() == 1);  // only y is animated
+    CHECK(node->child(1)->child(0)->text(0) == "y");
+    REQUIRE(f.editor.shown().size() == 2);
+    CHECK(f.editor.shown()[0].knob == "gain");
+    CHECK(f.editor.shown()[1].component == 1);
+    // Framed around the keys.
+    const QRectF r = f.editor.view()->range();
+    CHECK(r.left() < 1.0);
+    CHECK(r.right() > 15.0);
+    CHECK(r.top() < 0.0);
+    CHECK(r.bottom() > 10.0);
+    // Unchecking a component hides its curve.
+    node->child(1)->child(0)->setCheckState(0, Qt::Unchecked);
+    CHECK(f.editor.shown().size() == 1);
+}
+
+TEST_CASE("Curve editor: move, delete and add keys, change interpolation", "[app][curves]") {
+    Fixture f;
+    f.editor.showOnly(&f.e, "gain");
+    CurveView* v = f.editor.view();
+    v->select({{0, 11.0}});
+    v->moveSelected(4.0, -2.0);
+    CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{1, 0}, {15, 8}});
+    CHECK(v->selection().front().frame == 15.0);
+    v->setSelectedInterp(Interp::Constant);
+    CHECK(f.e.knob("gain")->curve(0).keys()[1].interp == Interp::Constant);
+    REQUIRE(v->addKey(0, 8.0));
+    CHECK(f.e.knob("gain")->curve(0).keys().size() == 3);
+    CHECK(std::fabs(f.e.knob("gain")->curve(0).keys()[1].value - 8.0 * 7.0 / 14.0) < 1e-9);  // on the line from (1, 0) to (15, 8)
+    v->select({{0, 8.0}, {0, 1.0}});
+    v->deleteSelected();
+    CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{15, 8}});
+}
+
+TEST_CASE("Curve editor: drag keys (snapped, or free with Shift), box select, the ruler sets the frame", "[app][curves]") {
+    Fixture f;
+    f.editor.showOnly(&f.e, "gain");
+    CurveView* v = f.editor.view();
+    v->setRange(0.0, 20.0, -1.0, 11.0);
+    const QPointF key = v->toWidget(11.0, 10.0);
+    const QPointF moved = v->toWidget(13.4, 9.0);  // 2.4 frames later
+    mouse(v, QEvent::MouseButtonPress, key);
+    mouse(v, QEvent::MouseMove, moved);
+    mouse(v, QEvent::MouseButtonRelease, moved);
+    REQUIRE(keysOf(*f.e.knob("gain")).size() == 2);
+    CHECK(keysOf(*f.e.knob("gain"))[1].first == 13.0);  // snapped to a whole frame
+    CHECK(std::fabs(keysOf(*f.e.knob("gain"))[1].second - 9.0) < 0.05);
+    // Shift: free frames.
+    const QPointF k2 = v->toWidget(13.0, keysOf(*f.e.knob("gain"))[1].second);
+    const QPointF m2 = v->toWidget(14.5, keysOf(*f.e.knob("gain"))[1].second);
+    mouse(v, QEvent::MouseButtonPress, k2);
+    mouse(v, QEvent::MouseMove, m2, Qt::ShiftModifier);
+    mouse(v, QEvent::MouseButtonRelease, m2, Qt::ShiftModifier);
+    CHECK(std::fabs(keysOf(*f.e.knob("gain"))[1].first - 14.5) < 0.05);
+    // A box around the first key selects it alone.
+    const QPointF k1 = v->toWidget(1.0, 0.0);
+    mouse(v, QEvent::MouseButtonPress, k1 + QPointF(-20, -20));
+    mouse(v, QEvent::MouseMove, k1 + QPointF(20, 20));
+    mouse(v, QEvent::MouseButtonRelease, k1 + QPointF(20, 20));
+    REQUIRE(v->selection().size() == 1);
+    CHECK(v->selection().front().frame == 1.0);
+    // The ruler.
+    std::vector<int> asked;
+    QObject::connect(&f.editor, &CurveEditor::frameRequested, [&](int fr) { asked.push_back(fr); });
+    mouse(v, QEvent::MouseButtonPress, QPointF(v->toWidget(7.0, 0).x(), CurveView::kRuler / 2.0));
+    mouse(v, QEvent::MouseButtonRelease, QPointF(v->toWidget(7.0, 0).x(), CurveView::kRuler / 2.0));
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0] == 7);
+}
+
+TEST_CASE("Curve editor in the window: a tab beside the node graph, open panels' nodes, a drag is one undo step", "[app][curves]") {
+    tc::app::MainWindow w;
+    w.resize(1400, 900);
+    REQUIRE(w.lowerTabs());
+    CHECK(w.lowerTabs()->tabText(1) == "Curve Editor");
+    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(600, 0));
+    auto* e = static_cast<tc::nodes::Expression*>(n);
+    e->setSource("param float k = 0.0;\nout = vec4(k);");
+    e->setParamKey("k", 1.0, {0.0});
+    e->setParamKey("k", 20.0, {1.0});
+    w.properties()->open(n);
+    REQUIRE(w.curveEditor()->shown().size() == 1);  // the panel opened last: its curves
+    CHECK(w.curveEditor()->shown()[0].node == e);
+    // The playhead follows the timeline; the ruler moves it.
+    w.timeline()->setFrame(5);
+    Q_EMIT w.curveEditor()->frameRequested(12);
+    CHECK(w.timeline()->frame() == 12);
+    // A drag (press to release) is one undo step.
+    w.lowerTabs()->setCurrentIndex(1);
+    w.show();
+    QCoreApplication::processEvents();
+    CurveView* v = w.curveEditor()->view();
+    v->setRange(0.0, 25.0, -0.5, 1.5);
+    const auto steps = w.history().undoCount();
+    const QPointF key = v->toWidget(20.0, 1.0);
+    mouse(v, QEvent::MouseButtonPress, key);
+    for (int i = 1; i <= 5; ++i) mouse(v, QEvent::MouseMove, v->toWidget(20.0 - i, 1.0 - 0.1 * i));
+    mouse(v, QEvent::MouseButtonRelease, v->toWidget(15.0, 0.5));
+    QCoreApplication::processEvents();
+    CHECK(w.history().undoCount() == steps + 1);
+    CHECK(e->knob("k")->curve(0).keys()[1].frame == 15.0);
+    w.undo();
+    CHECK(e->knob("k")->curve(0).keys()[1].frame == 20.0);
+    // Closing the panel takes the node out of the editor.
+    w.properties()->close(n);
+    CHECK(w.curveEditor()->shown().empty());
+}
+
+TEST_CASE("Curve editor picture", "[curves][screenshot]") {
+    const QByteArray path = qgetenv("TC_SCREENSHOT_CURVES");
+    if (path.isEmpty()) return;
+    tc::app::MainWindow w;
+    w.resize(1400, 900);
+    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(600, 0));
+    auto* e = static_cast<tc::nodes::Expression*>(n);
+    e->setSource("param float gain = 1.0;\nparam vec3 tint = vec3(1.0);\nout = vec4(tint * gain, 1.0);");
+    e->setParamKey("gain", 1.0, {0.2});
+    e->setParamKey("gain", 30.0, {1.4});
+    e->setParamKey("gain", 60.0, {0.6}, Interp::Linear);
+    e->setParamKey("gain", 90.0, {1.0});
+    for (int i = 0; i < 3; ++i) {
+        e->knob("tint")->setKey(10.0, i, 0.3 + 0.2 * i);
+        e->knob("tint")->setKey(70.0, i, 1.0 - 0.25 * i, i == 2 ? Interp::Constant : Interp::Smooth);
+    }
+    e->notifyChanged();
+    w.properties()->open(n);
+    w.curveEditor()->setNodes({e});
+    w.lowerTabs()->setCurrentIndex(1);
+    w.timeline()->setFrame(42);
+    w.show();
+    QCoreApplication::processEvents();
+    w.curveEditor()->view()->frameAll(false);
+    w.curveEditor()->view()->select({{0, 30.0}});
+    QCoreApplication::processEvents();
+    REQUIRE(w.grab().save(QString::fromLocal8Bit(path)));
+}
