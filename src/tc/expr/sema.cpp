@@ -532,7 +532,7 @@ private:
             }
             if (p.camera) continue;
             if (p.colorspace) {
-                if (p.init && p.init->kind == ExprKind::StringLit) colorspaceName(p.init, p.init->text, "the default of " + quoted(p.name));
+                if (!p.display && p.init && p.init->kind == ExprKind::StringLit) colorspaceName(p.init, p.init->text, "the default of " + quoted(p.name));
                 continue;
             }
             if (p.hasRange) {
@@ -687,6 +687,10 @@ private:
         }
         if (parseRotOrder(e->name)) {
             fail(e, e->loc, quoted(e->name) + " is a rotation order; use it as rotation(angles, " + std::string(e->name) + ")");
+            return;
+        }
+        if (displayParam(e->name) >= 0) {
+            fail(e, e->loc, quoted(e->name) + " is a display and view, not a value: use it in color_display(c, " + std::string(e->name) + ", forward)");
             return;
         }
         if (isColorspaceParam(e->name)) {
@@ -932,9 +936,9 @@ private:
             fail(e, e->loc, cameraUse(name + "@(...)"));
             return;
         }
-        if (isColorspaceParam(name)) {
+        if (isColorspaceParam(name) || displayParam(name) >= 0) {
             expr(e->operands[0]);
-            fail(e, e->loc, quoted(name) + " is a colorspace: it has one value for every frame (not animatable), so it has no @(...)");
+            fail(e, e->loc, quoted(name) + " is a colorspace or display: it has one value for every frame (not animatable), so it has no @(...)");
             return;
         }
         const int u = findUniform(name);
@@ -1404,13 +1408,21 @@ private:
 
     // ---- colour (color_math.h, color/color.h) ------------------------------------------------
 
-    static bool isColorFunction(std::string_view n) { return n == "color_transform" || n == "color_display" || parseColorOp(n).has_value(); }
+    static bool isColorFunction(std::string_view n) {
+        return n == "color_transform" || n == "color_display" || n == "color_look" || parseColorOp(n).has_value();
+    }
     static bool isColorKeyword(std::string_view n) { return n == "forward" || n == "inverse" || parseColorStandard(n).has_value(); }
     // A `param colorspace` (its index in ast_.params, or -1), not hidden by a local.
     int colorspaceParam(std::string_view n) const {
         if (findLocal(n) >= 0) return -1;
         for (std::size_t k = 0; k < ast_.params.size(); ++k)
-            if (ast_.params[k].colorspace && ast_.params[k].name == n) return static_cast<int>(k);
+            if (ast_.params[k].colorspace && !ast_.params[k].display && ast_.params[k].name == n) return static_cast<int>(k);
+        return -1;
+    }
+    int displayParam(std::string_view n) const {
+        if (findLocal(n) >= 0) return -1;
+        for (std::size_t k = 0; k < ast_.params.size(); ++k)
+            if (ast_.params[k].display && ast_.params[k].name == n) return static_cast<int>(k);
         return -1;
     }
     bool isColorspaceParam(std::string_view n) const { return colorspaceParam(n) >= 0; }
@@ -1512,6 +1524,54 @@ private:
             if (!colorValue(e, e->operands[0], fn)) return;
             if (!colorspaceArg(e, e->operands[1], "the colorspace to convert from", site.from, site.fromParam)) return;
             if (!colorspaceArg(e, e->operands[2], "the colorspace to convert to", site.to, site.toParam)) return;
+        } else if (fn == "color_look") {
+            // color_look(c, "Look", forward | inverse[, space])
+            const std::size_t n = e->operands.size();
+            if (n != 3 && n != 4) {
+                fail(e, e->loc, "'color_look' takes a colour, a look, a direction and optionally a colorspace: color_look(c, \"Look\", forward)");
+                return;
+            }
+            if (!colorValue(e, e->operands[0], fn)) return;
+            const Expr* l = e->operands[1];
+            const auto config = color::Config::current();
+            const auto looks = config->looks();
+            if (l->kind != ExprKind::StringLit) {
+                fail(e, l->loc, "the look of 'color_look' is its name in quotes" + (looks.empty() ? std::string() : ", e.g. \"" + looks.front() + "\""));
+                return;
+            }
+            if (std::find(looks.begin(), looks.end(), l->text) == looks.end()) {
+                fail(e, l->loc, "no look " + quoted(l->text) + " in the OCIO config (" + config->source() + ")" +
+                                    (looks.empty() ? std::string("; it has none") : suggestName(l->text, looks)));
+                return;
+            }
+            site.look = l->text;
+            const Expr* dir = e->operands[2];
+            if (dir->kind != ExprKind::Name || (dir->name != "forward" && dir->name != "inverse") || findLocal(dir->name) >= 0) {
+                fail(e, dir->loc, "the direction of 'color_look' is forward or inverse");
+                return;
+            }
+            site.inverse = dir->name == "inverse";
+            if (n == 4 && !colorspaceArg(e, e->operands[3], "the colorspace the look works in", site.from, site.fromParam)) return;
+        } else if (e->operands.size() >= 2 && e->operands[1]->kind == ExprKind::Name && displayParam(e->operands[1]->name) >= 0) {
+            // color_display(c, dv, forward | inverse[, space]) with a `param display dv`
+            site.display = true;
+            site.displayParam = displayParam(e->operands[1]->name);
+            const std::size_t n = e->operands.size();
+            if (n != 3 && n != 4) {
+                fail(e, e->loc, "'color_display' with a display param takes a colour, the param, a direction and optionally a colorspace: "
+                                "color_display(c, dv, forward)");
+                return;
+            }
+            if (!colorValue(e, e->operands[0], fn)) return;
+            const Expr* dir = e->operands[2];
+            if (dir->kind != ExprKind::Name || (dir->name != "forward" && dir->name != "inverse") || findLocal(dir->name) >= 0) {
+                fail(e, dir->loc, "the direction of 'color_display' is forward (to the display) or inverse (from it)");
+                return;
+            }
+            site.inverse = dir->name == "inverse";
+            if (n == 4 && !colorspaceArg(e, e->operands[3], site.inverse ? "the colorspace to convert to" : "the colorspace to convert from",
+                                         site.from, site.fromParam))
+                return;
         } else {  // color_display
             site.display = true;
             const std::size_t n = e->operands.size();
@@ -1956,6 +2016,35 @@ private:
         case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation: return;  // cameraCall
         case BuiltinFn::Connected: return;                                                    // connectedCall
         case BuiltinFn::ColorCall: return;                                                    // colorCall
+        case BuiltinFn::Cdl: {
+            // color_cdl(c, slope, offset, power, saturation): c a vec3/vec4 (float or double), the
+            // next three vec3 or one number each, saturation one number; all in c's precision.
+            if (!arity(5)) return;
+            Expr*& c = e->operands[0];
+            finish(c);
+            if (!(c->type.isVector() && c->type.isReal() && (c->type.rows == 3 || c->type.rows == 4))) {
+                fail(e, c->loc, "'color_cdl' takes a colour: a vec3 or vec4 (or dvec3, dvec4), found " + withArticle(c->type));
+                return;
+            }
+            const Scalar k = c->type.scalar;
+            static const char* const names[] = {"", "slope", "offset", "power", "saturation"};
+            for (std::size_t i = 1; i < 5; ++i) {
+                Expr*& a = e->operands[i];
+                const bool scalarOk = a->type.isScalar() && a->type.isNumeric();
+                const bool vecOk = i < 4 && a->type.isVector() && a->type.rows == 3 && a->type.isNumeric();
+                if (!scalarOk && !vecOk) {
+                    fail(e, a->loc, std::string("the ") + names[i] + " of 'color_cdl' is " + (i < 4 ? "a vec3 or a number" : "a number") +
+                                        ", found " + withArticle(a->type));
+                    return;
+                }
+                if (!assignable(a, a->type.withScalar(k), a->loc, std::string("the ") + names[i] + " of 'color_cdl'")) {
+                    e->type = kError;
+                    return;
+                }
+            }
+            e->type = c->type;
+            return;
+        }
         case BuiltinFn::Random: {
             if (n < 1 || n > 4) {
                 fail(e, e->loc, "'random' takes 1 to 4 numbers to hash, e.g. random(x, y) or random(x, y, frame, seed), got " +

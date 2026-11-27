@@ -108,6 +108,12 @@ public:
     Processor displayProcessor(const std::string& display, const std::string& view, bool inverse = false,
                                const std::string& space = {}) const;
 
+    // The config's looks (none in the built-in config).
+    std::vector<std::string> looks() const;
+    // `space` (empty: the working space) through look `look` and back to `space` (OCIO's
+    // LookTransform), or the inverse look. Throws std::runtime_error for unknown names.
+    Processor lookProcessor(const std::string& look, bool inverse = false, const std::string& space = {}) const;
+
     // The working space's linear RGB -> CIE XYZ (D65 white, Y = 1 for RGB white), and back,
     // row-major. From the config: the working space -> its aces_interchange role (ACES2065-1,
     // whose AP0 primaries and D60 white are known; Bradford-adapted to D65), else -> a linear

@@ -846,7 +846,7 @@ private:
         }
         case BuiltinFn::Inverse: return inverse(I);
         case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation:
-        case BuiltinFn::Connected: break;  // expanded by lowering / rewritten by sema
+        case BuiltinFn::Connected: case BuiltinFn::Cdl: break;  // expanded by lowering / rewritten by sema
         case BuiltinFn::Random: return {random(I)};
         case BuiltinFn::Noise: case BuiltinFn::Fbm: return {noise(I, fn == BuiltinFn::Fbm)};
         case BuiltinFn::ColorCall: return colorCall(I);

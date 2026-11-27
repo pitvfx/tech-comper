@@ -469,6 +469,49 @@ Processor Config::displayProcessor(const std::string& display, const std::string
     return p;
 }
 
+std::vector<std::string> Config::looks() const {
+    std::vector<std::string> out;
+#if defined(TC_HAS_COLOR)
+    if (impl_)
+        for (int i = 0; i < impl_->config->getNumLooks(); ++i) out.emplace_back(impl_->config->getLookNameByIndex(i));
+#endif
+    return out;
+}
+
+Processor Config::lookProcessor(const std::string& look, bool inverse, const std::string& space) const {
+    const std::string key = "look|" + look + "|" + (inverse ? "inv" : "fwd") + "|" + space;
+    {
+        std::lock_guard lock(cache_->mutex);
+        if (auto it = cache_->processors.find(key); it != cache_->processors.end()) return it->second;
+    }
+    Processor p;
+    if (!impl_) throw std::runtime_error("no look '" + look + "': the built-in sRGB config has no looks");
+#if defined(TC_HAS_COLOR)
+    if (!impl_->config->getLook(look.c_str())) throw std::runtime_error("no look '" + look + "' in the OCIO config " + source_);
+    if (!space.empty() && !impl_->config->getColorSpace(space.c_str()))
+        throw std::runtime_error("no colorspace '" + space + "' in the OCIO config " + source_);
+    const char* s = space.empty() ? OCIO::ROLE_SCENE_LINEAR : space.c_str();
+    auto t = OCIO::LookTransform::Create();
+    t->setSrc(s);
+    t->setDst(s);
+    t->setLooks(look.c_str());
+    if (inverse) t->setDirection(OCIO::TRANSFORM_DIR_INVERSE);
+    try {
+        const auto proc = impl_->config->getProcessor(t);
+        if (!proc->isNoOp()) {
+            auto impl = std::make_shared<Processor::Impl>();
+            impl->cpu = proc->getOptimizedCPUProcessor(OCIO::OPTIMIZATION_DEFAULT);
+            p = Processor(std::move(impl));
+        }
+    } catch (const OCIO::Exception& e) {
+        throw std::runtime_error("look '" + look + "': " + e.what());
+    }
+#endif
+    std::lock_guard lock(cache_->mutex);
+    cache_->processors.emplace(key, p);
+    return p;
+}
+
 namespace {
 
 using M3 = std::array<double, 9>;

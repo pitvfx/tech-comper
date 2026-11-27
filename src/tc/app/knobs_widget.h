@@ -61,6 +61,8 @@ private:
         QSlider* slider = nullptr;
         std::vector<QWidget*> fields;  // QDoubleSpinBox / QSpinBox / QCheckBox, one per component
         QComboBox* text = nullptr;     // a colorspace param: the config's colorspaces (data: the name; "" = default)
+        QComboBox* display = nullptr;  // a display param: the config's displays, and the chosen one's views
+        QComboBox* view = nullptr;
         double sliderLo = 0.0, sliderHi = 1.0;
     };
 

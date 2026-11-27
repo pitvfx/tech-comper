@@ -39,6 +39,8 @@ struct ParamInfo {
     // empty = the working space. Colour sites name it (ColorSite::fromParam / toParam).
     bool colorspace = false;
     std::string defaultText;
+    // `param display dv;` (also colorspace: a text knob): "display\nview", empty = the config's defaults.
+    bool display = false;
 };
 
 // `param@(f)` reads: the host fills, per call, the first frame of the tables (host uniform

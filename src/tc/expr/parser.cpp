@@ -250,7 +250,8 @@ private:
             p.typeLoc = cur().loc;
             if (!at(Tok::Ident)) error(cur().loc, "expected a type after 'param', found " + found());
             p.camera = cur().text == "camera";
-            p.colorspace = cur().text == "colorspace";
+            p.display = cur().text == "display";
+            p.colorspace = cur().text == "colorspace" || p.display;  // both are text knobs
             const auto t = parseTypeName(cur().text);
             if (!t && !p.camera && !p.colorspace) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
             p.type = t ? *t : Type::doubleType();
@@ -277,6 +278,9 @@ private:
                 error(p.nameLoc, "a camera param has no array length or range: `param camera cam;` or `param camera cam \"Label\";`");
             if (p.camera && at(Tok::Assign))
                 error(cur().loc, "a camera param has no default: it starts as Nuke's (focal 50, haperture 24.576, order zxy)");
+            if (p.display && (array || p.hasRange || at(Tok::Assign)))
+                error(p.nameLoc, "a display param has no array length, range or default: `param display dv;` starts at the config's "
+                                 "default display and view");
             if (p.colorspace && (array || p.hasRange))
                 error(p.nameLoc, "a colorspace param has no array length or range: `param colorspace src = \"ACEScg\";`");
             if (p.colorspace && at(Tok::Assign)) {

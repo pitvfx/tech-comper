@@ -406,6 +406,7 @@ private:
             if (e->builtin == static_cast<int>(BuiltinFn::Unproject)) return unproject(args, e->loc);
             if (e->builtin == static_cast<int>(BuiltinFn::Rotation))
                 return rotation(args[0], static_cast<RotOrder>(e->refIndex), e->type, e->loc);
+            if (e->builtin == static_cast<int>(BuiltinFn::Cdl)) return cdl(args, e->type, e->loc);
             return emit(Op::Call, e->type, std::move(args), e->loc, e->builtin);
         }
         case ExprKind::Member:
@@ -516,6 +517,34 @@ private:
         seal(merge);
         cur_ = merge;
         return readVar(e->arrayVar, merge);
+    }
+
+    // ---- color_cdl: the ASC CDL in plain arithmetic, in c's precision ---------------------------
+    // Per channel: v = c * slope + offset; v = v > 0 ? pow(v, power) : v (negatives pass, as
+    // OCIO's no-clamp CDL); then saturation around Rec.709 luma, l = (0.2126 r + 0.7152 g) +
+    // 0.0722 b: out = l + saturation * (v - l). Alpha passes through.
+    ValueId cdl(const std::vector<ValueId>& a, Type t, SourceLoc loc) {
+        const Type s = t.element();
+        auto comp = [&](ValueId v, int i) {
+            return f_[v].type.isScalar() ? v : emit(Op::Extract, s, {v}, loc, packSwizzle({i}));
+        };
+        const ValueId zero = constant(s, {0.0});
+        ValueId v[3];
+        for (int i = 0; i < 3; ++i) {
+            const ValueId x = emit(Op::Add, s, {emit(Op::Mul, s, {comp(a[0], i), comp(a[1], i)}, loc), comp(a[2], i)}, loc);
+            const ValueId p = emit(Op::Call, s, {x, comp(a[3], i)}, loc, static_cast<int>(BuiltinFn::Pow));
+            v[i] = emit(Op::Select, s, {emit(Op::Gt, Type::boolType(), {x, zero}, loc), p, x}, loc);
+        }
+        const ValueId luma = emit(Op::Add, s,
+                                  {emit(Op::Add, s, {emit(Op::Mul, s, {constant(s, {0.2126}), v[0]}, loc),
+                                                     emit(Op::Mul, s, {constant(s, {0.7152}), v[1]}, loc)}, loc),
+                                   emit(Op::Mul, s, {constant(s, {0.0722}), v[2]}, loc)},
+                                  loc);
+        std::vector<ValueId> out;
+        for (int i = 0; i < 3; ++i)
+            out.push_back(emit(Op::Add, s, {luma, emit(Op::Mul, s, {a[4], emit(Op::Sub, s, {v[i], luma}, loc)}, loc)}, loc));
+        if (t.rows == 4) out.push_back(comp(a[0], 3));
+        return emit(Op::Construct, t, std::move(out), loc);
     }
 
     // ---- cameras (camera.h): plain arithmetic, in the order written in camera.h ----------------

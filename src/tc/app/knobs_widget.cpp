@@ -117,6 +117,44 @@ void KnobsWidget::rebuild() {
             l->setContentsMargins(0, 0, 0, 0);
             l->addWidget(new QLabel(QString("%1 x %2 (from key files or code)").arg(h.arrayLength).arg(QString::fromStdString(h.typeName))));
             row.key->setEnabled(false);
+        } else if (k.kind() == graph::KnobKind::Text && h.typeName == "display") {
+            // A display and a view of the config: the knob holds "display\nview".
+            auto* l = new QHBoxLayout(editors);
+            l->setContentsMargins(0, 0, 0, 0);
+            const auto config = color::Config::current();
+            auto* display = new QComboBox;
+            auto* view = new QComboBox;
+            display->setObjectName("display");
+            view->setObjectName("view");
+            for (const std::string& d : config->displays()) display->addItem(QString::fromStdString(d));
+            display->setToolTip("A display of the OCIO config (" + QString::fromStdString(config->source()) + ")");
+            const QString name = QString::fromStdString(k.name());
+            auto apply = [this, name] {
+                Row* rr = rowFor(name);
+                if (!rr || !rr->display) return;
+                node_->aboutToChange();
+                rr->knob->setText((rr->display->currentText() + "\n" + rr->view->currentText()).toStdString());
+                node_->notifyChanged();
+            };
+            connect(display, &QComboBox::currentTextChanged, this, [this, name, apply](const QString& d) {
+                Row* rr = rowFor(name);
+                if (!rr || !rr->view) return;
+                {
+                    const QSignalBlocker block(rr->view);
+                    rr->view->clear();
+                    const auto cfg = color::Config::current();
+                    for (const std::string& v : cfg->views(d.toStdString())) rr->view->addItem(QString::fromStdString(v));
+                    rr->view->setCurrentText(QString::fromStdString(cfg->defaultView(d.toStdString())));
+                }
+                apply();
+            });
+            connect(view, &QComboBox::currentTextChanged, this, [apply](const QString&) { apply(); });
+            l->addWidget(display, 1);
+            l->addWidget(view, 1);
+            row.display = display;
+            row.view = view;
+            row.key->setEnabled(false);
+            row.key->setToolTip("A display isn't animatable");
         } else if (k.kind() == graph::KnobKind::Text) {
             // A colorspace: the config's colorspaces, the script's default first.
             auto* l = new QHBoxLayout(editors);
@@ -265,6 +303,21 @@ bool KnobsWidget::onKey(const graph::Knob& k) const {
 void KnobsWidget::updateValues() {
     for (Row& row : rows_) {
         const graph::Knob& k = *row.knob;
+        if (row.display) {
+            const QSignalBlocker b1(row.display), b2(row.view);
+            const auto config = color::Config::current();
+            const std::string t = k.text();
+            const std::size_t nl = t.find('\n');
+            std::string d = nl == std::string::npos ? std::string() : t.substr(0, nl);
+            std::string v = nl == std::string::npos ? std::string() : t.substr(nl + 1);
+            if (d.empty()) d = config->defaultDisplay();
+            if (v.empty()) v = config->defaultView(d);
+            row.display->setCurrentText(QString::fromStdString(d));
+            row.view->clear();
+            for (const std::string& x : config->views(d)) row.view->addItem(QString::fromStdString(x));
+            row.view->setCurrentText(QString::fromStdString(v));
+            continue;
+        }
         if (row.text) {
             const QSignalBlocker block(row.text);
             const QString t = QString::fromStdString(k.text());

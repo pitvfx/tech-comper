@@ -314,7 +314,8 @@ void Expression::rebuildKnobs() {
         // Keep what the artist set; an untouched knob follows the script's (possibly new) default.
         const bool sameShape = old != knobs_.end() && (*old)->kind() == kind &&
                                static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
-                               ((*old)->hints().typeName == "camera") == p.camera;  // a dmat3 isn't a camera
+                               ((*old)->hints().typeName == "camera") == p.camera &&  // a dmat3 isn't a camera
+                               ((*old)->hints().typeName == "display") == p.display;  // nor a colorspace a display
         if (sameShape && !(*old)->isDefault()) {
             next.push_back(std::move(*old));
             next.back()->setDefaultText(p.defaultText);
@@ -328,7 +329,7 @@ void Expression::rebuildKnobs() {
         hints.rangeLo = p.rangeLo;
         hints.rangeHi = p.rangeHi;
         hints.label = p.label;
-        hints.typeName = p.camera ? "camera" : p.colorspace ? "colorspace" : expr::typeName(p.type);
+        hints.typeName = p.camera ? "camera" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
         hints.rows = p.camera ? 1 : p.type.rows;
         hints.cols = p.camera ? 1 : p.type.cols;
         hints.arrayLength = p.arrayLength;
@@ -563,7 +564,12 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
         for (const expr::ColorSite& s : sites) {
             const std::string from = s.fromParam >= 0 ? node.colorspaceOf(s.fromParam) : s.from;
             try {
-                if (s.display) {
+                if (!s.look.empty()) {
+                    colorProcessors.push_back(config->lookProcessor(s.look, s.inverse, s.fromParam >= 0 || !s.from.empty() ? from : std::string()));
+                } else if (s.display && s.displayParam >= 0) {
+                    const auto [display, view] = node.displayOf(s.displayParam);
+                    colorProcessors.push_back(config->displayProcessor(display, view, s.inverse, from));
+                } else if (s.display) {
                     colorProcessors.push_back(config->displayProcessor(s.displayName, s.view, s.inverse, from));
                 } else {
                     const std::string to = s.toParam >= 0 ? node.colorspaceOf(s.toParam) : s.to;
@@ -583,6 +589,18 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
             exec.colorMatrix = colorMatrix.data();
         }
     }
+}
+
+std::pair<std::string, std::string> Expression::displayOf(int param) const {
+    const std::size_t k = static_cast<std::size_t>(param);
+    const std::string s = k < knobs_.size() ? knobs_[k]->text() : std::string();
+    const auto config = color::Config::current();
+    const std::size_t nl = s.find('\n');
+    std::string display = nl == std::string::npos ? std::string() : s.substr(0, nl);
+    std::string view = nl == std::string::npos ? std::string() : s.substr(nl + 1);
+    if (display.empty()) display = config->defaultDisplay();
+    if (view.empty()) view = config->defaultView(display);
+    return {display, view};
 }
 
 std::string Expression::colorspaceOf(int param) const {

@@ -95,6 +95,7 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
         }
         if (d.colorspace) {  // a text knob: no uniform
             p.colorspace = true;
+            p.display = d.display;
             p.uniform = -1;
             if (d.init && d.init->kind == ExprKind::StringLit) p.defaultText = d.init->text;
             out.push_back(std::move(p));

@@ -25,8 +25,8 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-25: `lerp`/`mix`, `smoothstep`, `step`, `fract`, `sign`, `mod`; Expression output
   clamps (black, white, alpha on by default).
 - Done 2026-11-25: camera helpers (`param camera cam;`, `project`, `unproject`, `rotation` in
-  Nuke's rotation orders, `cam@(f)`, .chan keys). Later for cameras: `mat4` / `dmat4` (matrices
-  pasted from Nuke), project onto the format rather than the RoD (overscan), window
+  Nuke's rotation orders, `cam@(f)`, .chan keys); `mat4` / `dmat4` and `inverse` done
+  2026-11-27. Later for cameras: project onto the format rather than the RoD (overscan), window
   translate/scale, vertical or fill film fit, lens distortion.
 - `write()` into any channel (scatter motion vectors, AOVs); needs a syntax decision.
 - Param UI hints beyond range and label (done): tooltip, hidden, colour pickers for vec3/vec4.
@@ -38,11 +38,12 @@ The sections below hold everything open, in no fixed order.
   default when unconnected.
 - Done 2026-11-26: colour functions (color_transform, color_display, `param colorspace`, the
   rgb_to_* / *_to_rgb shorthands for HSV, HSL, HSI, CMY, XYZ, Yxy, Lab, LCh, Luv, LChuv, Oklab,
-  OkLCh, YCbCr, YPbPr, YIQ, YUV). Later: OCIO looks and CDLs in scripts, ICtCp / u'v',
-  display and view params (menus like colorspace), batching OCIO calls per row when a site's
-  input doesn't depend on other sites (the ACES display costs 88 ms at 1080p per pixel vs ~47
-  batched).
-- User functions, later: `out` / `inout` parameters, array parameters.
+  OkLCh, YCbCr, YPbPr, YIQ, YUV); 2026-11-27 `param display`, `color_look`, `color_cdl`. Later:
+  ICtCp / u'v', batching OCIO calls per row (the ACES display costs 88 ms at 1080p per pixel vs
+  ~47 batched). It needs the kernel split at the call (values live across it stored per pixel,
+  the row converted at once, the rest resumed), only for calls at the top level outside loops
+  and branches: a JIT and interpreter transformation of its own.
+- User functions: `out` / `inout` parameters done 2026-11-27. Later: array parameters.
 - Knob expressions and links (`gain = other.gain * 2`).
 
 ## Speed

@@ -4,6 +4,9 @@
 
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -211,6 +214,100 @@ TEST_CASE("color_transform and color_display: OCIO's processors, colorspace para
     CHECK_THROWS(e.setParamText("nope", "x"));
     e.setParamText("src", "Nope");
     CHECK_THROWS_WITH(ev.sample(e, ctx, 1, 1, "rgba.red"), Catch::Matchers::ContainsSubstring("no colorspace 'Nope'"));
+}
+
+TEST_CASE("color_cdl: the ASC CDL in the colour's precision, both backends", "[expr][color]") {
+    UseConfig use(Config::builtinSrgb());
+    constexpr Box2i box{0, 0, 32, 16};
+    const auto img = render(std::string(kColours) + "c = c * 1.4 - 0.2;\n"  // some negatives
+                                                      "out = color_cdl(vec4(c, 0.25), vec3(1.2, 0.9, 1.0), vec3(0.01, -0.02, 0.0), vec3(1.1, 0.8, 1.0), 0.7);",
+                            box);
+    for (int y = 0; y < 16; y += 3)
+        for (int x = 0; x < 32; x += 5) {
+            const float c[3] = {float(x) / 31.0f * 1.4f - 0.2f, float(y) / 15.0f * 1.4f - 0.2f,
+                                (float(x * 7 + y * 3) / 13.0f - std::floor(float(x * 7 + y * 3) / 13.0f)) * 1.4f - 0.2f};
+            const float slope[3] = {1.2f, 0.9f, 1.0f}, offset[3] = {0.01f, -0.02f, 0.0f}, power[3] = {1.1f, 0.8f, 1.0f};
+            float v[3];
+            for (int i = 0; i < 3; ++i) {
+                const float t = c[i] * slope[i] + offset[i];
+                v[i] = t > 0.0f ? std::pow(t, power[i]) : t;
+            }
+            const float l = 0.2126f * v[0] + 0.7152f * v[1] + 0.0722f * v[2];
+            for (int i = 0; i < 3; ++i) CHECK(std::fabs(img.at(i, x, y) - (l + 0.7f * (v[i] - l))) < 1e-5f);
+            CHECK(img.at(3, x, y) == 0.25f);  // alpha passes
+        }
+    // Scalars splat; doubles stay double; identity values change nothing.
+    const auto id = render(std::string(kColours) + "out.rgb = vec3(color_cdl(dvec3(c), 1.0, 0.0, 1.0, 1.0));", box);
+    CHECK(id.at(0, 10, 5) == float(10) / 31.0f);
+    CHECK_THAT(firstError("out.rgb = color_cdl(vec2(1.0), 1.0, 0.0, 1.0, 1.0);"), Catch::Matchers::StartsWith("'color_cdl' takes a colour"));
+    CHECK_THAT(firstError("out.rgb = color_cdl(vec3(1.0), vec2(1.0), 0.0, 1.0, 1.0);"), Catch::Matchers::StartsWith("the slope of 'color_cdl' is a vec3"));
+    CHECK_THAT(firstError("out.rgb = color_cdl(vec3(1.0), 1.0, 0.0, 1.0, vec3(1.0));"), Catch::Matchers::StartsWith("the saturation of 'color_cdl' is a number"));
+}
+
+TEST_CASE("Display params and color_look: knobs with a display and view, OCIO looks", "[expr][color]") {
+    if (!tc::color::kOcioAvailable) return;
+    const auto cg = cgConfig();
+    REQUIRE(cg);
+    {
+        UseConfig use(cg);
+        tc::graph::Graph gr;
+        auto& e = gr.create<Expression>();
+        e.setFormat(Box2i{0, 0, 4, 4});
+        REQUIRE(e.setSource("param display dv \"Show\";\nout.rgb = color_display(vec3(0.18, 0.4, 0.9), dv, forward);").empty());
+        tc::graph::Knob* k = e.knob("dv");
+        REQUIRE(k);
+        CHECK(k->kind() == tc::graph::KnobKind::Text);
+        CHECK(k->hints().typeName == "display");
+        CHECK(k->text().empty());
+        tc::render::TileCache cache(16ull << 20);
+        tc::render::Evaluator ev(cache);
+        const RenderContext ctx{1.0};
+        auto expect = [&](const std::string& d, const std::string& v) {
+            float r = 0.18f, g = 0.4f, b = 0.9f;
+            cg->displayProcessor(d, v).apply(&r, &g, &b, 1);
+            CHECK(std::fabs(ev.sample(e, ctx, 1, 1, "rgba.red") - r) < 1e-6f);
+            CHECK(std::fabs(ev.sample(e, ctx, 1, 1, "rgba.blue") - b) < 1e-6f);
+        };
+        expect(cg->defaultDisplay(), cg->defaultView(cg->defaultDisplay()));  // empty: the config's defaults
+        e.setParamText("dv", "sRGB - Display\nUn-tone-mapped");
+        expect("sRGB - Display", "Un-tone-mapped");
+        // Saved as text; a bad view is a render error naming the line.
+        tc::graph::Graph g2;
+        REQUIRE(tc::scene::load(tc::scene::save(gr), g2).ok);
+        CHECK(static_cast<Expression*>(g2.nodes()[0])->knob("dv")->text() == "sRGB - Display\nUn-tone-mapped");
+        e.setParamText("dv", "sRGB - Display\nNope");
+        CHECK_THROWS_WITH(ev.sample(e, ctx, 1, 1, "rgba.red"), Catch::Matchers::ContainsSubstring("line 2"));
+        CHECK_THAT(firstError("param display dv;\nout.rgb = vec3(dv);"), Catch::Matchers::StartsWith("'dv' is a display and view, not a value"));
+        CHECK_THAT(firstError("param display dv = \"x\";\nout = in;"), Catch::Matchers::StartsWith("a display param has no"));
+        CHECK_THAT(firstError("out.rgb = color_look(vec3(1.0), \"nope\", forward);"), Catch::Matchers::StartsWith("no look 'nope'"));
+    }
+    // A config with a look: a CDL doubling slope, in its scene-linear space.
+    const auto dir = std::filesystem::temp_directory_path() / ("tc_look_" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "config.ocio";
+    {
+        std::ofstream f(path);
+        f << "ocio_profile_version: 2\n"
+             "roles:\n  default: linear\n  scene_linear: linear\n"
+             "file_rules:\n  - !<Rule> {name: Default, colorspace: linear}\n"
+             "displays:\n  Screen:\n    - !<View> {name: Raw, colorspace: linear}\n"
+             "active_displays: [Screen]\nactive_views: [Raw]\n"
+             "looks:\n  - !<Look>\n    name: brighter\n    process_space: linear\n    transform: !<CDLTransform> {slope: [2, 2, 2]}\n"
+             "colorspaces:\n  - !<ColorSpace>\n    name: linear\n    isdata: false\n";
+    }
+    std::string error;
+    const auto lc = Config::load(path.string(), error);
+    INFO(error);
+    REQUIRE(lc);
+    CHECK(lc->looks() == std::vector<std::string>{"brighter"});
+    UseConfig use(lc);
+    const auto img = render("out.rgb = color_look(vec3(0.1, 0.2, 0.3), \"brighter\", forward);\n"
+                            "out.a = color_look(vec3(0.4), \"brighter\", inverse).r;",
+                            Box2i{0, 0, 2, 2});
+    CHECK(std::fabs(img.at(0, 0, 0) - 0.2f) < 1e-6f);
+    CHECK(std::fabs(img.at(2, 0, 0) - 0.6f) < 1e-6f);
+    CHECK(std::fabs(img.at(3, 0, 0) - 0.2f) < 1e-6f);
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("Colour functions: messages", "[expr][color]") {
