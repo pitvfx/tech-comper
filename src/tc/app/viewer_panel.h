@@ -34,6 +34,8 @@ public:
     void scheduleRefresh();
     // The OCIO display and view (the Display / View menus); false if the config lacks them.
     bool setDisplayView(const QString& display, const QString& view);
+    // Compare with `node` (B; null: compare off). Turns on Wipe when compare was off.
+    void setCompareNode(graph::Node* node);
 
 private:
     void updateChannels();
@@ -48,6 +50,8 @@ private:
     QDoubleSpinBox* exposure_;
     QDoubleSpinBox* gamma_;
     QLabel* status_;
+    QComboBox* compare_;
+    QLabel* compareLabel_;
     QLabel* inspector_;
     bool refreshPending_ = false;
 };

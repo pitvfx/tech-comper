@@ -119,5 +119,8 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-27: the curve editor (a tab beside the node graph). Later there: tangent handles
   (a bezier interpolation in the model, scenes and renders), nudging keys with the arrow keys,
   copy/paste of keys, curves of nodes without open panels.
-- Next:
-  viewer: a zoom readout, wipes/compare.
+- Done 2026-11-27: viewer tools: A/B compare (key 2 sets B; wipe with a draggable line and W,
+  difference, side by side), a region of interest (Ctrl+drag, Alt+R), the zoom readout and
+  Ctrl+= / Ctrl+- steps. Later there: a horizontal wipe, B at another frame, difference in
+  linear values instead of display values, several ROIs.
+- Next: copy/paste of nodes and an undo history dock.

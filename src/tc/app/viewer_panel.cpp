@@ -55,7 +55,17 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     exact_->setToolTip("OCIO's exact display transform instead of the baked 129^3 LUT (about 5x slower on ACES views; "
                        "the LUT is off by an 8-bit step on a few percent of values, more near clips)");
     bar->addWidget(exact_);
+    // Compare with B (key 2 in the node graph): wipe (W), difference, side by side.
+    bar->addSpacing(12);
+    compare_ = new QComboBox;
+    compare_->setObjectName("compare");
+    compare_->addItems({"Compare off", "Wipe", "Difference", "Side by side"});
+    compare_->setToolTip("Compare the viewed node (A) with B: select a node and press 2 in the node graph");
+    bar->addWidget(compare_);
+    compareLabel_ = new QLabel;
+    bar->addWidget(compareLabel_);
     bar->addStretch();
+    bar->addSpacing(12);
     status_ = new QLabel;
     bar->addWidget(status_);
     layout->addLayout(bar);
@@ -90,6 +100,23 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     });
     exact_->setEnabled(!color::Config::current()->isBuiltin());  // the built-in sRGB curve is exact already
     connect(exact_, &QCheckBox::toggled, viewer_, &ViewerWidget::setExactDisplay);
+    connect(compare_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int i) {
+        if (i > 0 && !viewer_->compareNode()) {  // nothing to compare with yet
+            const QSignalBlocker block(compare_);
+            compare_->setCurrentIndex(0);
+            return;
+        }
+        viewer_->setCompare(ViewerWidget::Compare(i));
+    });
+    connect(viewer_, &ViewerWidget::viewMoved, this, [this] {
+        {
+            const QSignalBlocker block(compare_);
+            compare_->setCurrentIndex(int(viewer_->compare()));
+        }
+        graph::Node* b = viewer_->compareNode();
+        compareLabel_->setText(b ? QString("B: %1").arg(QString::fromStdString(b->name())) : QString());
+        updateStatus();
+    });
     connect(viewer_, &ViewerWidget::hovered, inspector_, &QLabel::setText);
     connect(viewer_, &ViewerWidget::rendered, this, [this] {
         updateChannels();
@@ -131,6 +158,13 @@ void ViewerPanel::showNode(graph::Node* node) { viewer_->setNode(node); }
 
 void ViewerPanel::nodeAboutToBeRemoved(graph::Node* node) {
     if (viewer_->node() == node) viewer_->setNode(nullptr);
+    if (viewer_->compareNode() == node) viewer_->setCompareNode(nullptr);
+}
+
+void ViewerPanel::setCompareNode(graph::Node* node) {
+    viewer_->setCompareNode(node);
+    if (node && viewer_->compare() == ViewerWidget::Compare::Off) viewer_->setCompare(ViewerWidget::Compare::Wipe);
+    Q_EMIT viewer_->viewMoved();
 }
 
 void ViewerPanel::setFrame(double frame) { viewer_->setFrame(frame); }
@@ -171,11 +205,14 @@ void ViewerPanel::updateStatus() {
     // Zoomed out: every step-th pixel is rendered (1:step).
     const QString scale = viewer_->step() > 1 && !viewer_->renderedBox().empty() ? QString("   1:%1").arg(viewer_->step()) : QString();
     const QString time = viewer_->fromCache() ? QString("cached") : QString("%1 ms").arg(viewer_->renderMs(), 0, 'f', 1);
-    status_->setText(QString("%1   %2 x %3%4   %5")
+    const QString roi = viewer_->roi().empty() ? QString() : QString("   ROI %1 x %2").arg(viewer_->roi().width()).arg(viewer_->roi().height());
+    status_->setText(QString("%1   %2 x %3%4   zoom %5%6   %7")
                          .arg(QString::fromStdString(n->name()))
                          .arg(b.width())
                          .arg(b.height())
                          .arg(scale)
+                         .arg(viewer_->zoomText())
+                         .arg(roi)
                          .arg(time));
 }
 

@@ -71,6 +71,7 @@ public:
     void clearGraph();
     // Shows the selected node in the viewer (key 1 in the node graph, View > View selected node).
     void viewSelected();
+    void compareSelected();  // B = the selected node (key 2); wipe if compare was off
 
     // Renders Write nodes' frame ranges, one frame after another on a worker thread, behind a
     // modal progress dialog (the graph can't change meanwhile; Cancel stops mid-frame, and that

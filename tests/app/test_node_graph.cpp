@@ -195,6 +195,14 @@ TEST_CASE("Screenshot of the main window", "[.][screenshot]") {
     window.show();
     window.view()->frameNodes(false);
     QCoreApplication::processEvents();
+    // TC_SCREENSHOT_COMPARE=name: wipe against that node (B).
+    if (const QByteArray b = qgetenv("TC_SCREENSHOT_COMPARE"); !b.isEmpty()) {
+        tc::graph::Node* other = g.find(b.toStdString());
+        REQUIRE(other);
+        window.viewer()->setCompareNode(other);
+        QCoreApplication::processEvents();
+        settle(*window.viewer()->viewer()->compareViewer());
+    }
     settle(*window.viewer()->viewer());  // the viewer's image renders in the background
     const QByteArray path = qgetenv("TC_SCREENSHOT");
     if (!path.isEmpty()) REQUIRE(window.grab().save(QString::fromLocal8Bit(path)));

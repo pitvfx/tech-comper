@@ -120,6 +120,7 @@ void NodeGraphView::keyPressEvent(QKeyEvent* event) {
     case Qt::Key_Tab: showCreateMenu(mapFromGlobal(QCursor::pos())); return;
     case Qt::Key_F: frameNodes(true); return;
     case Qt::Key_1: Q_EMIT viewRequested(); return;
+    case Qt::Key_2: Q_EMIT compareRequested(); return;
     case Qt::Key_Delete:
     case Qt::Key_Backspace: scene_->deleteSelected(); return;
     default: QGraphicsView::keyPressEvent(event);

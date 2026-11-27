@@ -89,6 +89,7 @@ MainWindow::MainWindow(QWidget* parent)
     // The viewer changes only when asked (key 1 / View selected node), never with the selection:
     // edit any node while looking at another.
     connect(view_, &NodeGraphView::viewRequested, this, &MainWindow::viewSelected);
+    connect(view_, &NodeGraphView::compareRequested, this, &MainWindow::compareSelected);
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, viewer_, &ViewerPanel::nodeAboutToBeRemoved);
     connect(scene_, &NodeGraphScene::graphChanged, viewer_, &ViewerPanel::scheduleRefresh);
     // The viewer renders in the background: every edit stops that render first, so a node never
@@ -220,6 +221,9 @@ MainWindow::MainWindow(QWidget* parent)
     script->setEnabled(PythonRuntime::available());
     QMenu* viewMenu = menuBar()->addMenu("&View");
     viewMenu->addAction("&View selected node\t1", this, &MainWindow::viewSelected);  // the key: in the graph view
+    viewMenu->addAction("C&ompare with selected node\t2", this, &MainWindow::compareSelected);
+    viewMenu->addAction("Clear co&mpare", this, [this] { viewer_->setCompareNode(nullptr); });
+    viewMenu->addAction("Clear &region of interest\tAlt+R", this, [this] { viewer_->viewer()->setRoi({}); });
     viewMenu->addAction("&Close all properties", properties_, &PropertiesBin::closeAll);
     viewMenu->addSeparator();
     viewMenu->addAction("&Frame all", this, [this] { view_->frameNodes(false); });
@@ -251,6 +255,10 @@ void MainWindow::updateTitle() {
 
 void MainWindow::viewSelected() {
     if (graph::Node* n = scene_->selectedNode()) viewer_->showNode(n);
+}
+
+void MainWindow::compareSelected() {
+    if (graph::Node* n = scene_->selectedNode()) viewer_->setCompareNode(n);
 }
 
 void MainWindow::clearGraph() {
