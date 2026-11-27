@@ -353,9 +353,11 @@ void CurveView::moveSelected(double dFrame, double dValue) {
         const CurveEditor::Shown& s = shown[std::size_t(c)];
         graph::Knob* k = s.node->knob(s.knob);
         for (const graph::Key& key : keys) k->removeKey(key.frame, s.component);
-        for (const graph::Key& key : keys) {
-            k->setKey(key.frame + dFrame, s.component, key.value + dValue, key.interp);
-            next.push_back({c, key.frame + dFrame});
+        for (graph::Key key : keys) {  // slopes move with the key
+            key.frame += dFrame;
+            key.value += dValue;
+            k->setKey(s.component, key);
+            next.push_back({c, key.frame});
         }
     }
     selection_ = std::move(next);
@@ -397,6 +399,88 @@ void CurveView::setSelectedInterp(graph::Interp interp) {
     update();
 }
 
+const graph::Curve* CurveView::curveOf(int curve) const {
+    const auto& shown = editor_.shown();
+    if (curve < 0 || curve >= int(shown.size())) return nullptr;
+    const CurveEditor::Shown& s = shown[std::size_t(curve)];
+    const graph::Knob* k = s.node->knob(s.knob);
+    if (!k || s.component >= k->components()) return nullptr;
+    return &k->curve(s.component);
+}
+
+bool CurveView::handlePos(const KeyRef& r, bool out, QPointF& at) const {
+    const graph::Curve* c = curveOf(r.curve);
+    if (!c) return false;
+    const auto keys = c->keys();
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        if (keys[i].frame == r.frame) {
+            // kHandle screen pixels from the key along its slope, on its side.
+            const double slope = out ? c->slopeOut(i) : c->slopeIn(i);
+            const QPointF k = toWidget(keys[i].frame, keys[i].value);
+            QPointF d = toWidget(keys[i].frame + 1.0, keys[i].value + slope) - k;
+            const double len = std::hypot(d.x(), d.y());
+            if (!(len > 0.0)) return false;
+            d *= kHandle / len;
+            at = out ? k + d : k - d;
+            return true;
+        }
+    return false;
+}
+
+bool CurveView::handleAt(QPointF p, KeyRef& key, bool& out) const {
+    for (const KeyRef& r : selection_)
+        for (const bool o : {false, true}) {
+            QPointF h;
+            if (handlePos(r, o, h) && std::hypot(h.x() - p.x(), h.y() - p.y()) <= 5.0) {
+                key = r;
+                out = o;
+                return true;
+            }
+        }
+    return false;
+}
+
+void CurveView::dragHandle(const KeyRef& r, bool out, QPointF at, bool breakThem) {
+    const auto& shown = editor_.shown();
+    const graph::Curve* c = curveOf(r.curve);
+    if (!c) return;
+    const auto keys = c->keys();
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (keys[i].frame != r.frame) continue;
+        // The slope from the key to the handle, the handle kept on its own side of the key.
+        const QPointF d = toData(at) - QPointF(keys[i].frame, keys[i].value);
+        const double minDf = 1e-6 * std::max(1.0, f2_ - f1_);
+        const double df = out ? std::max(d.x(), minDf) : std::min(d.x(), -minDf);
+        const double slope = d.y() / df;
+        if (!std::isfinite(slope)) return;
+        const bool broken = breakThem || keys[i].broken;
+        const double in = out ? c->slopeIn(i) : slope, o = out ? slope : c->slopeOut(i);
+        const CurveEditor::Shown& s = shown[std::size_t(r.curve)];
+        graph::Knob* k = s.node->knob(s.knob);
+        s.node->aboutToChange();
+        k->setSlopes(r.frame, s.component, broken ? in : slope, broken ? o : slope, broken);
+        s.node->notifyChanged();
+        update();
+        return;
+    }
+}
+
+void CurveView::setSelectedSlopes(std::optional<double> slope) {
+    const auto& shown = editor_.shown();
+    std::set<nodes::Expression*> touched;
+    for (const KeyRef& r : selection_) touched.insert(shown[std::size_t(r.curve)].node);
+    for (nodes::Expression* n : touched) n->aboutToChange();
+    for (const KeyRef& r : selection_) {
+        const CurveEditor::Shown& s = shown[std::size_t(r.curve)];
+        graph::Knob* k = s.node->knob(s.knob);
+        if (!k) continue;
+        if (slope) k->setSlopes(r.frame, s.component, *slope, *slope, false);
+        else k->setAutoSlopes(r.frame, s.component);
+    }
+    for (nodes::Expression* n : touched) n->notifyChanged();
+    update();
+}
+
 void CurveView::applyDrag(QPointF now, bool freeFrames) {
     const auto& shown = editor_.shown();
     const QPointF a = toData(pressAt_), b = toData(now);
@@ -417,7 +501,10 @@ void CurveView::applyDrag(QPointF now, bool freeFrames) {
         double f = d.original.frame + df;
         if (!freeFrames) f = std::round(f);
         d.current = f;
-        k->setKey(f, s.component, d.original.value + dv, d.original.interp);
+        graph::Key key = d.original;  // slopes move with the key
+        key.frame = f;
+        key.value = d.original.value + dv;
+        k->setKey(s.component, key);
         selection_.push_back({d.ref.curve, f});
     }
     for (nodes::Expression* n : touched) n->notifyChanged();
@@ -428,6 +515,12 @@ void CurveView::mousePressEvent(QMouseEvent* event) {
     setFocus();
     pressAt_ = lastAt_ = event->position();
     const QPointF p = event->position();
+    // A selected key's tangent handle (Alt breaks the tangent: only that side moves).
+    if (event->button() == Qt::LeftButton && handleAt(p, handleKey_, handleOut_)) {
+        handleBreak_ = event->modifiers() & Qt::AltModifier;
+        mode_ = Mode::Handle;
+        return;
+    }
     if (event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && (event->modifiers() & Qt::AltModifier))) {
         mode_ = Mode::Pan;
         return;
@@ -495,6 +588,7 @@ void CurveView::mouseMoveEvent(QMouseEvent* event) {
         update();
         break;
     case Mode::MoveKeys: applyDrag(p, event->modifiers() & Qt::ShiftModifier); break;
+    case Mode::Handle: dragHandle(handleKey_, handleOut_, p, handleBreak_); break;
     case Mode::Ruler: Q_EMIT editor_.frameRequested(int(std::lround(toData(p).x()))); break;
     case Mode::None: break;
     }
@@ -547,6 +641,11 @@ void CurveView::contextMenuEvent(QContextMenuEvent* event) {
     QAction* constant = m.addAction("Constant");
     for (QAction* a : {smooth, linear, constant}) a->setEnabled(any);
     m.addSeparator();
+    QAction* autoT = m.addAction("Auto tangents");
+    QAction* flat = m.addAction("Flat tangents");
+    autoT->setEnabled(any);
+    flat->setEnabled(any);
+    m.addSeparator();
     QAction* del = m.addAction("Delete keys");
     del->setEnabled(any);
     m.addSeparator();
@@ -557,6 +656,8 @@ void CurveView::contextMenuEvent(QContextMenuEvent* event) {
     if (chosen == smooth) setSelectedInterp(graph::Interp::Smooth);
     else if (chosen == linear) setSelectedInterp(graph::Interp::Linear);
     else if (chosen == constant) setSelectedInterp(graph::Interp::Constant);
+    else if (chosen == autoT) setSelectedSlopes(std::nullopt);
+    else if (chosen == flat) setSelectedSlopes(0.0);
     else if (chosen == del) deleteSelected();
     else if (chosen == all) frameAll(false);
     else if (chosen == sel) frameAll(true);
@@ -613,6 +714,17 @@ void CurveView::paintEvent(QPaintEvent*) {
         for (const graph::Key& key : k->curve(shown[c].component).keys()) {
             const QPointF w = toWidget(key.frame, key.value);
             const bool sel = std::find(selection_.begin(), selection_.end(), KeyRef{int(c), key.frame}) != selection_.end();
+            if (sel) {  // tangent handles: lines to two dots (yellow when set by the user)
+                const QColor hc = key.userSlope ? QColor(240, 210, 90) : QColor(170, 175, 185);
+                for (const bool o : {false, true}) {
+                    QPointF h;
+                    if (!handlePos({int(c), key.frame}, o, h)) continue;
+                    p.setPen(QPen(hc, 1));
+                    p.drawLine(w, h);
+                    p.setBrush(hc);
+                    p.drawEllipse(h, 3.0, 3.0);
+                }
+            }
             p.setPen(QPen(sel ? QColor(255, 255, 255) : shown[c].colour, 1));
             p.setBrush(sel ? QColor(255, 255, 255) : QColor(30, 31, 34));
             p.drawRect(QRectF(w.x() - 3.5, w.y() - 3.5, 7, 7));

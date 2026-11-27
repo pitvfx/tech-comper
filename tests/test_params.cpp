@@ -80,6 +80,43 @@ TEST_CASE("Curve: smooth segments are cubic Hermite with monotone Catmull-Rom ta
     CHECK(e.value(1.5) == 1.0);  // flat between equal keys
 }
 
+TEST_CASE("Curve: user slopes (tied or broken) replace the automatic tangent; values keep them", "[knob]") {
+    Curve c;
+    c.setKey(0, 0.0);
+    c.setKey(10, 10.0);
+    c.setKey(20, 30.0);
+    const double auto5 = c.value(5.0);
+    // Key 10 tied at slope 3: both segments use it.
+    REQUIRE(c.setSlopes(10, 3.0, 99.0, false));
+    CHECK(c.keys()[1].slopeOut == 3.0);  // tied: out follows in
+    CHECK(c.slopeIn(1) == 3.0);
+    CHECK(c.slopeOut(1) == 3.0);
+    CHECK(c.slopeIn(0) == 0.0);  // others stay automatic
+    CHECK(c.value(5.0) == 0.5 * 0 + 0.125 * 10 * 0 + 0.5 * 10 + -0.125 * 10 * 3.0);
+    const double t = 0.25, h00 = 2 * t * t * t - 3 * t * t + 1, h10 = t * t * t - 2 * t * t + t, h01 = -2 * t * t * t + 3 * t * t;
+    CHECK(c.value(12.5) == h00 * 10 + h10 * 10 * 3.0 + h01 * 30);
+    // Broken: in for the segment before, out for the one after.
+    REQUIRE(c.setSlopes(10, -1.0, 4.0, true));
+    CHECK(c.value(5.0) == 0.5 * 0 + 0.125 * 10 * 0 + 0.5 * 10 + -0.125 * 10 * -1.0);
+    CHECK(c.value(12.5) == h00 * 10 + h10 * 10 * 4.0 + h01 * 30);
+    // Setting the key's value keeps its slopes; the first key's user slope works too.
+    c.setKey(10, 12.0, Interp::Smooth);
+    CHECK(c.keys()[1].userSlope);
+    CHECK(c.keys()[1].slopeOut == 4.0);
+    REQUIRE(c.setSlopes(0, 2.0, 2.0, false));
+    CHECK(c.slopeOut(0) == 2.0);
+    // Back to automatic.
+    REQUIRE(c.setAutoSlopes(10));
+    REQUIRE(c.setAutoSlopes(0));
+    c.setKey(10, 10.0);
+    CHECK(c.value(5.0) == auto5);
+    CHECK_FALSE(c.setSlopes(7, 1.0, 1.0, false));  // no key there
+    // Knobs refuse non-finite slopes.
+    tc::graph::Knob k("gain", tc::graph::KnobKind::Real, {1.0});
+    k.setKey(1.0, 0, 0.0);
+    CHECK_THROWS(k.setSlopes(1.0, 0, std::nan(""), 0.0, false));
+}
+
 // ---- Knob ----------------------------------------------------------------------------------
 
 TEST_CASE("Knob: constants, animation per component, typed reads", "[knob]") {

@@ -58,7 +58,15 @@ Json knobJson(const graph::Knob& k) {
         Json keys = Json::array();
         for (int i = 0; i < k.components(); ++i) {
             Json list = Json::array();
-            for (const graph::Key& key : k.curve(i).keys()) list.push(Json(Json::Array{key.frame, key.value, interpName(key.interp)}));
+            // [frame, value, interp], plus the user slope (tied) or slopes in and out (broken).
+            for (const graph::Key& key : k.curve(i).keys()) {
+                Json::Array a{key.frame, key.value, interpName(key.interp)};
+                if (key.userSlope) {
+                    a.push_back(key.slopeIn);
+                    if (key.broken) a.push_back(key.slopeOut);
+                }
+                list.push(Json(std::move(a)));
+            }
             keys.push(std::move(list));
         }
         j.set("keys", std::move(keys));
@@ -210,7 +218,23 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
                     bool known = true;
                     const graph::Interp interp = kv.size() > 2 ? interpFrom(kv[2].asString(), known) : graph::Interp::Smooth;
                     if (!known) warnings.push_back(label + ": param '" + name + "': unknown interpolation '" + kv[2].asString() + "', smooth used");
-                    k->setKey(kv[0].asNumber(), i, kv[1].asNumber(), interp);
+                    graph::Key nk;
+                    nk.frame = kv[0].asNumber();
+                    nk.value = kv[1].asNumber();
+                    nk.interp = interp;
+                    if (kv.size() > 3 && kv[3].isNumber()) {  // user slopes: one (tied) or in and out (broken)
+                        nk.userSlope = true;
+                        nk.slopeIn = nk.slopeOut = kv[3].asNumber();
+                        if (kv.size() > 4 && kv[4].isNumber()) {
+                            nk.broken = true;
+                            nk.slopeOut = kv[4].asNumber();
+                        }
+                    }
+                    try {
+                        k->setKey(i, nk);
+                    } catch (const std::exception& e) {
+                        warnings.push_back(label + ": param '" + name + "': " + e.what());
+                    }
                 }
         }
         if (changed) e->notifyChanged();

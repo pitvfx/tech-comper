@@ -122,9 +122,10 @@ The sections below hold everything open, in no fixed order.
   Write renders on a worker thread behind the modal dialog, Cancel mid-frame.
 - Done 2026-11-26: prefetch ahead of the playhead (timeline Prefetch checkbox).
 - Done 2026-11-26: OCIO display transforms (Display / View in the viewer).
-- Done 2026-11-27: the curve editor (a tab beside the node graph). Later there: tangent handles
-  (a bezier interpolation in the model, scenes and renders), nudging keys with the arrow keys,
-  copy/paste of keys, curves of nodes without open panels.
+- Done 2026-11-27: the curve editor (a tab beside the node graph), with tangent handles (user
+  slopes on smooth keys, tied or broken, auto/flat). Later there: weighted (bezier-length)
+  handles, nudging keys with the arrow keys, copy/paste of keys, curves of nodes without open
+  panels.
 - Done 2026-11-27: viewer tools: A/B compare (key 2 sets B; wipe with a draggable line and W,
   difference, side by side), a region of interest (Ctrl+drag, Alt+R), the zoom readout and
   Ctrl+= / Ctrl+- steps. Later there: a horizontal wipe, B at another frame, difference in

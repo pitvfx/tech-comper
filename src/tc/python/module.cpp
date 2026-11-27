@@ -411,6 +411,51 @@ NB_MODULE(tech_comper, m) {
                 return out;
             },
             "name"_a, "Per component, its keys as (frame, value, interp); empty lists when not animated")
+        .def(
+            "set_slopes",
+            [](ExpressionRef& r, const std::string& name, double frame, double in, std::optional<double> out, std::optional<int> component) {
+                auto& e = r.as<nodes::Expression>();
+                graph::Knob* k = e.knob(name);
+                if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
+                if (component && (*component < 0 || *component >= k->components())) throw nb::index_error("no such component");
+                const int c0 = component ? *component : 0, c1 = component ? *component + 1 : k->components();
+                for (int i = c0; i < c1; ++i)
+                    if (!std::any_of(k->curve(i).keys().begin(), k->curve(i).keys().end(), [&](const graph::Key& key) { return key.frame == frame; }))
+                        throw nb::value_error(("'" + name + "' has no key at frame " + std::to_string(frame)).c_str());
+                e.aboutToChange();
+                for (int i = c0; i < c1; ++i) k->setSlopes(frame, i, in, out ? *out : in, out.has_value());
+                e.notifyChanged();
+                r.g->edited();
+            },
+            "name"_a, "frame"_a, "slope_in"_a, "slope_out"_a = nb::none(), "component"_a = nb::none(),
+            "Sets the tangent (value per frame) of the key at `frame` on every component (or one): tied, or broken when slope_out is given")
+        .def(
+            "auto_slopes",
+            [](ExpressionRef& r, const std::string& name, double frame, std::optional<int> component) {
+                auto& e = r.as<nodes::Expression>();
+                graph::Knob* k = e.knob(name);
+                if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
+                if (component && (*component < 0 || *component >= k->components())) throw nb::index_error("no such component");
+                e.aboutToChange();
+                for (int i = component ? *component : 0; i < (component ? *component + 1 : k->components()); ++i) k->setAutoSlopes(frame, i);
+                e.notifyChanged();
+                r.g->edited();
+            },
+            "name"_a, "frame"_a, "component"_a = nb::none(), "Back to automatic tangents at the key at `frame`")
+        .def(
+            "slopes",
+            [](const ExpressionRef& r, const std::string& name) {
+                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+                if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
+                std::vector<std::vector<std::tuple<double, double, double, bool>>> out(std::size_t(k->components()));
+                for (int i = 0; i < k->components(); ++i) {
+                    const graph::Curve& c = k->curve(i);
+                    for (std::size_t j = 0; j < c.keys().size(); ++j)
+                        out[std::size_t(i)].emplace_back(c.keys()[j].frame, c.slopeIn(j), c.slopeOut(j), c.keys()[j].userSlope);
+                }
+                return out;
+            },
+            "name"_a, "Per component, its keys' tangents as (frame, slope_in, slope_out, set by the user)")
         .def_prop_rw(
             "format", [](const ExpressionRef& r) { return toTuple(r.as<nodes::Expression>().format()); },
             [](ExpressionRef& r, const Box& b) {

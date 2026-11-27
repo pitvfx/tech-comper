@@ -52,6 +52,11 @@ public:
     void setValues(std::span<const double> values);
     // Animates component i with a key at `frame` (replacing one at the same frame).
     void setKey(double frame, int i, double v, Interp interp = Interp::Smooth);
+    // Animates component i with `key` as it is (slopes included), replacing one at the same frame.
+    void setKey(int i, const Key& key);
+    // User tangents of component i's key at `frame` (see Curve::setSlopes); false without such a key.
+    bool setSlopes(double frame, int i, double in, double out, bool broken);
+    bool setAutoSlopes(double frame, int i);
     // A key on every component; throws std::invalid_argument unless values has components() numbers.
     void setKeys(double frame, std::span<const double> values, Interp interp = Interp::Smooth);
     // Back to the defaults, with no animation.
