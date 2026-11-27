@@ -1,13 +1,17 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "tc/graph/curve.h"
+#include "tc/graph/knob_expr.h"
 
 namespace tc::graph {
+
+class Node;
 
 // How a knob's numbers are read. Values are stored and animated as doubles; Int and Bool knobs
 // round when read (an animated int steps at the halfway point between keys). Text knobs hold one
@@ -69,8 +73,22 @@ public:
     // True when nothing was set: every component at its default, no animation.
     bool isDefault() const;
 
+    // Knob expressions (knob_expr.h): component i computed from other knobs per frame; empty text
+    // removes it. Returns an error message (a parse error), empty on success. References are
+    // checked by the node that owns the knob (Expression::setParamExpression: names, cycles).
+    std::string setExpression(int i, const std::string& text);
+    const std::string& expression(int i) const { return exprText_.at(static_cast<std::size_t>(i)); }
+    bool hasExpression() const;
+    const KnobExpr* parsedExpression(int i) const { return expr_.at(static_cast<std::size_t>(i)).get(); }
+    // The node whose graph resolves references (Expression sets it on its knobs).
+    void setOwner(const Node* owner) { owner_ = owner; }
+    // Every expression's references to node `from` now name `to`.
+    bool renameNode(const std::string& from, const std::string& to);
+
     // Component i at `frame`: rounded for Int knobs (saturating to int32, NaN -> 0), 0 or 1 for Bool.
     double value(double frame, int i = 0) const;
+    // Component i's own value (its constant or curve), without its expression.
+    double baseValue(double frame, int i = 0) const;
     // Every component at `frame` into out (out.size() must be components()).
     void values(double frame, std::span<double> out) const;
 
@@ -84,6 +102,10 @@ private:
     std::vector<double> constants_;
     std::vector<Curve> curves_;  // per component; empty = the constant
     std::string text_, defaultText_;  // Text knobs
+    std::vector<std::string> exprText_;               // per component; empty: none
+    std::vector<std::shared_ptr<const KnobExpr>> expr_;
+    const Node* owner_ = nullptr;
+    double raw(double frame, int i) const;  // the constant or curve, before the expression
 };
 
 }  // namespace tc::graph

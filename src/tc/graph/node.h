@@ -149,6 +149,17 @@ protected:
     explicit Node(int numInputs, InputAccess access = InputAccess::Buffers)
         : access_(access), inputs_(static_cast<std::size_t>(numInputs), nullptr) {}
 
+    // (Knob expressions) The graph holding this node (null before Graph adopts it or after removal).
+public:
+    const Graph* graph() const { return graph_; }
+    // A knob by name (null: none; the default: nodes without knobs).
+    virtual const class Knob* findKnob(std::string_view) const { return nullptr; }
+    // Knob expressions naming node `from` now name `to` (Graph::rename calls it on every node
+    // after aboutToChange when referencesNode says so).
+    virtual bool referencesNode(std::string_view) const { return false; }
+    virtual void renameReferences(std::string_view, std::string_view) {}
+
+protected:
     // For nodes whose inputs follow their settings (an Expression's script declares them). New
     // slots are unconnected. Never while a render runs.
     void setInputCount(int n) { inputs_.resize(static_cast<std::size_t>(n), nullptr); }
@@ -161,6 +172,7 @@ private:
     std::uint64_t id_ = 0;
     std::function<void(Node&)> onChanged_;
     std::function<void()> onAboutToChange_;
+    const Graph* graph_ = nullptr;
 };
 
 // Base for nodes that read their inputs with random access instead of from assembled buffers:

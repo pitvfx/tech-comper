@@ -50,6 +50,8 @@ public:
     QString shownText(const QString& knob) const;
     // What component i shows (NaN if there is no such field).
     double shown(const QString& knob, int i) const;
+    // A knob expression on component i ("" removes it), as the field's menu does: an error, or "".
+    QString setExpression(const QString& knob, int i, const QString& text);
     // "constant", "animated" or "key" (at the current frame).
     QString state(const QString& knob) const;
 
@@ -70,7 +72,7 @@ private:
     void updateValues();
     void apply(Row& row, int i, double v);
     void keyPressed(Row& row);
-    void menu(Row& row, const QPoint& globalPos);
+    void menu(Row& row, const QPoint& globalPos, int component = -1);  // component >= 0: a field's menu (expressions too)
     bool onKey(const graph::Knob& k) const;
     Row* rowFor(const QString& name);
     std::string signature() const;

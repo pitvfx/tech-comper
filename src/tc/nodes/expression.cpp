@@ -1,5 +1,7 @@
 #include "tc/nodes/expression.h"
 
+#include "tc/graph/graph.h"
+
 #include "tc/render/parallel.h"
 
 #include <algorithm>
@@ -275,6 +277,68 @@ const graph::Knob* Expression::knob(std::string_view name) const {
     return const_cast<Expression*>(this)->knob(name);
 }
 
+bool Expression::referencesNode(std::string_view node) const {
+    for (const auto& k : knobs_)
+        for (int i = 0; i < k->components(); ++i)
+            if (const graph::KnobExpr* e = k->parsedExpression(i))
+                for (const auto& r : e->refs())
+                    if (r.node == node) return true;
+    return false;
+}
+
+void Expression::renameReferences(std::string_view from, std::string_view to) {
+    for (auto& k : knobs_) k->renameNode(std::string(from), std::string(to));
+}
+
+std::string Expression::setParamExpression(std::string_view name, int component, const std::string& text) {
+    graph::Knob* k = knob(name);
+    if (!k) return "no param '" + std::string(name) + "'";
+    if (k->kind() == graph::KnobKind::Text) return "'" + std::string(name) + "' is text (a colorspace or display): it has no expression";
+    if (component >= k->components()) return "'" + std::string(name) + "' has no component " + std::to_string(component);
+    const int c0 = component < 0 ? 0 : component, c1 = component < 0 ? k->components() : component + 1;
+    if (!text.empty() && text.find_first_not_of(" \t\n") != std::string::npos) {
+        std::string error;
+        const auto e = graph::KnobExpr::parse(text, error);
+        if (!e) return error;
+        const graph::Graph* g = graph();
+        // Every reference resolves now.
+        for (const auto& r : e->refs()) {
+            const graph::Node* n = g ? g->find(r.node) : nullptr;
+            if (!n) return "no node '" + r.node + "'";
+            const graph::Knob* rk = n->findKnob(r.knob);
+            if (!rk || rk->kind() == graph::KnobKind::Text) return "'" + r.node + "' has no param '" + r.knob + "' with numbers";
+            if (r.component >= rk->components()) return "'" + r.node + "." + r.knob + "' has no component " + std::to_string(r.component);
+        }
+        // No cycle: following references (and theirs) never comes back to this knob's components.
+        struct Item {
+            const graph::Node* node;
+            const graph::Knob* knob;
+            int comp;
+        };
+        for (int c = c0; c < c1; ++c) {
+            std::vector<Item> todo;
+            for (const auto& r : e->refs())
+                if (const graph::Node* n = g->find(r.node)) todo.push_back({n, n->findKnob(r.knob), r.component >= 0 ? r.component : c});
+            int guard = 0;
+            while (!todo.empty()) {
+                const Item it = todo.back();
+                todo.pop_back();
+                if (!it.knob || it.comp < 0 || it.comp >= it.knob->components()) continue;
+                if (it.node == this && it.knob == k && it.comp == c)
+                    return "this makes a cycle: '" + std::string(name) + "' would depend on itself";
+                if (++guard > 100000) return "the expressions it reads are too deeply linked";
+                if (const graph::KnobExpr* x = it.knob->parsedExpression(it.comp))
+                    for (const auto& r : x->refs())
+                        if (const graph::Node* n = g->find(r.node)) todo.push_back({n, n->findKnob(r.knob), r.component >= 0 ? r.component : it.comp});
+            }
+        }
+    }
+    aboutToChange();
+    for (int c = c0; c < c1; ++c) k->setExpression(c, text);
+    notifyChanged();
+    return {};
+}
+
 graph::Knob& Expression::knobOrThrow(std::string_view name) {
     if (graph::Knob* k = knob(name)) return *k;
     std::string have;
@@ -334,6 +398,7 @@ void Expression::rebuildKnobs() {
         hints.cols = p.camera ? 1 : p.type.cols;
         hints.arrayLength = p.arrayLength;
         next.back()->setHints(std::move(hints));
+        next.back()->setOwner(this);
     }
     knobs_ = std::move(next);
 }

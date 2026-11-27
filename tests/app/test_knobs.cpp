@@ -223,3 +223,27 @@ TEST_CASE("Knobs: a display param is a display menu and a view menu", "[app][kno
     k.refresh();
     CHECK(view->currentText() == "Standard");
 }
+
+TEST_CASE("Knobs: knob expressions from a field's menu, tinted purple, showing the value", "[app][knobs]") {
+    tc::graph::Graph g;
+    auto& a = g.create<tc::nodes::Expression>();
+    auto& b = g.create<tc::nodes::Expression>();
+    g.rename(b, "other");
+    for (auto* e : {&a, &b}) {
+        e->setFormat(tc::core::Box2i{0, 0, 8, 8});
+        REQUIRE(e->setSource("param float gain = 1.0;\nparam vec2 size = vec2(2.0, 3.0);\nout = vec4(gain);").empty());
+    }
+    b.setParam("gain", {4.0});
+    tc::app::KnobsWidget k;
+    k.setNode(&a);
+    k.setFrame(10.0);
+    CHECK(k.setExpression("gain", 0, "other.gain * 2 + frame") == "");
+    CHECK(k.shown("gain", 0) == 18.0);
+    CHECK(k.setExpression("size", 1, "other.size") == "");
+    CHECK(k.shown("size", 1) == 3.0);
+    CHECK(k.shown("size", 0) == 2.0);
+    CHECK(k.setExpression("gain", 0, "nope.gain") == "no node 'nope'");
+    CHECK(a.knob("gain")->expression(0) == "other.gain * 2 + frame");
+    CHECK(k.setExpression("gain", 0, "") == "");
+    CHECK(k.shown("gain", 0) == 1.0);
+}
