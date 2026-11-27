@@ -39,24 +39,43 @@ std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
         if (h->error.empty()) h->error = "cannot open " + path;
         return h;
     }
-    const OIIO::ImageSpec& spec = in->spec();
-    in->close();
-    h->floatData = spec.format.basetype == OIIO::TypeDesc::FLOAT || spec.format.basetype == OIIO::TypeDesc::HALF ||
-                   spec.format.basetype == OIIO::TypeDesc::DOUBLE;
-
-    // File coords (y down) -> Nuke coords (y up, origin at display window bottom-left).
-    h->fileX0 = spec.full_x;
-    h->fileFlip = spec.full_y + spec.full_height;
-    h->format = {0, 0, spec.full_width, spec.full_height};
-    h->dataWindow = {spec.x - spec.full_x, h->fileFlip - (spec.y + spec.height), spec.x + spec.width - spec.full_x,
-                     h->fileFlip - spec.y};
-
-    for (int c = 0; c < spec.nchannels; ++c) {
-        const std::string name = tcChannelName(std::string(spec.channel_name(c)));  // OIIO 2.2 has its own string_view
-        if (h->channels.contains(name)) continue;  // duplicate after renaming: first wins
-        h->channels.insert(name);
-        h->fileChannels.push_back(c);
+    bool first = true;
+    for (int si = 0; in->seek_subimage(si, 0); ++si) {
+        const OIIO::ImageSpec spec = in->spec();
+        if (spec.deep) {
+            ++h->skippedParts;
+            continue;
+        }
+        Read::Header::Part part;
+        part.subimage = si;
+        part.name = spec.get_string_attribute("oiio:subimagename");
+        // File coords (y down) -> Nuke coords (y up, origin at display window bottom-left).
+        part.fileX0 = spec.full_x;
+        part.fileFlip = spec.full_y + spec.full_height;
+        part.dataWindow = {spec.x - spec.full_x, part.fileFlip - (spec.y + spec.height), spec.x + spec.width - spec.full_x,
+                           part.fileFlip - spec.y};
+        if (first) {
+            h->floatData = spec.format.basetype == OIIO::TypeDesc::FLOAT || spec.format.basetype == OIIO::TypeDesc::HALF ||
+                           spec.format.basetype == OIIO::TypeDesc::DOUBLE;
+            h->format = {0, 0, spec.full_width, spec.full_height};
+        }
+        for (int c = 0; c < spec.nchannels; ++c) {
+            std::string file(spec.channel_name(c));  // OIIO 2.2 has its own string_view
+            // A plain channel of a later, named part takes the part's name as its layer.
+            if (si > 0 && !part.name.empty() && file.find('.') == std::string::npos) file = part.name + "." + file;
+            const std::string name = tcChannelName(file);
+            if (h->channels.contains(name)) continue;  // duplicate after renaming: first wins
+            h->channels.insert(name);
+            part.fileChannels.push_back(c);
+            part.channels.push_back(h->channels.indexOf(name));
+        }
+        if (part.channels.empty()) continue;
+        h->dataWindow = h->dataWindow.unite(part.dataWindow);
+        first = false;
+        h->parts.push_back(std::move(part));
     }
+    in->close();
+    if (h->parts.empty()) h->error = path + ": no image to read" + (h->skippedParts ? " (deep data isn't supported yet)" : "");
     return h;
 }
 
@@ -156,51 +175,85 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
     // evaluator's threads, one ImageInput per band (OpenEXR's own thread pool off for them: it
     // competed with the evaluator's threads). Tile-by-tile reads through OIIO's ImageCache took
     // ~250 ms for a 1080p zip EXR from the evaluator's threads, and cached the pixels a second time.
+    // Multi-part files: every part's bands are work items of the same parallel loop.
     const core::Box2i& b = out.bounds();
-    const int w = b.width(), h = b.height();
-    int chBegin = INT_MAX, chEnd = 0;
-    for (int fc : hdr->fileChannels) {
-        chBegin = std::min(chBegin, fc);
-        chEnd = std::max(chEnd, fc + 1);
-    }
-    const int nch = chEnd - chBegin;
-    const int fileY1 = hdr->fileFlip - b.y2;  // first file scanline
-    // Interleaved file rows, top (highest y) first.
-    const std::unique_ptr<float[]> buf(new float[std::size_t(w) * std::size_t(h) * std::size_t(nch)]);  // every value is read in
     constexpr int kBandRows = 32;  // a multiple of EXR's zip (16) and piz/dwaa (32) blocks
-    const int bands = (h + kBandRows - 1) / kBandRows;
-    std::vector<std::string> errors(static_cast<std::size_t>(bands));
-    render::detail::parallelFor(bands, [&](int band) {
+    struct PartRead {
+        const Header::Part* part;
+        core::Box2i box;  // the part's pixels inside out
+        int chBegin = INT_MAX, chEnd = 0, fileY1 = 0, bands = 0;
+        std::vector<int> outChannels;  // per part channel: its plane in out (-1: not there)
+        std::unique_ptr<float[]> buf;  // interleaved file rows, top (highest y) first; every value is read in
+        // Rows are read whole (the part's width); box's columns are copied out.
+        std::size_t rowFloats() const { return std::size_t(part->dataWindow.width()) * std::size_t(chEnd - chBegin); }
+    };
+    std::vector<PartRead> reads;
+    std::vector<std::pair<int, int>> items;  // (read, band)
+    for (const Header::Part& part : hdr->parts) {
+        PartRead r;
+        r.part = &part;
+        r.box = part.dataWindow.intersect(b);
+        if (r.box.empty()) continue;
+        for (int fc : part.fileChannels) {
+            r.chBegin = std::min(r.chBegin, fc);
+            r.chEnd = std::max(r.chEnd, fc + 1);
+        }
+        for (int c : part.channels) r.outChannels.push_back(out.channels().indexOf(hdr->channels[std::size_t(c)]));
+        r.fileY1 = part.fileFlip - r.box.y2;
+        r.bands = (r.box.height() + kBandRows - 1) / kBandRows;
+        r.buf.reset(new float[r.rowFloats() * std::size_t(r.box.height())]);
+        for (int k = 0; k < r.bands; ++k) items.emplace_back(int(reads.size()), k);
+        reads.push_back(std::move(r));
+    }
+    std::vector<std::string> errors(items.size());
+    render::detail::parallelFor(int(items.size()), [&](int item) {
         ctx.throwIfCancelled();  // a 4K plate is ~70 bands: stop between them
+        const auto [ri, band] = items[std::size_t(item)];
+        const PartRead& r = reads[std::size_t(ri)];
+        std::string& err = errors[std::size_t(item)];
         auto in = OIIO::ImageInput::open(hdr->path);
-        std::string& err = errors[static_cast<std::size_t>(band)];
         if (!in) {
             err = OIIO::geterror();
             return;
         }
         in->threads(1);
-        const OIIO::ImageSpec& spec = in->spec();
-        if (spec.width != w || spec.height != h || b.x1 + hdr->fileX0 != spec.x || fileY1 != spec.y) {
+        const int si = r.part->subimage;
+        if (si != 0 && !in->seek_subimage(si, 0)) {
             err = hdr->path + " changed while it was being read";
             return;
         }
+        const OIIO::ImageSpec& spec = in->spec();
+        const int fileX = r.part->dataWindow.x1 + r.part->fileX0, fileY = r.part->fileFlip - r.part->dataWindow.y2;
+        if (spec.width != r.part->dataWindow.width() || spec.height != r.part->dataWindow.height() || spec.x != fileX || spec.y != fileY) {
+            err = hdr->path + " changed while it was being read";
+            return;
+        }
+        const int h = r.box.height();
         const int r1 = band * kBandRows, r2 = std::min(h, r1 + kBandRows);
-        if (!in->read_scanlines(0, 0, fileY1 + r1, fileY1 + r2, 0, chBegin, chEnd, OIIO::TypeDesc::FLOAT,
-                                buf.get() + std::size_t(r1) * std::size_t(w) * std::size_t(nch)))
+        if (!in->read_scanlines(si, 0, r.fileY1 + r1, r.fileY1 + r2, 0, r.chBegin, r.chEnd, OIIO::TypeDesc::FLOAT,
+                                r.buf.get() + std::size_t(r1) * r.rowFloats()))
             err = in->geterror();
         in->close();
     });
     for (const std::string& e : errors)
         if (!e.empty()) throw std::runtime_error("tc::io::Read: " + e);
 
-    // Flip and de-interleave, in parallel row bands.
+    // Flip and de-interleave, in parallel row bands of every part.
     constexpr int kRows = 32;
-    render::detail::parallelFor((h + kRows - 1) / kRows, [&](int band) {
+    std::vector<std::pair<int, int>> rowItems;
+    for (std::size_t ri = 0; ri < reads.size(); ++ri)
+        for (int k = 0; k < (reads[ri].box.height() + kRows - 1) / kRows; ++k) rowItems.emplace_back(int(ri), k);
+    render::detail::parallelFor(int(rowItems.size()), [&](int item) {
+        const auto [ri, band] = rowItems[std::size_t(item)];
+        const PartRead& pr = reads[std::size_t(ri)];
+        const int w = pr.box.width(), h = pr.box.height(), nch = pr.chEnd - pr.chBegin;
         for (int r = band * kRows; r < std::min(h, (band + 1) * kRows); ++r) {
-            const float* src = buf.get() + std::size_t(r) * std::size_t(w) * std::size_t(nch);
-            for (int c = 0; c < out.channelCount(); ++c) {
-                const std::size_t off = std::size_t(hdr->fileChannels[std::size_t(c)] - chBegin);
-                float* dst = out.row(c, b.y2 - 1 - r);
+            const float* src = pr.buf.get() + std::size_t(r) * pr.rowFloats() + std::size_t(pr.box.x1 - pr.part->dataWindow.x1) * std::size_t(nch);
+            for (std::size_t k = 0; k < pr.part->channels.size(); ++k) {
+                const int c = pr.outChannels[k];
+                if (c < 0) continue;
+                const std::size_t off = std::size_t(pr.part->fileChannels[k] - pr.chBegin);
+                float* dst = out.row(c, pr.box.y2 - 1 - r) + (pr.box.x1 - b.x1);
                 for (int x = 0; x < w; ++x) dst[x] = src[std::size_t(x) * std::size_t(nch) + off];
             }
         }
@@ -219,6 +272,7 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
         throw std::runtime_error("tc::io::Read: " + hdr->path + ": " + e.what());
     }
     if (toWorking.isNoOp()) return;
+    const int w = b.width(), h = b.height();
     render::detail::parallelFor((h + kRows - 1) / kRows, [&](int band) {
         ctx.throwIfCancelled();
         for (int r = band * kRows; r < std::min(h, (band + 1) * kRows); ++r) {

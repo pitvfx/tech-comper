@@ -108,7 +108,9 @@ The sections below hold everything open, in no fixed order.
   12 -> 3 ms; Exact checkbox). Later: a GPU viewer (OCIO's GPU shaders: exact and fast), a
   smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error); a per-scene config; un-premultiplying before colour conversions of
   images with alpha.
-- Multi-part EXR, deep data.
+- Done 2026-11-27: multi-part EXR reads (every part, part names as layers). Later: writing
+  multi-part files (a part per layer), deep data, reading only the parts a request needs (requests
+  don't carry channels yet: a whole-image Read decodes every part).
 
 ## UI (started 2026-11-24)
 - Done: node graph editor, properties panel (script editor with diagnostics), viewer (UI-thread
