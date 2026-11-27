@@ -96,6 +96,9 @@ struct Program {
     bool usesColor() const { return usesColorMatrix || !colorSites.empty(); }
     InterpCode interp;
     std::shared_ptr<const JitKernel> jit;  // null without the JIT (or if it failed: then a warning says so)
+    // A scatter that uses `out` (Ast::splatUsesOut): its writes also add the source's other
+    // channels (the node's pass channels). Without it, scatters add rgba only, as before.
+    bool splatMovesPixel = false;
     bool splatUsesDepth = false;           // a splat kernel with depth-tested splats: runs in two passes
 };
 

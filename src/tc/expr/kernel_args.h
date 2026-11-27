@@ -138,7 +138,9 @@ inline constexpr int kMaxSplatChannels = 256;
 struct SplatRecord {
     double px = 0.0, py = 0.0;
     double weight = 0.0, z = 0.0;
-    std::uint32_t valueAt = 0;  // its values (numValues + numPass) in SplatRecorder::values
+    // Its values (numValues + numPass = n): here when n <= 4 (rgba: the common case; a separate
+    // array cost ~5% on a 2K scatter), else record i's are SplatRecorder::values[i * n ..].
+    double value[4] = {};
     std::int32_t filter = 0;
     std::int8_t hasDepth = 0, isFloat = 0;
     // Output bins (SplatRecorder's grid) the footprint may touch, relative to the grid; bx2 < bx1

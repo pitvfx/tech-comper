@@ -250,6 +250,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)
         if (I.op == ir::Op::Splat && (I.imm & ir::kSplatDepth)) p->splatUsesDepth = true;
+    p->splatMovesPixel = ast.splatUsesOut;
 #if defined(TC_HAS_JIT)
     if (options.jit) {
         try {
@@ -375,7 +376,8 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
                     band.rec.binsX = tilesX;
                     band.rec.binCounts.assign(static_cast<std::size_t>(numTiles), 0);
                     band.rec.records.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows);
-                    band.rec.values.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows * target.planes.size());
+                    if (target.planes.size() > 4)
+                        band.rec.values.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows * target.planes.size());
                     call.setRecorder(&band.rec);
                     runCall(call);
                     // Counting sort of the records into bins (stable: record order kept per bin); the
@@ -414,9 +416,13 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
                     a.zNear = target.zNear ? target.zNear + origin : nullptr;
                     a.depthTolerance = target.depthTolerance;
                     a.splatPass = pass;
+                    const std::size_t nch = target.planes.size();
                     for (const Band& band : bands)
-                        for (std::uint32_t k = band.binStart[static_cast<std::size_t>(t)]; k < band.binStart[static_cast<std::size_t>(t) + 1]; ++k)
-                            replaySplat(&a, band.rec.records[band.index[k]], band.rec.values.data());
+                        for (std::uint32_t k = band.binStart[static_cast<std::size_t>(t)]; k < band.binStart[static_cast<std::size_t>(t) + 1]; ++k) {
+                            const std::uint32_t i = band.index[k];
+                            const SplatRecord& r = band.rec.records[i];
+                            replaySplat(&a, r, nch <= 4 ? r.value : band.rec.values.data() + std::size_t(i) * nch);
+                        }
                 });
             }
         return;

@@ -220,6 +220,10 @@ struct Ast {
         int var = -1;
     };
     std::vector<OutputChannel> outputs;
+    // Scatter kernels: the script uses `out` (sets or reads it, or writes it with write(px, py)):
+    // its writes move the whole pixel, every channel of the source. Otherwise every write has a
+    // vec4 value and adds rgba only.
+    bool splatUsesOut = false;
     // Filled in by sema: the frames `param@(f)` reads use, relative to `frame`. Exact offsets
     // (`@(frame)`, `@(frame - 2)`) widen [minOffset, maxOffset]; anything else is `computed`.
     struct ParamFrames {

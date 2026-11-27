@@ -303,11 +303,18 @@ TEST_CASE("Scatter: out sets what a write adds; a vec4 value replaces rgba only"
     CHECK(ch(out, "motion.u", 50, 50) == -47.0f);  // set after the write: not what it added
     CHECK(ch(out, "rgba.red", 50, 50) == 47.5f);
 
+    // A script that never uses out (every write has a vec4 value) adds rgba only, as before
+    // `out` existed: no cost for channels it doesn't move.
     REQUIRE(s.splat.setSource("input A;\nwrite(x + 3, y - 1, vec4(0.25));").empty());
     out = s.all();
+    CHECK(out.channels() == tc::image::ChannelSet{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "write.weight", "write.depth"});
     CHECK(ch(out, "rgba.red", 50, 50) == 0.25f);
     CHECK(ch(out, "rgba.alpha", 50, 50) == 0.25f);
-    CHECK(ch(out, "depth.Z", 50, 50) == float(47) * 0.01f + 51.0f);  // the source's other channels still move
+    // With out used anywhere, the vec4 replaces rgba and the other channels move.
+    REQUIRE(s.splat.setSource("input A;\nout.id.v = 1.0;\nwrite(x + 3, y - 1, vec4(0.25));").empty());
+    out = s.all();
+    CHECK(ch(out, "rgba.red", 50, 50) == 0.25f);
+    CHECK(ch(out, "depth.Z", 50, 50) == float(47) * 0.01f + 51.0f);
 
     // `out` as the value, with a weight: normalised, so the value is unchanged.
     REQUIRE(s.splat.setSource("input A;\nwrite(x + 3, y - 1, out, 0.5);").empty());

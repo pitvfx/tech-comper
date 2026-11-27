@@ -21,10 +21,12 @@ void recordSplat(const KernelArgs* a, std::int32_t filter, T px, T py, const dou
     SplatRecord r;
     r.px = static_cast<double>(px);
     r.py = static_cast<double>(py);
-    r.valueAt = static_cast<std::uint32_t>(rec.values.size());
-    rec.values.insert(rec.values.end(), value, value + a->numValues);
-    if (a->numPass > 0) {
-        const std::int64_t o = std::int64_t(srcY - a->passY1) * a->passStride + (srcX - a->passX1);
+    const std::int64_t o = std::int64_t(srcY - a->passY1) * a->passStride + (srcX - a->passX1);
+    if (a->numValues + a->numPass <= 4) {
+        for (int c = 0; c < a->numValues; ++c) r.value[c] = value[c];
+        for (int k = 0; k < a->numPass; ++k) r.value[a->numValues + k] = double(a->passPlanes[k][o]);
+    } else {
+        rec.values.insert(rec.values.end(), value, value + a->numValues);
         for (int k = 0; k < a->numPass; ++k) rec.values.push_back(double(a->passPlanes[k][o]));
     }
     r.weight = weight;
