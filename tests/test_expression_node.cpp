@@ -355,13 +355,13 @@ TEST_CASE("Expression requests exactly what loops over knobs read", "[expr][node
                              "for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += A(x + i, y + j);\n"
                              "out = a;").empty());
     const RenderContext ctx{1.0};
-    // [-r, r + 1]: the counter's exit value is included (conservative by one pixel).
-    CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{256, 0, 512, 256})[0] == Box2i{254, -2, 515, 259});
+    // [-r, r]: exactly the pixels the loop body reads.
+    CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{256, 0, 512, 256})[0] == Box2i{254, -2, 514, 258});
     s.expr.setParam("r", {5});
-    CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{256, 0, 512, 256})[0] == Box2i{251, -5, 518, 262});
+    CHECK(s.expr.getRegionsOfInterest(ctx, Box2i{256, 0, 512, 256})[0] == Box2i{251, -5, 517, 261});
     s.expr.setParamKey("r", 1, {1});
     s.expr.setParamKey("r", 10, {7});
-    CHECK(s.expr.getRegionsOfInterest(RenderContext{10.0}, Box2i{0, 0, 256, 256})[0] == Box2i{-7, -7, 264, 264});
+    CHECK(s.expr.getRegionsOfInterest(RenderContext{10.0}, Box2i{0, 0, 256, 256})[0] == Box2i{-7, -7, 263, 263});
     // Clamped to the input's RoD.
     CHECK(s.expr.getRegionsOfInterest(RenderContext{10.0}, Box2i{512, 256, 600, 300})[0] == Box2i{505, 249, 600, 300});
     // Pixels match a reference computed by hand at the RoD's corner (reads clamp to the edge).

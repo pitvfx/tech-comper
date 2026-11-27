@@ -1,6 +1,8 @@
 #include "tc/expr/analysis.h"
 
 #include <algorithm>
+#include <set>
+#include <map>
 #include <optional>
 
 #include "tc/expr/host.h"
@@ -214,23 +216,31 @@ std::vector<InputAccess> analyzeAccess(const Function& f, int numInputs) {
 
 namespace {
 
-// value = var + [lo, hi] (var -1: just [lo, hi]); lo, hi index RangeAnalysis::pool.
+// value = var + [lo, hi] (var -1: just [lo, hi]); lo, hi index RangeAnalysis::pool, or kInf:
+// unbounded on that side (-infinity for lo, +infinity for hi).
+constexpr int kInf = -2;
 struct Rel {
     int var = -1;
-    int lo = -1, hi = -1;
+    int lo = kInf, hi = kInf;
 };
 
+// Ranges of int values as seen at a block: a loop counter inside its loop's body has passed the
+// loop's test there (`j <= r`), so it is tighter than its range anywhere (which includes the exit
+// value). Values the analysis can't follow are unbounded (not a failure: min(v, K) is still at
+// most K, max(v, K) at least K).
 class RangeAnalysis {
 public:
-    explicit RangeAnalysis(const Function& f) : f_(f), idom_(dominators(f)), memo_(f.insts.size()), state_(f.insts.size(), 0) {}
+    explicit RangeAnalysis(const Function& f) : f_(f), idom_(dominators(f)) {}
 
-    std::optional<Rel> rel(ValueId v) {
-        if (state_[v] == 2) return memo_[v];
-        if (state_[v] == 1) return std::nullopt;  // a cycle other than a recognised loop counter
-        state_[v] = 1;
-        memo_[v] = compute(v);
-        state_[v] = 2;
-        return memo_[v];
+    Rel rel(ValueId v, BlockId at) {
+        const auto key = std::make_pair(v, at);
+        if (auto it = memo_.find(key); it != memo_.end()) return it->second;
+        if (busy_.count(key)) return Rel{};  // a cycle other than a recognised loop counter
+        busy_.insert(key);
+        const Rel r = compute(v, at);
+        busy_.erase(key);
+        memo_[key] = r;
+        return r;
     }
 
     // Copies the tree under pool[e] into `out`; returns its index there.
@@ -252,6 +262,18 @@ private:
         pool.push_back(BoundExpr{k, c, a, b});
         return static_cast<int>(pool.size() - 1);
     }
+    // Bound arithmetic with kInf: sums and products stay unbounded; a minimum as an upper bound
+    // (or a maximum as a lower bound) keeps the bounded side ("Keep"), the other way it is
+    // unbounded if either is ("Any").
+    int add(int a, int b) { return a == kInf || b == kInf ? kInf : node(K::Add, a, b); }
+    int neg(int a) { return a == kInf ? kInf : node(K::Neg, a); }
+    int mul(int a, std::int64_t k) { return a == kInf ? kInf : node(K::Mul, a, -1, k); }
+    int cst(std::int64_t c) { return node(K::Const, -1, -1, c); }
+    int minAny(int a, int b) { return a == kInf || b == kInf ? kInf : node(K::Min, a, b); }
+    int maxAny(int a, int b) { return a == kInf || b == kInf ? kInf : node(K::Max, a, b); }
+    int minKeep(int a, int b) { return a == kInf ? b : b == kInf ? a : node(K::Min, a, b); }
+    int maxKeep(int a, int b) { return a == kInf ? b : b == kInf ? a : node(K::Max, a, b); }
+
     bool isInt(ValueId v) const { return f_[v].type == Type::intType(); }
     std::optional<std::int64_t> constInt(ValueId v) const {
         if (f_[v].op != Op::Const || !isInt(v)) return std::nullopt;
@@ -264,17 +286,15 @@ private:
             b = idom_[b];
         }
     }
-    static std::optional<Rel> sameVar(const std::optional<Rel>& a, const std::optional<Rel>& b) {
-        if (!a || !b || a->var != b->var) return std::nullopt;
-        return a;
-    }
+    // Two ranges combined need the same variable (x + .. with x + ..); otherwise unknown.
+    static bool sameVar(const Rel& a, const Rel& b) { return a.var == b.var; }
 
-    std::optional<Rel> compute(ValueId v) {
+    Rel compute(ValueId v, BlockId at) {
         const Inst& I = f_[v];
-        if (!isInt(v)) return std::nullopt;
+        if (!isInt(v)) return Rel{};
         switch (I.op) {
         case Op::Const: {
-            const int c = node(K::Const, -1, -1, *constInt(v));
+            const int c = cst(*constInt(v));
             return Rel{-1, c, c};
         }
         case Op::Builtin: {
@@ -283,28 +303,28 @@ private:
                 const int c = node(b == BuiltinVar::Width ? K::Width : K::Height);
                 return Rel{-1, c, c};
             }
-            const int z = node(K::Const);
+            const int z = cst(0);
             return Rel{I.imm, z, z};  // x, y, frame: the variable itself
         }
         case Op::Uniform: {
-            if (!I.operands.empty()) return std::nullopt;  // array elements: not tracked
+            if (!I.operands.empty()) return Rel{};  // array elements: not tracked
             const int u = node(K::Uniform, -1, -1, I.imm);
             return Rel{-1, u, u};
         }
         case Op::Add: {
-            const auto a = rel(I.operands[0]), b = rel(I.operands[1]);
-            if (!a || !b || (a->var >= 0 && b->var >= 0)) return std::nullopt;
-            return Rel{std::max(a->var, b->var), node(K::Add, a->lo, b->lo), node(K::Add, a->hi, b->hi)};
+            const Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
+            if (a.var >= 0 && b.var >= 0) return Rel{};
+            return Rel{std::max(a.var, b.var), add(a.lo, b.lo), add(a.hi, b.hi)};
         }
         case Op::Sub: {
-            const auto a = rel(I.operands[0]), b = rel(I.operands[1]);
-            if (!a || !b || b->var >= 0) return std::nullopt;
-            return Rel{a->var, node(K::Add, a->lo, node(K::Neg, b->hi)), node(K::Add, a->hi, node(K::Neg, b->lo))};
+            const Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
+            if (b.var >= 0) return Rel{};
+            return Rel{a.var, add(a.lo, neg(b.hi)), add(a.hi, neg(b.lo))};
         }
         case Op::Neg: {
-            const auto a = rel(I.operands[0]);
-            if (!a || a->var >= 0) return std::nullopt;
-            return Rel{-1, node(K::Neg, a->hi), node(K::Neg, a->lo)};
+            const Rel a = rel(I.operands[0], at);
+            if (a.var >= 0) return Rel{};
+            return Rel{-1, neg(a.hi), neg(a.lo)};
         }
         case Op::Mul: {
             auto k = constInt(I.operands[1]);
@@ -313,40 +333,38 @@ private:
                 k = constInt(I.operands[0]);
                 o = I.operands[1];
             }
-            if (!k || *k > (1 << 30) || *k < -(1 << 30)) return std::nullopt;
-            const auto a = rel(o);
-            if (!a || a->var >= 0) return std::nullopt;
-            if (*k >= 0) return Rel{-1, node(K::Mul, a->lo, -1, *k), node(K::Mul, a->hi, -1, *k)};
-            return Rel{-1, node(K::Mul, a->hi, -1, *k), node(K::Mul, a->lo, -1, *k)};
+            if (!k || *k > (1 << 30) || *k < -(1 << 30)) return Rel{};
+            const Rel a = rel(o, at);
+            if (a.var >= 0) return Rel{};
+            if (*k >= 0) return Rel{-1, mul(a.lo, *k), mul(a.hi, *k)};
+            return Rel{-1, mul(a.hi, *k), mul(a.lo, *k)};
         }
         case Op::Select: {
-            const auto a = sameVar(rel(I.operands[1]), rel(I.operands[2]));
-            if (!a) return std::nullopt;
-            const auto b = rel(I.operands[2]);
-            return Rel{a->var, node(K::Min, a->lo, b->lo), node(K::Max, a->hi, b->hi)};
+            const Rel a = rel(I.operands[1], at), b = rel(I.operands[2], at);
+            if (!sameVar(a, b)) return Rel{};
+            return Rel{a.var, minAny(a.lo, b.lo), maxAny(a.hi, b.hi)};
         }
         case Op::Call: {
             const auto fn = static_cast<BuiltinFn>(I.imm);
             if (fn == BuiltinFn::Min || fn == BuiltinFn::Max) {
-                const auto a = sameVar(rel(I.operands[0]), rel(I.operands[1]));
-                if (!a) return std::nullopt;
-                const auto b = rel(I.operands[1]);
-                const K k = fn == BuiltinFn::Min ? K::Min : K::Max;
-                return Rel{a->var, node(k, a->lo, b->lo), node(k, a->hi, b->hi)};
+                const Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
+                if (!sameVar(a, b)) return Rel{};
+                if (fn == BuiltinFn::Min) return Rel{a.var, minAny(a.lo, b.lo), minKeep(a.hi, b.hi)};
+                return Rel{a.var, maxKeep(a.lo, b.lo), maxAny(a.hi, b.hi)};
             }
             if (fn == BuiltinFn::Clamp) {  // min(max(v, lo), hi)
-                const auto v0 = rel(I.operands[0]), lo = rel(I.operands[1]), hi = rel(I.operands[2]);
-                if (!sameVar(v0, lo) || !sameVar(v0, hi)) return std::nullopt;
-                return Rel{v0->var, node(K::Min, node(K::Max, v0->lo, lo->lo), hi->lo), node(K::Min, node(K::Max, v0->hi, lo->hi), hi->hi)};
+                const Rel v0 = rel(I.operands[0], at), lo = rel(I.operands[1], at), hi = rel(I.operands[2], at);
+                if (!sameVar(v0, lo) || !sameVar(v0, hi)) return Rel{};
+                return Rel{v0.var, minAny(maxKeep(v0.lo, lo.lo), hi.lo), minKeep(maxAny(v0.hi, lo.hi), hi.hi)};
             }
-            return std::nullopt;
+            return Rel{};
         }
-        case Op::Phi: return phi(v);
-        default: return std::nullopt;
+        case Op::Phi: return phi(v, at);
+        default: return Rel{};
         }
     }
 
-    std::optional<Rel> phi(ValueId v) {
+    Rel phi(ValueId v, BlockId at) {
         const Inst& I = f_[v];
         const BlockId b = I.block;
         const Block& B = f_.blocks[b];
@@ -355,16 +373,16 @@ private:
         if (!header) {  // a join: the union
             std::optional<Rel> r;
             for (ValueId o : I.operands) {
-                const auto a = rel(o);
-                if (!a || (r && a->var != r->var)) return std::nullopt;
-                r = r ? Rel{r->var, node(K::Min, r->lo, a->lo), node(K::Max, r->hi, a->hi)} : a;
+                const Rel a = rel(o, at);
+                if (r && a.var != r->var) return Rel{};
+                r = r ? Rel{r->var, minAny(r->lo, a.lo), maxAny(r->hi, a.hi)} : a;
             }
-            return r;
+            return r ? *r : Rel{};
         }
         // A loop counter: [init, back] with back = v +- constant, tested against a bound in the header.
-        if (I.operands.size() != 2) return std::nullopt;
+        if (I.operands.size() != 2) return Rel{};
         const bool firstIsBack = dominates(b, B.preds[0]);
-        if (firstIsBack == dominates(b, B.preds[1])) return std::nullopt;
+        if (firstIsBack == dominates(b, B.preds[1])) return Rel{};
         const ValueId init = I.operands[firstIsBack ? 1 : 0], back = I.operands[firstIsBack ? 0 : 1];
         const Inst& Bk = f_[back];
         std::optional<std::int64_t> step;
@@ -374,13 +392,13 @@ private:
             step = constInt(Bk.operands[1]);
             if (step) step = -*step;
         }
-        if (!step || *step == 0 || *step > (1 << 20) || *step < -(1 << 20) || Bk.block == b) return std::nullopt;
+        if (!step || *step == 0 || *step > (1 << 20) || *step < -(1 << 20) || Bk.block == b) return Rel{};
         // The header's test: `v rel k`, and which branch stays in the loop.
         const Inst& T = f_.terminator(b);
-        if (T.op != Op::CondBr) return std::nullopt;
+        if (T.op != Op::CondBr) return Rel{};
         const Inst& C = f_[T.operands[0]];
         Op rel0 = C.op;
-        if (rel0 != Op::Lt && rel0 != Op::Le && rel0 != Op::Gt && rel0 != Op::Ge) return std::nullopt;
+        if (rel0 != Op::Lt && rel0 != Op::Le && rel0 != Op::Gt && rel0 != Op::Ge) return Rel{};
         ValueId k;
         if (C.operands[0] == v) {
             k = C.operands[1];
@@ -388,35 +406,41 @@ private:
             k = C.operands[0];
             rel0 = rel0 == Op::Lt ? Op::Gt : rel0 == Op::Le ? Op::Ge : rel0 == Op::Gt ? Op::Lt : Op::Le;
         } else {
-            return std::nullopt;
+            return Rel{};
         }
         // The increment must happen only after the test passed: its block is dominated by the
         // successor that stays in the loop (and isn't the header).
+        BlockId stay;
         if (T.target[0] != b && dominates(T.target[0], Bk.block)) {
-            // stays when the test is true
+            stay = T.target[0];  // stays when the test is true
         } else if (T.target[1] != b && dominates(T.target[1], Bk.block)) {
+            stay = T.target[1];
             rel0 = rel0 == Op::Lt ? Op::Ge : rel0 == Op::Le ? Op::Gt : rel0 == Op::Gt ? Op::Le : Op::Lt;  // stays when false
         } else {
-            return std::nullopt;
+            return Rel{};
         }
-        const auto ri = rel(init), rk = rel(k);
-        if (!ri || !rk || ri->var != rk->var) return std::nullopt;
-        const int s = node(K::Const, -1, -1, *step);
+        const Rel ri = rel(init, at), rk = rel(k, at);
+        if (ri.var != rk.var) return Rel{};
+        // Inside the body (blocks the staying edge dominates), v passed the test this iteration.
+        const bool inBody = dominates(stay, at);
+        const int s = cst(*step);
         if (*step > 0 && (rel0 == Op::Lt || rel0 == Op::Le)) {
-            const int last = rel0 == Op::Lt ? node(K::Add, rk->hi, node(K::Const, -1, -1, -1)) : rk->hi;  // the largest value that passes
-            return Rel{ri->var, ri->lo, node(K::Max, ri->hi, node(K::Add, last, s))};
+            const int last = rel0 == Op::Lt ? add(rk.hi, cst(-1)) : rk.hi;  // the largest value that passes
+            if (inBody) return Rel{ri.var, ri.lo, last};
+            return Rel{ri.var, ri.lo, maxAny(ri.hi, add(last, s))};
         }
         if (*step < 0 && (rel0 == Op::Gt || rel0 == Op::Ge)) {
-            const int last = rel0 == Op::Gt ? node(K::Add, rk->lo, node(K::Const, -1, -1, 1)) : rk->lo;  // the smallest value that passes
-            return Rel{ri->var, node(K::Min, ri->lo, node(K::Add, last, s)), ri->hi};
+            const int last = rel0 == Op::Gt ? add(rk.lo, cst(1)) : rk.lo;  // the smallest value that passes
+            if (inBody) return Rel{ri.var, last, ri.hi};
+            return Rel{ri.var, minAny(ri.lo, add(last, s)), ri.hi};
         }
-        return std::nullopt;
+        return Rel{};
     }
 
     const Function& f_;
     std::vector<BlockId> idom_;
-    std::vector<std::optional<Rel>> memo_;
-    std::vector<std::uint8_t> state_;  // 0 new, 1 in progress, 2 done
+    std::map<std::pair<ValueId, BlockId>, Rel> memo_;
+    std::set<std::pair<ValueId, BlockId>> busy_;
 };
 
 }  // namespace
@@ -431,15 +455,16 @@ void analyzeRanges(Function& f) {
             ref.bounds.clear();
             ref.dxLo = ref.dxHi = ref.dyLo = ref.dyHi = -1;
             if (ref.filter != Filter::None) continue;
-            const auto rx = ra.rel(I.operands[0]), ry = ra.rel(I.operands[1]);
-            if (!rx || rx->var != static_cast<int>(BuiltinVar::X) || !ry || ry->var != static_cast<int>(BuiltinVar::Y)) continue;
+            const Rel rx = ra.rel(I.operands[0], I.block), ry = ra.rel(I.operands[1], I.block);
+            if (rx.var != static_cast<int>(BuiltinVar::X) || ry.var != static_cast<int>(BuiltinVar::Y)) continue;
+            if (rx.lo == kInf || rx.hi == kInf || ry.lo == kInf || ry.hi == kInf) continue;  // unbounded on a side
             const auto df = I.operands.size() > 2 ? offsetFrom(f, I.operands[2], BuiltinVar::Frame) : std::optional<int>(0);
             if (!df) continue;
             ref.frameOffset = *df;
-            ref.dxLo = ra.copy(rx->lo, ref.bounds);
-            ref.dxHi = ra.copy(rx->hi, ref.bounds);
-            ref.dyLo = ra.copy(ry->lo, ref.bounds);
-            ref.dyHi = ra.copy(ry->hi, ref.bounds);
+            ref.dxLo = ra.copy(rx.lo, ref.bounds);
+            ref.dxHi = ra.copy(rx.hi, ref.bounds);
+            ref.dyLo = ra.copy(ry.lo, ref.bounds);
+            ref.dyHi = ra.copy(ry.hi, ref.bounds);
             if (ref.bounds.size() > 4096) {  // shared subtrees copied out: give up rather than grow
                 ref.bounds.clear();
                 ref.dxLo = ref.dxHi = ref.dyLo = ref.dyHi = -1;
