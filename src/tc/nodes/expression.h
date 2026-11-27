@@ -135,6 +135,16 @@ public:
     // A colorspace param's value (`param colorspace src;`): a colorspace's name (empty: the
     // default, or the working space). Throws std::invalid_argument for other params.
     void setParamText(std::string_view name, std::string text);
+    // A knob expression (graph/knob_expr.h) on component `component` of param `name` (-1: every
+    // component), or none (empty text). Checked: the syntax, that every referenced node and param
+    // exists (and the component), and that it makes no cycle through other expressions. Returns
+    // an error message (nothing changes), empty on success. Notifies (undoable).
+    std::string setParamExpression(std::string_view name, int component, const std::string& text);
+
+    // graph::Node: knob lookups and renames for knob expressions.
+    const graph::Knob* findKnob(std::string_view name) const override { return knob(name); }
+    bool referencesNode(std::string_view node) const override;
+    void renameReferences(std::string_view from, std::string_view to) override;
 
     // Compiles. On errors the node renders black; the diagnostics say why (line:col).
     const expr::Diagnostics& setSource(std::string source);

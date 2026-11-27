@@ -10,6 +10,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
+#include <QLineEdit>
+#include <QInputDialog>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -32,7 +35,8 @@ namespace {
 constexpr int kSliderSteps = 1000;
 
 void tint(QWidget* w, const QString& state) {
-    if (state == "key") w->setStyleSheet("background-color: #2f6f7d;");
+    if (state == "expression") w->setStyleSheet("background-color: #5a3d7a;");
+    else if (state == "key") w->setStyleSheet("background-color: #2f6f7d;");
     else if (state == "animated") w->setStyleSheet("background-color: #2c3f6e;");
     else w->setStyleSheet(QString());
 }
@@ -253,6 +257,11 @@ void KnobsWidget::rebuild() {
                     field = s;
                 }
                 field->setMinimumWidth(70);
+                // Right-click: expressions on this component, then the key actions.
+                field->setContextMenuPolicy(Qt::CustomContextMenu);
+                connect(field, &QWidget::customContextMenuRequested, this, [this, i, field, name = QString::fromStdString(k.name())](const QPoint& p) {
+                    if (Row* rr = rowFor(name)) menu(*rr, field->mapToGlobal(p), i);
+                });
                 // Matrices: rows of fields; vectors and scalars: one line.
                 const int gr = h.cols > 1 ? i / h.cols : 0, gc = h.cols > 1 ? i % h.cols : i;
                 g->addWidget(field, gr, gc + (scalar ? 1 : 0));
@@ -339,7 +348,9 @@ void KnobsWidget::updateValues() {
             else if (auto* s = qobject_cast<QSpinBox*>(f)) s->setValue(static_cast<int>(v));
             else if (auto* d = qobject_cast<QDoubleSpinBox*>(f)) d->setValue(v);
             else if (auto* o = qobject_cast<QComboBox*>(f)) o->setCurrentIndex(static_cast<int>(expr::rotOrderOf(v)));
-            if (!qobject_cast<QCheckBox*>(f)) tint(f, k.animated(static_cast<int>(i)) ? st : "constant");
+            const std::string& ex = k.expression(static_cast<int>(i));
+            if (!qobject_cast<QCheckBox*>(f)) tint(f, !ex.empty() ? QString("expression") : k.animated(static_cast<int>(i)) ? st : QString("constant"));
+            f->setToolTip(ex.empty() ? QString() : "= " + QString::fromStdString(ex));
         }
         if (row.slider) {
             const double v = k.value(frame_, 0);
@@ -375,9 +386,17 @@ void KnobsWidget::keyPressed(Row& row) {
     updateValues();
 }
 
-void KnobsWidget::menu(Row& row, const QPoint& globalPos) {
+void KnobsWidget::menu(Row& row, const QPoint& globalPos, int component) {
     graph::Knob& k = *row.knob;
     QMenu m(this);
+    QAction* setExpr = nullptr;
+    QAction* removeExpr = nullptr;
+    if (component >= 0) {
+        setExpr = m.addAction("Set expression...");
+        removeExpr = m.addAction("Remove expression");
+        removeExpr->setEnabled(!k.expression(component).empty());
+        m.addSeparator();
+    }
     QAction* set = m.addAction("Set key");
     QAction* del = m.addAction("Delete key");
     del->setEnabled(onKey(k));
@@ -385,6 +404,19 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos) {
     clear->setEnabled(k.animated());
     QAction* chosen = m.exec(globalPos);
     if (!chosen) return;
+    const QString name = QString::fromStdString(k.name());
+    if (chosen == setExpr) {
+        bool ok = false;
+        const QString text = QInputDialog::getText(this, "Expression", QString("%1 (component %2), e.g. other.%1 * 2 + frame * 0.1:").arg(name).arg(component),
+                                                   QLineEdit::Normal, QString::fromStdString(k.expression(component)), &ok);
+        if (!ok) return;
+        if (const QString err = setExpression(name, component, text); !err.isEmpty()) QMessageBox::warning(this, "Expression", err);
+        return;
+    }
+    if (chosen == removeExpr) {
+        setExpression(name, component, {});
+        return;
+    }
     node_->aboutToChange();
     if (chosen == set) {
         for (int i = 0; i < k.components(); ++i) k.setKey(frame_, i, k.value(frame_, i));
@@ -397,6 +429,13 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos) {
     }
     node_->notifyChanged();
     updateValues();
+}
+
+QString KnobsWidget::setExpression(const QString& knob, int i, const QString& text) {
+    if (!node_) return "no node";
+    const std::string err = node_->setParamExpression(knob.toStdString(), i, text.toStdString());
+    updateValues();
+    return QString::fromStdString(err);
 }
 
 KnobsWidget::Row* KnobsWidget::rowFor(const QString& name) {

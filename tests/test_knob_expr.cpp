@@ -1,0 +1,131 @@
+// Knob expressions: a knob component computed from other knobs per frame (graph/knob_expr.h).
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <string>
+
+#include "tc/graph/graph.h"
+#include "tc/graph/knob_expr.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
+#include "tc/scene/history.h"
+#include "tc/scene/scene_file.h"
+
+using tc::graph::KnobExpr;
+using tc::nodes::Expression;
+
+namespace {
+
+double eval(const std::string& text, double frame = 10.0) {
+    std::string error;
+    const auto e = KnobExpr::parse(text, error);
+    INFO(error);
+    REQUIRE(e);
+    const auto v = e->evaluate(frame, 0, [](const KnobExpr::Ref& r, int c, double) -> std::optional<double> {
+        if (r.node == "a" && r.knob == "k") return 100.0 + (r.component >= 0 ? r.component : c);
+        return std::nullopt;
+    });
+    REQUIRE(v);
+    return *v;
+}
+
+std::string parseError(const std::string& text) {
+    std::string error;
+    return KnobExpr::parse(text, error) ? std::string("<ok>") : error;
+}
+
+Expression& gain(tc::graph::Graph& g, const std::string& name) {
+    auto& e = g.create<Expression>();
+    g.rename(e, name);
+    e.setFormat(tc::core::Box2i{0, 0, 4, 4});
+    REQUIRE(e.setSource("param float gain = 1.0;\nparam vec2 size = vec2(3.0, 5.0);\nout = vec4(gain);").empty());
+    return e;
+}
+
+}  // namespace
+
+TEST_CASE("Knob expressions: syntax, precedence, functions, references", "[knob][knobexpr]") {
+    CHECK(eval("1 + 2 * 3") == 7.0);
+    CHECK(eval("(1 + 2) * 3") == 9.0);
+    CHECK(eval("-2 ** 2") == -4.0);      // ** above unary minus, as in the DSL
+    CHECK(eval("2 ** 3 ** 2") == 512.0);  // right-associative
+    CHECK(eval("-7 % 3") == 2.0);         // floored, as the DSL's mod
+    CHECK(eval("frame * 0.5") == 5.0);
+    CHECK(eval("frame", 3.5) == 3.5);
+    CHECK(eval("max(1, 2) + clamp(5, 0, 3) + lerp(0, 10, 0.25) + abs(-1) + floor(2.7)") == 2.0 + 3.0 + 2.5 + 1.0 + 2.0);
+    CHECK(std::fabs(eval("sin(pi / 2)") - 1.0) < 1e-12);
+    CHECK(eval("a.k") == 100.0);    // the component being computed (0)
+    CHECK(eval("a.k.y") == 101.0);
+    CHECK(eval("a.k.b + a.k.3") == 102.0 + 103.0);
+    CHECK(eval("1.5f + 2.0d") == 3.5);
+    CHECK(parseError("1 +") == "col 4: expected a value, found the end");
+    CHECK(parseError("foo(1)") == "col 1: unknown function 'foo'");
+    CHECK(parseError("max(1)") == "col 1: 'max' takes 2 arguments, got 1");
+    CHECK(parseError("gain") == "col 5: unknown name 'gain'; other knobs are Node.param (or Node.param.x)");
+    CHECK(parseError("a.k.q") == "col 6: a component is x y z w, r g b a or a number, found 'q'");
+    CHECK(parseError("1 2") == "col 3: unexpected '2'");
+    // Renames touch node names only (not params, components or other words).
+    CHECK(KnobExpr::renameNode("grade.gain * grade2.gain + a.grade + grade . size.x", "grade", "g1") ==
+          "g1.gain * grade2.gain + a.grade + g1 . size.x");
+}
+
+TEST_CASE("Knob expressions on Expression nodes: renders, hashes, checks, renames, scenes, undo", "[knob][knobexpr][node]") {
+    tc::graph::Graph g;
+    Expression& a = gain(g, "a");
+    Expression& b = gain(g, "b");
+    tc::render::TileCache cache(16ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{4.0};
+    tc::scene::History h(g);
+
+    CHECK(a.setParamExpression("gain", 0, "b.gain * 2 + frame") == "");
+    h.commit();
+    CHECK(a.knob("gain")->expression(0) == "b.gain * 2 + frame");
+    CHECK(ev.sample(a, ctx, 1, 1, "rgba.red") == 6.0f);  // 1 * 2 + 4
+    const auto key = ev.nodeHash(a, ctx);
+    b.setParam("gain", {3.0});  // the evaluated value is hashed: a re-renders
+    CHECK(ev.nodeHash(a, ctx) != key);
+    CHECK(ev.sample(a, ctx, 1, 1, "rgba.red") == 10.0f);
+    // A vector without a component reads the same component; with one, that one.
+    CHECK(a.setParamExpression("size", -1, "b.size * 10") == "");
+    CHECK(a.knob("size")->value(1.0, 1) == 50.0);
+    CHECK(a.setParamExpression("size", 1, "b.size.x") == "");
+    CHECK(a.knob("size")->value(1.0, 1) == 3.0);
+
+    // Checks: nothing changes on an error.
+    CHECK(a.setParamExpression("gain", 0, "nope.gain") == "no node 'nope'");
+    CHECK(a.setParamExpression("gain", 0, "b.nope") == "'b' has no param 'nope' with numbers");
+    CHECK(a.setParamExpression("gain", 0, "b.size.z") == "'b.size' has no component 2");
+    CHECK(a.setParamExpression("gain", 0, "1 +") == "col 4: expected a value, found the end");
+    CHECK(b.setParamExpression("gain", 0, "a.gain") == "this makes a cycle: 'gain' would depend on itself");
+    CHECK(a.setParamExpression("gain", 0, "a.gain + 1") == "this makes a cycle: 'gain' would depend on itself");
+    CHECK(a.setParamExpression("gain", 3, "1") == "'gain' has no component 3");
+    CHECK(a.knob("gain")->expression(0) == "b.gain * 2 + frame");
+
+    // Renaming b rewrites a's expressions (an undoable edit of a too).
+    REQUIRE(g.rename(b, "base"));
+    h.commit();
+    CHECK(a.knob("gain")->expression(0) == "base.gain * 2 + frame");
+    CHECK(a.knob("size")->expression(0) == "base.size * 10");
+    CHECK(ev.sample(a, ctx, 1, 1, "rgba.red") == 10.0f);
+
+    // Scenes: saved per component, loaded back, same values.
+    const std::string text = tc::scene::save(g);
+    CHECK(text.find("\"expr\": [\"base.gain * 2 + frame\"]") != std::string::npos);
+    tc::graph::Graph g2;
+    REQUIRE(tc::scene::load(text, g2).ok);
+    auto* a2 = static_cast<Expression*>(g2.find("a"));
+    REQUIRE(a2);
+    CHECK(a2->knob("gain")->value(4.0) == 10.0);
+    CHECK(tc::scene::save(g2) == text);
+
+    // Undo: the rename (both nodes), then the expression.
+    REQUIRE(h.undo());
+    CHECK(g.find("b"));
+    CHECK(a.knob("gain")->expression(0) == "b.gain * 2 + frame");
+    // A reference that no longer resolves falls back to the knob's own value.
+    g.remove(b);
+    CHECK(a.knob("gain")->value(4.0) == 1.0);
+    CHECK(a.setParamExpression("gain", 0, "") == "");
+    CHECK_FALSE(a.knob("gain")->hasExpression());
+}

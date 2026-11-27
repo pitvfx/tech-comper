@@ -12,6 +12,7 @@ Graph::~Graph() {
 void Graph::adopt(std::unique_ptr<Node> node) {
     Node& ref = *node;
     ref.name_ = uniqueName(ref.typeName());
+    ref.graph_ = this;
     do ref.id_ = ids_();
     while (ref.id_ == 0 || findById(ref.id_));
     ref.onChanged_ = [this](Node& n) {
@@ -72,8 +73,19 @@ bool Graph::rename(Node& node, std::string name) {
     if (Node* other = find(name); other && other != &node) return false;
     if (node.name_ == name) return true;
     aboutToChange(node);
+    const std::string old = node.name_;
+    // Knob expressions that name it follow (an edit of those nodes: renders stop, undo records it).
+    std::vector<Node*> readers;
+    for (const auto& n : nodes_)
+        if (n.get() != &node && n->referencesNode(old)) readers.push_back(n.get());
+    if (!readers.empty()) guardEdit();
+    for (Node* r : readers) aboutToChange(*r);
     node.name_ = std::move(name);
+    for (Node* r : readers) r->renameReferences(old, node.name_);
+    if (node.referencesNode(old)) node.renameReferences(old, node.name_);  // its own expressions naming itself
     for (GraphListener* l : listeners_) l->nodeChanged(node);
+    for (Node* r : readers)
+        for (GraphListener* l : listeners_) l->nodeChanged(*r);
     return true;
 }
 
@@ -92,6 +104,7 @@ void Graph::remove(Node& node) {
     positions_.erase(&node);
     node.onChanged_ = nullptr;
     node.onAboutToChange_ = nullptr;
+    node.graph_ = nullptr;
     nodes_.erase(std::find_if(nodes_.begin(), nodes_.end(), [&](const auto& n) { return n.get() == &node; }));
 }
 

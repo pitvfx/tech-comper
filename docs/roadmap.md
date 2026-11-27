@@ -44,7 +44,9 @@ The sections below hold everything open, in no fixed order.
   the row converted at once, the rest resumed), only for calls at the top level outside loops
   and branches: a JIT and interpreter transformation of its own.
 - User functions: `out` / `inout` parameters done 2026-11-27. Later: array parameters.
-- Knob expressions and links (`gain = other.gain * 2`).
+- Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
+  renames followed). Later: completion in the expression dialog, expressions on text knobs,
+  referencing the node's own params without its name.
 
 ## Speed
 - Done 2026-11-24: release app build, parallel viewer display, plane memory pool (huge pages,

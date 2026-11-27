@@ -412,6 +412,26 @@ NB_MODULE(tech_comper, m) {
             },
             "name"_a, "Per component, its keys as (frame, value, interp); empty lists when not animated")
         .def(
+            "set_expression",
+            [](ExpressionRef& r, const std::string& name, const std::string& text, std::optional<int> component) {
+                const std::string err = r.as<nodes::Expression>().setParamExpression(name, component.value_or(-1), text);
+                if (!err.empty()) throw nb::value_error(err.c_str());
+                r.g->edited();
+            },
+            "name"_a, "text"_a, "component"_a = nb::none(),
+            "A knob expression on every component (or one): 'other.gain * 2 + frame * 0.1'; '' removes it. Raises on errors (syntax, "
+            "unknown names, cycles)")
+        .def(
+            "expressions",
+            [](const ExpressionRef& r, const std::string& name) {
+                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+                if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
+                std::vector<std::string> out;
+                for (int i = 0; i < k->components(); ++i) out.push_back(k->expression(i));
+                return out;
+            },
+            "name"_a, "Per component, its knob expression ('' = none)")
+        .def(
             "set_slopes",
             [](ExpressionRef& r, const std::string& name, double frame, double in, std::optional<double> out, std::optional<int> component) {
                 auto& e = r.as<nodes::Expression>();

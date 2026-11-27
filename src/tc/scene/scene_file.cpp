@@ -50,7 +50,7 @@ Json knobJson(const graph::Knob& k) {
         return j;
     }
     Json value = Json::array();
-    for (int i = 0; i < k.components(); ++i) value.push(k.animated(i) ? k.curve(i).keys().front().value : k.value(0.0, i));
+    for (int i = 0; i < k.components(); ++i) value.push(k.animated(i) ? k.curve(i).keys().front().value : k.baseValue(0.0, i));
     // The constants: for animated components the stored constant isn't visible, so the first key's
     // value stands in (it is overwritten by the keys on load anyway).
     j.set("value", std::move(value));
@@ -70,6 +70,11 @@ Json knobJson(const graph::Knob& k) {
             keys.push(std::move(list));
         }
         j.set("keys", std::move(keys));
+    }
+    if (k.hasExpression()) {  // knob expressions, per component ("" = none)
+        Json e = Json::array();
+        for (int i = 0; i < k.components(); ++i) e.push(k.expression(i));
+        j.set("expr", std::move(e));
     }
     return j;
 }
@@ -209,7 +214,15 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
             if (knobJson(*k).dump(0) == pj.dump(0)) continue;  // already so (undo of another knob)
             if (!changed) e->aboutToChange();
             changed = true;
-            for (int i = 0; i < k->components(); ++i) k->setValue(i, value[std::size_t(i)].asNumber(k->value(0.0, i)));
+            for (int i = 0; i < k->components(); ++i) k->setValue(i, value[std::size_t(i)].asNumber(k->baseValue(0.0, i)));
+            {
+                const Json::Array& ex = pj["expr"].asArray();
+                for (int i = 0; i < k->components(); ++i) {
+                    const std::string t = i < int(ex.size()) ? ex[std::size_t(i)].asString() : std::string();
+                    if (const std::string err = k->setExpression(i, t); !err.empty())
+                        warnings.push_back(label + ": param '" + name + "': the expression '" + t + "': " + err);
+                }
+            }
             const Json::Array& keys = pj["keys"].asArray();
             for (int i = 0; i < k->components() && i < int(keys.size()); ++i)
                 for (const Json& key : keys[std::size_t(i)].asArray()) {

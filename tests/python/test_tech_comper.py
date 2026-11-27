@@ -115,6 +115,15 @@ class ExpressionTest(unittest.TestCase):
             e.set_slopes("gain", 5, 1.0)  # no key there
         e.auto_slopes("gain", 1)
         self.assertFalse(e.slopes("gain")[0][0][3])
+        # Knob expressions: from another node's knob, per frame; errors raise.
+        other = g.expression("param float gain = 2.0;\nout = vec4(gain);", name="other")
+        e.set_expression("gain", "other.gain * 3 + frame")
+        self.assertEqual(e.expressions("gain"), ["other.gain * 3 + frame"])
+        self.assertAlmostEqual(e.get("gain", frame=5), 11.0)
+        with self.assertRaises(ValueError):
+            e.set_expression("gain", "nope.gain")
+        e.set_expression("gain", "")
+        self.assertEqual(e.expressions("gain"), [""])
         e.set("gain", 3.0)  # a constant again
         self.assertEqual(e.keys("gain"), [[]])
         e.format = (0, 0, 64, 32)
