@@ -72,12 +72,18 @@ The sections below hold everything open, in no fixed order.
   without the call.
 - SIMD (8-wide SPMD JIT): deferred; ~1.1x on read-heavy kernels. Revisit for math-heavy float
   kernels together with own vectorised math (own sin 8-wide 0.86 ns vs libm sinf 3.0 ns).
+- Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
+  read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
+  filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version
+  LLVM widens 8 wide): up to 1.6x on 1 thread, nothing on 12 (memory-bound), compile time
+  doubled: kept off (`kWindowsOnlyVersion`). Later: filter weights computed once per call when
+  the fraction is uniform (translates), cheaper sin for the sincs.
 - Reads: a request for a few tiles reads the whole frame (fine for renders, revisit for an
   interactive viewer on large plates); `--threads 1` reads decompress on that one thread.
 
 ## Pipeline
 - Done 2026-11-26: undo/redo (`scene::History`, node snapshots, one step per gesture) and
-  stable node IDs. Later: an undo history panel, copy/paste of nodes (ids re-made on paste),
+  stable node IDs; 2026-11-27 the undo history panel and copy/paste of nodes. Later:
   marking the scene unmodified when undo returns to the saved state. The plan as decided:
 - Undo (scene save/load done: `.tcs` JSON). Comes with stable node IDs (decided 2026-11-24):
   a random 64-bit ID per node, written as hex, made once and kept through renames and

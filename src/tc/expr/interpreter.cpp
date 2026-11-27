@@ -640,17 +640,39 @@ private:
             sampleInput(a_, in.imm, ref.input, in.comps, reg(op(in, 0))->i, reg(op(in, 1))->i, frame, v);
             for (int i = 0; i < in.comps; ++i) d[i].f = v[i];
         } else if (in.kind == Scalar::Double) {
+#ifndef NDEBUG
+            checkFootprint(in, ref.filter, reg(op(in, 0))->d, reg(op(in, 1))->d);
+#endif
             double v[4];
             sampleFiltered(&a_, in.imm, ref.input, in.comps, reg(op(in, 0))->d, reg(op(in, 1))->d, frame,
                            static_cast<std::int32_t>(ref.filter), v);
             for (int i = 0; i < in.comps; ++i) d[i].d = v[i];
         } else {
+#ifndef NDEBUG
+            checkFootprint(in, ref.filter, reg(op(in, 0))->f, reg(op(in, 1))->f);
+#endif
             float v[4];
             sampleFiltered(&a_, in.imm, ref.input, in.comps, reg(op(in, 0))->f, reg(op(in, 1))->f, frame,
                            static_cast<std::int32_t>(ref.filter), v);
             for (int i = 0; i < in.comps; ++i) d[i].f = v[i];
         }
     }
+
+#ifndef NDEBUG
+    // A filtered site with a window: every tap of a finite position lies in it (the ROI was made
+    // from the same proven range, so a tap outside would read clamped, wrong pixels).
+    template <class T>
+    void checkFootprint(const InterpCode::Instr& in, Filter filter, T px, T py) const {
+        if (!a_.windowStride || a_.windowStride[in.imm] == 0) return;
+        if (!(std::fabs(px) < T(1e30)) || !(std::fabs(py) < T(1e30))) return;
+        T w[kMaxFilterTaps];
+        const std::int32_t ix0 = filterWeights(filter, px, w), iy0 = filterWeights(filter, py, w);
+        const std::int32_t taps = filterTaps(filter);
+        const std::int32_t* b = a_.windowBox + 4 * in.imm;
+        if (ix0 < b[0] || ix0 + taps > b[2] || iy0 < b[1] || iy0 + taps > b[3])
+            throw std::logic_error("interpreter: a filtered read outside its proven window (range analysis bug)");
+    }
+#endif
 
     const InterpCode& c_;
     const KernelArgs& a_;

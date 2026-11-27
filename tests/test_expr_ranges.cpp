@@ -2,12 +2,17 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "tc/expr/compile.h"
+#include "tc/expr/kernel_args.h"
+#include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
 
 using namespace tc::expr;
 
@@ -109,9 +114,75 @@ TEST_CASE("Ranges: what isn't proven stays unbounded", "[expr][ranges]") {
     // Not relative to x (an absolute column), computed frames, filtered reads.
     CHECK_FALSE(ranges("input s;\nout = s(3, y);").bounded);
     CHECK_FALSE(ranges("input s;\nout = s(x, y, int(s(x, y).r));", 1).bounded);
-    CHECK_FALSE(ranges("input s;\nout = s(float(x) + 0.5, float(y) + 0.5);").bounded);
+    CHECK_FALSE(ranges("input s;\nout = s(float(x) * 0.5, float(y) + 0.5);").bounded);
     // Counting up against a lower bound never ends: not a proven range.
     CHECK_FALSE(ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i > -3; ++i) { a += s(x + i, y); if (i > 5) break; }\nout = a;").bounded);
+}
+
+TEST_CASE("Ranges: filtered reads at x + real offsets (constants, real knobs), widened by the filter", "[expr][ranges]") {
+    // p in [x + 0, x + 1]: bilinear taps floor(p - 0.5) .. + 1, so [-1, 1]; one more pixel each side.
+    auto r = ranges("input s;\nout = s(float(x) + 0.5, float(y) + 0.5);");
+    REQUIRE(r.bounded);
+    CHECK((r.dxLo == -2 && r.dxHi == 2 && r.dyLo == -2 && r.dyHi == 2));
+    // Impulse: floor(p), plus a pixel.
+    r = ranges("input s;\nout = s(float(x) + 0.25, float(y - 3) + 0.5, impulse);");
+    REQUIRE(r.bounded);
+    CHECK((r.dxLo == -1 && r.dxHi == 2 && r.dyLo == -4 && r.dyHi == -1));
+    // lanczos6 (radius 3), double positions, a loop counter converted.
+    r = ranges("input s;\ndvec4 a = dvec4(0.0);\nfor (int i = -2; i <= 2; ++i) a += s(double(x + i) + 0.5d, double(y) + 0.5d, lanczos6);\nout = vec4(a);");
+    REQUIRE(r.bounded);
+    CHECK((r.dxLo == -2 - 4 && r.dxHi == 3 + 3 && r.dyLo == -4 && r.dyHi == 4));
+    // Computed positions (scaled, data-dependent) stay unproven.
+    CHECK_FALSE(ranges("input s;\nout = s(float(x) * 1.01, float(y));").bounded);
+    CHECK_FALSE(ranges("input s;\nout = s(float(x) + s(x, y).r, float(y));", 1).bounded);
+}
+
+TEST_CASE("Filtered reads with proven footprints: windows, ROIs and bits as the reference", "[expr][ranges]") {
+    // A plate across tile seams with negative coordinates; translates by a float knob with every
+    // kind of filter, float and double positions, a missing channel and a NaN or huge knob.
+    constexpr tc::core::Box2i box{-20, -10, 300, 270};
+    tc::graph::Graph g;
+    auto& plate = g.create<tc::nodes::Expression>();
+    plate.setFormat(box);
+    plate.setClampAlpha(false);
+    REQUIRE(plate.setSource("out = vec4(float(x % 13) / 13.0, float(y % 7) / 7.0, sin(float(x * y) * 0.01), fract(float(x + 2 * y) / 37.0));").empty());
+    for (const char* filter : {"impulse", "bilinear", "cubic", "mitchell", "lanczos6"})
+        for (const bool dbl : {false, true}) {
+            CAPTURE(filter, dbl);
+            auto& e = g.create<tc::nodes::Expression>();
+            const std::string conv = dbl ? "double" : "float";
+            const std::string pos = dbl ? "dvec2" : "vec2";
+            const std::string src = "input s;\nparam " + pos + " pos = " + pos + "(2.3, -1.6);\n" +
+                                    "out = vec4(s(" + conv + "(x) + 0.5 - pos.x, " + conv + "(y) + 0.5 + pos.y, " + filter + "));\n" +
+                                    "out.depth.Z = float(s(" + conv + "(x) - pos.y, " + conv + "(y) + pos.x, " + filter + ").depth.Z);";
+            REQUIRE(e.setSource(src).empty());
+            REQUIRE(g.connect(e, 0, &plate));
+            for (const auto& s : e.program()->function.samples) CHECK(s.bounded());
+            // The ROI follows the knob: a neighbourhood, not the whole input.
+            const tc::core::Box2i roi = e.getRegionsOfInterest({1.0}, tc::core::Box2i{0, 0, 64, 64})[0];
+            CHECK(roi.x1 >= -8);
+            CHECK(roi.x2 <= 72);
+            CHECK(roi.y1 >= -8);
+            CHECK(roi.y2 <= 72);
+            for (const std::vector<double> knob : {std::vector<double>{2.3, -1.6}, {-17.75, 40.5}, {std::nan(""), 1.0}, {1e9, 0.0}}) {
+                e.setParam("pos", knob);
+                std::vector<tc::image::ImageBuffer> results;
+                for (const Backend b : kJitAvailable ? std::vector<Backend>{Backend::Interpreter, Backend::Jit} : std::vector<Backend>{Backend::Interpreter}) {
+                    e.setBackend(b);
+                    tc::render::TileCache cache(256ull << 20);
+                    tc::render::Evaluator ev(cache);
+                    results.push_back(ev.readRegion(&e, {1.0}, box));
+                }
+                const auto& a = results.front();
+                const auto& c = results.back();
+                for (int ch = 0; ch < int(a.channelCount()); ++ch)
+                    for (int y = box.y1; y < box.y2; ++y)
+                        for (int x = box.x1; x < box.x2; ++x)
+                            if (const float u = a.at(ch, x, y), w = c.at(ch, x, y); std::memcmp(&u, &w, sizeof(float)) != 0)
+                                FAIL(filter << (dbl ? " double" : " float") << " knob " << knob[0] << ": differs at " << x << "," << y
+                                            << " channel " << ch << ": " << u << " vs " << w);
+            }
+        }
 }
 
 namespace {
@@ -288,6 +359,39 @@ TEST_CASE("Variable-radius blur 1080p: a radius from the image, capped with min"
             BENCHMARK(std::string(threads == 1 ? "1 thread " : "all threads ") + name) {
                 e.setParam("k", {v += 1e-6});
                 return ev.readRegion(&e, tc::graph::RenderContext{1.0}, hd).at(0, 10, 10);
+            };
+        }
+    }
+}
+
+TEST_CASE("Filtered reads 1080p: translate and a filtered blur, 1 and 12 threads", "[!benchmark][expr][ranges]") {
+    tc::graph::Graph g;
+    const tc::core::Box2i full{0, 0, 1920, 1080};
+    auto& plate = g.create<tc::fixtures::Constant>(full, std::array{0.5f, 0.25f, 0.125f, 1.0f});
+    struct Case {
+        const char* name;
+        std::string src;
+    };
+    const std::vector<Case> cases{
+        {"translate bilinear", "input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int gen;\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y);"},
+        {"translate cubic", "input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int gen;\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, cubic);"},
+        {"translate lanczos4", "input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int gen;\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, lanczos4);"},
+        {"blur 5x5 bilinear taps", "input A;\nparam int gen;\nvec4 a = vec4(0.0);\n"
+                                   "for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) a += A(float(x + i) + 0.75, float(y + j) + 0.25);\n"
+                                   "out = a / 25.0;"},
+    };
+    for (const int threads : {1, 12}) {
+        tc::render::TileCache cache(4ull << 30);
+        tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
+        (void)ev.readRegion(&plate, {1.0}, full);
+        int gen = 0;
+        for (const Case& c : cases) {
+            auto& e = g.create<tc::nodes::Expression>();
+            REQUIRE(e.setSource(c.src).empty());
+            REQUIRE(g.connect(e, 0, &plate));
+            BENCHMARK(std::string(c.name) + ", " + std::to_string(threads) + "t") {
+                e.setParam("gen", {double(++gen)});
+                return ev.readRegion(&e, {1.0}, full).byteSize();
             };
         }
     }
