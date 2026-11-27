@@ -467,7 +467,7 @@ std::vector<std::string> Expression::passThroughChannels(const graph::RenderCont
     if (!program_ || !firstInput()) return out;
     const auto& written = program_->function.outputs;
     for (const std::string& c : input(0)->getChannels(ctx)) {
-        if (isScatter() && (c == "write.weight" || c == "write.depth")) continue;  // a scatter makes its own
+        if (isScatter() && (!program_->splatMovesPixel || c == "write.weight" || c == "write.depth")) continue;  // a scatter makes its own
         if (std::find(written.begin(), written.end(), c) == written.end()) out.push_back(c);
     }
     return out;
@@ -721,7 +721,7 @@ image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const
         // Every channel a write adds: the source's (warped with it), the script's new ones, then
         // the summed weight and nearest depth.
         image::ChannelSet out;
-        if (firstInput())
+        if (firstInput() && program_->splatMovesPixel)
             for (const std::string& c : firstInput()->getChannels(ctx))
                 if (c != "write.weight" && c != "write.depth") out.insert(c);
         for (const std::string& c : program_->function.outputs) out.insert(c);

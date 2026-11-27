@@ -1032,6 +1032,7 @@ private:
             fail(e, e->loc, "a function can't use 'out': return the value, and set 'out' in the script");
             return;
         }
+        ast_.splatUsesOut = true;
         e->kind = ExprKind::Output;
         e->name = "out";
         e->operands.clear();
@@ -1302,6 +1303,7 @@ private:
         Expr* z = before == 1 ? args[2] : nullptr;
         Expr* w = after == 1 ? args[static_cast<std::size_t>(valueAt) + 1] : nullptr;
         Expr* value = valueAt >= 0 && valueAt != outAt ? args[static_cast<std::size_t>(valueAt)] : nullptr;
+        if (!value) ast_.splatUsesOut = true;  // write(px, py) / write(px, py, out): the whole pixel
         if (outAt >= 0 && outAt != valueAt) return usage();
         if (outAt >= 0 && func_) {
             d_.error(args[static_cast<std::size_t>(outAt)]->loc, "a function can't use 'out': give write a vec4 value");

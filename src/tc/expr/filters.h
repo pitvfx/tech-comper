@@ -133,9 +133,9 @@ void splatInto(const KernelArgs* a, std::int32_t filter, float px, float py, con
                std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY);
 void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, const double* value, double weight,
                std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY);
-// A recorded write() (SplatRecord, kernel_args.h) replayed exactly as splatInto would have run it;
-// `values` is the recorder's value storage (numValues + numPass per record).
+// A recorded write() (SplatRecord, kernel_args.h) replayed exactly as splatInto would have run it,
+// with its values (r.value, or its part of SplatRecorder::values).
 struct SplatRecord;
-void replaySplat(const KernelArgs* a, const SplatRecord& r, const double* values);
+void replaySplat(const KernelArgs* a, const SplatRecord& r, const double* value);
 
 }  // namespace tc::expr

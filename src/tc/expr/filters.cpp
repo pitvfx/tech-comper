@@ -177,8 +177,7 @@ void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, c
     splatWithPass(a, filter, px, py, value, weight, hasDepth, z, srcX, srcY);
 }
 
-void replaySplat(const KernelArgs* a, const SplatRecord& r, const double* values) {
-    const double* v = values + r.valueAt;
+void replaySplat(const KernelArgs* a, const SplatRecord& r, const double* v) {
     if (r.isFloat)
         splatIntoT(*a, static_cast<Filter>(r.filter), static_cast<float>(r.px), static_cast<float>(r.py), v, r.weight,
                    r.hasDepth != 0, r.z);
