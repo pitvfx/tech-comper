@@ -103,6 +103,18 @@ class ExpressionTest(unittest.TestCase):
         self.assertEqual(e.keys("gain"), [[(1.0, 0.0, "linear"), (11.0, 10.0, "linear")]])
         with self.assertRaises(ValueError):
             e.set_key("gain", 1, 0.0, "bezier")
+        # Tangents: automatic until set; tied, then broken; back to automatic.
+        self.assertEqual([s[3] for s in e.slopes("gain")[0]], [False, False])
+        e.set_key("gain", 1, 0.0, "smooth")
+        e.set_slopes("gain", 1, 2.0)
+        self.assertEqual(e.slopes("gain")[0][0], (1.0, 2.0, 2.0, True))
+        e.set_slopes("gain", 1, -1.0, 3.0)
+        self.assertEqual(e.slopes("gain")[0][0], (1.0, -1.0, 3.0, True))
+        self.assertGreater(e.get("gain", frame=1.01), 0.0)  # leaves at slope 3
+        with self.assertRaises(ValueError):
+            e.set_slopes("gain", 5, 1.0)  # no key there
+        e.auto_slopes("gain", 1)
+        self.assertFalse(e.slopes("gain")[0][0][3])
         e.set("gain", 3.0)  # a constant again
         self.assertEqual(e.keys("gain"), [[]])
         e.format = (0, 0, 64, 32)

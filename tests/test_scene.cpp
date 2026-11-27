@@ -171,6 +171,33 @@ TEST_CASE("Scene: a camera knob saves and loads, keys included", "[scene][camera
     CHECK(tc::scene::save(h) == text);
 }
 
+TEST_CASE("Scene: key tangents (tied, broken, automatic) save, load and render the same", "[scene][knob]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
+    e.setParamKey("gain", 1, {0.0});
+    e.setParamKey("gain", 10, {5.0});
+    e.setParamKey("gain", 20, {1.0});
+    REQUIRE(e.knob("gain")->setSlopes(10, 0, 0.75, 0.75, false));
+    REQUIRE(e.knob("gain")->setSlopes(20, 0, -0.5, 2.0, true));
+    const std::string text = tc::scene::save(g);
+    CHECK(text.find("[10, 5, \"smooth\", 0.75]") != std::string::npos);
+    CHECK(text.find("[20, 1, \"smooth\", -0.5, 2]") != std::string::npos);
+    CHECK(text.find("[1, 0, \"smooth\"]") != std::string::npos);
+    tc::graph::Graph h;
+    const auto r = tc::scene::load(text, h);
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    auto* f = dynamic_cast<tc::nodes::Expression*>(h.nodes().front());
+    REQUIRE(f);
+    const auto keys = f->knob("gain")->curve(0).keys();
+    CHECK((keys[1].userSlope && !keys[1].broken && keys[1].slopeIn == 0.75 && keys[1].slopeOut == 0.75));
+    CHECK((keys[2].userSlope && keys[2].broken && keys[2].slopeIn == -0.5 && keys[2].slopeOut == 2.0));
+    CHECK_FALSE(keys[0].userSlope);
+    for (double fr = 0.0; fr <= 21.0; fr += 0.37) CHECK(f->knob("gain")->value(fr) == e.knob("gain")->value(fr));
+    CHECK(tc::scene::save(h) == text);
+}
+
 TEST_CASE("Scene: problems become warnings or errors, with their place", "[scene]") {
     tc::graph::Graph g;
     auto r = tc::scene::load("{ \"nodes\": [] ", g);

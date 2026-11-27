@@ -95,6 +95,51 @@ TEST_CASE("Curve editor: move, delete and add keys, change interpolation", "[app
     CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{15, 8}});
 }
 
+TEST_CASE("Curve editor: tangent handles (tied, Alt breaks), auto and flat tangents; moves keep slopes", "[app][curves]") {
+    Fixture f;
+    f.e.setParamKey("gain", 6.0, {3.0}, Interp::Smooth);
+    f.e.knob("gain")->setKey(1.0, 0, 0.0, Interp::Smooth);
+    f.editor.showOnly(&f.e, "gain");
+    CurveView* v = f.editor.view();
+    v->setRange(0.0, 12.0, -2.0, 12.0);
+    v->select({{0, 6.0}});
+    const tc::graph::Knob& k = *f.e.knob("gain");
+    auto key6 = [&] { return k.curve(0).keys()[1]; };
+    QPointF out, in;
+    REQUIRE(v->handlePos({0, 6.0}, true, out));
+    REQUIRE(v->handlePos({0, 6.0}, false, in));
+    CHECK(out.x() > v->toWidget(6.0, 3.0).x());
+    CHECK(in.x() < v->toWidget(6.0, 3.0).x());
+    // Drag the out handle to slope 2 (one frame right, two up): tied, both sides.
+    mouse(v, QEvent::MouseButtonPress, out);
+    mouse(v, QEvent::MouseMove, v->toWidget(7.0, 5.0));
+    mouse(v, QEvent::MouseButtonRelease, v->toWidget(7.0, 5.0));
+    REQUIRE(key6().userSlope);
+    CHECK_FALSE(key6().broken);
+    CHECK(std::fabs(key6().slopeOut - 2.0) < 1e-6);
+    CHECK(key6().slopeIn == key6().slopeOut);
+    // Alt+drag the in handle: broken, only the in side.
+    REQUIRE(v->handlePos({0, 6.0}, false, in));
+    mouse(v, QEvent::MouseButtonPress, in, Qt::AltModifier);
+    mouse(v, QEvent::MouseMove, v->toWidget(5.0, 4.0), Qt::AltModifier);
+    mouse(v, QEvent::MouseButtonRelease, v->toWidget(5.0, 4.0), Qt::AltModifier);
+    CHECK(key6().broken);
+    CHECK(std::fabs(key6().slopeIn - (-1.0)) < 1e-6);  // from (6, 3) to (5, 4)
+    CHECK(std::fabs(key6().slopeOut - 2.0) < 1e-6);
+    // The curve uses them: just after the key it climbs at the out slope.
+    CHECK(std::fabs((k.value(6.001) - k.value(6.0)) / 0.001 - 2.0) < 0.05);
+    // Moving the key keeps its slopes.
+    v->moveSelected(1.0, 0.5);
+    CHECK(key6().frame == 7.0);
+    CHECK(key6().broken);
+    CHECK(std::fabs(key6().slopeIn - (-1.0)) < 1e-6);
+    // Flat, then auto.
+    v->setSelectedSlopes(0.0);
+    CHECK((key6().userSlope && key6().slopeIn == 0.0 && key6().slopeOut == 0.0 && !key6().broken));
+    v->setSelectedSlopes(std::nullopt);
+    CHECK_FALSE(key6().userSlope);
+}
+
 TEST_CASE("Curve editor: drag keys (snapped, or free with Shift), box select, the ruler sets the frame", "[app][curves]") {
     Fixture f;
     f.editor.showOnly(&f.e, "gain");
@@ -181,6 +226,7 @@ TEST_CASE("Curve editor picture", "[curves][screenshot]") {
     e->setParamKey("gain", 30.0, {1.4});
     e->setParamKey("gain", 60.0, {0.6}, Interp::Linear);
     e->setParamKey("gain", 90.0, {1.0});
+    e->knob("gain")->setSlopes(30.0, 0, 0.01, -0.03, true);  // a broken tangent at the selected key
     for (int i = 0; i < 3; ++i) {
         e->knob("tint")->setKey(10.0, i, 0.3 + 0.2 * i);
         e->knob("tint")->setKey(70.0, i, 1.0 - 0.25 * i, i == 2 ? Interp::Constant : Interp::Smooth);

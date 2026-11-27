@@ -26,6 +26,20 @@ void Knob::setKey(double frame, int i, double v, Interp interp) {
     curves_.at(static_cast<std::size_t>(i)).setKey(frame, v, interp);
 }
 
+void Knob::setKey(int i, const Key& key) {
+    if (!std::isfinite(key.frame)) throw std::invalid_argument("knob '" + name_ + "': a key needs a finite frame");
+    if (key.userSlope && !(std::isfinite(key.slopeIn) && std::isfinite(key.slopeOut)))
+        throw std::invalid_argument("knob '" + name_ + "': slopes must be finite");
+    curves_.at(static_cast<std::size_t>(i)).setKey(key);
+}
+
+bool Knob::setSlopes(double frame, int i, double in, double out, bool broken) {
+    if (!std::isfinite(in) || (broken && !std::isfinite(out))) throw std::invalid_argument("knob '" + name_ + "': slopes must be finite");
+    return curves_.at(static_cast<std::size_t>(i)).setSlopes(frame, in, out, broken);
+}
+
+bool Knob::setAutoSlopes(double frame, int i) { return curves_.at(static_cast<std::size_t>(i)).setAutoSlopes(frame); }
+
 void Knob::setKeys(double frame, std::span<const double> values, Interp interp) {
     if (values.size() != constants_.size())
         throw std::invalid_argument("knob '" + name_ + "' has " + std::to_string(constants_.size()) + " values, got " +

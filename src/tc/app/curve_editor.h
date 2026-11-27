@@ -6,6 +6,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,8 @@ class CurveView;
 // Editing (CurveView): click a key to select it (Shift: add / toggle), drag empty space for a box,
 // drag keys to move them (frames snap to whole frames; hold Shift for free frames), Ctrl+click on
 // a curve adds a key, Delete removes the selected keys, right-click sets their interpolation
-// (smooth, linear, constant). F frames the selected keys (or all), the wheel zooms (Ctrl: frames
+// (smooth, linear, constant) or tangents (auto, flat); selected keys show tangent handles: drag one
+// to set the slope (tied), Alt+drag to break the tangent (only that side). F frames the selected keys (or all), the wheel zooms (Ctrl: frames
 // only, Shift: values only), middle or Alt+drag pans; the ruler on top sets the frame. Edits go
 // through the knobs (Node::aboutToChange, notifyChanged): undoable (a drag is one step), and
 // renders see them. Knobs are looked up by name on every use (a recompile replaces them).
@@ -103,6 +105,14 @@ public:
     void setSelectedInterp(graph::Interp interp);
     // Adds a key on curve `curve` at `frame` with the curve's value there (false: no such curve).
     bool addKey(int curve, double frame);
+    // Tangents of the selected keys: a slope (value per frame, tied) or back to automatic (nullopt).
+    void setSelectedSlopes(std::optional<double> slope);
+    // A key's tangent handle: where it is drawn (kHandle px from the key along its in or out
+    // slope; false if there is no such key), and dragging it to widget position `at` (tied unless
+    // the key is broken or breakThem: Alt held when the drag began).
+    bool handlePos(const KeyRef& key, bool out, QPointF& at) const;
+    void dragHandle(const KeyRef& key, bool out, QPointF at, bool breakThem);
+    static constexpr double kHandle = 40.0;
 
     // Widget <-> data coordinates.
     QPointF toWidget(double frame, double value) const;
@@ -129,6 +139,9 @@ private:
     bool keyAt(QPointF p, KeyRef& out) const;
     // The curve passing near widget position p, or -1.
     int curveAt(QPointF p) const;
+    // A selected key's handle under p (within a few pixels).
+    bool handleAt(QPointF p, KeyRef& key, bool& out) const;
+    const graph::Curve* curveOf(int curve) const;
     void applyDrag(QPointF now, bool freeFrames);
 
     CurveEditor& editor_;
@@ -136,7 +149,9 @@ private:
     double frame_ = 1.0;
     bool framedOnce_ = false;
     std::vector<KeyRef> selection_;
-    enum class Mode { None, Pan, Box, MoveKeys, Ruler } mode_ = Mode::None;
+    enum class Mode { None, Pan, Box, MoveKeys, Ruler, Handle } mode_ = Mode::None;
+    KeyRef handleKey_;
+    bool handleOut_ = false, handleBreak_ = false;
     QPointF pressAt_, lastAt_;
     QRectF box_;
     std::vector<DragKey> drag_;
