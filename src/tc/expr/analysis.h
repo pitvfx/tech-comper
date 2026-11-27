@@ -29,6 +29,14 @@ void analyzeUniformity(ir::Function& f);
 // max, ?: of those. The bounds are evaluated per call; anything else stays unproven (not bounded()).
 void analyzeRanges(ir::Function& f);
 
+// Fills Function::hoisted (after analyzeUniformity): per loop with a uniform counter stepping by
+// +-1 from an entry-block value and tested against an entry-block bound in its header, the uniform,
+// side-effect-free instructions of its body (blocks inside the loop past the header, not in a
+// nested loop) whose operands are the counter, entry-block uniforms or other such instructions,
+// when they cost clearly more than the table loads replacing them (e.g. rotation(angles@(f))
+// inside `for (f ...)`: sin/cos per pixel and frame become per frame).
+void analyzeHoisting(ir::Function& f);
+
 // How a program reads one input, for the node's region-of-interest and frame requests.
 struct InputAccess {
     bool read = false;  // the program reads this input at all
