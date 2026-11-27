@@ -171,6 +171,9 @@ struct ParamDecl {
     // color_transform / color_display); `type` is unused, the default is a StringLit (or none:
     // the working space).
     bool colorspace = false;
+    // `param display dv;`: a text knob holding a display and a view ("display\nview"; empty: the
+    // config's defaults), used as color_display(c, dv, forward). Also `colorspace` (a text knob).
+    bool display = false;
 };
 
 // `input plate;` at the top of a script: an image input the node gets a slot for, read as
@@ -194,6 +197,8 @@ struct ColorSite {
     std::string from, to;      // transform: from -> to; display: from = the scene-side space ("" = the working space)
     int fromParam = -1, toParam = -1;
     std::string displayName, view;
+    int displayParam = -1;     // display: a `param display` (its knob holds display and view) instead of the names
+    std::string look;          // color_look: the look (display is false)
     bool inverse = false;      // display: display -> from
     SourceLoc loc;
 };

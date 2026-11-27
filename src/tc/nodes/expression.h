@@ -202,6 +202,8 @@ private:
     // A colorspace param's colorspace: its knob's text, else the script's default, else the
     // working space.
     std::string colorspaceOf(int param) const;
+    // A `param display`'s display and view (its knob's "display\nview"; empty parts: the config's defaults).
+    std::pair<std::string, std::string> displayOf(int param) const;
 
     static int kernelFrame(const graph::RenderContext& ctx);
     // The host's uniform values, then the knobs' at ctx's frame (param@(f) tables not included).

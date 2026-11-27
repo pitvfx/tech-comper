@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <QComboBox>
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QImage>
@@ -198,4 +199,27 @@ TEST_CASE("Knobs: a colorspace param is a menu of the config's colorspaces", "[a
     e.setParamText("src", "ACEScg");
     k.refresh();
     CHECK(k.shownText("src") == "ACEScg");
+}
+
+TEST_CASE("Knobs: a display param is a display menu and a view menu", "[app][knobs][color]") {
+    // The built-in sRGB config (main.cpp): display sRGB with the view Standard.
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(tc::core::Box2i{0, 0, 8, 8});
+    REQUIRE(e.setSource("param display dv;\nout.rgb = color_display(vec3(0.5), dv, forward);").empty());
+    tc::app::KnobsWidget k;
+    k.setNode(&e);
+    REQUIRE(k.rowCount() == 1);
+    auto* display = k.findChild<QComboBox*>("display");
+    auto* view = k.findChild<QComboBox*>("view");
+    REQUIRE(display);
+    REQUIRE(view);
+    CHECK(display->currentText() == "sRGB");  // the config's defaults while the knob is empty
+    CHECK(view->currentText() == "Standard");
+    view->setCurrentIndex(-1);
+    view->setCurrentIndex(0);
+    CHECK(e.knob("dv")->text() == "sRGB\nStandard");
+    e.setParamText("dv", "");
+    k.refresh();
+    CHECK(view->currentText() == "Standard");
 }

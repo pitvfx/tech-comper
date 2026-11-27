@@ -64,6 +64,9 @@ enum class BuiltinFn {
     // inverse(M): mat3 / mat4 (float or double), the adjugate over the determinant (matrix.cpp,
     // the same arithmetic on both backends; a singular matrix gives infinities or NaN).
     Inverse,
+    // color_cdl(c, slope, offset, power, saturation): ASC CDL, expanded into arithmetic by
+    // lowering (Op::Pow etc.), so the backends never see it.
+    Cdl,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
@@ -76,7 +79,8 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "random", "noise", "fbm",
     "@color",  // not a script name: rgb_to_hsv, color_transform, ... (sema)
     "inverse",
+    "color_cdl",
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Inverse) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Cdl) + 1);
 
 }  // namespace tc::expr

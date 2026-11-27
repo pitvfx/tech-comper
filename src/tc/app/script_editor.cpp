@@ -30,7 +30,7 @@ const QStringList& keywords() {
     return k;
 }
 const QStringList& typeNames() {
-    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "mat4", "dmat4", "camera", "colorspace"};
+    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "mat4", "dmat4", "camera", "colorspace", "display"};
     return t;
 }
 QStringList filterNames() {
@@ -50,7 +50,7 @@ QStringList functionNames() {
     for (std::string_view n : expr::kBuiltinFnNames)
         if (n.front() != '@') f << QString::fromUtf8(n.data(), int(n.size()));
     for (std::string_view n : expr::kColorOpNames) f << QString::fromUtf8(n.data(), int(n.size()));
-    f << "write" << "color_transform" << "color_display";
+    f << "write" << "color_transform" << "color_display" << "color_look";
     return f;
 }
 QStringList variableNames() {
@@ -202,7 +202,10 @@ QString ScriptEditor::signature(const QString& name) {
         {"noise", "noise(p[, seed])  gradient noise in about [-1, 1]; p: float, vec2 or vec3"},
         {"fbm", "fbm(p, octaves[, seed])  layered noise in about [-1, 1]"},
         {"color_transform", "color_transform(c, from, to)  OCIO: colorspaces as \"names\" or colorspace params; c vec3/vec4"},
-        {"color_display", "color_display(c, display, view, forward|inverse[, colorspace])  OCIO display/view, from (or to) the working space"},
+        {"color_display", "color_display(c, display, view, forward|inverse[, colorspace])  OCIO display/view, from (or to) the working space; "
+                          "or color_display(c, dv, forward|inverse[, colorspace]) with a `param display dv`"},
+        {"color_look", "color_look(c, \"Look\", forward|inverse[, colorspace])  an OCIO look, in the working space (or the colorspace)"},
+        {"color_cdl", "color_cdl(c, slope, offset, power, saturation)  ASC CDL (vec3 or numbers; Rec.709 luma)"},
         {"rgb_to_hsv", "rgb_to_hsv(c)  (h 0..1, s, v)"}, {"hsv_to_rgb", "hsv_to_rgb(hsv)"},
         {"rgb_to_hsl", "rgb_to_hsl(c)  (h 0..1, s, l)"}, {"hsl_to_rgb", "hsl_to_rgb(hsl)"},
         {"rgb_to_hsi", "rgb_to_hsi(c)  (h 0..1, s, i)"}, {"hsi_to_rgb", "hsi_to_rgb(hsi)"},
