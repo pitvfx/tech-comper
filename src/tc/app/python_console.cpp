@@ -13,6 +13,9 @@
 #include <QTextCharFormat>
 #include <QVBoxLayout>
 
+#include <chrono>
+#include <optional>
+
 #if defined(TC_HAVE_PYTHON)
 #include <Python.h>
 #endif
@@ -62,6 +65,54 @@ void start() {
     PyEval_SaveThread();                              // the GIL is taken per run
 }
 
+// The run's control (one run at a time, on the UI thread).
+const PythonRuntime::Control* control_ = nullptr;
+std::chrono::steady_clock::time_point lastPump_, lastRaise_;
+bool raised_ = false;
+
+int traceHook(PyObject*, PyFrameObject*, int, PyObject*) {
+    const PythonRuntime::Control* c = control_;
+    if (!c) return 0;
+    if (c->pump) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastPump_ >= std::chrono::milliseconds(c->pumpMs)) {
+            lastPump_ = now;
+            c->pump();
+        }
+    }
+    // Once, then again only if the script is still running half a second later (it caught the
+    // first): raising on every event would also interrupt printing the traceback (sys.stderr is
+    // Python code).
+    if (c->cancel && c->cancel->load()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!raised_ || now - lastRaise_ >= std::chrono::milliseconds(500)) {
+            raised_ = true;
+            lastRaise_ = now;
+            PyErr_SetString(PyExc_KeyboardInterrupt, "cancelled");
+            return -1;
+        }
+    }
+    return 0;
+}
+
+// Installs the trace hook for one run (the GIL held).
+struct Traced {
+    explicit Traced(const PythonRuntime::Control* c) {
+        if (!c) return;
+        control_ = c;
+        lastPump_ = std::chrono::steady_clock::now();
+        raised_ = false;
+        PyEval_SetTrace(&traceHook, nullptr);
+    }
+    ~Traced() {
+        if (!control_) return;
+        PyEval_SetTrace(nullptr, nullptr);
+        control_ = nullptr;
+    }
+    Traced(const Traced&) = delete;
+    Traced& operator=(const Traced&) = delete;
+};
+
 }  // namespace
 #endif
 
@@ -81,11 +132,33 @@ QString PythonRuntime::version() {
 #endif
 }
 
-bool PythonRuntime::run(const QString& code, const QString& filename, python::App* app) {
+bool PythonRuntime::call(const std::function<bool()>& body, python::App* app, const Control* control) {
 #if defined(TC_HAVE_PYTHON)
     start();
     const PyGILState_STATE gil = PyGILState_Ensure();
     python::setApp(app);
+    bool ok;
+    {
+        const Traced traced(control);
+        ok = body();
+    }
+    PyErr_Clear();
+    PyGILState_Release(gil);
+    return ok;
+#else
+    (void)body, (void)control;
+    if (app) app->write("Python isn't built into this app (TC_APP_PYTHON=OFF)\n", true);
+    return false;
+#endif
+}
+
+bool PythonRuntime::run(const QString& code, const QString& filename, python::App* app, const Control* control) {
+#if defined(TC_HAVE_PYTHON)
+    start();
+    const PyGILState_STATE gil = PyGILState_Ensure();
+    python::setApp(app);
+    std::optional<Traced> traced;
+    traced.emplace(control);
     const QByteArray src = code.toUtf8(), name = filename.toUtf8();
     if (filename.endsWith(".py")) {
         PyObject* f = PyUnicode_FromString(name.constData());
@@ -121,11 +194,12 @@ bool PythonRuntime::run(const QString& code, const QString& filename, python::Ap
         Py_XDECREF(compiled);
     }
     if (filename.endsWith(".py")) PyDict_DelItemString(mainDict, "__file__");
+    traced.reset();  // with the GIL
     PyErr_Clear();
     PyGILState_Release(gil);
     return ok;
 #else
-    (void)code, (void)filename;
+    (void)code, (void)filename, (void)control;
     if (app) app->write("Python isn't built into this app (TC_APP_PYTHON=OFF)\n", true);
     return false;
 #endif

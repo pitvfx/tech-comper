@@ -16,7 +16,11 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QKeySequence>
+#include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QPushButton>
+#include <QElapsedTimer>
 #include <QMenuBar>
 #include <QProgressDialog>
 #include <QStatusBar>
@@ -219,6 +223,21 @@ MainWindow::MainWindow(QWidget* parent)
 #endif
     // Python: the Script Editor (tabbed with the properties) and Script > Run file.
     scriptEditor_ = new ScriptEditorPanel;
+    // The bar shown while a script runs (see runPython).
+    scriptBar_ = new QWidget;
+    {
+        auto* l = new QHBoxLayout(scriptBar_);
+        l->setContentsMargins(4, 0, 4, 0);
+        scriptBarLabel_ = new QLabel("Running script...");
+        cancelScript_ = new QPushButton("Cancel");
+        cancelScript_->setObjectName("cancelScript");
+        cancelScript_->setToolTip("Stops the script (KeyboardInterrupt); Escape too");
+        l->addWidget(scriptBarLabel_);
+        l->addWidget(cancelScript_);
+        connect(cancelScript_, &QPushButton::clicked, this, [this] { scriptCancel_ = true; });
+    }
+    statusBar()->addPermanentWidget(scriptBar_);
+    scriptBar_->hide();
     auto* scriptDock = new QDockWidget("Script Editor", this);
     scriptDock->setObjectName("scriptEditor");
     scriptDock->setWidget(scriptEditor_);
@@ -554,6 +573,31 @@ void MainWindow::redo() {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    // A script runs (and processes events now and then): input waits, except for its Cancel
+    // button; Escape cancels. Events to windows pass (they forward to widgets, filtered here).
+    if (scriptRunning_) {
+        switch (event->type()) {
+        case QEvent::KeyPress:
+            if (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) scriptCancel_ = true;
+            [[fallthrough]];
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::MouseMove:
+        case QEvent::Wheel:
+        case QEvent::KeyRelease:
+        case QEvent::ShortcutOverride:
+        case QEvent::ContextMenu:
+        case QEvent::TabletPress:
+        case QEvent::TouchBegin:
+        case QEvent::DragEnter:
+        case QEvent::Drop:
+            if (watched->isWidgetType() && watched != cancelScript_) return true;
+            break;
+        case QEvent::Shortcut: return true;  // menu and QShortcut keys
+        default: break;
+        }
+    }
     // A press to its release is one undo step: a slider or node drag, a pipe drag. Mouse events
     // can reach several objects (propagation to parents), so this counts presses, not deliveries.
     if (event->type() == QEvent::MouseButtonPress && !gesture_) {
@@ -567,6 +611,11 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    if (scriptRunning_) {  // cancel the script first; close again after it stops
+        scriptCancel_ = true;
+        event->ignore();
+        return;
+    }
     if (maybeSave()) event->accept();
     else event->ignore();
 }
@@ -587,15 +636,106 @@ struct MainWindow::PythonBridge final : python::App {
     void view(graph::Node* n) override { w.viewer_->showNode(n); }
     void open(graph::Node* n) override { w.properties_->open(n); }
     void write(const std::string& text, bool error) override { w.scriptEditor_->append(QString::fromStdString(text), error); }
+    std::string addMenu(const std::string& path, const std::string& shortcut, std::function<bool()> run) override {
+        return w.addScriptMenu(path, shortcut, std::move(run));
+    }
+    bool removeMenu(const std::string& path) override { return w.removeScriptMenu(path); }
 };
 
-bool MainWindow::runScript(const QString& code, const QString& from) {
+bool MainWindow::runPython(const QString& label, const std::function<bool(const void* control)>& body) {
+    if (scriptRunning_) {
+        scriptEditor_->append("a script is already running\n", true);
+        return false;
+    }
     if (!python_) python_ = std::make_unique<PythonBridge>(*this);
-    scriptEditor_->echo(code, from);
-    history_->begin("Script");  // the whole run is one undo step
-    const bool ok = PythonRuntime::run(code, from, python_.get());
+    scriptRunning_ = true;
+    scriptCancel_ = false;
+    QElapsedTimer clock;
+    clock.start();
+    PythonRuntime::Control control;
+    control.cancel = &scriptCancel_;
+    control.pump = [this, &clock, label] {
+        if (!scriptBar_->isVisible() && clock.elapsed() >= 300) {
+            scriptBarLabel_->setText(QString("Running %1...").arg(label));
+            scriptBar_->show();
+        }
+        QCoreApplication::processEvents();
+    };
+    history_->begin(label.toStdString());  // the whole run is one undo step
+    const bool ok = body(&control);
     history_->end();
+    scriptBar_->hide();
+    scriptRunning_ = false;
+    if (scriptCancel_) scriptEditor_->append("cancelled\n", true);
+    scriptCancel_ = false;
     return ok;
+}
+
+bool MainWindow::runScript(const QString& code, const QString& from) {
+    scriptEditor_->echo(code, from);
+    return runPython("Script", [&](const void* c) {
+        return PythonRuntime::run(code, from, python_.get(), static_cast<const PythonRuntime::Control*>(c));
+    });
+}
+
+QAction* MainWindow::scriptMenuAction(const QString& path) const {
+    const auto it = scriptMenus_.find(path.toStdString());
+    return it == scriptMenus_.end() ? nullptr : it->second;
+}
+
+std::string MainWindow::addScriptMenu(const std::string& path, const std::string& shortcut, std::function<bool()> run) {
+    const QStringList parts = QString::fromStdString(path).split('/', Qt::SkipEmptyParts);
+    if (parts.size() < 2) return "a menu entry needs a menu and a name: 'Tools/My tool'";
+    QKeySequence keys;
+    if (!shortcut.empty()) {
+        keys = QKeySequence::fromString(QString::fromStdString(shortcut), QKeySequence::PortableText);
+        if (keys.isEmpty() || keys[0].key() == Qt::Key_unknown) return "not a shortcut: '" + shortcut + "' (e.g. 'Ctrl+Shift+T')";
+    }
+    removeScriptMenu(path);
+    auto title = [](const QAction* a) { return a->text().remove('&'); };
+    QMenu* menu = nullptr;
+    for (QAction* a : menuBar()->actions())
+        if (a->menu() && title(a) == parts[0]) menu = a->menu();
+    if (!menu) {
+        menu = menuBar()->addMenu(parts[0]);
+        scriptMenuMenus_.insert(menu);
+    }
+    for (int i = 1; i + 1 < parts.size(); ++i) {
+        QMenu* sub = nullptr;
+        for (QAction* a : menu->actions())
+            if (a->menu() && title(a) == parts[i]) sub = a->menu();
+        if (!sub) {
+            sub = menu->addMenu(parts[i]);
+            scriptMenuMenus_.insert(sub);
+        }
+        menu = sub;
+    }
+    QAction* action = menu->addAction(parts.last());
+    action->setShortcut(keys);
+    const QString label = parts.last(), where = QString::fromStdString(path);
+    connect(action, &QAction::triggered, this, [this, run = std::move(run), label, where] {
+        scriptEditor_->echo(QString("# %1").arg(where), "menu");
+        runPython(label, [&](const void* c) { return PythonRuntime::call(run, python_.get(), static_cast<const PythonRuntime::Control*>(c)); });
+    });
+    scriptMenus_[path] = action;
+    return {};
+}
+
+bool MainWindow::removeScriptMenu(const std::string& path) {
+    const auto it = scriptMenus_.find(path);
+    if (it == scriptMenus_.end()) return false;
+    QAction* action = it->second;
+    scriptMenus_.erase(it);
+    QWidget* parent = action->parentWidget();
+    delete action;
+    // Menus made for script entries go when they are empty.
+    for (auto* m = qobject_cast<QMenu*>(parent); m && scriptMenuMenus_.count(m) && m->actions().isEmpty();) {
+        QWidget* up = m->parentWidget();  // the menu (or menu bar) holding it
+        scriptMenuMenus_.erase(m);
+        delete m;
+        m = qobject_cast<QMenu*>(up);
+    }
+    return true;
 }
 
 bool MainWindow::runScriptFile(const QString& path) {

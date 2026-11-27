@@ -115,3 +115,95 @@ TEST_CASE("Python in the app: run files, the startup script, stale handles, the 
     QSettings().remove("scriptEditor");
     std::filesystem::remove_all(dir);
 }
+
+#include <QApplication>
+#include <QKeyEvent>
+#include <QMenuBar>
+#include <QPushButton>
+#include <QTimer>
+
+#include "tc/app/node_graph_view.h"
+
+TEST_CASE("Python in the app: long scripts keep the app responsive, input waits, Cancel stops them", "[app][python]") {
+    if (!PythonRuntime::available()) return;
+    MainWindow w;
+    w.show();
+    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
+    w.scene()->selectNodes({n});
+    const auto size = w.graph().size();
+    // While the script spins: timers fire (the app processes events), the bar shows after 300 ms,
+    // a Delete in the node graph waits (the node stays), then Cancel stops the script.
+    int ticks = 0;
+    bool barShown = false, deletedMeanwhile = false;
+    QTimer tick;
+    QObject::connect(&tick, &QTimer::timeout, [&] { ++ticks; });
+    tick.start(20);
+    QTimer::singleShot(450, [&] {
+        barShown = w.scriptBar()->isVisible();
+        QKeyEvent del(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+        QApplication::sendEvent(w.view(), &del);
+        deletedMeanwhile = w.graph().size() != size;
+        auto* cancel = w.findChild<QPushButton*>("cancelScript");
+        REQUIRE(cancel);
+        cancel->click();
+    });
+    QElapsedTimer t;
+    t.start();
+    CHECK_FALSE(w.runScript("import time\nt0 = time.time()\nwhile time.time() - t0 < 20.0:\n    x = 1 + 1\n"));
+    CHECK(t.elapsed() < 5000);
+    CHECK(ticks >= 5);
+    CHECK(barShown);
+    CHECK_FALSE(deletedMeanwhile);
+    CHECK(output(w).contains("KeyboardInterrupt"));
+    CHECK_FALSE(w.scriptBar()->isVisible());
+    CHECK_FALSE(w.scriptRunning());
+    // Escape cancels too; the app is usable afterwards.
+    QTimer::singleShot(150, [&] {
+        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(w.view(), &esc);
+    });
+    CHECK_FALSE(w.runScript("while True:\n    pass\n"));
+    REQUIRE(w.runScript("print('after', 6 * 7)"));
+    CHECK(output(w).contains("after 42"));
+}
+
+TEST_CASE("Python in the app: tc.app.add_menu entries run as one undo step each; remove_menu", "[app][python]") {
+    if (!PythonRuntime::available()) return;
+    MainWindow w;
+    REQUIRE(w.runScript("import tech_comper as tc\n"
+                        "def make():\n"
+                        "    g = tc.app.graph()\n"
+                        "    a = g.expression('out = vec4(1.0);', name='fromMenu')\n"
+                        "    a.position = (10.0, 20.0)\n"
+                        "tc.app.add_menu('Tools/Generators/Make one', make, shortcut='Ctrl+Shift+M')\n"
+                        "tc.app.add_menu('Tools/Broken', lambda: 1 / 0)\n"));
+    QAction* make = w.scriptMenuAction("Tools/Generators/Make one");
+    REQUIRE(make);
+    CHECK(make->shortcut() == QKeySequence("Ctrl+Shift+M"));
+    // The Tools menu is in the menu bar.
+    bool found = false;
+    for (QAction* a : w.menuBar()->actions()) found = found || a->text() == "Tools";
+    CHECK(found);
+    const auto size = w.graph().size();
+    const auto steps = w.history().undoCount();
+    make->trigger();
+    CHECK(w.graph().size() == size + 1);
+    CHECK(w.graph().find("fromMenu"));
+    CHECK(w.history().undoCount() == steps + 1);
+    CHECK(w.history().undoLabel() == "Make one");
+    w.undo();
+    CHECK(w.graph().size() == size);
+    // Errors print their traceback.
+    w.scriptMenuAction("Tools/Broken")->trigger();
+    CHECK(output(w).contains("ZeroDivisionError"));
+    // Bad paths and shortcuts raise; removing gives the menus back.
+    CHECK_FALSE(w.runScript("tc.app.add_menu('NoMenu', make)"));
+    CHECK(output(w).contains("needs a menu and a name"));
+    CHECK_FALSE(w.runScript("tc.app.add_menu('Tools/X', make, shortcut='Ctrl+Nope')"));
+    REQUIRE(w.runScript("print(tc.app.remove_menu('Tools/Generators/Make one'), tc.app.remove_menu('Tools/Broken'), tc.app.remove_menu('Tools/Gone'))"));
+    CHECK(output(w).contains("True True False"));
+    CHECK_FALSE(w.scriptMenuAction("Tools/Broken"));
+    found = false;
+    for (QAction* a : w.menuBar()->actions()) found = found || a->text() == "Tools";
+    CHECK_FALSE(found);  // made for script entries: gone when empty
+}
