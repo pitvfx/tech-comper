@@ -12,7 +12,7 @@ std::string typeName(Type t) {
     case Scalar::Double: break;
     }
     const bool dbl = t.scalar == Scalar::Double;
-    if (t.isMatrix()) return dbl ? "dmat3" : "mat3";
+    if (t.isMatrix()) return std::string(dbl ? "dmat" : "mat") + std::to_string(t.rows);
     if (t.isVector()) return std::string(dbl ? "dvec" : "vec") + std::to_string(t.rows);
     return dbl ? "double" : "float";
 }
@@ -24,6 +24,8 @@ std::optional<Type> parseTypeName(std::string_view n) {
     if (n == "double") return Type::doubleType();
     if (n == "mat3") return Type::mat3(Scalar::Float);
     if (n == "dmat3") return Type::mat3(Scalar::Double);
+    if (n == "mat4") return Type::mat(Scalar::Float, 4);
+    if (n == "dmat4") return Type::mat(Scalar::Double, 4);
     Scalar s = Scalar::Float;
     if (n.size() == 5 && n.substr(0, 4) == "dvec") {
         s = Scalar::Double;

@@ -41,6 +41,7 @@
 
 #include "tc/expr/host.h"
 #include "tc/expr/color_math.h"
+#include "tc/expr/matrix.h"
 #include "tc/expr/noise.h"
 
 namespace tc::expr {
@@ -329,7 +330,7 @@ private:
     // A zero-filled constant array, read in place of absent uniforms and inputs.
     llvm::Value* zeros() {
         if (!zeros_) {
-            auto* ty = llvm::ArrayType::get(i64, 9);
+            auto* ty = llvm::ArrayType::get(i64, 16);  // the largest value: a dmat4
             zeros_ = new llvm::GlobalVariable(M, ty, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantAggregateZero::get(ty), "zeros");
         }
         return b.CreateBitCast(zeros_, bytePtr);
@@ -589,23 +590,43 @@ private:
         }
     }
 
+    // Row-major N x N products (N = 3 or 4), each sum left to right, as the interpreter.
     Comps matrix(const ir::Inst& I) {
         const Comps& a = operand(I, 0);
         const Comps& c = operand(I, 1);
-        auto mul = [&](llvm::Value* p, llvm::Value* q) { return b.CreateFMul(p, q); };
-        auto sum3 = [&](llvm::Value* p, llvm::Value* q, llvm::Value* s) { return b.CreateFAdd(b.CreateFAdd(p, q), s); };
+        const int n = I.op == Op::MatMat ? (I.type.components() == 16 ? 4 : 3) : I.type.components();
+        auto sum = [&](auto term) {
+            llvm::Value* s = term(0);
+            for (int k = 1; k < n; ++k) s = b.CreateFAdd(s, term(k));
+            return s;
+        };
         Comps r;
         if (I.op == Op::MatVec) {
-            for (int row = 0; row < 3; ++row)
-                r.push_back(sum3(mul(a[row * 3], c[0]), mul(a[row * 3 + 1], c[1]), mul(a[row * 3 + 2], c[2])));
+            for (int row = 0; row < n; ++row) r.push_back(sum([&](int k) { return b.CreateFMul(a[row * n + k], c[k]); }));
         } else if (I.op == Op::VecMat) {
-            for (int col = 0; col < 3; ++col)
-                r.push_back(sum3(mul(a[0], c[col]), mul(a[1], c[3 + col]), mul(a[2], c[6 + col])));
+            for (int col = 0; col < n; ++col) r.push_back(sum([&](int k) { return b.CreateFMul(a[k], c[k * n + col]); }));
         } else {
-            for (int row = 0; row < 3; ++row)
-                for (int col = 0; col < 3; ++col)
-                    r.push_back(sum3(mul(a[row * 3], c[col]), mul(a[row * 3 + 1], c[3 + col]), mul(a[row * 3 + 2], c[6 + col])));
+            for (int row = 0; row < n; ++row)
+                for (int col = 0; col < n; ++col) r.push_back(sum([&](int k) { return b.CreateFMul(a[row * n + k], c[k * n + col]); }));
         }
+        return r;
+    }
+
+    // inverse(): matrix.h's inverseF / inverseD by address, the matrix in a stack array.
+    Comps inverse(const ir::Inst& I) {
+        const bool dbl = I.type.scalar == Scalar::Double;
+        llvm::Type* t = dbl ? f64 : f32;
+        const Comps& m = operand(I, 0);
+        auto* arr = llvm::ArrayType::get(t, 16);
+        llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+        llvm::Value* buf = entry.CreateAlloca(arr);
+        for (std::size_t k = 0; k < m.size(); ++k) b.CreateStore(m[k], b.CreateConstInBoundsGEP2_32(arr, buf, 0, unsigned(k)));
+        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {ptrTo(t), i32}, false);
+        const auto address = dbl ? reinterpret_cast<std::uint64_t>(&inverseD) : reinterpret_cast<std::uint64_t>(&inverseF);
+        llvm::Value* callee = b.CreateIntToPtr(b.getInt64(address), ptrTo(fnTy));
+        b.CreateCall(fnTy, callee, {b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0), b.getInt32(m.size() == 16 ? 4 : 3)});
+        Comps r(m.size());
+        for (std::size_t k = 0; k < m.size(); ++k) r[k] = b.CreateLoad(t, b.CreateConstInBoundsGEP2_32(arr, buf, 0, unsigned(k)));
         return r;
     }
 
@@ -817,10 +838,13 @@ private:
             r[2] = b.CreateFSub(b.CreateFMul(a[0], c[1]), b.CreateFMul(a[1], c[0]));
             return r;
         }
-        case BuiltinFn::Transpose:
-            for (int row = 0; row < 3; ++row)
-                for (int col = 0; col < 3; ++col) r[row * 3 + col] = a[col * 3 + row];
+        case BuiltinFn::Transpose: {
+            const int m = n == 16 ? 4 : 3;
+            for (int row = 0; row < m; ++row)
+                for (int col = 0; col < m; ++col) r[row * m + col] = a[col * m + row];
             return r;
+        }
+        case BuiltinFn::Inverse: return inverse(I);
         case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation:
         case BuiltinFn::Connected: break;  // expanded by lowering / rewritten by sema
         case BuiltinFn::Random: return {random(I)};

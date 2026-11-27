@@ -26,11 +26,11 @@ namespace tc::app {
 namespace {
 
 const QStringList& keywords() {
-    static const QStringList k = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param", "input", "optional"};
+    static const QStringList k = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param", "input", "optional", "inout"};
     return k;
 }
 const QStringList& typeNames() {
-    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "camera", "colorspace"};
+    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "mat4", "dmat4", "camera", "colorspace"};
     return t;
 }
 QStringList filterNames() {
@@ -192,7 +192,7 @@ QString ScriptEditor::signature(const QString& name) {
         {"clamp", "clamp(v, lo, hi)"}, {"lerp", "lerp(a, b, t)  a + (b - a) * t;  lerp(a, b, c, d, t)  the line through (a, b), (c, d) at t"},
         {"fit", "fit(v, lo, hi, nlo, nhi)  v clamped to lo..hi, mapped to nlo..nhi"}, {"mix", "mix(a, b, t)  a + (b - a) * t"},
         {"smoothstep", "smoothstep(e0, e1, v)"}, {"dot", "dot(a, b)"}, {"cross", "cross(a, b)  vec3"},
-        {"length", "length(v)"}, {"normalize", "normalize(v)"}, {"transpose", "transpose(m)  mat3"},
+        {"length", "length(v)"}, {"normalize", "normalize(v)"}, {"transpose", "transpose(m)  mat3 / mat4"}, {"inverse", "inverse(m)  mat3 / mat4 (or color_display's direction)"},
         {"write", "write(px, py[, z], value[, weight][, filter])  scatter"},
         {"project", "project(cam, P)  world P -> dvec3(px, py, depth); cam@(f) at another frame"},
         {"unproject", "unproject(cam, px, py, depth)  pixel and depth -> world dvec3"},

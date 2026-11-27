@@ -61,6 +61,9 @@ enum class BuiltinFn {
     // color_math.h: [value (vec3/vec4, float or double), op (int ColorOp), arg (int: site or
     // standard)] -> value's type. The script's names (rgb_to_hsv, color_transform, ...) map to it.
     ColorCall,
+    // inverse(M): mat3 / mat4 (float or double), the adjugate over the determinant (matrix.cpp,
+    // the same arithmetic on both backends; a singular matrix gives infinities or NaN).
+    Inverse,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
@@ -72,7 +75,8 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "connected",
     "random", "noise", "fbm",
     "@color",  // not a script name: rgb_to_hsv, color_transform, ... (sema)
+    "inverse",
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::ColorCall) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Inverse) + 1);
 
 }  // namespace tc::expr

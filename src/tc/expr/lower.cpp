@@ -280,16 +280,7 @@ private:
         case StmtKind::VarDecl: writeVar(s->varId, cur_, expr(s->init)); return;
         case StmtKind::Assign: {
             const ValueId v = expr(s->value);
-            const Expr* t = s->target;
-            if (t->kind == ExprKind::Output) {
-                writeOutputs(t->components, v, s->loc);
-            } else if (t->kind == ExprKind::Name) {
-                writeVar(t->refIndex, cur_, v);
-            } else {  // one component of a local vector
-                const Expr* base = t->operands[0];
-                const ValueId old = readVar(base->refIndex, cur_);
-                writeVar(base->refIndex, cur_, emit(Op::Insert, base->type, {old, v}, s->loc, t->components[0]));
-            }
+            assignTo(s->target, v, s->loc);
             return;
         }
         case StmtKind::If: {
@@ -459,9 +450,25 @@ private:
     // in another argument can't overwrite them) become its parameters, and each `return` jumps to
     // a block after the body with the result in the function's return variable. No recursion
     // (sema), so a function is never inside its own inlining.
+    // An assignment's target (a local, one component of a local vector, output channels) gets v.
+    void assignTo(const Expr* t, ValueId v, SourceLoc loc) {
+        if (t->kind == ExprKind::Output) {
+            writeOutputs(t->components, v, loc);
+        } else if (t->kind == ExprKind::Name) {
+            writeVar(t->refIndex, cur_, v);
+        } else {  // one component of a local vector
+            const Expr* base = t->operands[0];
+            const ValueId old = readVar(base->refIndex, cur_);
+            writeVar(base->refIndex, cur_, emit(Op::Insert, base->type, {old, v}, loc, t->components[0]));
+        }
+    }
+
+    // out / inout parameters: out ones start at 0; after the body, each out / inout parameter is
+    // assigned to its argument, left to right.
     ValueId inlineCall(const Expr* e, const std::vector<ValueId>& args) {
         const FuncDecl& f = ast_.functions[static_cast<std::size_t>(e->refIndex)];
-        for (std::size_t i = 0; i < f.params.size(); ++i) writeVar(f.params[i].varId, cur_, args[i]);
+        for (std::size_t i = 0; i < f.params.size(); ++i)
+            writeVar(f.params[i].varId, cur_, f.params[i].mode == FuncDecl::Mode::Out ? constZero(f.params[i].type) : args[i]);
         const BlockId exit = newBlock();
         calls_.push_back({exit, f.returnVar});
         stmt(f.body);
@@ -469,7 +476,10 @@ private:
         calls_.pop_back();
         seal(exit);
         cur_ = exit;
-        return f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
+        const ValueId result = f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
+        for (std::size_t i = 0; i < f.params.size(); ++i)
+            if (f.params[i].mode != FuncDecl::Mode::In) assignTo(e->operands[i], readVar(f.params[i].varId, cur_), e->loc);
+        return result;
     }
 
     ValueId sampleOf(const Expr* e, int input, const std::vector<ValueId>& args) {

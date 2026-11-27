@@ -11,7 +11,7 @@ namespace tc::expr {
 // a typed operand: `d > 0.0` with a double d compares doubles. Alone it becomes Float.
 enum class Scalar : std::uint8_t { Void, Bool, Int, Float, Double, UntypedReal };
 
-// scalar (rows = cols = 1), vector (rows = N, cols = 1), or matrix (rows = cols = 3).
+// scalar (rows = cols = 1), vector (rows = N, cols = 1), or matrix (rows = cols = 3 or 4).
 // Matrices are row-major: mat3(r0, r1, r2) takes rows, and M * v is the usual math product.
 struct Type {
     Scalar scalar = Scalar::Void;
@@ -26,6 +26,7 @@ struct Type {
     static constexpr Type untypedReal() { return {Scalar::UntypedReal, 1, 1}; }
     static constexpr Type vec(Scalar s, int n) { return {s, static_cast<std::uint8_t>(n), 1}; }
     static constexpr Type mat3(Scalar s) { return {s, 3, 3}; }
+    static constexpr Type mat(Scalar s, int n) { return {s, static_cast<std::uint8_t>(n), static_cast<std::uint8_t>(n)}; }
 
     constexpr bool isVoid() const { return scalar == Scalar::Void; }
     constexpr bool isScalar() const { return rows == 1 && cols == 1 && !isVoid(); }
