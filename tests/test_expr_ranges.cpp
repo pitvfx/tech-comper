@@ -1,6 +1,8 @@
 // analyzeRanges: proven offset ranges of exact reads (loops over constants and knobs).
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <vector>
@@ -57,18 +59,22 @@ TEST_CASE("Ranges: constant offsets and loops over constants", "[expr][ranges]")
     r = ranges("input s;\nout = s(x, y, frame - 3);");
     REQUIRE(r.bounded);
     CHECK(r.frameOffset == -3);
-    // A loop counter's range includes its exit value (one past the last read): conservative.
+    // Inside a loop's body the counter passed the test: exactly the values read.
     r = ranges("input s;\nvec4 a = vec4(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -3; i < 3; i++) a += s(x + i, y + j);\nout = a;");
     REQUIRE(r.bounded);
-    CHECK((r.dxLo == -3 && r.dxHi == 3 && r.dyLo == -4 && r.dyHi == 5));
+    CHECK((r.dxLo == -3 && r.dxHi == 2 && r.dyLo == -4 && r.dyHi == 4));
+    // After the loop it includes the exit value (one past the last read).
+    r = ranges("input s;\nint i = 0;\nfor (i = -3; i < 3; i++) {}\nout = s(x + i, y);");
+    REQUIRE(r.bounded);
+    CHECK((r.dxLo == -3 && r.dxHi == 3));
     // Decreasing, steps of 2, written as i = i - 2.
     r = ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 6; i >= -6; i = i - 2) a += s(x - i, y);\nout = a;");
     REQUIRE(r.bounded);
-    CHECK((r.dxLo == -6 && r.dxHi == 8 && r.dyLo == 0 && r.dyHi == 0));
+    CHECK((r.dxLo == -6 && r.dxHi == 6 && r.dyLo == 0 && r.dyHi == 0));
     // A bound on the left: 3 > i.
     r = ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; 3 > i; ++i) a += s(x + 2 * i, y);\nout = a;");
     REQUIRE(r.bounded);
-    CHECK((r.dxLo == 0 && r.dxHi == 6));
+    CHECK((r.dxLo == 0 && r.dxHi == 4));
 }
 
 TEST_CASE("Ranges: loops over knobs, built-ins, min/max/clamp, while and break", "[expr][ranges]") {
@@ -76,21 +82,21 @@ TEST_CASE("Ranges: loops over knobs, built-ins, min/max/clamp, while and break",
                              "for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += s(x + i, y + j);\nout = a;";
     auto r = ranges(blur, 0, {3});
     REQUIRE(r.bounded);
-    CHECK((r.dxLo == -3 && r.dxHi == 4 && r.dyLo == -3 && r.dyHi == 4));
+    CHECK((r.dxLo == -3 && r.dxHi == 3 && r.dyLo == -3 && r.dyHi == 3));
     r = ranges(blur, 0, {-2});  // the loop never runs: any range is fine, it must still evaluate
     CHECK(r.bounded);
     r = ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = x - 2; i <= x + 2; ++i) a += s(i, y);\nout = a;");
     REQUIRE(r.bounded);
-    CHECK((r.dxLo == -2 && r.dxHi == 3));
+    CHECK((r.dxLo == -2 && r.dxHi == 2));
     r = ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 8; ++i) a += s(x + clamp(i - 4, -2, 2), y + min(i, 1));\nout = a;");
     REQUIRE(r.bounded);
     CHECK((r.dxLo == -2 && r.dxHi == 2 && r.dyLo == 0 && r.dyHi == 1));
     r = ranges("input s;\nint i = 0;\nwhile (i < 10) {\n  if (s(x + i, y).r > 0.5) break;\n  i++;\n}\nout = vec4(float(i));");
     REQUIRE(r.bounded);
-    CHECK((r.dxLo == 0 && r.dxHi == 10));
+    CHECK((r.dxLo == 0 && r.dxHi == 9));
     r = ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < width; i += 64) a += s(x, y + (x > 3 ? i : -i));\nout = a;");
     REQUIRE(r.bounded);
-    CHECK((r.dyLo == -(639 + 64) && r.dyHi == 639 + 64));
+    CHECK((r.dyLo == -639 && r.dyHi == 639));
 }
 
 TEST_CASE("Ranges: what isn't proven stays unbounded", "[expr][ranges]") {
@@ -106,6 +112,48 @@ TEST_CASE("Ranges: what isn't proven stays unbounded", "[expr][ranges]") {
     CHECK_FALSE(ranges("input s;\nout = s(float(x) + 0.5, float(y) + 0.5);").bounded);
     // Counting up against a lower bound never ends: not a proven range.
     CHECK_FALSE(ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i > -3; ++i) { a += s(x + i, y); if (i > 5) break; }\nout = a;").bounded);
+}
+
+namespace {
+
+// Every site's ranges (sites aren't numbered in source order).
+std::vector<Ranges> allRanges(const std::string& src, std::vector<std::int32_t> ints = {}) {
+    const CompileResult r = compile(src, HostInterface{}, {.jit = false});
+    INFO(formatDiagnostics(src, r.diagnostics));
+    REQUIRE(r.ok());
+    std::vector<Ranges> out;
+    for (std::size_t k = 0; k < r.program->function.samples.size(); ++k) out.push_back(ranges(src, k, ints));
+    return out;
+}
+bool has(const std::vector<Ranges>& rs, long dxLo, long dxHi, long dyLo, long dyHi) {
+    return std::any_of(rs.begin(), rs.end(), [&](const Ranges& r) {
+        return r.bounded && r.dxLo == dxLo && r.dxHi == dxHi && r.dyLo == dyLo && r.dyHi == dyHi;
+    });
+}
+
+}  // namespace
+
+TEST_CASE("Ranges: min, max and clamp bound values the analysis can't follow (variable radii)", "[expr][ranges]") {
+    // A radius from the image, capped: the loops read within [-cap, cap].
+    const std::string capped = "input s;\nint r = min(int(s(x, y).a * 8.0), 5);\nvec4 a = vec4(0.0);\n"
+                               "for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += s(x + i, y + j);\nout = a;";
+    auto rs = allRanges(capped);
+    CHECK(has(rs, 0, 0, 0, 0));    // the radius read
+    CHECK(has(rs, -5, 5, -5, 5));  // the blur
+    // clamp with a knob, and an asymmetric loop.
+    rs = allRanges("input s;\nparam int maxr = 3;\nint r = clamp(int(s(x, y).g), 0, maxr);\nvec4 a = vec4(0.0);\n"
+                   "for (int i = 0; i <= r; ++i) a += s(x - i, y + 2 * i);\nout = a;",
+                   {7});
+    CHECK(has(rs, -7, 0, 0, 14));
+    // max gives only a lower bound: a read above it isn't proven.
+    rs = allRanges("input s;\nint r = max(int(s(x, y).g), 2);\nvec4 a = vec4(0.0);\nfor (int i = 0; i < r; ++i) a += s(x + i, y);\nout = a;");
+    CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 1);
+    // Uncapped: nothing to prove.
+    rs = allRanges("input s;\nint r = int(s(x, y).a * 8.0);\nvec4 a = vec4(0.0);\nfor (int i = -r; i <= r; ++i) a += s(x + i, y);\nout = a;");
+    CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 1);
+    // After a loop that may not run, the counter is its start: unbounded here.
+    rs = allRanges("input s;\nint r = int(s(x, y).a * 8.0);\nint j = 0;\nfor (j = r; j <= 3; j++) {}\nout = s(x + j, y);");
+    CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 1);
 }
 
 #include "tc/expr/kernel_args.h"
@@ -146,11 +194,11 @@ TEST_CASE("Kernel calls build windows for bounded neighbourhood reads only", "[e
         else single = k;
     }
     REQUIRE((loop >= 0 && single >= 0 && data >= 0));
-    CHECK(a.windowStride[loop] == 20 + 5);  // [-2, 3] widened (the counter's exit value included)
-    CHECK(a.windowStride[single] == 25);  // shares the window of its group (same input and frame)
+    CHECK(a.windowStride[loop] == 20 + 4);  // [-2, 2] widened
+    CHECK(a.windowStride[single] == 24);  // shares the window of its group (same input and frame)
     CHECK(a.windowStride[data] == 0);
     CHECK(a.windowBox[4 * loop] == 248);
-    CHECK(a.windowBox[4 * loop + 2] == 273);
+    CHECK(a.windowBox[4 * loop + 2] == 272);
     auto at = [&](int x, int y) {
         return *reinterpret_cast<const float*>(a.windowPlanes[4 * loop] + 4 * (std::intptr_t(y) * a.windowStride[loop] + x));
     };
@@ -162,4 +210,85 @@ TEST_CASE("Kernel calls build windows for bounded neighbourhood reads only", "[e
     REQUIRE(one.ok());
     const KernelCall call1(one.program->interp.samples, one.program->interp.uniforms, ctx, out.bounds(), one.program->function.outputs, &out);
     for (std::size_t k = 0; k < one.program->function.samples.size(); ++k) CHECK(call1.args().windowStride[k] == 0);
+}
+
+TEST_CASE("Variable-radius blur: the proven (windowed) path gives the same bits as the unproven one", "[expr][ranges]") {
+    // Capped at 6 with alpha * 6 < 6: the same radii either way; only the proof differs.
+    constexpr tc::core::Box2i box{-20, -10, 300, 270};  // across tile seams
+    tc::graph::Graph g;
+    auto& plate = g.create<tc::nodes::Expression>();
+    plate.setFormat(box);
+    plate.setClampAlpha(false);
+    REQUIRE(plate.setSource("out = vec4(float(x % 13) / 13.0, float(y % 7) / 7.0, 0.5, fract(float(x + 2 * y) / 37.0));").empty());
+    auto blur = [&](const char* radius) {
+        auto& e = g.create<tc::nodes::Expression>();
+        const std::string src = std::string("input s;\nint r = ") + radius + ";\nvec3 a = vec3(0.0);\n"
+                                "for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += s(x + i, y + j).rgb;\n"
+                                "out.rgb = a / float((2 * r + 1) * (2 * r + 1));";
+        REQUIRE(e.setSource(src).empty());
+        REQUIRE(g.connect(e, 0, &plate));
+        return &e;
+    };
+    tc::nodes::Expression* capped = blur("min(int(s(x, y).a * 6.0), 6)");
+    tc::nodes::Expression* uncapped = blur("int(s(x, y).a * 6.0)");
+    REQUIRE(capped->program()->function.samples.size() == 2);
+    CHECK(std::any_of(capped->program()->function.samples.begin(), capped->program()->function.samples.end(),
+                      [](const ir::SampleRef& r) { return r.bounded() && r.bounds.size() > 2; }));
+    // The capped script requests a neighbourhood, not the whole input.
+    CHECK(capped->getRegionsOfInterest({1.0}, tc::core::Box2i{0, 0, 64, 64})[0] == (tc::core::Box2i{-6, -6, 70, 70}));
+    for (const Backend b : kJitAvailable ? std::vector<Backend>{Backend::Interpreter, Backend::Jit} : std::vector<Backend>{Backend::Interpreter}) {
+        capped->setBackend(b);
+        uncapped->setBackend(b);
+        tc::render::TileCache cache(256ull << 20);
+        tc::render::Evaluator ev(cache);
+        const auto a = ev.readRegion(capped, {1.0}, box), c = ev.readRegion(uncapped, {1.0}, box);
+        for (int ch = 0; ch < 3; ++ch)
+            for (int y = box.y1; y < box.y2; ++y)
+                for (int x = box.x1; x < box.x2; ++x)
+                    if (const float u = a.at(ch, x, y), w = c.at(ch, x, y); std::memcmp(&u, &w, sizeof(float)) != 0)
+                        FAIL("differs at " << x << "," << y << " channel " << ch << ": " << u << " vs " << w);
+    }
+}
+
+#include <catch2/benchmark/catch_benchmark.hpp>
+
+#include "fixtures/constant.h"
+
+TEST_CASE("Variable-radius blur 1080p: a radius from the image, capped with min", "[!benchmark][expr][ranges]") {
+    // A plate whose alpha holds the radius (0..8 across x), and three blurs over it:
+    // capped: r = min(int(alpha * 8), maxr) with maxr = 8 (never reached: the same pixels as
+    // uncapped), reads proven within [-maxr, maxr]; uncapped: r = int(alpha * 8), unproven (the
+    // whole input, the slow path); fixed: a constant radius 4 (proven, for scale).
+    constexpr tc::core::Box2i hd{0, 0, 1920, 1080};
+    tc::graph::Graph g;
+    auto& plate = g.create<tc::nodes::Expression>();
+    plate.setFormat(hd);
+    plate.setClampAlpha(false);
+    REQUIRE(plate.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, fract(float(x) / 640.0));").empty());
+    const char* blurs[][2] = {
+        {"capped", "input s;\nparam int maxr = 8;\nparam float k = 1.0;\nint r = min(int(s(x, y).a * 8.0), maxr);\n"
+                                          "vec3 a = vec3(0.0);\nfor (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += s(x + i, y + j).rgb;\n"
+                                          "out.rgb = a / float((2 * r + 1) * (2 * r + 1)) * k;"},
+        {"uncapped", "input s;\nparam float k = 1.0;\nint r = int(s(x, y).a * 8.0);\n"
+                                 "vec3 a = vec3(0.0);\nfor (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += s(x + i, y + j).rgb;\n"
+                                 "out.rgb = a / float((2 * r + 1) * (2 * r + 1)) * k;"},
+        {"fixed r4", "input s;\nparam float k = 1.0;\nint r = 4;\n"
+                           "vec3 a = vec3(0.0);\nfor (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += s(x + i, y + j).rgb;\n"
+                           "out.rgb = a / float((2 * r + 1) * (2 * r + 1)) * k;"},
+    };
+    for (int threads : {1, 0}) {
+        tc::render::TileCache cache(2ull << 30);
+        tc::render::Evaluator ev(cache, {threads});
+        (void)ev.readRegion(&plate, tc::graph::RenderContext{1.0}, hd);  // the plate cached
+        double v = 1.0;
+        for (const auto& [name, src] : blurs) {
+            auto& e = g.create<tc::nodes::Expression>();
+            REQUIRE(e.setSource(src).empty());
+            REQUIRE(g.connect(e, 0, &plate));
+            BENCHMARK(std::string(threads == 1 ? "1 thread " : "all threads ") + name) {
+                e.setParam("k", {v += 1e-6});
+                return ev.readRegion(&e, tc::graph::RenderContext{1.0}, hd).at(0, 10, 10);
+            };
+        }
+    }
 }
