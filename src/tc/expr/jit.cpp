@@ -167,7 +167,7 @@ constexpr int64_t out = 32, rowTables = 48, outStride = 64, outX1 = 72, outY1 = 
 constexpr int64_t uniforms = 96, uniformLength = 104, channelBase = 112, channels = 120, zeroPlane = 128;
 constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t accum = 152, accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
-constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248, windowPlanes = 256, windowStride = 264;
+constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248, windowPlanes = 256, windowStride = 264, windowBox = 272;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
 constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
@@ -176,8 +176,11 @@ constexpr int64_t slotX1 = 0, slotY1 = 4, slotStride = 8, slotPlanes = 16, slotS
 
 class Codegen {
 public:
-    Codegen(llvm::LLVMContext& ctx, llvm::Module& m, const ir::Function& f, const std::string& name)
-        : C(ctx), M(m), b(ctx), f_(f) {
+    // windowsOnly: the version for calls where every proven exact read has its window and the step
+    // is 1 (the dispatcher checks): those reads are plain loads, with no branch to the view path.
+    Codegen(llvm::LLVMContext& ctx, llvm::Module& m, const ir::Function& f, const std::string& name, bool windowsOnly = false,
+            bool internal = false)
+        : C(ctx), M(m), b(ctx), f_(f), windowsOnly_(windowsOnly) {
         i1 = b.getInt1Ty();
         i8 = b.getInt8Ty();
         i32 = b.getInt32Ty();
@@ -186,11 +189,12 @@ public:
         f64 = b.getDoubleTy();
         bytePtr = ptrTo(i8);
         auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr}, false);
-        fn_ = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, name, &M);
+        fn_ = llvm::Function::Create(fnTy, internal ? llvm::Function::InternalLinkage : llvm::Function::ExternalLinkage, name, &M);
         fn_->addParamAttr(0, llvm::Attribute::NoAlias);
         fn_->addParamAttr(0, llvm::Attribute::ReadOnly);
         fn_->addFnAttr(llvm::Attribute::NoUnwind);
         args_ = fn_->getArg(0);
+        if (windowsOnly_) accessGroup_ = llvm::MDNode::getDistinct(C, {});
     }
 
     void run() {
@@ -267,9 +271,20 @@ public:
             }
 
         b.SetInsertPoint(xLatch_);
-        x_->addIncoming(b.CreateAdd(x_, step_), xLatch_);
-        col_->addIncoming(b.CreateAdd(col_, b.getInt64(1)), xLatch_);
-        b.CreateBr(xHead);
+        // No signed overflow: x < x2 (an int) before the step. nsw lets LLVM follow sext(x) as an
+        // affine index (the windows-only version's loads and stores then look consecutive).
+        x_->addIncoming(b.CreateNSWAdd(x_, step_), xLatch_);
+        col_->addIncoming(b.CreateNSWAdd(col_, b.getInt64(1)), xLatch_);
+        llvm::BranchInst* back = b.CreateBr(xHead);
+        if (accessGroup_) {
+            // Pixels are independent: the window loads read memory nothing writes during the call,
+            // and each pixel's outputs go to its own addresses. Lets the loop vectorizer widen x
+            // without runtime alias checks (it can't size them through the window pointers).
+            llvm::Metadata* parallel[] = {llvm::MDString::get(C, "llvm.loop.parallel_accesses"), accessGroup_};
+            llvm::MDNode* loop = llvm::MDNode::getDistinct(C, {nullptr, llvm::MDNode::get(C, parallel)});
+            loop->replaceOperandWith(0, loop);
+            back->setMetadata(llvm::LLVMContext::MD_loop, loop);
+        }
         b.SetInsertPoint(yLatch);
         y_->addIncoming(b.CreateAdd(y_, step_), yLatch);
         b.CreateBr(yHead);
@@ -325,7 +340,7 @@ private:
         y1_ = field(i32, args_, off::y1);
         x2_ = field(i32, args_, off::x2);
         y2_ = field(i32, args_, off::y2);
-        step_ = field(i32, args_, off::step);
+        step_ = windowsOnly_ ? static_cast<llvm::Value*>(b.getInt32(1)) : field(i32, args_, off::step);
         frame_ = field(i32, args_, off::frame);
         width_ = field(i32, args_, off::width);
         height_ = field(i32, args_, off::height);
@@ -342,15 +357,22 @@ private:
         // Windows of the sites with proven offset ranges: stride and channel bases, once per call.
         winStride_.assign(f_.samples.size(), nullptr);
         winBase_.assign(f_.samples.size(), {});
+        winBox_.assign(f_.samples.size(), {});
         {
             llvm::Value* planes = field(bytePtr, args_, off::windowPlanes);
             llvm::Value* strides = field(bytePtr, args_, off::windowStride);
+            llvm::Value* boxes = field(bytePtr, args_, off::windowBox);
             for (std::size_t site = 0; site < f_.samples.size(); ++site) {
                 const ir::SampleRef& ref = f_.samples[site];
-                if (!ref.bounded() || ref.filter != Filter::None) continue;
+                if (!ref.bounded()) continue;
                 winStride_[site] = element(i64, strides, b.getInt64(static_cast<int64_t>(site)));
                 for (std::size_t c = 0; c < ref.channels.size(); ++c)
                     winBase_[site].push_back(element(i64, planes, b.getInt64(static_cast<int64_t>(site * 4 + c))));
+                winPtr_.resize(f_.samples.size());
+                for (llvm::Value* w : winBase_[site]) winPtr_[site].push_back(b.CreateIntToPtr(w, ptrTo(f32)));
+                // Filtered reads check their footprint against the window (x1, y1, x2, y2).
+                if (ref.filter != Filter::None)
+                    for (int k = 0; k < 4; ++k) winBox_[site].push_back(element(i32, boxes, b.getInt64(static_cast<int64_t>(site * 4 + k))));
             }
         }
 
@@ -998,6 +1020,46 @@ private:
         auto* fast = llvm::BasicBlock::Create(C, "f.fast", fn_);
         auto* slow = llvm::BasicBlock::Create(C, "f.slow", fn_);
         auto* done = llvm::BasicBlock::Create(C, "f.done", fn_);
+        // A proven range and this call has the window: when the footprint lies in it (always, unless
+        // the position is NaN or the analysis is wrong), the taps are plain loads from the padded
+        // copy (edges already clamped), with no row tables and no tile seams.
+        llvm::BasicBlock* winEnd = nullptr;
+        Comps winValues;
+        if (winStride_[static_cast<std::size_t>(site)]) {
+            const std::vector<llvm::Value*>& box = winBox_[static_cast<std::size_t>(site)];
+            llvm::Value* stride = winStride_[static_cast<std::size_t>(site)];
+            llvm::Value* useWin = b.CreateAnd(b.CreateAnd(b.CreateICmpNE(stride, b.getInt64(0)),
+                                                          b.CreateAnd(b.CreateICmpSGE(ix0, box[0]), b.CreateICmpSLT(ix1, box[2]))),
+                                              b.CreateAnd(b.CreateICmpSGE(iy0, box[1]), b.CreateICmpSLT(iy1, box[3])));
+            auto* win = llvm::BasicBlock::Create(C, "f.win", fn_);
+            auto* check = llvm::BasicBlock::Create(C, "f.check", fn_);
+            b.CreateCondBr(useWin, win, check);
+            b.SetInsertPoint(win);
+            llvm::Value* rowBytes = b.CreateMul(stride, b.getInt64(4));
+            llvm::Value* firstRow = b.CreateMul(b.CreateSExt(iy0, i64), rowBytes);
+            for (int c = 0; c < n; ++c) {
+                llvm::Value* base = winBase_[static_cast<std::size_t>(site)][static_cast<std::size_t>(c)];
+                llvm::Value* acc = nullptr;
+                for (int j = 0; j < taps; ++j) {
+                    llvm::Value* rowAddr = b.CreateAdd(base, b.CreateAdd(firstRow, b.CreateMul(rowBytes, b.getInt64(j))));
+                    llvm::Value* row = nullptr;
+                    for (int i = 0; i < taps; ++i) {
+                        llvm::Value* p = pixelAt(rowAddr, b.CreateAdd(ix0, b.getInt32(i)));
+                        if (t == f64) p = b.CreateFPExt(p, f64);
+                        llvm::Value* term = b.CreateFMul(wx[static_cast<std::size_t>(i)], p);
+                        row = i == 0 ? term : b.CreateFAdd(row, term);
+                    }
+                    llvm::Value* term = b.CreateFMul(wy[static_cast<std::size_t>(j)], row);
+                    acc = j == 0 ? term : b.CreateFAdd(acc, term);
+                }
+                // No view, an empty one or a missing channel: +0, as in sampleFiltered.
+                llvm::Value* valid = b.CreateAnd(v.nonEmpty, b.CreateICmpSGE(v.channel[static_cast<std::size_t>(c)], b.getInt32(0)));
+                winValues.push_back(b.CreateSelect(valid, acc, realConst(t, 0.0)));
+            }
+            winEnd = b.GetInsertBlock();
+            b.CreateBr(done);
+            b.SetInsertPoint(check);
+        }
         b.CreateCondBr(b.CreateAnd(inside, oneTile), fast, slow);
 
         b.SetInsertPoint(fast);
@@ -1034,9 +1096,10 @@ private:
         b.SetInsertPoint(done);
         Comps r;
         for (int c = 0; c < n; ++c) {
-            llvm::PHINode* phi = b.CreatePHI(t, 2);
+            llvm::PHINode* phi = b.CreatePHI(t, winEnd ? 3 : 2);
             phi->addIncoming(fastValues[static_cast<std::size_t>(c)], fastEnd);
             phi->addIncoming(slowValues[static_cast<std::size_t>(c)], slowEnd);
+            if (winEnd) phi->addIncoming(winValues[static_cast<std::size_t>(c)], winEnd);
             r.push_back(phi);
         }
         return r;
@@ -1050,6 +1113,19 @@ private:
         // A proven range: when this call has the site's window, one load per channel, no clamp.
         const int n = I.type.components();
         llvm::Value* stride = winStride_[static_cast<std::size_t>(site)];
+        if (windowsOnly_) {  // the dispatcher checked that the window is there
+            // GEPs from a float pointer (not integer addresses): LLVM's access analysis sees that
+            // neighbouring x read neighbouring floats.
+            llvm::Value* index = b.CreateAdd(b.CreateMul(b.CreateSExt(operand(I, 1)[0], i64), stride), b.CreateSExt(operand(I, 0)[0], i64));
+            Comps r;
+            for (int c = 0; c < n; ++c) {
+                llvm::Value* base = winPtr_[static_cast<std::size_t>(site)][static_cast<std::size_t>(c)];
+                auto* l = llvm::cast<llvm::LoadInst>(load(f32, b.CreateGEP(f32, base, index)));
+                l->setMetadata(llvm::LLVMContext::MD_access_group, accessGroup_);
+                r.push_back(l);
+            }
+            return r;
+        }
         auto* win = llvm::BasicBlock::Create(C, "s.win", fn_);
         auto* view = llvm::BasicBlock::Create(C, "s.view", fn_);
         auto* done = llvm::BasicBlock::Create(C, "s.wdone", fn_);
@@ -1257,7 +1333,10 @@ private:
                 return;
             }
             llvm::Value* o = b.CreateAdd(rowOff_, col_);
-            for (std::size_t k = 0; k < I.operands.size(); ++k) b.CreateStore(operand(I, k)[0], elementPtr(f32, out_[k], o));
+            for (std::size_t k = 0; k < I.operands.size(); ++k) {
+                llvm::StoreInst* st = b.CreateStore(operand(I, k)[0], elementPtr(f32, out_[k], o));
+                if (accessGroup_) st->setMetadata(llvm::LLVMContext::MD_access_group, accessGroup_);
+            }
             b.CreateBr(xLatch_);
             return;
         }
@@ -1276,10 +1355,14 @@ private:
     llvm::GlobalVariable* zeros_ = nullptr;
     llvm::AllocaInst* scratch_ = nullptr;
     std::vector<Comps> vals_;
+    bool windowsOnly_ = false;
+    llvm::MDNode* accessGroup_ = nullptr;  // windows-only version: window loads and output stores
     std::vector<llvm::BasicBlock*> bb_, endBB_;
     llvm::BasicBlock* xLatch_ = nullptr;
     std::vector<llvm::Value*> winStride_;              // per site (null: no proven range)
     std::vector<std::vector<llvm::Value*>> winBase_;   // per site and channel
+    std::vector<std::vector<llvm::Value*>> winPtr_;    // winBase_ as float pointers (windows-only loads)
+    std::vector<std::vector<llvm::Value*>> winBox_;    // per filtered site with a proven range: x1, y1, x2, y2
     llvm::PHINode *x_ = nullptr, *y_ = nullptr, *col_ = nullptr;
     llvm::Value* rowOff_ = nullptr;
     llvm::Value* step_ = nullptr;
@@ -1291,11 +1374,59 @@ private:
     std::vector<llvm::Value*> siteBase_, uPtr_, uLen_;
 };
 
+// The vectorising experiment (2026-11-27): kernels with proven exact reads also get a
+// windows-only version (no view fallback, step 1, GEP loads, llvm.loop.parallel_accesses), chosen
+// per call by a dispatcher. LLVM's loop vectorizer then widens x 8 wide (AVX2) when the
+// neighbourhood loops unroll fully. Bits are unchanged (per-lane operations in the same order).
+// Measured (release-native, 1080p, 1 / 12 threads, off -> on): 3x3 loop 21.8 -> 13.3 / 5.95 ->
+// 5.32 ms; three taps 17.0 -> 10.4 / 5.2 -> 5.3; 3-tap loop 13.4 -> 10.4 / 5.4 -> 5.3; 9x9 blur
+// unchanged (its j loop stays rolled, so x isn't innermost: 130 / 18.4 -> 20.1). With 12 threads
+// these kernels are memory-bound, and compiling two versions costs 42 -> 103 ms (3x3) and
+// 55 -> 90 ms (9x9) per script apply. Off: the app renders on every thread, where it gains
+// nothing. Revisit for math-heavy kernels or machines with more cores per memory channel.
+constexpr bool kWindowsOnlyVersion = false;
+
 std::unique_ptr<llvm::Module> generate(llvm::LLVMContext& ctx, const ir::Function& f, const std::string& name,
                                        const llvm::DataLayout* layout) {
     auto m = std::make_unique<llvm::Module>(name, ctx);
     if (layout) m->setDataLayout(*layout);
-    Codegen(ctx, *m, f, name).run();
+    std::vector<int> proven;  // exact reads with proven ranges
+    for (std::size_t s = 0; s < f.samples.size(); ++s)
+        if (f.samples[s].bounded() && f.samples[s].filter == Filter::None) proven.push_back(static_cast<int>(s));
+    if (proven.empty() || !kWindowsOnlyVersion) {
+        Codegen(ctx, *m, f, name).run();
+    } else {
+        // Two versions and a dispatcher: the windows-only one when the step is 1 and every proven
+        // site has its window this call (the common case: KernelCall builds them per call).
+        Codegen(ctx, *m, f, name + ".general", false, true).run();
+        Codegen(ctx, *m, f, name + ".windows", true, true).run();
+        llvm::IRBuilder<> b(ctx);
+        llvm::Type* bytePtr = llvm::PointerType::getUnqual(b.getInt8Ty());
+        auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr}, false);
+        auto* fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, name, m.get());
+        fn->addParamAttr(0, llvm::Attribute::NoAlias);
+        fn->addParamAttr(0, llvm::Attribute::ReadOnly);
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        llvm::Value* args = fn->getArg(0);
+        b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", fn));
+        auto loadField = [&](llvm::Type* ty, llvm::Value* base, std::int64_t offset) {
+            llvm::Value* p = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), base, static_cast<std::uint64_t>(offset));
+            return b.CreateLoad(ty, b.CreateBitCast(p, llvm::PointerType::getUnqual(ty)));
+        };
+        llvm::Value* ok = b.CreateICmpEQ(loadField(b.getInt32Ty(), args, off::step), b.getInt32(1));
+        llvm::Value* strides = loadField(bytePtr, args, off::windowStride);
+        for (int site : proven)
+            ok = b.CreateAnd(ok, b.CreateICmpNE(loadField(b.getInt64Ty(), strides, 8 * std::int64_t(site)), b.getInt64(0)));
+        auto* yes = llvm::BasicBlock::Create(ctx, "windows", fn);
+        auto* no = llvm::BasicBlock::Create(ctx, "general", fn);
+        b.CreateCondBr(ok, yes, no);
+        b.SetInsertPoint(yes);
+        b.CreateCall(m->getFunction(name + ".windows"), {args});
+        b.CreateRetVoid();
+        b.SetInsertPoint(no);
+        b.CreateCall(m->getFunction(name + ".general"), {args});
+        b.CreateRetVoid();
+    }
     std::string err;
     llvm::raw_string_ostream os(err);
     if (llvm::verifyModule(*m, &os)) throw std::runtime_error("JIT: generated invalid IR: " + os.str());

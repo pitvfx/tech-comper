@@ -1,10 +1,12 @@
 #include "tc/expr/analysis.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <map>
 #include <optional>
 
+#include "tc/expr/filters.h"
 #include "tc/expr/host.h"
 
 namespace tc::expr {
@@ -255,6 +257,7 @@ public:
     }
 
     std::vector<BoundExpr> pool;
+    int addConst(int e, std::int64_t c) { return add(e, cst(c)); }
 
 private:
     using K = BoundExpr::Kind;
@@ -275,6 +278,15 @@ private:
     int maxKeep(int a, int b) { return a == kInf ? b : b == kInf ? a : node(K::Max, a, b); }
 
     bool isInt(ValueId v) const { return f_[v].type == Type::intType(); }
+    // Real scalars (filtered reads' positions) are bounded by integers: lo <= v - var <= hi.
+    bool isRealScalar(ValueId v) const { return f_[v].type.isReal() && f_[v].type.components() == 1; }
+    // floor / ceil of a real uniform's component (a knob), per call.
+    int uniformBound(const Inst& U, int comp, bool ceil) {
+        const int n = node(ceil ? K::UniformCeil : K::UniformFloor, -1, -1, U.imm);
+        pool[static_cast<std::size_t>(n)].comp = static_cast<std::int16_t>(comp);
+        pool[static_cast<std::size_t>(n)].dbl = U.type.scalar == Scalar::Double;
+        return n;
+    }
     std::optional<std::int64_t> constInt(ValueId v) const {
         if (f_[v].op != Op::Const || !isInt(v)) return std::nullopt;
         return static_cast<std::int64_t>(f_.constants[static_cast<std::size_t>(f_[v].imm)]);
@@ -291,6 +303,7 @@ private:
 
     Rel compute(ValueId v, BlockId at) {
         const Inst& I = f_[v];
+        if (isRealScalar(v)) return computeReal(v, at);
         if (!isInt(v)) return Rel{};
         switch (I.op) {
         case Op::Const: {
@@ -360,6 +373,78 @@ private:
             return Rel{};
         }
         case Op::Phi: return phi(v, at);
+        default: return Rel{};
+        }
+    }
+
+    // Real scalars: constants (floor, ceil), real knobs (uniforms and their components), ints
+    // converted, conversions between float and double, sums, differences, negations, selects,
+    // minima and maxima, and joins. Integer bounds of reals stay valid through rounding while the
+    // values are below 2^24 (exact integers in float); larger ones are rejected per call.
+    Rel computeReal(ValueId v, BlockId at) {
+        const Inst& I = f_[v];
+        switch (I.op) {
+        case Op::Const: {
+            const double c = f_.constants[static_cast<std::size_t>(I.imm)];
+            if (!(std::fabs(c) < double(1 << 22))) return Rel{};  // see UniformFloor
+            return Rel{-1, cst(static_cast<std::int64_t>(std::floor(c))), cst(static_cast<std::int64_t>(std::ceil(c)))};
+        }
+        case Op::Uniform:
+            if (!I.operands.empty()) return Rel{};
+            return Rel{-1, uniformBound(I, 0, false), uniformBound(I, 0, true)};
+        case Op::Extract: {
+            if (swizzleCount(I.imm) != 1) return Rel{};
+            const Inst& U = f_[I.operands[0]];
+            if (U.op != Op::Uniform || !U.operands.empty() || !U.type.isReal()) return Rel{};
+            const int k = swizzleIndex(I.imm, 0);
+            return Rel{-1, uniformBound(U, k, false), uniformBound(U, k, true)};
+        }
+        case Op::Convert: {
+            const ValueId o = I.operands[0];
+            if (isInt(o) || isRealScalar(o)) return rel(o, at);
+            return Rel{};
+        }
+        case Op::Add: {
+            const Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
+            if (a.var >= 0 && b.var >= 0) return Rel{};
+            return Rel{std::max(a.var, b.var), add(a.lo, b.lo), add(a.hi, b.hi)};
+        }
+        case Op::Sub: {
+            const Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
+            if (b.var >= 0) return Rel{};
+            return Rel{a.var, add(a.lo, neg(b.hi)), add(a.hi, neg(b.lo))};
+        }
+        case Op::Neg: {
+            const Rel a = rel(I.operands[0], at);
+            if (a.var >= 0) return Rel{};
+            return Rel{-1, neg(a.hi), neg(a.lo)};
+        }
+        case Op::Select: {
+            const Rel a = rel(I.operands[1], at), b = rel(I.operands[2], at);
+            if (!sameVar(a, b)) return Rel{};
+            return Rel{a.var, minAny(a.lo, b.lo), maxAny(a.hi, b.hi)};
+        }
+        case Op::Call: {
+            const auto fn = static_cast<BuiltinFn>(I.imm);
+            if (fn != BuiltinFn::Min && fn != BuiltinFn::Max) return Rel{};
+            const Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
+            if (!sameVar(a, b)) return Rel{};
+            if (fn == BuiltinFn::Min) return Rel{a.var, minAny(a.lo, b.lo), minKeep(a.hi, b.hi)};
+            return Rel{a.var, maxKeep(a.lo, b.lo), maxAny(a.hi, b.hi)};
+        }
+        case Op::Phi: {
+            // Joins only (no real loop counters).
+            const Block& B = f_.blocks[I.block];
+            for (BlockId p : B.preds)
+                if (dominates(I.block, p)) return Rel{};
+            std::optional<Rel> r;
+            for (ValueId o : I.operands) {
+                const Rel a = rel(o, at);
+                if (r && a.var != r->var) return Rel{};
+                r = r ? Rel{r->var, minAny(r->lo, a.lo), maxAny(r->hi, a.hi)} : a;
+            }
+            return r ? *r : Rel{};
+        }
         default: return Rel{};
         }
     }
@@ -454,12 +539,20 @@ void analyzeRanges(Function& f) {
             SampleRef& ref = f.samples[static_cast<std::size_t>(I.imm)];
             ref.bounds.clear();
             ref.dxLo = ref.dxHi = ref.dyLo = ref.dyHi = -1;
-            if (ref.filter != Filter::None) continue;
-            const Rel rx = ra.rel(I.operands[0], I.block), ry = ra.rel(I.operands[1], I.block);
+            Rel rx = ra.rel(I.operands[0], I.block), ry = ra.rel(I.operands[1], I.block);
             if (rx.var != static_cast<int>(BuiltinVar::X) || ry.var != static_cast<int>(BuiltinVar::Y)) continue;
             if (rx.lo == kInf || rx.hi == kInf || ry.lo == kInf || ry.hi == kInf) continue;  // unbounded on a side
             const auto df = I.operands.size() > 2 ? offsetFrom(f, I.operands[2], BuiltinVar::Frame) : std::optional<int>(0);
             if (!df) continue;
+            if (ref.filter != Filter::None) {
+                // p in [x + lo, x + hi]: the taps of an interpolating filter of radius r are
+                // floor(p - 0.5) - r + 1 .. floor(p - 0.5) + r, so [lo - r, hi + r - 1]; impulse
+                // floor(p): [lo, hi]. One more pixel each side for rounding.
+                const int r = filterRadius(ref.filter);
+                const std::int64_t below = ref.filter == Filter::Impulse ? 1 : r + 1, above = ref.filter == Filter::Impulse ? 1 : r;
+                rx = Rel{rx.var, ra.addConst(rx.lo, -below), ra.addConst(rx.hi, above)};
+                ry = Rel{ry.var, ra.addConst(ry.lo, -below), ra.addConst(ry.hi, above)};
+            }
             ref.frameOffset = *df;
             ref.dxLo = ra.copy(rx.lo, ref.bounds);
             ref.dxHi = ra.copy(rx.hi, ref.bounds);

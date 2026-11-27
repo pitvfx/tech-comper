@@ -268,15 +268,25 @@ std::optional<core::Box2i> readOffsets(const Program& program, int input, const 
     if (input < 0 || static_cast<std::size_t>(input) >= program.access.size()) return std::nullopt;
     const InputAccess& a = program.access[static_cast<std::size_t>(input)];
     if (!a.read || !a.sitesBounded) return std::nullopt;
-    // Int uniforms as a kernel call converts them (other kinds aren't read by bounds).
+    // Scalar and vector uniforms as a kernel call converts them (int, float or double components;
+    // bounds read ints and the components of real knobs).
     const std::vector<UniformDecl>& decls = program.host.uniforms;
-    std::vector<std::int32_t> ints(decls.size(), 0);
+    std::vector<std::vector<double>> storage(decls.size());
     std::vector<const void*> ptrs(decls.size(), nullptr);
     std::vector<std::int32_t> lens(decls.size(), 0);
     for (std::size_t u = 0; u < decls.size(); ++u) {
-        if (decls[u].type != Type::intType() || u >= uniforms.size() || uniforms[u].empty()) continue;
-        ints[u] = static_cast<std::int32_t>(uniforms[u][0]);
-        ptrs[u] = &ints[u];
+        const Type& t = decls[u].type;
+        const std::size_t comps = static_cast<std::size_t>(t.components());
+        if (decls[u].arrayLength > 0 || comps > 4 || u >= uniforms.size() || uniforms[u].size() < comps) continue;
+        std::vector<double>& dst = storage[u];
+        dst.assign(comps, 0.0);
+        for (std::size_t i = 0; i < comps; ++i) {
+            const double v = uniforms[u][i];
+            if (t.scalar == Scalar::Int || t.scalar == Scalar::Bool) reinterpret_cast<std::int32_t*>(dst.data())[i] = static_cast<std::int32_t>(v);
+            else if (t.scalar == Scalar::Float) reinterpret_cast<float*>(dst.data())[i] = static_cast<float>(v);
+            else dst[i] = v;
+        }
+        ptrs[u] = dst.data();
         lens[u] = 1;
     }
     const ir::BoundContext bc{frame, width, height, ptrs.data(), lens.data(), ptrs.size()};

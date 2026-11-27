@@ -75,12 +75,16 @@ struct Block {
 
 // A bound of an int value, evaluated once per kernel call: constants, int uniforms (knobs), the
 // built-ins frame, width and height, and sums, negations, constant multiples, minima and maxima of
-// those. Nodes are stored in SampleRef::bounds; a, b index that vector.
+// those. Nodes are stored in SampleRef::bounds; a, b index that vector. Real values (filtered
+// reads' positions) are bounded by integers: UniformFloor / UniformCeil are floor / ceil of a
+// float or double uniform's component (a knob; NaN or infinite: no bound this call).
 struct BoundExpr {
-    enum class Kind : std::uint8_t { Const, Uniform, Frame, Width, Height, Add, Neg, Mul, Min, Max };
+    enum class Kind : std::uint8_t { Const, Uniform, Frame, Width, Height, Add, Neg, Mul, Min, Max, UniformFloor, UniformCeil };
     Kind kind = Kind::Const;
-    std::int64_t c = 0;  // Const: the value; Uniform: its index; Mul: the factor (times a)
+    std::int64_t c = 0;  // Const: the value; Uniform*: its index; Mul: the factor (times a)
     int a = -1, b = -1;
+    std::int16_t comp = 0;  // UniformFloor / Ceil: the component
+    bool dbl = false;       // UniformFloor / Ceil: a double uniform (else float)
 };
 
 // One input read site: which input and channels (resolved to view channel indices at render time).
@@ -90,7 +94,9 @@ struct SampleRef {
     Filter filter = Filter::None;  // None: exact read at int positions; else filtered at real positions
     // Set by analyzeRanges for exact reads at (x + dx, y + dy, frame + frameOffset) whose offsets
     // are proven to lie in [dxLo, dxHi] x [dyLo, dyHi] (inclusive; indices into bounds, evaluated per
-    // call: loops over constants or knobs) with a constant frameOffset. -1: not proven.
+    // call: loops over constants or knobs) with a constant frameOffset. -1: not proven. Filtered
+    // reads: the pixels every tap may read (the position's range widened by the filter's radius,
+    // plus a pixel of margin for rounding); the JIT still checks each footprint against the window.
     std::vector<BoundExpr> bounds;
     int dxLo = -1, dxHi = -1, dyLo = -1, dyHi = -1;
     int frameOffset = 0;

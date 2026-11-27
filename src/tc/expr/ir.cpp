@@ -1,5 +1,7 @@
 #include "tc/expr/ir.h"
 
+#include <cmath>
+
 #include <algorithm>
 
 #include <cstdio>
@@ -165,6 +167,17 @@ std::optional<std::int64_t> evaluate(const std::vector<BoundExpr>& bounds, int e
         const std::size_t u = static_cast<std::size_t>(n.c);
         const bool have = ctx.uniforms && u < ctx.numUniforms && ctx.uniformLength[u] > 0 && ctx.uniforms[u];
         r = have ? *static_cast<const std::int32_t*>(ctx.uniforms[u]) : 0;
+        break;
+    }
+    case BoundExpr::Kind::UniformFloor:
+    case BoundExpr::Kind::UniformCeil: {
+        const std::size_t u = static_cast<std::size_t>(n.c);
+        double v = 0.0;  // missing: 0, as the kernel reads it
+        if (ctx.uniforms && u < ctx.numUniforms && ctx.uniformLength[u] > 0 && ctx.uniforms[u])
+            v = n.dbl ? static_cast<const double*>(ctx.uniforms[u])[n.comp] : double(static_cast<const float*>(ctx.uniforms[u])[n.comp]);
+        // Positions stay exact integers' neighbours in float below 2^24: larger knobs (and NaN) give no bound.
+        if (!(std::fabs(v) < double(1 << 22))) return std::nullopt;
+        r = static_cast<std::int64_t>(n.kind == BoundExpr::Kind::UniformFloor ? std::floor(v) : std::ceil(v));
         break;
     }
     case BoundExpr::Kind::Frame: r = ctx.frame; break;
