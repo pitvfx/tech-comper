@@ -3,10 +3,11 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QTabWidget>
+#include <QPointF>
 #include <QString>
 
-
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "tc/graph/graph.h"
@@ -21,6 +22,7 @@ class Write;
 namespace tc::app {
 
 class CurveEditor;
+class HistoryPanel;
 class NodeGraphScene;
 class NodeGraphView;
 class PropertiesBin;
@@ -73,6 +75,18 @@ public:
     void viewSelected();
     void compareSelected();  // B = the selected node (key 2); wipe if compare was off
 
+    // Copy and paste of nodes (Ctrl+C / X / V / D in the node graph, the Edit menu): the selected
+    // nodes go to the system clipboard as scene text (.tcs, connections between them kept), so
+    // they paste into another session or a text editor. Paste adds them with new ids and free
+    // names, selected, their top-left at `at` (scene coordinates; default: the cursor in the node
+    // graph, else its centre), as one undo step. Duplicate pastes a copy 40 px right and down.
+    void copySelected();
+    void cutSelected();
+    // False (with a status message) if the clipboard holds no nodes.
+    bool paste(std::optional<QPointF> at = std::nullopt);
+    void duplicateSelected();
+    HistoryPanel* historyPanel() const { return historyPanel_; }
+
     // Renders Write nodes' frame ranges, one frame after another on a worker thread, behind a
     // modal progress dialog (the graph can't change meanwhile; Cancel stops mid-frame, and that
     // frame isn't written). Returns false on the first error (shown in a message box unless
@@ -103,6 +117,7 @@ private:
     bool gesture_ = false;                     // a mouse button is down: one undo step
     QAction* undoAction_ = nullptr;
     QAction* redoAction_ = nullptr;
+    HistoryPanel* historyPanel_ = nullptr;
     NodeGraphScene* scene_ = nullptr;
     NodeGraphView* view_ = nullptr;
     PropertiesBin* properties_ = nullptr;

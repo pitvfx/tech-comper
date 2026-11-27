@@ -123,4 +123,5 @@ The sections below hold everything open, in no fixed order.
   difference, side by side), a region of interest (Ctrl+drag, Alt+R), the zoom readout and
   Ctrl+= / Ctrl+- steps. Later there: a horizontal wipe, B at another frame, difference in
   linear values instead of display values, several ROIs.
-- Next: copy/paste of nodes and an undo history dock.
+- Done 2026-11-27: copy/cut/paste/duplicate of nodes (scene text on the system clipboard) and
+  the Undo History dock. Later there: paste connected to the selected node, copy of keys.

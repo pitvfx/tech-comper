@@ -116,6 +116,15 @@ void NodeGraphView::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void NodeGraphView::keyPressEvent(QKeyEvent* event) {
+    if (event->modifiers() == Qt::ControlModifier) {
+        switch (event->key()) {
+        case Qt::Key_C: Q_EMIT copyRequested(); return;
+        case Qt::Key_X: Q_EMIT cutRequested(); return;
+        case Qt::Key_V: Q_EMIT pasteRequested(); return;
+        case Qt::Key_D: Q_EMIT duplicateRequested(); return;
+        default: break;
+        }
+    }
     switch (event->key()) {
     case Qt::Key_Tab: showCreateMenu(mapFromGlobal(QCursor::pos())); return;
     case Qt::Key_F: frameNodes(true); return;

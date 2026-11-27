@@ -2,6 +2,8 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
+#include <QCursor>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QFileDialog>
@@ -27,6 +29,7 @@
 #include <QToolBar>
 
 #include "tc/app/curve_editor.h"
+#include "tc/app/history_panel.h"
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_graph_view.h"
 #include "tc/app/node_item.h"
@@ -179,7 +182,17 @@ MainWindow::MainWindow(QWidget* parent)
     redoAction_->setShortcuts({QKeySequence::Redo, QKeySequence(Qt::CTRL | Qt::Key_Y)});
     edit->addSeparator();
     history_->setImplicitCloser([this] { QTimer::singleShot(0, this, [this] { history_->commit(); }); });
+    // The Undo History dock (tabbed with the properties): click a step to go back or forward to it.
+    historyPanel_ = new HistoryPanel(*history_);
+    historyPanel_->setCanMove([this] { return !gesture_; });
+    auto* historyDock = new QDockWidget("Undo History", this);
+    historyDock->setObjectName("undoHistory");
+    historyDock->setWidget(historyPanel_);
+    addDockWidget(Qt::RightDockWidgetArea, historyDock);
+    tabifyDockWidget(dock, historyDock);
+    dock->raise();
     history_->setOnChanged([this] {
+        historyPanel_->refresh();
         undoAction_->setEnabled(history_->canUndo());
         redoAction_->setEnabled(history_->canRedo());
         undoAction_->setText(history_->canUndo() ? QString("&Undo %1").arg(QString::fromStdString(history_->undoLabel())) : QString("&Undo"));
@@ -188,6 +201,17 @@ MainWindow::MainWindow(QWidget* parent)
     qApp->installEventFilter(this);
     // No shortcut here: Delete in the graph view deletes nodes; elsewhere (text fields) it must not.
     edit->addAction("&Delete selected nodes", scene_, &NodeGraphScene::deleteSelected);
+    // Copy and paste of nodes: shortcuts of the node graph only (text fields keep theirs), shown
+    // in the menu as text.
+    edit->addSeparator();
+    edit->addAction("&Copy nodes\tCtrl+C", this, &MainWindow::copySelected);
+    edit->addAction("Cu&t nodes\tCtrl+X", this, &MainWindow::cutSelected);
+    edit->addAction("&Paste nodes\tCtrl+V", this, [this] { paste(); });
+    edit->addAction("D&uplicate nodes\tCtrl+D", this, &MainWindow::duplicateSelected);
+    connect(view_, &NodeGraphView::copyRequested, this, &MainWindow::copySelected);
+    connect(view_, &NodeGraphView::cutRequested, this, &MainWindow::cutSelected);
+    connect(view_, &NodeGraphView::pasteRequested, this, [this] { paste(); });
+    connect(view_, &NodeGraphView::duplicateRequested, this, &MainWindow::duplicateSelected);
 #ifdef TC_HAVE_IO
     QMenu* render = menuBar()->addMenu("&Render");
     render->addAction("Render &selected Writes", this, &MainWindow::renderSelected, QKeySequence(Qt::Key_F7));
@@ -229,6 +253,7 @@ MainWindow::MainWindow(QWidget* parent)
     viewMenu->addAction("&Frame all", this, [this] { view_->frameNodes(false); });
     viewMenu->addAction(dock->toggleViewAction());
     viewMenu->addAction(scriptDock->toggleViewAction());
+    if (auto* h = findChild<QDockWidget*>("undoHistory")) viewMenu->addAction(h->toggleViewAction());
 
     loading_ = true;
     history_->setEnabled(false);
@@ -259,6 +284,65 @@ void MainWindow::viewSelected() {
 
 void MainWindow::compareSelected() {
     if (graph::Node* n = scene_->selectedNode()) viewer_->setCompareNode(n);
+}
+
+void MainWindow::copySelected() {
+    std::vector<const graph::Node*> nodes;
+    for (graph::Node* n : scene_->selectedNodes()) nodes.push_back(n);
+    if (nodes.empty()) return;
+    QGuiApplication::clipboard()->setText(QString::fromStdString(scene::copyNodes(*graph_, nodes)));
+    statusBar()->showMessage(QString("Copied %1 node%2").arg(nodes.size()).arg(nodes.size() == 1 ? "" : "s"), 3000);
+}
+
+void MainWindow::cutSelected() {
+    if (scene_->selectedNodes().empty()) return;
+    copySelected();
+    history_->begin("Cut");
+    scene_->deleteSelected();
+    history_->end();
+}
+
+bool MainWindow::paste(std::optional<QPointF> at) {
+    const std::string text = QGuiApplication::clipboard()->text().toStdString();
+    if (!at) {
+        // The cursor in the node graph, else its centre.
+        const QPoint p = view_->viewport()->mapFromGlobal(QCursor::pos());
+        at = view_->mapToScene(view_->viewport()->rect().contains(p) ? p : view_->viewport()->rect().center());
+    }
+    // Check it is a scene before touching the graph (no empty undo step, no stopped render).
+    {
+        graph::Graph scratch;
+        const scene::PasteResult test = scene::pasteNodes(text, scratch);
+        if (!test.ok || test.nodes.empty()) {
+            statusBar()->showMessage("Nothing to paste: the clipboard holds no nodes", 4000);
+            return false;
+        }
+    }
+    history_->begin("Paste");
+    const scene::PasteResult r = scene::pasteNodes(text, *graph_, std::make_pair(at->x(), at->y()));
+    history_->end();
+    scene_->selectNodes(r.nodes);
+    QString msg = QString("Pasted %1 node%2").arg(r.nodes.size()).arg(r.nodes.size() == 1 ? "" : "s");
+    if (!r.warnings.empty()) msg += QString(" (%1)").arg(QString::fromStdString(r.warnings.front()));
+    statusBar()->showMessage(msg, 4000);
+    return true;
+}
+
+void MainWindow::duplicateSelected() {
+    const std::vector<graph::Node*> sel = scene_->selectedNodes();
+    if (sel.empty()) return;
+    std::vector<const graph::Node*> nodes(sel.begin(), sel.end());
+    double x0 = 1e300, y0 = 1e300;
+    for (const graph::Node* n : nodes) {
+        const auto p = graph_->position(*n);
+        x0 = std::min(x0, p.x);
+        y0 = std::min(y0, p.y);
+    }
+    const std::string text = scene::copyNodes(*graph_, nodes);
+    history_->begin("Duplicate");
+    const scene::PasteResult r = scene::pasteNodes(text, *graph_, std::make_pair(x0 + 40.0, y0 + 40.0));
+    history_->end();
+    scene_->selectNodes(r.nodes);
 }
 
 void MainWindow::clearGraph() {

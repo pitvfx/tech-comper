@@ -93,6 +93,19 @@ bool NodeGraphScene::connectPorts(PortItem* a, PortItem* b) {
     return graph_.connect(in->owner()->node(), in->index(), &out->owner()->node());
 }
 
+std::vector<graph::Node*> NodeGraphScene::selectedNodes() const {
+    std::vector<graph::Node*> out;
+    for (graph::Node* n : graph_.nodes())
+        if (NodeItem* item = itemFor(n); item && item->isSelected()) out.push_back(n);
+    return out;
+}
+
+void NodeGraphScene::selectNodes(const std::vector<graph::Node*>& nodes) {
+    clearSelection();
+    for (graph::Node* n : nodes)
+        if (NodeItem* item = itemFor(n)) item->setSelected(true);
+}
+
 graph::Node* NodeGraphScene::selectedNode() const {
     graph::Node* only = nullptr;
     for (QGraphicsItem* i : selectedItems()) {

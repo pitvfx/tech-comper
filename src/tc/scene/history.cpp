@@ -263,4 +263,16 @@ void History::restore(const Step& step, bool before) {
     }
 }
 
+std::vector<std::string> History::undoLabels() const {
+    std::vector<std::string> out;
+    for (const Step& s : undo_) out.push_back(s.label);
+    return out;
+}
+
+std::vector<std::string> History::redoLabels() const {
+    std::vector<std::string> out;
+    for (auto it = redo_.rbegin(); it != redo_.rend(); ++it) out.push_back(it->label);
+    return out;
+}
+
 }  // namespace tc::scene

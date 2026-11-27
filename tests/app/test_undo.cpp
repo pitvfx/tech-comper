@@ -3,12 +3,15 @@
 #include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
+#include <QClipboard>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QMouseEvent>
 
 #include <filesystem>
 #include <random>
 
+#include "tc/app/history_panel.h"
 #include "tc/app/knobs_widget.h"
 #include "tc/app/main_window.h"
 #include "tc/app/node_graph_scene.h"
@@ -124,4 +127,83 @@ TEST_CASE("Undo in the window: a press-to-release gesture is one step; opening a
     CHECK_FALSE(window.history().canUndo());
     CHECK_FALSE(window.history().canRedo());
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Window: copy, cut, paste and duplicate nodes; the Undo History dock", "[app][undo][clipboard]") {
+    MainWindow w;
+    turn();
+    w.clearGraph();
+    w.history().clear();
+    turn();
+    auto* a = static_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", QPointF(0, 0)));
+    auto* b = static_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", QPointF(0, 120)));
+    REQUIRE(a->setSource("out = vec4(0.5);").empty());
+    REQUIRE(w.graph().connect(*b, 0, a));
+    turn();
+    const std::size_t steps = w.history().undoCount();
+
+    // Copy both: the clipboard holds scene text; paste lands at the given point, selected, one step.
+    w.scene()->selectNodes({a, b});
+    w.copySelected();
+    CHECK(QGuiApplication::clipboard()->text().contains("\"tech-comper\""));
+    REQUIRE(w.paste(QPointF(400, 40)));
+    turn();
+    CHECK(w.graph().size() == 4);
+    const std::vector<tc::graph::Node*> pasted = w.scene()->selectedNodes();
+    REQUIRE(pasted.size() == 2);
+    CHECK(pasted[1]->input(0) == pasted[0]);
+    CHECK(w.graph().position(*pasted[0]).x == 400.0);
+    CHECK(w.graph().position(*pasted[1]).y == 160.0);
+    CHECK(w.history().undoCount() == steps + 1);
+    CHECK(w.history().undoLabel() == "Paste");
+
+    // Duplicate: 40 px right and down of the originals.
+    w.scene()->selectNodes({a});
+    w.duplicateSelected();
+    turn();
+    CHECK(w.graph().size() == 5);
+    REQUIRE(w.scene()->selectedNodes().size() == 1);
+    CHECK(w.graph().position(*w.scene()->selectedNodes()[0]).x == 40.0);
+    CHECK(w.history().undoLabel() == "Duplicate");
+
+    // Cut: copied, removed, one step.
+    w.scene()->selectNodes({b});
+    w.cutSelected();
+    turn();
+    CHECK(w.graph().size() == 4);
+    CHECK(w.history().undoLabel() == "Cut");
+    // Ctrl+V in the node graph pastes it back.
+    w.show();
+    w.view()->setFocus();
+    QKeyEvent paste(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier);
+    QKeyEvent pasteUp(QEvent::KeyRelease, Qt::Key_V, Qt::ControlModifier);
+    QApplication::sendEvent(w.view(), &paste);
+    QApplication::sendEvent(w.view(), &pasteUp);
+    turn();
+    CHECK(w.graph().size() == 5);
+
+    // Text that isn't a scene: nothing happens.
+    QGuiApplication::clipboard()->setText("not nodes");
+    const std::size_t before = w.history().undoCount();
+    CHECK_FALSE(w.paste(QPointF(0, 0)));
+    turn();
+    CHECK(w.history().undoCount() == before);
+
+    // The History dock: start + every step; going to a row undoes / redoes to it.
+    QListWidget* list = w.historyPanel()->list();
+    CHECK(list->count() == int(w.history().undoCount()) + 1);
+    CHECK(list->currentRow() == int(w.history().undoCount()));
+    CHECK(list->item(list->count() - 1)->text() == QString::fromStdString(w.history().undoLabel()));
+    const int last = list->count() - 1;
+    w.historyPanel()->goTo(int(steps));  // before the first paste
+    CHECK(w.graph().size() == 2);
+    CHECK(list->count() == last + 1);  // the undone steps stay, greyed, as redos
+    CHECK(list->currentRow() == int(steps));
+    CHECK(list->item(int(steps) + 1)->text() == "Paste");
+    w.historyPanel()->goTo(last);
+    CHECK(w.graph().size() == 5);
+    w.historyPanel()->goTo(0);
+    CHECK(w.graph().size() == 0);
+    w.historyPanel()->goTo(last);
+    CHECK(w.graph().size() == 5);
 }

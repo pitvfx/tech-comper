@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -52,6 +54,20 @@ struct LoadResult {
 // free). Keeps going past problems it can report as warnings.
 LoadResult load(std::string_view text, graph::Graph& graph);
 LoadResult loadFile(const std::string& path, graph::Graph& graph);
+
+// Copy and paste: copyNodes writes `nodes` as a scene (no "ui"; only the connections between
+// them), the text the app puts on the clipboard. pasteNodes adds a scene's nodes to a graph that
+// isn't empty: new ids, free names ("grade" -> "grade1", "blur2" -> "blur3" when taken, no
+// warnings), and with `at` the nodes move together so their top-left is there. `nodes` are the
+// pasted nodes in the text's order.
+std::string copyNodes(const graph::Graph& graph, const std::vector<const graph::Node*>& nodes);
+struct PasteResult {
+    bool ok = false;
+    std::string error;
+    std::vector<std::string> warnings;
+    std::vector<graph::Node*> nodes;
+};
+PasteResult pasteNodes(std::string_view text, graph::Graph& graph, std::optional<std::pair<double, double>> at = std::nullopt);
 
 // One node as a scene file saves it: type, name, id (16 hex digits), position, settings, and
 // its connected inputs ({"input": label or index, "from": source name}, or "fromId" with the

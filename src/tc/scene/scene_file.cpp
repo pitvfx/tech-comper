@@ -1,6 +1,7 @@
 #include "tc/scene/scene_file.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -298,7 +299,65 @@ std::string saveFile(const std::string& path, const graph::Graph& graph, const S
     return {};
 }
 
-LoadResult load(std::string_view text, graph::Graph& graph) {
+namespace {
+
+// load() and pasteNodes(): `paste` gives every node a new id and free names without warnings
+// ("grade" -> "grade1" when taken), and moves the nodes so their top-left is at (atX, atY).
+struct LoadOptions {
+    bool paste = false;
+    bool move = false;
+    double atX = 0.0, atY = 0.0;
+    std::vector<graph::Node*>* made = nullptr;
+};
+
+LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOptions& opt);
+
+}  // namespace
+
+LoadResult load(std::string_view text, graph::Graph& graph) { return loadImpl(text, graph, {}); }
+
+std::string copyNodes(const graph::Graph& graph, const std::vector<const graph::Node*>& nodes) {
+    std::vector<std::string> names;
+    for (const graph::Node* n : nodes) names.push_back(n->name());
+    auto inSet = [&](const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); };
+    Json root = Json::object();
+    root.set("tech-comper", kVersion);
+    Json list = Json::array();
+    // In the graph's order (sources usually first), whatever order the selection came in.
+    for (const graph::Node* n : graph.nodes()) {
+        if (std::find(nodes.begin(), nodes.end(), n) == nodes.end()) continue;
+        Json j = nodeToJson(graph, *n);
+        // Only connections inside the copied nodes.
+        Json inputs = Json::array();
+        for (const Json& c : j["inputs"].asArray())
+            if (inSet(c["from"].asString())) inputs.push(c);
+        j.set("inputs", std::move(inputs));
+        list.push(std::move(j));
+    }
+    root.set("nodes", std::move(list));
+    return root.dump(2) + "\n";
+}
+
+PasteResult pasteNodes(std::string_view text, graph::Graph& graph, std::optional<std::pair<double, double>> at) {
+    PasteResult p;
+    LoadOptions opt;
+    opt.paste = true;
+    opt.made = &p.nodes;
+    if (at) {
+        opt.move = true;
+        opt.atX = at->first;
+        opt.atY = at->second;
+    }
+    LoadResult r = loadImpl(text, graph, opt);
+    p.ok = r.ok;
+    p.error = std::move(r.error);
+    p.warnings = std::move(r.warnings);
+    return p;
+}
+
+namespace {
+
+LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOptions& opt) {
     LoadResult r;
     std::string parseError;
     const Json root = Json::parse(text, parseError);
@@ -343,7 +402,7 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
         }
         const Json& pos = j["position"];
         if (pos.size() == 2) graph.setPosition(*n, pos.asArray()[0].asNumber(), pos.asArray()[1].asNumber());
-        if (const Json& id = j["id"]; id.isString()) {
+        if (const Json& id = j["id"]; id.isString() && !opt.paste) {
             const std::uint64_t want = parseId(id.asString());
             if (!want || !graph.setId(*n, want)) r.warnings.push_back(label + ": the id '" + id.asString() + "' is invalid or taken, a new one given");
         }
@@ -358,12 +417,37 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
         const std::string want = (*made[k].json)["name"].asString();
         if (want.empty() || !graph.rename(*made[k].node, want)) {
             // Taken (a duplicate in the file, or the graph wasn't empty) or missing: a fresh name.
-            const std::string base = std::string(made[k].node->typeName());
-            for (int i = 1;; ++i)
+            // Pasting: the saved name without its trailing digits, numbered ("grade2" -> "grade3").
+            std::string base = std::string(made[k].node->typeName());
+            int first = 1;
+            if (opt.paste && !want.empty()) {
+                base = want;
+                while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back()))) base.pop_back();
+                const std::string digits = want.substr(base.size());
+                if (base.empty()) base = made[k].node->typeName();
+                else if (!digits.empty() && digits.size() < 9) first = std::stoi(digits) + 1;
+            }
+            for (int i = first;; ++i)
                 if (graph.rename(*made[k].node, base + std::to_string(i))) break;
-            if (!want.empty()) r.warnings.push_back(made[k].label + ": the name '" + want + "' is taken, renamed " + made[k].node->name());
+            if (!want.empty() && !opt.paste)
+                r.warnings.push_back(made[k].label + ": the name '" + want + "' is taken, renamed " + made[k].node->name());
         }
     }
+    if (opt.move && !made.empty()) {
+        // The pasted group's top-left corner to (atX, atY), keeping the layout.
+        double x0 = 1e300, y0 = 1e300;
+        for (const Made& m : made) {
+            const auto [x, y] = graph.position(*m.node);
+            x0 = std::min(x0, x);
+            y0 = std::min(y0, y);
+        }
+        for (const Made& m : made) {
+            const auto [x, y] = graph.position(*m.node);
+            graph.setPosition(*m.node, x - x0 + opt.atX, y - y0 + opt.atY);
+        }
+    }
+    if (opt.made)
+        for (const Made& m : made) opt.made->push_back(m.node);
     auto byName = [&](const std::string& name) -> graph::Node* {
         for (const Made& m : made)
             if ((*m.json)["name"].asString() == name) return m.node;
@@ -394,6 +478,8 @@ LoadResult load(std::string_view text, graph::Graph& graph) {
     r.ok = true;
     return r;
 }
+
+}  // namespace
 
 LoadResult loadFile(const std::string& path, graph::Graph& graph) {
     std::ifstream in(path, std::ios::binary);
