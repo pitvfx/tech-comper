@@ -726,3 +726,56 @@ TEST_CASE("User functions: reads through a helper keep their proven ranges (wind
     CHECK(acc[4][1] == 2.0);  // x = 1: both
     CHECK(acc[0][1] == 3.0);  // r: 1 + 2
 }
+
+TEST_CASE("User functions: out and inout parameters (copied back left to right, out starts at 0)", "[expr][interp][functions]") {
+    Fixture fx;
+    // Two results at once; a non-void function with out parameters may be called on its own line.
+    const std::string src =
+        "void polar(vec2 p, out float r, out float a) { r = length(p); a = atan2(p.y, p.x); }\n"
+        "void bump(inout int n, int by) { n += by; }\n"
+        "float zero(out float z) { return z + 1.0; }\n"  // z starts at 0
+        "float twice(inout vec3 v) { v = v * 2.0; return v.x; }\n"
+        "float r = 0.0; float a = 0.0;\n"
+        "polar(vec2(float(x), float(y)), r, a);\n"
+        "int n = 1; bump(n, 2); bump(n, x);\n"
+        "float z = 5.0; float one = zero(z);\n"
+        "vec3 v = vec3(1.0, 2.0, 3.0); twice(v); twice(v);\n"
+        "vec4 c = vec4(0.0); polar(vec2(3.0, 4.0), c.x, c.y);\n"  // one component of a vector
+        "out = vec4(r, a, float(n), one + z + v.z + c.x);";
+    const auto out = fx.run(src, Box2i{0, 0, 12, 9});
+    for (int y = 0; y < 9; y += 2)
+        for (int x = 0; x < 12; x += 3) {
+            CHECK(out.at(0, x, y) == std::sqrt(float(x) * float(x) + float(y) * float(y)));
+            CHECK(out.at(2, x, y) == float(3 + x));
+            CHECK(out.at(3, x, y) == 1.0f + 0.0f + 12.0f + 5.0f);
+        }
+    // Output channels as an out argument.
+    CHECK(fx.at("void grey(out vec3 c) { c = vec3(0.5); }\ngrey(out.rgb);", 3, 4, 1) == 0.5f);
+}
+
+TEST_CASE("mat4 and dmat4: constructors, products, transpose, inverse (both backends)", "[expr][interp]") {
+    Fixture fx;
+    const std::string m = "mat4 m = mat4(2.0, 0.0, 0.0, 1.0,  0.0, 3.0, 0.0, 2.0,  0.0, 0.0, 4.0, 3.0,  0.0, 0.0, 0.0, 1.0);\n"
+                          "vec4 p = vec4(1.0, 1.0, 1.0, 1.0);\n";
+    CHECK(fx.at(m + "return m * p;", 0, 0, 0) == 3.0f);   // row 0 . p
+    CHECK(fx.at(m + "return m * p;", 0, 0, 2) == 7.0f);
+    CHECK(fx.at(m + "return p * m;", 0, 0, 3) == 7.0f);   // p . column 3
+    CHECK(fx.at(m + "return transpose(m) * p;", 0, 0, 3) == 7.0f);
+    CHECK(fx.at(m + "return (m * m) * vec4(0.0, 0.0, 0.0, 1.0);", 0, 0, 0) == 3.0f);  // 2*1 + 1*1
+    // Rows as vec4s.
+    CHECK(fx.at("mat4 r = mat4(vec4(1.0, 2.0, 3.0, 4.0), vec4(0.0), vec4(0.0), vec4(0.0));\nreturn r * vec4(1.0);", 0, 0, 0) == 10.0f);
+    // inverse: M * inverse(M) is the identity (to rounding), also for mat3 and doubles.
+    CHECK(fx.at(m + "return (m * inverse(m)) * vec4(0.0, 0.0, 0.0, 1.0);", 0, 0, 3) == 1.0f);
+    CHECK(fx.at(m + "return inverse(m) * (m * vec4(0.5, -2.0, 7.0, 1.0));", 0, 0, 2) == 7.0f);
+    CHECK(std::fabs(fx.at("dmat4 d = dmat4(4.0, 7.0, 2.0, 1.0,  3.0, 6.0, 1.0, 0.5,  2.0, 5.0, 3.0, 2.0,  1.0, 1.0, 1.0, 9.0);\n"
+                          "dvec4 q = dvec4(0.3, 0.7, -1.1, 2.0);\nreturn vec4((inverse(d) * (d * q)) - q) * 1e6;",
+                          0, 0, 1)) < 1.0f);
+    CHECK(fx.at("mat3 a = mat3(2.0, 0.0, 0.0,  0.0, 4.0, 0.0,  0.0, 0.0, 8.0);\nreturn vec4(inverse(a) * vec3(1.0), 1.0);", 0, 0, 2) == 0.125f);
+    // A per-pixel matrix (varying), so the backends really compute it (run() compares their bits).
+    (void)fx.run("dmat4 d = dmat4(double(x) + 2.0, 1.0, 0.0, 0.5,  0.0, double(y) + 1.0, 2.0, 0.0,  1.0, 0.0, 3.0, 1.0,  0.0, 0.0, 0.0, 1.0);\n"
+                 "mat4 f = mat4(float(x) + 1.5, 1.0, 0.0, 0.0,  0.0, 2.0, float(y), 0.0,  0.0, 1.0, 3.0, 1.0,  1.0, 0.0, 0.0, 1.0);\n"
+                 "return vec4(inverse(d) * dvec4(1.0, 2.0, 3.0, 1.0)) + inverse(f) * vec4(1.0) + transpose(f) * vec4(float(x));",
+                 Box2i{0, 0, 9, 7});
+    // Singular: 1 / 0 as the arithmetic says (here 0 * inf = NaN).
+    CHECK(std::isnan(fx.at("mat3 s = mat3(1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 0.0);\nreturn vec4(inverse(s) * vec3(1.0), 1.0);", 0, 0, 0)));
+}

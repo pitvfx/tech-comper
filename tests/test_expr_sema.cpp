@@ -189,6 +189,22 @@ TEST_CASE("Sema: user functions", "[expr][sema][functions]") {
     CHECK(firstError("void nop() { return; }\nfloat a = nop();") ==
           "'nop' is void: it returns no value, so it can only be called on its own line");
     CHECK(firstError("float one() { return 1.0; }\none();") == "the value 'one' returns isn't used; assign it to a variable");
+    // out / inout parameters: variables of exactly their type.
+    CHECK(firstError("void two(out float a, inout int b) { a = 1.0; b += 1; }\nfloat p = 0.0; int q = 0;\ntwo(p, q);") == "<no error>");
+    CHECK(firstError("void two(out float a) { a = 1.0; }\ntwo(1.0);") ==
+          "argument 1 of 'two' (a) is an out parameter: pass a variable (or one component of one, or out channels)");
+    CHECK(firstError("void two(out float a) { a = 1.0; }\nint i = 0;\ntwo(i);") ==
+          "argument 1 of 'two' (a) is an out parameter of type float, found an int; out and inout arguments need exactly the parameter's type");
+    CHECK(firstError("void two(inout float a) { a = 1.0; }\ntwo(gain);").find("is an inout parameter: pass a variable") != std::string::npos);
+    CHECK(firstError("float f(out float a) { a = 1.0; return 2.0; }\nfloat b = 0.0;\nf(b);") == "<no error>");  // results through out
+    // mat4 / dmat4 and inverse.
+    CHECK(firstError("mat4 m = mat4(1.0);") == "mat4 needs 16 numbers or 4 rows (vec4)");
+    CHECK(firstError("mat4 m = mat4(vec3(1.0), vec3(1.0), vec3(1.0));") == "mat4 needs 16 numbers or 4 rows (vec4)");
+    CHECK(firstError("mat4 m = mat4(vec4(1.0), vec4(0.0), vec4(0.0), vec4(1.0));\nvec3 v = m * vec3(1.0);").find("'*'") != std::string::npos);
+    CHECK(firstError("mat3 a = mat3(vec3(1.0), vec3(1.0), vec3(1.0));\nmat4 b = mat4(vec4(1.0), vec4(1.0), vec4(1.0), vec4(1.0));\nmat4 c = b * a;")
+              .find("'*'") != std::string::npos);
+    CHECK(firstError("vec3 v = inverse(vec3(1.0));") == "'inverse' needs a matrix (mat3, mat4, dmat3, dmat4), found vec3");
+    CHECK(firstError("dmat4 d = inverse(dmat4(dvec4(1.0), dvec4(1.0), dvec4(1.0), dvec4(1.0)));") == "<no error>");
     // A function sees its parameters, not the script's variables, and can't use out.
     CHECK(firstError("float k = 2.0;\nfloat f(float v) { return v * k; }") == "unknown name 'k'");
     CHECK(firstError("float f(float v) { out = vec4(v); return v; }") ==

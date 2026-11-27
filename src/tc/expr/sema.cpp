@@ -252,8 +252,12 @@ private:
                 voidCallOk_ = true;  // a call on its own line: a void function (e.g. one that write()s)
                 expr(s->value);
                 voidCallOk_ = false;
-                if (s->value->ref == NameRef::Function && !s->value->type.isVoid())
-                    d_.error(s->loc, "the value " + quoted(s->value->name) + " returns isn't used; assign it to a variable");
+                if (s->value->ref == NameRef::Function && !s->value->type.isVoid()) {
+                    // Fine when it gives results through out / inout parameters.
+                    const FuncDecl& fd = ast_.functions[static_cast<std::size_t>(s->value->refIndex)];
+                    const bool outs = std::any_of(fd.params.begin(), fd.params.end(), [](const FuncDecl::Param& p) { return p.mode != FuncDecl::Mode::In; });
+                    if (!outs) d_.error(s->loc, "the value " + quoted(s->value->name) + " returns isn't used; assign it to a variable");
+                }
                 return;
             }
             expr(s->value);
@@ -820,18 +824,19 @@ private:
         if (!k) return mismatch();
         if (e->binaryOp == BinaryOp::Mul && (a.isMatrix() || b.isMatrix()) && !a.isScalar() && !b.isScalar()) {
             const Scalar kind = *k == Scalar::UntypedReal ? Scalar::Float : *k;
-            const Type m = Type::mat3(kind), v = Type::vec(kind, 3);
-            if (a.isMatrix() && b.isMatrix()) {
+            const int n = a.isMatrix() ? a.rows : b.rows;  // 3 or 4: both sides must agree
+            const Type m = Type::mat(kind, n), v = Type::vec(kind, n);
+            if (a.isMatrix() && b.isMatrix() && a.rows == b.rows) {
                 e->mulKind = MulKind::MatMat;
                 e->type = m;
                 coerce(L, m);
                 coerce(R, m);
-            } else if (a.isMatrix() && b.isVector() && b.rows == 3) {
+            } else if (a.isMatrix() && b.isVector() && b.rows == n) {
                 e->mulKind = MulKind::MatVec;
                 e->type = v;
                 coerce(L, m);
                 coerce(R, v);
-            } else if (b.isMatrix() && a.isVector() && a.rows == 3) {
+            } else if (b.isMatrix() && a.isVector() && a.rows == n) {
                 e->mulKind = MulKind::VecMat;
                 e->type = v;
                 coerce(L, v);
@@ -1762,9 +1767,31 @@ private:
             return;
         }
         bool ok = true;
-        for (std::size_t i = 0; i < f.params.size(); ++i)
-            ok = assignable(e->operands[i], f.params[i].type, e->operands[i]->loc,
-                            "argument " + std::to_string(i + 1) + " of " + quoted(f.name) + " (" + std::string(f.params[i].name) + ")") && ok;
+        for (std::size_t i = 0; i < f.params.size(); ++i) {
+            const std::string what = "argument " + std::to_string(i + 1) + " of " + quoted(f.name) + " (" + std::string(f.params[i].name) + ")";
+            if (f.params[i].mode == FuncDecl::Mode::In) {
+                ok = assignable(e->operands[i], f.params[i].type, e->operands[i]->loc, what) && ok;
+                continue;
+            }
+            // out / inout: something the call can write back to, of exactly the parameter's type.
+            const Expr* a = e->operands[i];
+            const char* mode = f.params[i].mode == FuncDecl::Mode::Out ? "an out" : "an inout";
+            const bool local = a->kind == ExprKind::Name && a->ref == NameRef::Local;
+            const bool component = a->kind == ExprKind::Member && a->components.size() == 1 && a->operands[0]->kind == ExprKind::Name &&
+                                   a->operands[0]->ref == NameRef::Local;
+            bool output = a->kind == ExprKind::Output && !func_;
+            if (output)
+                for (std::size_t x = 0; x < a->components.size(); ++x)
+                    for (std::size_t y = 0; y < x; ++y) output = output && a->components[x] != a->components[y];
+            if (!local && !component && !output) {
+                d_.error(a->loc, what + " is " + mode + " parameter: pass a variable (or one component of one, or out channels)");
+                ok = false;
+            } else if (a->type != f.params[i].type) {
+                d_.error(a->loc, what + " is " + mode + " parameter of type " + typeName(f.params[i].type) + ", found " + withArticle(a->type) +
+                                     "; out and inout arguments need exactly the parameter's type");
+                ok = false;
+            }
+        }
         if (!ok || !f.ok) {
             e->type = kError;
             return;
@@ -1789,7 +1816,8 @@ private:
         if (args.size() == 1 && (args[0]->type.isScalar() || (args[0]->type.rows == t.rows && args[0]->type.cols == t.cols))) {
             const Type at = args[0]->type;
             if (t.isMatrix() && at.isScalar()) {
-                fail(e, e->loc, tn + " needs 9 numbers or 3 rows (vec3)");
+                fail(e, e->loc, tn + " needs " + std::to_string(t.rows * t.rows) + " numbers or " + std::to_string(t.rows) + " rows (vec" +
+                                    std::to_string(t.rows) + ")");
                 return;
             }
             if (at.isBool() != t.isBool()) {
@@ -1821,11 +1849,13 @@ private:
             count += a->type.components();
             coerce(a, a->type.withScalar(t.scalar == Scalar::Bool ? Scalar::Float : t.scalar));
         }
-        const bool matrixRows = t.isMatrix() && args.size() == 3 &&
-                                std::all_of(args.begin(), args.end(), [](const Expr* a) { return a->type.rows == 3 && a->type.isVector(); });
-        const bool matrixScalars = t.isMatrix() && args.size() == 9;
+        const std::size_t n = t.rows;
+        const bool matrixRows = t.isMatrix() && args.size() == n &&
+                                std::all_of(args.begin(), args.end(), [&](const Expr* a) { return a->type.rows == n && a->type.isVector(); });
+        const bool matrixScalars = t.isMatrix() && args.size() == n * n &&
+                                   std::all_of(args.begin(), args.end(), [](const Expr* a) { return a->type.isScalar(); });
         if (t.isMatrix() ? !(matrixRows || matrixScalars) : count != t.rows) {
-            fail(e, e->loc, t.isMatrix() ? tn + " needs 9 numbers or 3 rows (vec3)"
+            fail(e, e->loc, t.isMatrix() ? tn + " needs " + std::to_string(n * n) + " numbers or " + std::to_string(n) + " rows (vec" + std::to_string(n) + ")"
                                          : tn + " needs " + std::to_string(t.rows) + " components, got " + std::to_string(count));
             return;
         }
@@ -1990,10 +2020,11 @@ private:
             return;
         }
         case BuiltinFn::Transpose:
+        case BuiltinFn::Inverse:
             if (!arity(1)) return;
             if (!e->operands[0]->type.isMatrix()) {
                 finish(e->operands[0]);
-                fail(e, e->operands[0]->loc, "'transpose' needs a mat3, found " + typeName(e->operands[0]->type));
+                fail(e, e->operands[0]->loc, quoted(e->name) + " needs a matrix (mat3, mat4, dmat3, dmat4), found " + typeName(e->operands[0]->type));
                 return;
             }
             e->type = e->operands[0]->type;

@@ -133,10 +133,15 @@ struct FuncDecl {
     std::string_view name;
     SourceLoc loc, nameLoc;
     Type returnType;  // Scalar::Void for void
+    // in (default): a copy of the argument; out: starts at 0 and is copied to the argument when
+    // the call returns; inout: both. out / inout arguments are variables (or one component of a
+    // local vector, or output channels) of exactly the parameter's type.
+    enum class Mode : std::uint8_t { In, Out, InOut };
     struct Param {
         Type type;
         std::string_view name;
         SourceLoc loc;
+        Mode mode = Mode::In;
         int varId = -1;  // sema
     };
     std::vector<Param> params;

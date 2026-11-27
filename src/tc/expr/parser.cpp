@@ -154,6 +154,12 @@ private:
                 do {
                     FuncDecl::Param p;
                     p.loc = cur().loc;
+                    // GLSL qualifiers: `in` (the default), `out`, `inout`, before the type.
+                    if (at(Tok::Ident) && (cur().text == "in" || cur().text == "out" || cur().text == "inout") &&
+                        peekTok(1).kind == Tok::Ident && parseTypeName(peekTok(1).text)) {
+                        p.mode = cur().text == "out" ? FuncDecl::Mode::Out : cur().text == "inout" ? FuncDecl::Mode::InOut : FuncDecl::Mode::In;
+                        ++pos_;
+                    }
                     if (!at(Tok::Ident)) error(cur().loc, "expected a parameter's type, found " + found());
                     if (cur().text == "void") error(cur().loc, "a parameter can't be void");
                     const auto t = parseTypeName(cur().text);

@@ -7,9 +7,11 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 
 #include "tc/expr/host.h"
 #include "tc/expr/color_math.h"
+#include "tc/expr/matrix.h"
 #include "tc/expr/noise.h"
 
 namespace tc::expr {
@@ -118,24 +120,33 @@ bool compare(Op op, const Slot& a, const Slot& b) {
     }
 }
 
-// Row-major 3x3 products, summed left to right: ((a0*b0 + a1*b1) + a2*b2).
+// Row-major N x N products (N = 3 or 4), summed left to right: ((a0*b0 + a1*b1) + a2*b2) + ...
 template <class T>
-void matvec(Slot* d, const Slot* m, const Slot* v) {
-    for (int r = 0; r < 3; ++r)
-        put(d[r], get<T>(m[r * 3]) * get<T>(v[0]) + get<T>(m[r * 3 + 1]) * get<T>(v[1]) + get<T>(m[r * 3 + 2]) * get<T>(v[2]));
+void matvec(Slot* d, const Slot* m, const Slot* v, int n) {
+    for (int r = 0; r < n; ++r) {
+        T s = get<T>(m[r * n]) * get<T>(v[0]);
+        for (int k = 1; k < n; ++k) s = s + get<T>(m[r * n + k]) * get<T>(v[k]);
+        put(d[r], s);
+    }
 }
 template <class T>
-void vecmat(Slot* d, const Slot* v, const Slot* m) {
-    for (int c = 0; c < 3; ++c)
-        put(d[c], get<T>(v[0]) * get<T>(m[c]) + get<T>(v[1]) * get<T>(m[3 + c]) + get<T>(v[2]) * get<T>(m[6 + c]));
+void vecmat(Slot* d, const Slot* v, const Slot* m, int n) {
+    for (int c = 0; c < n; ++c) {
+        T s = get<T>(v[0]) * get<T>(m[c]);
+        for (int k = 1; k < n; ++k) s = s + get<T>(v[k]) * get<T>(m[k * n + c]);
+        put(d[c], s);
+    }
 }
 template <class T>
-void matmat(Slot* d, const Slot* a, const Slot* b) {
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c)
-            put(d[r * 3 + c], get<T>(a[r * 3]) * get<T>(b[c]) + get<T>(a[r * 3 + 1]) * get<T>(b[3 + c]) +
-                                  get<T>(a[r * 3 + 2]) * get<T>(b[6 + c]));
+void matmat(Slot* d, const Slot* a, const Slot* b, int n) {
+    for (int r = 0; r < n; ++r)
+        for (int c = 0; c < n; ++c) {
+            T s = get<T>(a[r * n]) * get<T>(b[c]);
+            for (int k = 1; k < n; ++k) s = s + get<T>(a[r * n + k]) * get<T>(b[k * n + c]);
+            put(d[r * n + c], s);
+        }
 }
+int matrixSize(int comps) { return comps == 16 ? 4 : 3; }
 
 template <class T>
 T dotN(const Slot* a, const Slot* b, int n) {
@@ -164,9 +175,20 @@ void call(BuiltinFn fn, Slot* d, const Slot* const* args, int n, int argComps) {
         put(d[2], a0 * b1 - a1 * b0);
         return;
     }
-    case BuiltinFn::Transpose:
-        for (int r = 0; r < 3; ++r)
-            for (int k = 0; k < 3; ++k) d[r * 3 + k] = a[k * 3 + r];
+    case BuiltinFn::Transpose: {
+        const int m = matrixSize(n);
+        for (int r = 0; r < m; ++r)
+            for (int k = 0; k < m; ++k) d[r * m + k] = a[k * m + r];
+        return;
+    }
+    case BuiltinFn::Inverse:
+        if constexpr (std::is_floating_point_v<T>) {
+            T m[16];
+            for (int i = 0; i < n; ++i) m[i] = get<T>(a[i]);
+            if constexpr (std::is_same_v<T, float>) inverseF(m, matrixSize(n));
+            else inverseD(m, matrixSize(n));
+            for (int i = 0; i < n; ++i) put(d[i], m[i]);
+        }
         return;
     default: break;
     }
@@ -535,12 +557,13 @@ private:
         case Op::MatVec:
         case Op::VecMat:
         case Op::MatMat: {
-            Slot tmp[9];  // the destination never aliases operands in SSA, but stay safe
+            Slot tmp[16];  // the destination never aliases operands in SSA, but stay safe
+            const int m = in.op == Op::MatMat ? matrixSize(n) : n;  // MatVec / VecMat: n = the vector's size
             byKind(in.kind, [&](auto t) {
                 using T = decltype(t);
-                if (in.op == Op::MatVec) matvec<T>(tmp, reg(op(in, 0)), reg(op(in, 1)));
-                else if (in.op == Op::VecMat) vecmat<T>(tmp, reg(op(in, 0)), reg(op(in, 1)));
-                else matmat<T>(tmp, reg(op(in, 0)), reg(op(in, 1)));
+                if (in.op == Op::MatVec) matvec<T>(tmp, reg(op(in, 0)), reg(op(in, 1)), m);
+                else if (in.op == Op::VecMat) vecmat<T>(tmp, reg(op(in, 0)), reg(op(in, 1)), m);
+                else matmat<T>(tmp, reg(op(in, 0)), reg(op(in, 1)), m);
             });
             std::memcpy(d, tmp, static_cast<std::size_t>(n) * sizeof(Slot));
             return;
@@ -599,7 +622,7 @@ private:
             const Slot* args[5] = {};
             for (std::uint32_t k = 0; k < in.numOperands && k < 5; ++k) args[k] = reg(op(in, k));
             const int argComps = op(in, 0).comps;
-            Slot tmp[9];
+            Slot tmp[16];
             byKind(op(in, 0).kind, [&](auto t) { call<decltype(t)>(static_cast<BuiltinFn>(in.imm), tmp, args, n, argComps); });
             std::memcpy(d, tmp, static_cast<std::size_t>(n) * sizeof(Slot));
             return;
