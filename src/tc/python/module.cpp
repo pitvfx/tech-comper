@@ -18,6 +18,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <atomic>
+#include <map>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -36,6 +37,7 @@
 #include "tc/render/tile_cache.h"
 #include "tc/scene/history.h"
 #include "tc/scene/scene_file.h"
+#include "tc/python/embed.h"
 #if defined(TC_HAVE_IO)
 #include "tc/io/channel_names.h"
 #include "tc/io/read.h"
@@ -56,17 +58,27 @@ class History;
 
 // A Python Graph: the graph plus what the bindings track about it.
 struct GraphHandle {
-    graph::Graph graph;
-    std::atomic<int> rendering{0};  // renders running on it (from other Python threads)
-    History* history = nullptr;     // the History bound to it, if any
-    GraphHandle() {
+    std::unique_ptr<graph::Graph> owned;  // a Graph made in Python
+    graph::Graph* external = nullptr;     // the app's open graph (tc.app.graph()): not owned
+    std::atomic<int> rendering{0};        // renders running on it (from other Python threads)
+    History* history = nullptr;           // the History bound to it, if any
+    GraphHandle() : owned(std::make_unique<graph::Graph>()) {
         // A render reads the nodes: edits wait for none to run (they raise instead).
-        graph.setEditGuard([this] {
+        owned->setEditGuard([this] {
             if (rendering.load() > 0)
                 throw std::runtime_error("the graph is being rendered (in another thread): edit it after the render");
         });
     }
-    ~GraphHandle() { graph.setEditGuard({}); }
+    // The app's graph: it keeps its own edit guard (the viewer stops rendering before edits).
+    explicit GraphHandle(graph::Graph& g) : external(&g) {}
+    ~GraphHandle() {
+        if (owned) owned->setEditGuard({});
+    }
+    graph::Graph& graph() {
+        if (owned) return *owned;
+        if (!external) throw std::runtime_error("the app's graph is gone (its window was closed)");
+        return *external;
+    }
     void edited();  // after each Python edit: one undo step (outside History.step())
 };
 using GraphPtr = std::shared_ptr<GraphHandle>;
@@ -79,7 +91,7 @@ struct RenderScope {
 
 class History {
 public:
-    explicit History(GraphPtr g) : g_(std::move(g)), h_(g_->graph) {
+    explicit History(GraphPtr g) : g_(std::move(g)), h_(g_->graph()) {
         if (g_->history) throw std::runtime_error("this graph has a History already");
         g_->history = this;
     }
@@ -102,7 +114,7 @@ struct NodeRef {
     GraphPtr g;
     std::uint64_t id = 0;
     graph::Node& node() const {
-        graph::Node* n = g->graph.findById(id);
+        graph::Node* n = g->graph().findById(id);
         if (!n) throw nb::value_error("this node was removed from its graph");
         return *n;
     }
@@ -227,7 +239,42 @@ struct Renderer {
     }
 };
 
+// The app's graphs, wrapped once each (so tc.app.graph() is always the same object).
+std::map<graph::Graph*, std::weak_ptr<GraphHandle>>& appGraphs() {
+    static std::map<graph::Graph*, std::weak_ptr<GraphHandle>> m;
+    return m;
+}
+tc::python::App*& currentApp() {
+    static tc::python::App* a = nullptr;
+    return a;
+}
+tc::python::App& requireApp() {
+    if (!currentApp()) throw std::runtime_error("not running inside the tech-comper app (tc.app is the app's open graph, viewer, ...)");
+    return *currentApp();
+}
+GraphPtr appGraph() {
+    graph::Graph& g = requireApp().graph();
+    auto& m = appGraphs();
+    if (auto it = m.find(&g); it != m.end())
+        if (GraphPtr p = it->second.lock()) return p;
+    auto p = std::make_shared<GraphHandle>(g);
+    m[&g] = p;
+    return p;
+}
+
 }  // namespace
+
+namespace tc::python {
+void setApp(App* app) { currentApp() = app; }
+App* app() { return currentApp(); }
+void forgetGraph(graph::Graph* graph) {
+    auto& m = appGraphs();
+    if (auto it = m.find(graph); it != m.end()) {
+        if (GraphPtr p = it->second.lock()) p->external = nullptr;
+        m.erase(it);
+    }
+}
+}  // namespace tc::python
 
 NB_MODULE(tech_comper, m) {
     m.doc() = "tech-comper: node-based compositing driven by expression scripts (graphs, scripts, scenes, rendering, undo, OCIO)";
@@ -241,20 +288,20 @@ NB_MODULE(tech_comper, m) {
         .def_prop_rw(
             "name", [](const NodeRef& r) { return r.node().name(); },
             [](NodeRef& r, const std::string& name) {
-                if (!r.g->graph.rename(r.node(), name)) throw nb::value_error(("the name '" + name + "' is empty or taken").c_str());
+                if (!r.g->graph().rename(r.node(), name)) throw nb::value_error(("the name '" + name + "' is empty or taken").c_str());
                 r.g->edited();
             })
         .def_prop_rw(
             "position",
             [](const NodeRef& r) {
-                const auto p = r.g->graph.position(r.node());
+                const auto p = r.g->graph().position(r.node());
                 return std::make_pair(p.x, p.y);
             },
             [](NodeRef& r, std::pair<double, double> p) {
-                r.g->graph.setPosition(r.node(), p.first, p.second);
+                r.g->graph().setPosition(r.node(), p.first, p.second);
                 r.g->edited();
             })
-        .def_prop_ro("alive", [](const NodeRef& r) { return r.g->graph.findById(r.id) != nullptr; }, "False once the node was removed")
+        .def_prop_ro("alive", [](const NodeRef& r) { return r.g->graph().findById(r.id) != nullptr; }, "False once the node was removed")
         .def_prop_ro(
             "inputs",
             [](const NodeRef& r) {
@@ -288,7 +335,7 @@ NB_MODULE(tech_comper, m) {
         .def("__eq__", [](const NodeRef& a, const NodeRef& b) { return a.g == b.g && a.id == b.id; })
         .def("__hash__", [](const NodeRef& r) { return nb::hash(nb::int_(r.id)); })
         .def("__repr__", [](const NodeRef& r) {
-            graph::Node* n = r.g->graph.findById(r.id);
+            graph::Node* n = r.g->graph().findById(r.id);
             return n ? "<" + std::string(n->typeName()) + " '" + n->name() + "'>" : std::string("<removed node>");
         });
 
@@ -495,14 +542,14 @@ NB_MODULE(tech_comper, m) {
         .def(
             "create",
             [](const GraphPtr& g, const std::string& type, std::optional<std::string> name) {
-                graph::Node* n = scene::createNode(g->graph, type);
+                graph::Node* n = scene::createNode(g->graph(), type);
                 if (!n) {
                     std::string types;
                     for (const std::string& t : scene::nodeTypes()) types += (types.empty() ? "" : ", ") + t;
                     throw nb::value_error(("unknown node type '" + type + "' (types: " + types + ")").c_str());
                 }
-                if (name && !g->graph.rename(*n, *name)) {
-                    g->graph.remove(*n);
+                if (name && !g->graph().rename(*n, *name)) {
+                    g->graph().remove(*n);
                     throw nb::value_error(("the name '" + *name + "' is empty or taken").c_str());
                 }
                 g->edited();
@@ -519,9 +566,9 @@ NB_MODULE(tech_comper, m) {
                         if (g.history) g.history->get().end();
                     }
                 } end{*g};
-                graph::Node* n = scene::createNode(g->graph, "Expression");
-                if (name && !g->graph.rename(*n, *name)) {
-                    g->graph.remove(*n);
+                graph::Node* n = scene::createNode(g->graph(), "Expression");
+                if (name && !g->graph().rename(*n, *name)) {
+                    g->graph().remove(*n);
                     throw nb::value_error(("the name '" + *name + "' is empty or taken").c_str());
                 }
                 static_cast<nodes::Expression*>(n)->setSource(script);
@@ -531,17 +578,17 @@ NB_MODULE(tech_comper, m) {
         .def_prop_ro("nodes",
                      [](const GraphPtr& g) {
                          nb::list l;
-                         for (graph::Node* n : g->graph.nodes()) l.append(wrap(g, n));
+                         for (graph::Node* n : g->graph().nodes()) l.append(wrap(g, n));
                          return l;
                      })
-        .def("__len__", [](const GraphPtr& g) { return g->graph.size(); })
-        .def("find", [](const GraphPtr& g, const std::string& name) { return wrap(g, g->graph.find(name)); }, "name"_a, "A node by name, or None")
-        .def("find_id", [](const GraphPtr& g, std::uint64_t id) { return wrap(g, g->graph.findById(id)); }, "id"_a, "A node by id, or None")
+        .def("__len__", [](const GraphPtr& g) { return g->graph().size(); })
+        .def("find", [](const GraphPtr& g, const std::string& name) { return wrap(g, g->graph().find(name)); }, "name"_a, "A node by name, or None")
+        .def("find_id", [](const GraphPtr& g, std::uint64_t id) { return wrap(g, g->graph().findById(id)); }, "id"_a, "A node by id, or None")
         .def(
             "remove",
             [](const GraphPtr& g, NodeRef& n) {
                 if (n.g != g) throw nb::value_error("the node belongs to another graph");
-                g->graph.remove(n.node());
+                g->graph().remove(n.node());
                 g->edited();
             },
             "node"_a, "Removes a node (disconnecting what reads it)")
@@ -551,24 +598,24 @@ NB_MODULE(tech_comper, m) {
                 if (node.g != g || (source && source->g != g)) throw nb::value_error("the nodes belong to another graph");
                 graph::Node& n = node.node();
                 const int i = inputOf(n, input);
-                if (!g->graph.connect(n, i, source ? &source->node() : nullptr)) throw nb::value_error("that connection would make a cycle");
+                if (!g->graph().connect(n, i, source ? &source->node() : nullptr)) throw nb::value_error("that connection would make a cycle");
                 g->edited();
             },
             "node"_a, "input"_a, "source"_a.none(), "Connects an input (name or index) to source (None disconnects)")
         .def(
             "save",
             [](const GraphPtr& g, const std::string& path) {
-                const std::string err = scene::saveFile(path, g->graph);
+                const std::string err = scene::saveFile(path, g->graph());
                 if (!err.empty()) throw std::runtime_error(err);
             },
             "path"_a, "Saves a .tcs scene")
-        .def("to_string", [](const GraphPtr& g) { return scene::save(g->graph); }, "The scene as .tcs text");
+        .def("to_string", [](const GraphPtr& g) { return scene::save(g->graph()); }, "The scene as .tcs text");
 
     m.def(
         "load_scene",
         [](const std::string& path) {
             auto g = std::make_shared<GraphHandle>();
-            const auto r = scene::loadFile(path, g->graph);
+            const auto r = scene::loadFile(path, g->graph());
             loaded(r, g);
             return std::make_tuple(g, uiDict(r.ui), r.warnings);
         },
@@ -577,7 +624,7 @@ NB_MODULE(tech_comper, m) {
         "scene_from_string",
         [](const std::string& text) {
             auto g = std::make_shared<GraphHandle>();
-            const auto r = scene::load(text, g->graph);
+            const auto r = scene::load(text, g->graph());
             loaded(r, g);
             return std::make_tuple(g, uiDict(r.ui), r.warnings);
         },
@@ -729,4 +776,25 @@ NB_MODULE(tech_comper, m) {
         "path"_a, "A config file or OCIO URI (ocio://default)");
     color.def("set_current", [](std::optional<ConfigPtr> c) { color::Config::setCurrent(c ? *c : nullptr); }, "config"_a.none(),
               "Use this config from now on (None: back to the default lookup)");
+
+    // --- The app (inside tech-comper only) ---
+    nb::module_ app = m.def_submodule("app", "The tech-comper app's open graph, selection, frame and viewer (scripts run inside the app)");
+    app.def("available", [] { return currentApp() != nullptr; }, "Running inside the app");
+    app.def("graph", &appGraph, "The open graph (the same Graph type; each script run is one undo step)");
+    app.def(
+        "selected",
+        [] {
+            GraphPtr g = appGraph();
+            nb::list l;
+            for (graph::Node* n : requireApp().selected()) l.append(wrap(g, n));
+            return l;
+        },
+        "The nodes selected in the node graph");
+    app.def("frame", [] { return requireApp().frame(); }, "The timeline's frame");
+    app.def("set_frame", [](double f) { requireApp().setFrame(f); }, "frame"_a);
+    app.def(
+        "view", [](std::optional<NodeRef> n) { requireApp().view(n ? &n->node() : nullptr); }, "node"_a.none(),
+        "Shows a node in the viewer (None: nothing)");
+    app.def("open", [](const NodeRef& n) { requireApp().open(&n.node()); }, "node"_a, "Opens a node's properties panel");
+    app.def("_write", [](const std::string& text, bool error) { requireApp().write(text, error); });
 }

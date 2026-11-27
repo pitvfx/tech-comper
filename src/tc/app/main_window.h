@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QMenu>
 #include <QString>
 
 
@@ -21,6 +22,7 @@ namespace tc::app {
 class NodeGraphScene;
 class NodeGraphView;
 class PropertiesBin;
+class ScriptEditorPanel;
 class Timeline;
 class ViewerPanel;
 
@@ -38,6 +40,16 @@ public:
     PropertiesBin* properties() const { return properties_; }
     ViewerPanel* viewer() const { return viewer_; }
     Timeline* timeline() const { return timeline_; }
+    ScriptEditorPanel* scriptEditor() const { return scriptEditor_; }
+
+    // Python (the Script Editor, Script > Run file, the startup script): runs `code` on the open
+    // graph as one undo step ("Script"); its output and errors go to the Script Editor. False on an
+    // error (what ran before the error stays, undoable).
+    bool runScript(const QString& code, const QString& from = "Script Editor");
+    bool runScriptFile(const QString& path);
+    // The startup script: $TC_STARTUP, else ~/.tech-comper/startup.py if it exists (the app's
+    // main() calls this once; not undoable). Returns the file run, or empty.
+    QString runStartupScript();
     // Undo and redo (Edit menu). A mouse press to its release is one step (a slider or node
     // drag); other edits are one step per event-loop turn.
     scene::History& history() { return *history_; }
@@ -90,6 +102,11 @@ private:
     PropertiesBin* properties_ = nullptr;
     ViewerPanel* viewer_ = nullptr;
     Timeline* timeline_ = nullptr;
+    ScriptEditorPanel* scriptEditor_ = nullptr;
+    QMenu* recentScripts_ = nullptr;
+    void updateRecentScripts();
+    struct PythonBridge;  // tc.app for scripts (python::App)
+    std::unique_ptr<PythonBridge> python_;
     QString file_;
     bool modified_ = false;
     bool loading_ = false;

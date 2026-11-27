@@ -8,6 +8,9 @@
 int main(int argc, char** argv) {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    // Settings of their own: tests never read or write the user's (Script Editor text, ...).
+    QApplication::setOrganizationName("tech-comper-tests");
+    QApplication::setApplicationName("tc_app_tests");
     // The built-in sRGB config, so displayed values are the exact sRGB curve whatever $OCIO says;
     // colour tests choose their config themselves.
     tc::color::Config::setCurrent(tc::color::Config::builtinSrgb());

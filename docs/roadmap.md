@@ -89,8 +89,10 @@ The sections below hold everything open, in no fixed order.
   label. The `.tcs` keeps connections by name (readable, editable by hand) and saves `"id"` next
   to each node; `tc-render --node` takes a name or an ID. Until then a rename breaks only
   references from outside the file (`--node`).
-- Done 2026-11-26: Python bindings (`tech_comper`, nanobind). Later: Python inside the app (a
-  console and Script > Run on the open graph, one undo step per run), type stubs
+- Done 2026-11-26: Python bindings (`tech_comper`, nanobind). Done 2026-11-27: Python inside
+  the app (Script Editor dock, Script > Run file, startup script, tc.app). Later there: running
+  scripts off the UI thread (a long script freezes the app), menu entries and callbacks
+  registered from Python, completion in the Script Editor. Later: type stubs
   (`nanobind_add_stub`) for editors, cancelling a render from Python (Ctrl+C mid-frame),
   wheels/packaging, knob callbacks or custom nodes written in Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).

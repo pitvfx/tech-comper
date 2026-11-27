@@ -1,0 +1,259 @@
+#include "tc/app/python_console.h"
+
+#include <QFontDatabase>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QScrollBar>
+#include <QSplitter>
+#include <QSyntaxHighlighter>
+#include <QTextCharFormat>
+#include <QVBoxLayout>
+
+#if defined(TC_HAVE_PYTHON)
+#include <Python.h>
+#endif
+#include "tc/python/embed.h"
+
+#if defined(TC_HAVE_PYTHON) && defined(__GNUC__)
+// The embedded interpreter lives until the process ends (it isn't finalised: nanobind modules
+// don't survive a restart), so LeakSanitizer (dev builds) would report Python's and the
+// module's objects at exit. They are the interpreter's, not leaks: suppressed (any allocation
+// with libpython or nanobind on its stack).
+extern "C" __attribute__((used, visibility("default"))) const char* __lsan_default_suppressions() {
+    return "leak:libpython\n"
+           "leak:nanobind\n";
+}
+#endif
+
+namespace tc::app {
+
+#if defined(TC_HAVE_PYTHON)
+namespace {
+
+// Python starts once per process and stays (nanobind modules don't survive a restart). The UI
+// thread holds the GIL only while a script runs.
+PyObject* mainDict = nullptr;
+
+void start() {
+    if (Py_IsInitialized()) return;
+    PyImport_AppendInittab("tech_comper", &PyInit_tech_comper);
+    Py_InitializeEx(0);  // no signal handlers: Ctrl+C stays the app's
+    // print() goes to the app's Script Editor (python::App::write), or the terminal without one.
+    PyRun_SimpleString(
+        "import sys as _sys, tech_comper as _tc\n"
+        "class _TcStream:\n"
+        "    def __init__(self, err, fallback):\n"
+        "        self._err, self._fallback = err, fallback\n"
+        "    def write(self, s):\n"
+        "        if _tc.app.available(): _tc.app._write(s, self._err)\n"
+        "        elif self._fallback: self._fallback.write(s)\n"
+        "        return len(s)\n"
+        "    def flush(self): pass\n"
+        "    def isatty(self): return False\n"
+        "_sys.stdout = _TcStream(False, _sys.__stdout__)\n"
+        "_sys.stderr = _TcStream(True, _sys.__stderr__)\n"
+        "del _TcStream\n");
+    PyObject* main = PyImport_AddModule("__main__");  // borrowed
+    mainDict = PyModule_GetDict(main);                // borrowed
+    PyEval_SaveThread();                              // the GIL is taken per run
+}
+
+}  // namespace
+#endif
+
+bool PythonRuntime::available() {
+#if defined(TC_HAVE_PYTHON)
+    return true;
+#else
+    return false;
+#endif
+}
+
+QString PythonRuntime::version() {
+#if defined(TC_HAVE_PYTHON)
+    return QString::fromLatin1(PY_VERSION);
+#else
+    return {};
+#endif
+}
+
+bool PythonRuntime::run(const QString& code, const QString& filename, python::App* app) {
+#if defined(TC_HAVE_PYTHON)
+    start();
+    const PyGILState_STATE gil = PyGILState_Ensure();
+    python::setApp(app);
+    const QByteArray src = code.toUtf8(), name = filename.toUtf8();
+    if (filename.endsWith(".py")) {
+        PyObject* f = PyUnicode_FromString(name.constData());
+        PyDict_SetItemString(mainDict, "__file__", f);
+        Py_XDECREF(f);
+    }
+    bool ok = true;
+    // A lone expression: evaluate and print its value (as the shell does); else run the code.
+    PyObject* compiled = Py_CompileString(src.constData(), name.constData(), Py_eval_input);
+    if (compiled) {
+        PyObject* value = PyEval_EvalCode(compiled, mainDict, mainDict);
+        if (!value) {
+            PyErr_Print();
+            ok = false;
+        } else if (value != Py_None) {
+            PyObject* builtins = PyEval_GetBuiltins();  // borrowed
+            PyObject* print = PyDict_GetItemString(builtins, "print");
+            PyObject* res = print ? PyObject_CallOneArg(print, value) : nullptr;
+            if (!res) PyErr_Print();
+            Py_XDECREF(res);
+        }
+        Py_XDECREF(value);
+        Py_DECREF(compiled);
+    } else {
+        PyErr_Clear();
+        compiled = Py_CompileString(src.constData(), name.constData(), Py_file_input);
+        PyObject* value = compiled ? PyEval_EvalCode(compiled, mainDict, mainDict) : nullptr;
+        if (!value) {
+            PyErr_Print();
+            ok = false;
+        }
+        Py_XDECREF(value);
+        Py_XDECREF(compiled);
+    }
+    if (filename.endsWith(".py")) PyDict_DelItemString(mainDict, "__file__");
+    PyErr_Clear();
+    PyGILState_Release(gil);
+    return ok;
+#else
+    (void)code, (void)filename;
+    if (app) app->write("Python isn't built into this app (TC_APP_PYTHON=OFF)\n", true);
+    return false;
+#endif
+}
+
+namespace {
+
+// Python colouring: keywords, builtins, strings, numbers, comments, decorators.
+class PythonHighlighter final : public QSyntaxHighlighter {
+public:
+    explicit PythonHighlighter(QTextDocument* doc) : QSyntaxHighlighter(doc) {
+        auto fmt = [](const char* colour, bool bold = false) {
+            QTextCharFormat f;
+            f.setForeground(QColor(colour));
+            if (bold) f.setFontWeight(QFont::Bold);
+            return f;
+        };
+        const QStringList kw = {"and", "as", "assert", "break", "class", "continue", "def", "del", "elif", "else", "except",
+                                "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
+                                "or", "pass", "raise", "return", "try", "while", "with", "yield", "None", "True", "False"};
+        rules_.push_back({QRegularExpression("\\b(" + kw.join('|') + ")\\b"), fmt("#c792ea", true)});
+        rules_.push_back({QRegularExpression("\\b(print|len|range|enumerate|zip|list|dict|set|tuple|str|int|float|isinstance|sorted|min|max|abs|sum)\\b"),
+                          fmt("#82aaff")});
+        rules_.push_back({QRegularExpression("\\b[0-9]+(\\.[0-9]*)?([eE][-+]?[0-9]+)?\\b"), fmt("#f78c6c")});
+        rules_.push_back({QRegularExpression("@\\w+"), fmt("#ffcb6b")});
+        rules_.push_back({QRegularExpression("\"[^\"\\\\]*(\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(\\\\.[^'\\\\]*)*'"), fmt("#c3e88d")});
+        rules_.push_back({QRegularExpression("#[^\n]*"), fmt("#697098")});
+    }
+
+protected:
+    void highlightBlock(const QString& text) override {
+        for (const Rule& r : rules_) {
+            auto it = r.re.globalMatch(text);
+            while (it.hasNext()) {
+                const auto m = it.next();
+                setFormat(int(m.capturedStart()), int(m.capturedLength()), r.format);
+            }
+        }
+    }
+
+private:
+    struct Rule {
+        QRegularExpression re;
+        QTextCharFormat format;
+    };
+    std::vector<Rule> rules_;
+};
+
+}  // namespace
+
+ScriptEditorPanel::ScriptEditorPanel(QWidget* parent) : QWidget(parent) {
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(4, 4, 4, 4);
+    auto* split = new QSplitter(Qt::Vertical);
+    output_ = new QPlainTextEdit;
+    output_->setObjectName("scriptOutput");
+    output_->setReadOnly(true);
+    output_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    output_->setMaximumBlockCount(20000);
+    input_ = new QPlainTextEdit;
+    input_->setObjectName("scriptInput");
+    input_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    input_->setTabStopDistance(4 * QFontMetricsF(input_->font()).horizontalAdvance(' '));
+    input_->setPlaceholderText("import tech_comper as tc\ng = tc.app.graph()\n...   (Ctrl+Enter runs; the selection if there is one)");
+    input_->installEventFilter(this);
+    new PythonHighlighter(input_->document());
+    split->addWidget(output_);
+    split->addWidget(input_);
+    split->setStretchFactor(0, 1);
+    split->setStretchFactor(1, 1);
+    layout->addWidget(split, 1);
+    auto* bar = new QHBoxLayout;
+    auto* info = new QLabel(PythonRuntime::available() ? QString("Python %1 · tech_comper as tc · tc.app.graph()").arg(PythonRuntime::version())
+                                                       : QString("Python isn't built into this app (TC_APP_PYTHON=OFF)"));
+    info->setStyleSheet("color: #8a8f99;");
+    bar->addWidget(info, 1);
+    auto* clear = new QPushButton("Clear");
+    auto* run = new QPushButton("Run");
+    run->setObjectName("runScript");
+    run->setToolTip("Run the script, or its selection (Ctrl+Enter)");
+    run->setEnabled(PythonRuntime::available());
+    bar->addWidget(clear);
+    bar->addWidget(run);
+    layout->addLayout(bar);
+    connect(clear, &QPushButton::clicked, output_, &QPlainTextEdit::clear);
+    connect(run, &QPushButton::clicked, this, [this] { Q_EMIT runRequested(code()); });
+}
+
+bool ScriptEditorPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == input_ && event->type() == QEvent::KeyPress) {
+        auto* k = static_cast<QKeyEvent*>(event);
+        if ((k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) && (k->modifiers() & Qt::ControlModifier)) {
+            if (PythonRuntime::available()) Q_EMIT runRequested(code());
+            return true;
+        }
+        if (k->key() == Qt::Key_Tab && !(k->modifiers() & Qt::ControlModifier)) {  // four spaces
+            input_->insertPlainText("    ");
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+QString ScriptEditorPanel::code() const {
+    const QString sel = input_->textCursor().selectedText();
+    if (!sel.isEmpty()) return QString(sel).replace(QChar(0x2029), '\n');  // paragraph separators
+    return input_->toPlainText();
+}
+
+void ScriptEditorPanel::append(const QString& text, bool error) {
+    QTextCursor c(output_->document());
+    c.movePosition(QTextCursor::End);
+    QTextCharFormat f;
+    f.setForeground(error ? QColor(235, 100, 90) : QColor(220, 220, 225));
+    c.insertText(text, f);
+    output_->verticalScrollBar()->setValue(output_->verticalScrollBar()->maximum());
+}
+
+void ScriptEditorPanel::echo(const QString& code, const QString& from) {
+    QTextCursor c(output_->document());
+    c.movePosition(QTextCursor::End);
+    if (!output_->document()->isEmpty() && !output_->toPlainText().endsWith('\n')) c.insertText("\n");
+    QTextCharFormat f;
+    f.setForeground(QColor(120, 125, 140));
+    QString shown = code;
+    if (shown.count('\n') > 12) shown = shown.section('\n', 0, 11) + "\n...";
+    c.insertText("# " + from + "\n" + shown + (shown.endsWith('\n') ? "" : "\n"), f);
+    output_->verticalScrollBar()->setValue(output_->verticalScrollBar()->maximum());
+}
+
+}  // namespace tc::app

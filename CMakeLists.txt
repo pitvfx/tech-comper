@@ -9,6 +9,7 @@ option(TC_ENABLE_THREADS "Render tiles in parallel with oneTBB (vcpkg feature: t
 option(TC_ENABLE_COLOR "Colour management with OpenColorIO >= 2.1 (vcpkg feature: color; or scripts/build-ocio.sh)" ON)
 option(TC_BUILD_APP "Build the Qt 6 application (vcpkg feature: app)" OFF)
 option(TC_BUILD_PYTHON "Build the tech_comper Python module (nanobind, fetched)" OFF)
+option(TC_APP_PYTHON "Embed Python in the app (Script Editor, Run file, startup script; needs libpython)" ON)
 option(TC_SANITIZE "Enable ASan + UBSan (GCC/Clang only)" OFF)
 option(TC_NATIVE_ARCH "Optimise for the build machine's CPU (-march=native); binaries may not run on other CPUs" OFF)
 
@@ -108,7 +109,21 @@ if(TC_BUILD_PYTHON)
     message(FATAL_ERROR "TC_BUILD_PYTHON with TC_SANITIZE: an ASan module can't be imported into a plain Python; "
                         "build the module in release / release-native (it is on there)")
   endif()
-  find_package(Python 3.9 COMPONENTS Interpreter Development.Module REQUIRED)
+endif()
+set(_tc_embed_python OFF)
+if(TC_BUILD_APP AND TC_APP_PYTHON)
+  set(_tc_embed_python ON)
+endif()
+if(TC_BUILD_PYTHON OR _tc_embed_python)
+  set(_py_components Interpreter Development.Module)
+  if(_tc_embed_python)
+    list(APPEND _py_components Development.Embed)
+  endif()
+  find_package(Python 3.9 COMPONENTS ${_py_components})
+  if(NOT Python_FOUND)
+    message(FATAL_ERROR "Python >= 3.9 with its development files is needed for TC_BUILD_PYTHON / the app's TC_APP_PYTHON "
+                        "(Ubuntu: python3-dev); build without with -DTC_BUILD_PYTHON=OFF -DTC_APP_PYTHON=OFF")
+  endif()
   include(FetchContent)
   FetchContent_Declare(nanobind
     GIT_REPOSITORY https://github.com/wjakob/nanobind.git

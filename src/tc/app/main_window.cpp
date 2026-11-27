@@ -8,6 +8,10 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QDockWidget>
+#include <QPlainTextEdit>
+#include <QSettings>
+#include <QFile>
+#include <QDir>
 #include <QEventLoop>
 #include <QKeySequence>
 #include <QLabel>
@@ -26,6 +30,8 @@
 #include "tc/app/node_item.h"
 #include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
+#include "tc/app/python_console.h"
+#include "tc/python/embed.h"
 #include "tc/app/timeline.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
@@ -165,12 +171,39 @@ MainWindow::MainWindow(QWidget* parent)
     render->addAction("Render &selected Writes", this, &MainWindow::renderSelected, QKeySequence(Qt::Key_F7));
     render->addAction("Render &all Writes", this, &MainWindow::renderAll, QKeySequence(Qt::SHIFT | Qt::Key_F7));
 #endif
+    // Python: the Script Editor (tabbed with the properties) and Script > Run file.
+    scriptEditor_ = new ScriptEditorPanel;
+    auto* scriptDock = new QDockWidget("Script Editor", this);
+    scriptDock->setObjectName("scriptEditor");
+    scriptDock->setWidget(scriptEditor_);
+    addDockWidget(Qt::RightDockWidgetArea, scriptDock);
+    tabifyDockWidget(dock, scriptDock);
+    dock->raise();
+    connect(scriptEditor_, &ScriptEditorPanel::runRequested, this, [this](const QString& code) { runScript(code); });
+    {
+        const QSettings settings;
+        scriptEditor_->input()->setPlainText(settings.value("scriptEditor/text").toString());
+    }
+    QMenu* script = menuBar()->addMenu("&Script");
+    script->addAction("&Run file...", this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, "Run Python script", QString(), "Python (*.py);;All files (*)");
+        if (!path.isEmpty()) runScriptFile(path);
+    });
+    recentScripts_ = script->addMenu("Run &recent");
+    updateRecentScripts();
+    script->addSeparator();
+    script->addAction("Show the &Script Editor", this, [scriptDock] {
+        scriptDock->show();
+        scriptDock->raise();
+    });
+    script->setEnabled(PythonRuntime::available());
     QMenu* viewMenu = menuBar()->addMenu("&View");
     viewMenu->addAction("&View selected node\t1", this, &MainWindow::viewSelected);  // the key: in the graph view
     viewMenu->addAction("&Close all properties", properties_, &PropertiesBin::closeAll);
     viewMenu->addSeparator();
     viewMenu->addAction("&Frame all", this, [this] { view_->frameNodes(false); });
     viewMenu->addAction(dock->toggleViewAction());
+    viewMenu->addAction(scriptDock->toggleViewAction());
 
     loading_ = true;
     history_->setEnabled(false);
@@ -425,7 +458,85 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     else event->ignore();
 }
 
+// tc.app for scripts: this window's graph, selection, frame, viewer and Script Editor.
+struct MainWindow::PythonBridge final : python::App {
+    MainWindow& w;
+    explicit PythonBridge(MainWindow& window) : w(window) {}
+    graph::Graph& graph() override { return *w.graph_; }
+    std::vector<graph::Node*> selected() override {
+        std::vector<graph::Node*> out;
+        for (QGraphicsItem* i : w.scene_->selectedItems())
+            if (i->type() == NodeItem::Type) out.push_back(&static_cast<NodeItem*>(i)->node());
+        return out;
+    }
+    double frame() override { return w.timeline_->frame(); }
+    void setFrame(double f) override { w.timeline_->setFrame(int(std::lround(f))); }
+    void view(graph::Node* n) override { w.viewer_->showNode(n); }
+    void open(graph::Node* n) override { w.properties_->open(n); }
+    void write(const std::string& text, bool error) override { w.scriptEditor_->append(QString::fromStdString(text), error); }
+};
+
+bool MainWindow::runScript(const QString& code, const QString& from) {
+    if (!python_) python_ = std::make_unique<PythonBridge>(*this);
+    scriptEditor_->echo(code, from);
+    history_->begin("Script");  // the whole run is one undo step
+    const bool ok = PythonRuntime::run(code, from, python_.get());
+    history_->end();
+    return ok;
+}
+
+bool MainWindow::runScriptFile(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        scriptEditor_->append(QString("can't read %1\n").arg(path), true);
+        return false;
+    }
+    QSettings settings;
+    QStringList recent = settings.value("scriptEditor/recent").toStringList();
+    recent.removeAll(path);
+    recent.prepend(path);
+    while (recent.size() > 8) recent.removeLast();
+    settings.setValue("scriptEditor/recent", recent);
+    updateRecentScripts();
+    return runScript(QString::fromUtf8(f.readAll()), path);
+}
+
+void MainWindow::updateRecentScripts() {
+    recentScripts_->clear();
+    const QStringList recent = QSettings().value("scriptEditor/recent").toStringList();
+    for (const QString& p : recent) recentScripts_->addAction(p, this, [this, p] { runScriptFile(p); });
+    recentScripts_->setEnabled(!recent.isEmpty());
+}
+
+QString MainWindow::runStartupScript() {
+    QString path = qEnvironmentVariable("TC_STARTUP");
+    if (path.isEmpty()) {
+        path = QDir::homePath() + "/.tech-comper/startup.py";
+        if (!QFileInfo::exists(path)) return {};
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        scriptEditor_->append(QString("the startup script %1 can't be read\n").arg(path), true);
+        return path;
+    }
+    if (!python_) python_ = std::make_unique<PythonBridge>(*this);
+    scriptEditor_->echo(QString("# (%1 lines)").arg(QString::fromUtf8(f.peek(1 << 20)).count('\n') + 1), "startup: " + path);
+    loading_ = true;
+    history_->setEnabled(false);
+    PythonRuntime::run(QString::fromUtf8(f.readAll()), path, python_.get());
+    history_->setEnabled(true);
+    history_->clear();
+    loading_ = false;
+    return path;
+}
+
 MainWindow::~MainWindow() {
+    QSettings().setValue("scriptEditor/text", scriptEditor_->input()->toPlainText());
+    // Scripts' handles to this graph raise from now on; tc.app has no app until the next run.
+#if defined(TC_HAVE_PYTHON)
+    python::forgetGraph(graph_.get());
+    if (python_ && python::app() == python_.get()) python::setApp(nullptr);
+#endif
     // Items, panels and the viewer reference graph nodes (the viewer also pins cached tiles):
     // they go before the graph and the cache. The viewer's render stops first.
     qApp->removeEventFilter(this);

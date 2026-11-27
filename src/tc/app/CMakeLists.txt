@@ -11,6 +11,7 @@ add_library(tc_app_ui STATIC
   node_item.cpp
   properties_bin.cpp
   properties_panel.cpp
+  python_console.cpp
   script_editor.cpp
   theme.cpp
   timeline.cpp
@@ -27,6 +28,21 @@ if(TC_ENABLE_IO)
   target_compile_definitions(tc_app_ui PUBLIC TC_HAVE_IO=1)
 endif()
 tc_target_warnings(tc_app_ui)
+if(TC_APP_PYTHON)
+  # Embedded Python: the tech_comper module compiled into the app (registered before Python
+  # starts), nanobind built as a static library, libpython linked.
+  if(NOT TARGET nanobind-static)
+    nanobind_build_library(nanobind-static)
+  endif()
+  add_library(tc_python_embedded STATIC ${PROJECT_SOURCE_DIR}/src/tc/python/module.cpp)
+  target_link_libraries(tc_python_embedded PUBLIC nanobind-static Python::Python tc::nodes tc::render tc::scene tc::color tc::expr)
+  if(TC_ENABLE_IO)
+    target_link_libraries(tc_python_embedded PUBLIC tc::io)
+    target_compile_definitions(tc_python_embedded PRIVATE TC_HAVE_IO=1)
+  endif()
+  target_link_libraries(tc_app_ui PUBLIC tc_python_embedded)
+  target_compile_definitions(tc_app_ui PUBLIC TC_HAVE_PYTHON=1)
+endif()
 
 add_executable(tech-comper main.cpp)
 target_link_libraries(tech-comper PRIVATE tc::app_ui)
