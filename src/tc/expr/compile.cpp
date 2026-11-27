@@ -245,6 +245,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->function = lower(ast, full);
     analyzeUniformity(p->function);
     analyzeRanges(p->function);
+    analyzeHoisting(p->function);
     p->access = analyzeAccess(p->function, full.numInputs());
     p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)

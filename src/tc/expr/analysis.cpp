@@ -1,6 +1,7 @@
 #include "tc/expr/analysis.h"
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <set>
 #include <map>
@@ -565,4 +566,182 @@ void analyzeRanges(Function& f) {
         }
 }
 
+namespace {
+
+// A rough cost per instruction (components count): what hoisting saves per pixel and iteration.
+int hoistCost(const Function& f, const Inst& I) {
+    const int n = std::max(1, I.type.components());
+    switch (I.op) {
+    case Op::Call: {
+        const auto fn = static_cast<BuiltinFn>(I.imm);
+        switch (fn) {
+        case BuiltinFn::Sin: case BuiltinFn::Cos: case BuiltinFn::Tan: case BuiltinFn::Exp: case BuiltinFn::Log:
+        case BuiltinFn::Pow: case BuiltinFn::Atan2: case BuiltinFn::Noise: case BuiltinFn::Fbm: case BuiltinFn::ColorCall:
+        case BuiltinFn::Inverse:
+            return 25 * n;
+        case BuiltinFn::Sqrt: case BuiltinFn::Normalize: case BuiltinFn::Length: return 8 * n;
+        default: return 2 * n;
+        }
+    }
+    case Op::Div: case Op::Mod: return 8 * n;
+    case Op::MatMat: return f[I.operands[0]].type.rows * n;
+    case Op::MatVec: case Op::VecMat: return 2 * f[I.operands[1]].type.components() * n;
+    case Op::Uniform: return 0;  // a load either way
+    default: return n;
+    }
+}
+
+}  // namespace
+
+void analyzeHoisting(Function& f) {
+    f.hoisted.clear();
+    const std::size_t nb = f.blocks.size();
+    if (nb == 0) return;
+    const std::vector<BlockId> idom = dominators(f);
+    auto dominates = [&](BlockId a, BlockId b) {
+        for (;;) {
+            if (b == a) return true;
+            if (b == 0 || idom[b] == kNone) return false;
+            b = idom[b];
+        }
+    };
+    // Natural loops (header -> body blocks), and each block's innermost loop.
+    std::vector<Loop> loops;
+    for (BlockId b = 0; b < nb; ++b)
+        for (BlockId h : f.successors(b)) {
+            if (!dominates(h, b)) continue;
+            auto it = std::find_if(loops.begin(), loops.end(), [&](const Loop& l) { return l.header == h; });
+            if (it == loops.end()) {
+                loops.push_back({h, std::vector<bool>(nb, false)});
+                it = loops.end() - 1;
+                it->body[h] = true;
+            }
+            std::vector<BlockId> stack;
+            if (!it->body[b]) {
+                it->body[b] = true;
+                stack.push_back(b);
+            }
+            while (!stack.empty()) {
+                const BlockId x = stack.back();
+                stack.pop_back();
+                for (BlockId p : f.blocks[x].preds)
+                    if (!it->body[p]) {
+                        it->body[p] = true;
+                        stack.push_back(p);
+                    }
+            }
+        }
+    auto size = [](const Loop& l) { return std::count(l.body.begin(), l.body.end(), true); };
+    std::vector<int> innermost(nb, -1);
+    for (std::size_t k = 0; k < loops.size(); ++k)
+        for (BlockId b = 0; b < nb; ++b)
+            if (loops[k].body[b] && (innermost[b] < 0 || size(loops[k]) < size(loops[static_cast<std::size_t>(innermost[b])])))
+                innermost[b] = static_cast<int>(k);
+    // What the JIT computes once per call: entry-block uniform values (and constants).
+    // ... and values computable from those alone (pure, uniform, no phi or read on the way: a
+    // loop bound `frame + n` recomputed in the header); the JIT computes them in its prologue.
+    std::vector<signed char> computable(f.insts.size(), -1);
+    std::function<bool(ValueId)> inPrologue = [&](ValueId v) -> bool {
+        if (computable[v] >= 0) return computable[v] != 0;
+        const Inst& I = f[v];
+        bool ok = I.uniform && I.op != Op::Phi && !isTerminator(I.op) && I.op != Op::Sample && I.op != Op::Splat;
+        if (ok && I.block != 0)
+            for (ValueId o : I.operands) ok = ok && inPrologue(o);
+        computable[v] = ok ? 1 : 0;
+        return ok;
+    };
+    auto constInt = [&](ValueId v) -> std::optional<std::int64_t> {
+        const Inst& I = f[v];
+        if (I.op != Op::Const || I.type != Type::intType()) return std::nullopt;
+        return static_cast<std::int64_t>(f.constants[static_cast<std::size_t>(I.imm)]);
+    };
+    // Uses, to find roots.
+    std::vector<std::vector<ValueId>> users(f.insts.size());
+    for (ValueId v = 0; v < f.insts.size(); ++v)
+        for (ValueId o : f[v].operands) users[o].push_back(v);
+
+    for (std::size_t li = 0; li < loops.size(); ++li) {
+        const Loop& L = loops[li];
+        const BlockId h = L.header;
+        const Block& H = f.blocks[h];
+        // The counter: a uniform int header phi (init from outside, back = phi +- 1 inside).
+        const Inst& T = f.terminator(h);
+        if (T.op != Op::CondBr) continue;
+        for (ValueId p : H.insts) {
+            const Inst& P = f[p];
+            if (P.op != Op::Phi || !P.uniform || P.type != Type::intType() || P.operands.size() != 2 || H.preds.size() != 2) continue;
+            const int backSlot = L.body[H.preds[0]] ? 0 : 1;
+            if (L.body[H.preds[1 - backSlot]] || !L.body[H.preds[backSlot]]) continue;
+            const ValueId init = P.operands[static_cast<std::size_t>(1 - backSlot)], back = P.operands[static_cast<std::size_t>(backSlot)];
+            if (!inPrologue(init)) continue;
+            const Inst& Bk = f[back];
+            std::optional<std::int64_t> step;
+            if (Bk.op == Op::Add && Bk.operands[0] == p) step = constInt(Bk.operands[1]);
+            else if (Bk.op == Op::Add && Bk.operands[1] == p) step = constInt(Bk.operands[0]);
+            else if (Bk.op == Op::Sub && Bk.operands[0] == p) {
+                step = constInt(Bk.operands[1]);
+                if (step) step = -*step;
+            }
+            if (!step || (*step != 1 && *step != -1)) continue;
+            // The header's test: cmp(p, bound) or cmp(bound, p), bound computed once per call.
+            const Inst& C = f[T.operands[0]];
+            if (C.op != Op::Lt && C.op != Op::Le && C.op != Op::Gt && C.op != Op::Ge && C.op != Op::Ne) continue;
+            if (C.block != h) continue;
+            const bool left = C.operands[0] == p;
+            if (!left && C.operands[1] != p) continue;
+            const ValueId bound = C.operands[left ? 1 : 0];
+            if (!inPrologue(bound)) continue;
+            const bool stayTrue = L.body[T.target[0]] && T.target[0] != h;
+            const bool stayFalse = L.body[T.target[1]] && T.target[1] != h;
+            if (stayTrue == stayFalse) continue;
+            const BlockId stay = stayTrue ? T.target[0] : T.target[1];
+            // Hoistable: in this loop (not a nested one), past the test (blocks the staying edge
+            // dominates), uniform, pure, operands hoistable / the counter / computed once.
+            std::vector<char> hoist(f.insts.size(), 0);
+            std::vector<ValueId> insts;
+            for (BlockId b = 0; b < nb; ++b) {  // RPO: definitions before uses
+                if (!L.body[b] || b == h || innermost[b] != static_cast<int>(li) || !dominates(stay, b)) continue;
+                for (ValueId v : f.blocks[b].insts) {
+                    const Inst& I = f[v];
+                    if (!I.uniform || v == back || I.op == Op::Phi || I.op == Op::Sample || I.op == Op::Splat || isTerminator(I.op)) continue;
+                    if (I.op == Op::Const || I.op == Op::Builtin) continue;
+                    bool ok = true;
+                    for (ValueId o : I.operands) ok = ok && (o == p || hoist[o] || inPrologue(o));
+                    if (!ok) continue;
+                    hoist[v] = 1;
+                    insts.push_back(v);
+                }
+            }
+            if (insts.empty()) continue;
+            // Roots: hoisted values used by anything that isn't hoisted (or by phis).
+            std::vector<ValueId> roots;
+            int saved = 0, rootComps = 0;
+            for (ValueId v : insts) {
+                saved += hoistCost(f, f[v]);
+                bool root = false;
+                for (ValueId u : users[v]) root = root || !hoist[u];
+                if (root) {
+                    roots.push_back(v);
+                    rootComps += f[v].type.components();
+                }
+            }
+            // Worth it: the work saved clearly exceeds the loads (one per root component).
+            if (roots.empty() || saved < 2 * rootComps + 16 || rootComps > 64) continue;
+            HoistedLoop hl;
+            hl.header = h;
+            hl.counter = p;
+            hl.init = init;
+            hl.bound = bound;
+            hl.test = T.operands[0];
+            hl.step = static_cast<int>(*step);
+            hl.stayOn = stayTrue;
+            hl.insts = std::move(insts);
+            hl.roots = std::move(roots);
+            f.hoisted.push_back(std::move(hl));
+            break;  // one counter per loop
+        }
+    }
+}
+
 }  // namespace tc::expr
+

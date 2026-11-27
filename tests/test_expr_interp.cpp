@@ -779,3 +779,89 @@ TEST_CASE("mat4 and dmat4: constructors, products, transpose, inverse (both back
     // Singular: 1 / 0 as the arithmetic says (here 0 * inf = NaN).
     CHECK(std::isnan(fx.at("mat3 s = mat3(1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 0.0);\nreturn vec4(inverse(s) * vec3(1.0), 1.0);", 0, 0, 0)));
 }
+
+TEST_CASE("Hoisting: per-iteration uniform work in a frame loop runs once per call, same bits", "[expr][interp][hoist]") {
+    Fixture fx;
+    HostInterface h{.inputs = {"A"}, .uniforms = {}};
+    h.uniforms = {{"angles", Type::vec(Scalar::Double, 3), 64}, {"n", Type::intType(), 0}};
+    UniformValues u(2);
+    for (int i = 0; i < 64; ++i)
+        for (double v : {10.0 + i, 20.0 - 0.5 * i, 3.0 * i}) u[0].push_back(v);
+    u[1] = {10.0};
+    // rotation() of a per-frame value, a division and a sqrt of uniforms: hoisted; the varying
+    // product stays in the loop. `continue` at the current frame, as the reprojection does.
+    const std::string src =
+        "dvec3 acc = dvec3(0.0);\n"
+        "for (int f = frame - n; f <= frame + n; f++) {\n"
+        "    if (f == frame) continue;\n"
+        "    int i = f - frame + n;\n"
+        "    dmat3 R = rotation(angles[i], xzy);\n"
+        "    double k = sqrt(double(i) + 1.0) / (double(n) + 0.5);\n"
+        "    acc += R * dvec3(double(x), double(y), 1.0) * k;\n"
+        "}\n"
+        "out = vec4(vec3(acc * 1e-3), 1.0);";
+    const CompileResult r = compile(src, h);
+    REQUIRE(r.ok());
+    REQUIRE(r.program->function.hoisted.size() == 1);
+    CHECK(r.program->function.hoisted[0].roots.size() >= 2);
+    (void)fx.run(src, Box2i{0, 0, 24, 9}, 10, {10}, h, u);  // the JIT's bits are the interpreter's
+    // Longer than a table holds: the general version runs (same bits).
+    u[1] = {31.0};
+    (void)fx.run(src, Box2i{0, 0, 8, 3}, 40, {40}, h, u);
+    // A counting-down loop, and one whose bound is a knob.
+    const std::string down = "dvec3 acc = dvec3(0.0);\nfor (int i = 2 * n; i >= 0; --i) acc += rotation(angles[i]) * dvec3(double(x), 1.0, double(y));\n"
+                             "out = vec4(vec3(acc * 1e-3), 1.0);";
+    u[1] = {10.0};
+    const CompileResult r2 = compile(down, h);
+    REQUIRE(r2.ok());
+    CHECK(r2.program->function.hoisted.size() == 1);
+    (void)fx.run(down, Box2i{0, 0, 16, 5}, 10, {10}, h, u);
+    // More iterations than a table holds (5000 > 8192 slots / 9): the general version runs.
+    const std::string many = "dvec3 acc = dvec3(0.0);\nfor (int i = 0; i < n * 500; i++) acc += rotation(angles[i % 64]) * dvec3(double(x), 1.0, 0.5);\n"
+                             "out = vec4(vec3(acc * 1e-4), 1.0);";
+    const CompileResult r3 = compile(many, h);
+    REQUIRE(r3.ok());
+    CHECK(r3.program->function.hoisted.size() == 1);
+    (void)fx.run(many, Box2i{0, 0, 3, 2}, 10, {10}, h, u);
+    // Cheap per-iteration work isn't worth a table.
+    const CompileResult cheap = compile("float s = 0.0;\nfor (int i = 0; i < n; i++) s += float(i) * 2.0 + float(x);\nout = vec4(s);", h);
+    REQUIRE(cheap.ok());
+    CHECK(cheap.program->function.hoisted.empty());
+}
+
+#include <catch2/benchmark/catch_benchmark.hpp>
+
+#include "tc/expr/jit.h"
+#include "tc/nodes/expression.h"
+
+TEST_CASE("Hoisting 1080p: rotation(angles@(f)) in a frame loop vs a host-derived camera", "[!benchmark][expr][hoist]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(1ull << 30);
+    tc::render::Evaluator ev(cache);
+    const Box2i hd{0, 0, 1920, 1080};
+    auto make = [&](const std::string& rot) {
+        auto& e = g.create<tc::nodes::Expression>();
+        e.setFormat(hd);
+        e.setFrameWindow(-10, 10);
+        REQUIRE(e.setSource("param dvec3 rot;\nparam camera cam;\nparam int gen;\ndvec3 acc = dvec3(0.0);\n"
+                            "for (int f = frame - 10; f <= frame + 10; f++) {\n    dmat3 R = " + rot + ";\n"
+                            "    acc += R * dvec3(double(x), double(y), 1.0);\n}\nout.rgb = vec3(acc * 1e-4);").empty());
+        for (int f : {0, 20}) {
+            e.setParamKey("rot", f, {10.0 + f, 20.0 + f, 30.0 + f}, tc::graph::Interp::Linear);
+            e.setParamKey("cam", f, {0, 0, 0, 10.0 + f, 20.0 + f, 30.0 + f, 50, 24.576, 1}, tc::graph::Interp::Linear);
+        }
+        if (e.program()->jit) std::printf("%-28s compile %.1f ms, hoisted loops %zu\n", rot.c_str(), e.program()->jit->compileMs, e.program()->function.hoisted.size());
+        return &e;
+    };
+    tc::nodes::Expression* lit = make("rotation(rot@(f), xzy)");
+    tc::nodes::Expression* knob = make("cam@(f).rotation");
+    int gen = 0;
+    BENCHMARK("rotation(rot@(f)) in the loop, all threads") {
+        lit->setParam("gen", {double(++gen)});
+        return ev.readRegion(lit, {10.0}, hd).byteSize();
+    };
+    BENCHMARK("cam@(f).rotation (host-derived), all threads") {
+        knob->setParam("gen", {double(++gen)});
+        return ev.readRegion(knob, {10.0}, hd).byteSize();
+    };
+}

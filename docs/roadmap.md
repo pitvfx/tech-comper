@@ -56,17 +56,19 @@ The sections below hold everything open, in no fixed order.
   counters inside their body are within the test): `int r = min(int(coc), K)` blurs go from
   the unproven path to windows (1080p: 412 -> 170 ms on 1 thread, 88 -> 29 on 12). Later:
   plan B for shapes the analysis can't follow (a declared maximum, `input plate max 20;`),
-  windows for filtered (real-position) reads, ranges through `%` and `/` by constants.
-- Neighbourhood reads, next: SIMD across x for windowed reads (the strict addition order makes
-  scalar code latency-bound: 9x9 blur 137 ms on 1 thread vs a 120 ms scalar bound); windows for
-  filtered reads with bounded footprints; ranges for loops whose counter changes in the body.
+  ranges through `%` and `/` by constants (windows for filtered reads: done 2026-11-27).
+- Neighbourhood reads, next: SIMD across x for windowed reads (tried 2026-11-27, see below:
+  faster on 1 thread only); ranges for loops whose counter changes in the body.
 - Done 2026-11-26: background rendering with cancellation. Later: priorities (interactive over
   prefetch), cancel checks inside long single-thread scatters, the coarse preview passing its
   step upstream (today an upstream gather still renders at full resolution for it).
-- Per-frame hoisting: compute values that depend only on the frame loop counter and uniforms
-  (camera math inside `for (f ...)`) once per call, not per pixel.
-- Flat-frame caching for read-heavy scripts: measured target 1.55x on the reprojection
-  (tiled reads 729 ms vs flat frames 469 ms, scalar, 1 thread); costs memory.
+- Done 2026-11-27: per-frame hoisting (uniform work in loops over a uniform counter computed
+  once per call into a table: `rotation(rot@(f))` in a 21-frame loop 381 -> 18.8 ms at 1080p).
+  Later: nested hoisted loops, steps other than +-1, a heap table instead of the general version
+  for long loops.
+- Tried 2026-11-27, not kept: flat-frame caching. The scalar C++ target (1.55x) didn't carry over
+  to the JIT: flat copies plus row-table-free reads gave 0-4% on the reprojection for ~380 MB of
+  copies at 720p.
 - Done 2026-11-26: prefetch of the timeline range (display images as viewed). Later: several
   frames in flight at once for light kernels (memory-bound, one frame doesn't fill 12 threads),
   prefetching tiles only so a pan or zoom after it is cheap too, a separate memory budget for
@@ -104,8 +106,7 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
   Done 2026-11-26: a baked 129^3 LUT for heavy display transforms (ACES 1.0 SDR at 960x540:
   12 -> 3 ms; Exact checkbox). Later: a GPU viewer (OCIO's GPU shaders: exact and fast), a
-  smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error), looks (OCIO looks, CDLs); `colorspace()`
-  conversions inside scripts; a per-scene config; un-premultiplying before colour conversions of
+  smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error); a per-scene config; un-premultiplying before colour conversions of
   images with alpha.
 - Multi-part EXR, deep data.
 

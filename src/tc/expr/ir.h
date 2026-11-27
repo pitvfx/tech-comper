@@ -114,7 +114,24 @@ struct BoundContext {
 // Evaluates bounds[e]; nullopt if any step leaves +-2^30 (the bound is then not used).
 std::optional<std::int64_t> evaluate(const std::vector<BoundExpr>& bounds, int e, const BoundContext& ctx);
 
+// A loop whose uniform per-iteration work (values that depend only on its uniform counter and on
+// values the call computes once) the JIT computes once per call, before the pixel loop, into a
+// table indexed by the iteration (analyzeHoisting). The counter starts at `init` (an entry-block
+// uniform, or computable from those: the JIT computes such values in its prologue), steps by `step`
+// (+1 or -1) and stays in the loop while `cmp(counter, bound)` (or, when
+// !counterLeft, `cmp(bound, counter)`) is `stayOn`.
+struct HoistedLoop {
+    BlockId header = kNone;
+    ValueId counter = kNone, init = kNone, bound = kNone, test = kNone;
+    int step = 1;
+    bool stayOn = true;
+    // Hoisted instructions, in an order where operands come first; roots are those used by code
+    // that stays in the loop (their values are what the table holds).
+    std::vector<ValueId> insts, roots;
+};
+
 struct Function {
+    std::vector<HoistedLoop> hoisted;  // analyzeHoisting
     std::vector<Inst> insts;
     std::vector<Block> blocks;  // blocks[0] is the entry; after lowering, in reverse post-order
     std::vector<double> constants;  // component values (ints and floats stored exactly)
