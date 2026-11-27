@@ -842,4 +842,32 @@ NB_MODULE(tech_comper, m) {
         "Shows a node in the viewer (None: nothing)");
     app.def("open", [](const NodeRef& n) { requireApp().open(&n.node()); }, "node"_a, "Opens a node's properties panel");
     app.def("_write", [](const std::string& text, bool error) { requireApp().write(text, error); });
+    app.def(
+        "add_menu",
+        [](const std::string& path, nb::callable fn, std::optional<std::string> shortcut) {
+            // The callable lives as long as the menu entry; dropped with the GIL held.
+            std::shared_ptr<PyObject> holder(fn.release().ptr(), [](PyObject* p) {
+                nb::gil_scoped_acquire gil;
+                Py_DECREF(p);
+            });
+            auto run = [holder]() -> bool {
+                nb::gil_scoped_acquire gil;
+                try {
+                    nb::handle(holder.get())();
+                    return true;
+                } catch (nb::python_error& e) {
+                    e.restore();
+                    PyErr_Print();
+                    return false;
+                }
+            };
+            const std::string error = requireApp().addMenu(path, shortcut.value_or(""), std::move(run));
+            if (!error.empty()) throw nb::value_error(error.c_str());
+        },
+        "path"_a, "fn"_a, "shortcut"_a = nb::none(),
+        "Adds a menu entry ('Tools/My tool') that calls fn() (each call one undo step, cancellable), with an optional shortcut "
+        "('Ctrl+Shift+T'); replaces an entry with the same path");
+    app.def(
+        "remove_menu", [](const std::string& path) { return requireApp().removeMenu(path); }, "path"_a,
+        "Removes a menu entry a script added (False if there is none)");
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,12 @@ public:
     virtual void view(graph::Node* node) = 0;  // show in the viewer (null: nothing)
     virtual void open(graph::Node* node) = 0;  // open its properties panel
     virtual void write(const std::string& text, bool error) = 0;  // sys.stdout / sys.stderr
+    // A menu entry ("Tools/My tool": menus, then the entry) that calls `run` (the module's wrapper
+    // of a Python callable: false when it raised, after printing the traceback), with an optional
+    // shortcut ("Ctrl+Shift+T"). Replaces an entry with the same path. An error message, or empty.
+    virtual std::string addMenu(const std::string& path, const std::string& shortcut, std::function<bool()> run) = 0;
+    // False if no script added that entry.
+    virtual bool removeMenu(const std::string& path) = 0;
 };
 
 // The app scripts run in (null: none: tc.app functions then raise). Call with the GIL held or

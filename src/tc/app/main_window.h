@@ -6,7 +6,11 @@
 #include <QPointF>
 #include <QString>
 
+#include <atomic>
+#include <functional>
+#include <map>
 #include <memory>
+#include <set>
 #include <optional>
 #include <vector>
 
@@ -14,6 +18,9 @@
 #include "tc/render/evaluator.h"
 #include "tc/render/tile_cache.h"
 #include "tc/scene/history.h"
+
+class QLabel;
+class QPushButton;
 
 namespace tc::io {
 class Write;
@@ -53,6 +60,15 @@ public:
     // graph as one undo step ("Script"); its output and errors go to the Script Editor. False on an
     // error (what ran before the error stays, undoable).
     bool runScript(const QString& code, const QString& from = "Script Editor");
+    // While Python runs (scripts, script menu entries), the app stays responsive: events are
+    // processed about every 50 ms (renders arrive), a "Running script... Cancel" bar shows after
+    // 300 ms, and input other than its Cancel button (or Escape, which cancels too) is held back.
+    // Cancel raises KeyboardInterrupt in the script. One run at a time.
+    bool scriptRunning() const { return scriptRunning_; }
+    void cancelScript() { scriptCancel_ = true; }
+    QWidget* scriptBar() const { return scriptBar_; }
+    // Menu entries scripts added (tc.app.add_menu): path -> action.
+    QAction* scriptMenuAction(const QString& path) const;
     bool runScriptFile(const QString& path);
     // The startup script: $TC_STARTUP, else ~/.tech-comper/startup.py if it exists (the app's
     // main() calls this once; not undoable). Returns the file run, or empty.
@@ -130,6 +146,17 @@ private:
     void updateRecentScripts();
     struct PythonBridge;  // tc.app for scripts (python::App)
     std::unique_ptr<PythonBridge> python_;
+    // One Python run as one undo step (`label`), responsive and cancellable (see scriptRunning).
+    bool runPython(const QString& label, const std::function<bool(const void* control)>& body);
+    std::string addScriptMenu(const std::string& path, const std::string& shortcut, std::function<bool()> run);
+    bool removeScriptMenu(const std::string& path);
+    QWidget* scriptBar_ = nullptr;
+    QLabel* scriptBarLabel_ = nullptr;
+    QPushButton* cancelScript_ = nullptr;
+    std::atomic<bool> scriptCancel_{false};
+    bool scriptRunning_ = false;
+    std::map<std::string, QAction*> scriptMenus_;
+    std::set<QMenu*> scriptMenuMenus_;  // menus made for script entries (removed when empty)
     QString file_;
     bool modified_ = false;
     bool loading_ = false;

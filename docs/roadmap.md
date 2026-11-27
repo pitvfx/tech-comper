@@ -92,9 +92,10 @@ The sections below hold everything open, in no fixed order.
   to each node; `tc-render --node` takes a name or an ID. Until then a rename breaks only
   references from outside the file (`--node`).
 - Done 2026-11-26: Python bindings (`tech_comper`, nanobind). Done 2026-11-27: Python inside
-  the app (Script Editor dock, Script > Run file, startup script, tc.app). Later there: running
-  scripts off the UI thread (a long script freezes the app), menu entries and callbacks
-  registered from Python, completion in the Script Editor. Later: type stubs
+  the app (Script Editor dock, Script > Run file, startup script, tc.app); long scripts keep
+  the app responsive with a Cancel bar, and tc.app.add_menu registers menu entries. Later
+  there: callbacks on graph events, completion in the Script Editor, cancelling C calls
+  (renders) from the bar. Later: type stubs
   (`nanobind_add_stub`) for editors, cancelling a render from Python (Ctrl+C mid-frame),
   wheels/packaging, knob callbacks or custom nodes written in Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
