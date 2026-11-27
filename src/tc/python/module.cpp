@@ -556,9 +556,23 @@ NB_MODULE(tech_comper, m) {
                 for (const std::string& c : h->channels) ch.push_back(c);
                 d["channels"] = ch;
                 d["float"] = h->floatData;
+                nb::list parts;
+                for (const auto& p : h->parts) {
+                    nb::dict pd;
+                    pd["name"] = p.name;
+                    pd["data_window"] = toTuple(p.dataWindow);
+                    std::vector<std::string> pc;
+                    for (int c : p.channels) pc.push_back(h->channels[std::size_t(c)]);
+                    pd["channels"] = pc;
+                    parts.append(pd);
+                }
+                d["parts"] = parts;
+                d["skipped_parts"] = h->skippedParts;
                 return d;
             },
-            "frame"_a = 1.0, "The file at a frame: path, error, format, data_window, channels, float");
+            "frame"_a = 1.0,
+            "The file at a frame: path, error, format, data_window, channels, float, parts (name, data_window, "
+            "channels per part read), skipped_parts (deep parts)");
 
     nb::class_<WriteRef, NodeRef>(m, "Write", "Writes its input to files")
         .def_prop_rw(

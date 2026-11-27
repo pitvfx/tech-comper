@@ -185,3 +185,106 @@ TEST_CASE("Read reports missing files and picks up files changed on disk", "[io]
     std::this_thread::sleep_for(tc::io::Read::kRecheck + std::chrono::milliseconds(50));
     CHECK(ev.sample(read, ctx, 1, 7, "rgba.red") == encode(0, 1, 0) + 0.5f);
 }
+
+namespace {
+
+struct PartDesc {
+    std::string name;
+    std::vector<std::string> channels;
+    int x, y, w, h;  // data window, file coordinates
+    float bias;
+    bool half = false;
+};
+
+// A multi-part EXR with a 300x260 display window; part p's pixels are encode(c, x, y) + bias.
+void writeMultiPart(const std::string& path, const std::vector<PartDesc>& parts) {
+    std::vector<OIIO::ImageSpec> specs;
+    for (const PartDesc& p : parts) {
+        OIIO::ImageSpec spec(p.w, p.h, int(p.channels.size()), p.half ? OIIO::TypeDesc::HALF : OIIO::TypeDesc::FLOAT);
+        spec.x = p.x;
+        spec.y = p.y;
+        spec.full_x = spec.full_y = 0;
+        spec.full_width = 300;
+        spec.full_height = 260;
+        spec.channelnames = p.channels;
+        spec.attribute("oiio:subimagename", p.name);
+        spec.attribute("compression", "zip");
+        specs.push_back(spec);
+    }
+    auto out = OIIO::ImageOutput::create(path);
+    REQUIRE(out);
+    REQUIRE(out->supports("multiimage"));
+    REQUIRE(out->open(path, int(specs.size()), specs.data()));
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const PartDesc& p = parts[i];
+        if (i > 0) REQUIRE(out->open(path, specs[i], OIIO::ImageOutput::AppendSubimage));
+        std::vector<float> px;
+        for (int y = p.y; y < p.y + p.h; ++y)
+            for (int x = p.x; x < p.x + p.w; ++x)
+                for (std::size_t c = 0; c < p.channels.size(); ++c) px.push_back(encode(int(c), x, y) + p.bias);
+        REQUIRE(out->write_image(OIIO::TypeDesc::FLOAT, px.data()));
+    }
+    REQUIRE(out->close());
+}
+
+}  // namespace
+
+TEST_CASE("Read: multi-part EXR reads every part, named by part", "[io][render]") {
+    TempDir dir;
+    const std::string path = dir.file("aovs.exr");
+    // Values stay exact in float (and in half for small ones); the file y of a pixel is 259 - y.
+    writeMultiPart(path, {
+                             {"rgba", {"R", "G", "B", "A"}, 0, 0, 300, 260, 0.0f},
+                             {"diffuse", {"R", "G", "B"}, 20, 10, 150, 240, 0.5f},          // plain names: diffuse.*
+                             {"depth", {"Z"}, -8, -4, 316, 268, 0.25f},                      // overscan: grows the RoD
+                             {"extra", {"diffuse.R", "motion.u", "motion.v"}, 0, 0, 300, 260, 0.75f},  // diffuse.R taken
+                         });
+
+    tc::io::Read read(path);
+    const RenderContext ctx;
+    const auto hdr = read.header(0);
+    REQUIRE(hdr->error.empty());
+    CHECK(hdr->parts.size() == 4);
+    CHECK(hdr->format == Box2i{0, 0, 300, 260});
+    // depth's data window, flipped: y1 = 260 - (-4 + 268), y2 = 260 + 4.
+    CHECK(read.getRegionOfDefinition(ctx) == Box2i{-8, -4, 308, 264});
+    const tc::image::ChannelSet want{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "diffuse.red", "diffuse.green",
+                                     "diffuse.blue", "depth.Z", "motion.u", "motion.v"};
+    CHECK(read.getChannels(ctx) == want);
+
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+    auto at = [&](int x, int y, const char* ch) { return ev.sample(read, ctx, x, y, ch); };
+    CHECK(at(0, 0, "rgba.red") == encode(0, 0, 259));
+    CHECK(at(299, 259, "rgba.alpha") == encode(3, 299, 0));
+    // diffuse: inside its window (file x 20..169, y 10..249), 0 outside.
+    CHECK(at(20, 259 - 10, "diffuse.red") == encode(0, 20, 10) + 0.5f);
+    CHECK(at(169, 259 - 249, "diffuse.blue") == encode(2, 169, 249) + 0.5f);
+    CHECK(at(100, 258, "diffuse.green") == 0.0f);  // file y 1: above the part's window
+    CHECK(at(170, 100, "diffuse.red") == 0.0f);
+    CHECK(at(19, 100, "rgba.red") == encode(0, 19, 159));  // the first part is complete there
+    // depth, across a tile seam and in the overscan.
+    CHECK(at(-8, -4, "depth.Z") == encode(0, -8, 263) + 0.25f);
+    CHECK(at(256, 255, "depth.Z") == encode(0, 256, 4) + 0.25f);
+    CHECK(at(-8, -4, "rgba.red") == 0.0f);  // outside the rgba part
+    CHECK(at(255, 3, "motion.v") == encode(2, 255, 256) + 0.75f);
+
+    // The same through a whole-region read (tile seams of every part).
+    const auto img = ev.readRegion(&read, ctx, read.getRegionOfDefinition(ctx));
+    for (int y : {-4, 0, 9, 10, 255, 256, 263})
+        for (int x : {-8, 0, 19, 20, 169, 170, 255, 256, 307}) {
+            const int fy = 259 - y;
+            const bool inDiffuse = x >= 20 && x < 170 && fy >= 10 && fy < 250, inRgba = x >= 0 && x < 300 && fy >= 0 && fy < 260;
+            CHECK(img.at(img.channels().indexOf("diffuse.green"), x, y) == (inDiffuse ? encode(1, x, fy) + 0.5f : 0.0f));
+            CHECK(img.at(img.channels().indexOf("rgba.blue"), x, y) == (inRgba ? encode(2, x, fy) : 0.0f));
+            CHECK(img.at(img.channels().indexOf("depth.Z"), x, y) == encode(0, x, fy) + 0.25f);
+        }
+}
+
+TEST_CASE("Read: a single part named by a renderer keeps plain names", "[io]") {
+    TempDir dir;
+    const std::string path = dir.file("beauty.exr");
+    writeMultiPart(path, {{"beauty", {"R", "G", "B", "A"}, 0, 0, 300, 260, 0.0f}});
+    tc::io::Read read(path);
+    CHECK(read.getChannels(RenderContext{}) == tc::image::rgbaChannels());
+}

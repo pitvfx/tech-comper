@@ -483,7 +483,14 @@ void PropertiesPanel::showReadInfo() {
                               .arg(QString::fromStdString(r->resolvedColorspace(frame_)).toHtmlEscaped())
                               .arg(r->colorspace().empty() ? QString(" (auto, %1 data)").arg(h1->floatData ? "float" : "integer") : QString())
                               .arg(QString::fromStdString(color::Config::current()->workingSpace()).toHtmlEscaped());
-    readInfo_->setText(QString("%1<br>format %2 x %3, data window %4,%5 - %6,%7<br>channels: %8%9")
+    QString parts;
+    if (h1->parts.size() > 1 || h1->skippedParts > 0) {
+        QStringList names;
+        for (const auto& p : h1->parts) names << (p.name.empty() ? QString("(unnamed)") : QString::fromStdString(p.name).toHtmlEscaped());
+        parts = QString("<br>%1 parts: %2").arg(h1->parts.size()).arg(names.join(", "));
+        if (h1->skippedParts > 0) parts += QString(" (%1 deep part%2 not read)").arg(h1->skippedParts).arg(h1->skippedParts == 1 ? "" : "s");
+    }
+    readInfo_->setText(QString("%1<br>format %2 x %3, data window %4,%5 - %6,%7<br>channels: %8%9%10")
                            .arg(QString::fromStdString(h1->path).toHtmlEscaped())
                            .arg(h1->format.width())
                            .arg(h1->format.height())
@@ -492,6 +499,7 @@ void PropertiesPanel::showReadInfo() {
                            .arg(h1->dataWindow.x2)
                            .arg(h1->dataWindow.y2)
                            .arg(channels.join(", "))
+                           .arg(parts)
                            .arg(space));
 #endif
 }

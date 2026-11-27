@@ -13,7 +13,13 @@
 
 namespace tc::io {
 
-// Reads an image file through OpenImageIO (subimage 0, mip 0).
+// Reads an image file through OpenImageIO (mip 0 of every part).
+//
+// Multi-part EXR: every part's channels are read (deep parts are skipped). A channel without a
+// layer prefix in a part other than the first gets the part's name as its layer (part "diffuse",
+// channel R -> diffuse.red); prefixed ones keep their own name. When two channels get the same
+// name, the first part's wins. The RoD is the union of the parts' data windows (pixels outside a
+// part's own window read 0); the format is the first part's display window.
 //
 // Coordinates follow Nuke: origin at the bottom-left of the format (display window), y up.
 // File rows are flipped on load. The RoD is the file's data window in those coordinates.
@@ -30,14 +36,23 @@ public:
         std::string path;   // resolved for the frame
         std::string error;  // empty when the file was read
         core::Box2i format;      // display window, always starts at (0, 0)
-        core::Box2i dataWindow;  // pixels present in the file
+        core::Box2i dataWindow;  // pixels present in the file (the union of the parts')
         image::ChannelSet channels;
-        std::vector<int> fileChannels;  // file channel index for each entry of `channels`
+        // One per part read (subimage), in file order.
+        struct Part {
+            int subimage = 0;
+            std::string name;        // the part's name ("" when the file doesn't name it)
+            core::Box2i dataWindow;  // this part's pixels
+            int fileX0 = 0;          // file x = x + fileX0
+            int fileFlip = 0;        // file y = fileFlip - 1 - y
+            std::vector<int> fileChannels;  // file channel index of each channel taken from it
+            std::vector<int> channels;      // their index in `channels`
+        };
+        std::vector<Part> parts;
+        int skippedParts = 0;  // deep parts, not read
         std::filesystem::file_time_type mtime{};
         std::uintmax_t size = 0;
-        int fileX0 = 0;    // file x = x + fileX0
-        int fileFlip = 0;  // file y = fileFlip - 1 - y
-        bool floatData = true;  // float/half pixels (EXR): what an automatic colorspace depends on
+        bool floatData = true;  // the first part's pixels are float/half (EXR): what an automatic colorspace depends on
     };
 
     static constexpr std::chrono::milliseconds kRecheck{500};
