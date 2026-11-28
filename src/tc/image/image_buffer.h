@@ -38,6 +38,10 @@ public:
 
     std::size_t byteSize() const;
 
+    // Moves channel c's plane into a new one-channel buffer with the same bounds (no copy). This
+    // buffer keeps the channel's name, without pixels: don't read channel c afterwards.
+    ImageBuffer takeChannel(int c);
+
 private:
     std::size_t rowOffset(int y) const { return std::size_t(y - bounds_.y1) * std::size_t(bounds_.width()); }
 

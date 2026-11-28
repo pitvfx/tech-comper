@@ -85,8 +85,13 @@ The sections below hold everything open, in no fixed order.
   LLVM widens 8 wide): up to 1.6x on 1 thread, nothing on 12 (memory-bound), compile time
   doubled: kept off (`kWindowsOnlyVersion`). Later: filter weights computed once per call when
   the fraction is uniform (translates), cheaper sin for the sincs.
-- Reads: a request for a few tiles reads the whole frame (fine for renders, revisit for an
-  interactive viewer on large plates); `--threads 1` reads decompress on that one thread.
+- Done 2026-11-28: channel requests and row reads. A request names its channels (viewer: the
+  shown ones; Write: its channel list), nodes ask their inputs only for what they read, the cache
+  keeps each tile of each channel on its own, and Read decodes only the rows of tiles and the
+  parts/channels asked for (4K, 24 AOVs: rgba 312 ms and 126 MB vs all 750 ms and 759 MB; a part
+  per layer: 92 ms). Later: scatters read every input channel (only the ones they move would
+  do), the inspector shows only the channels rendered, mip levels; `--threads 1` reads
+  decompress on that one thread.
 
 ## Pipeline
 - Done 2026-11-26: undo/redo (`scene::History`, node snapshots, one step per gesture) and

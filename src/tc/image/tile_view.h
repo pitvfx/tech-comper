@@ -30,9 +30,11 @@ class TileView {
 public:
     TileView() = default;
 
-    // tiles: one per grid tile overlapping bounds, in forEachTile order (row-major), each with
-    // bounds = tile ∩ (a region containing `bounds`) and exactly `channels`. Empty bounds -> empty view.
-    TileView(core::Box2i bounds, ChannelSet channels, std::vector<TilePtr> tiles);
+    // planes: per grid tile overlapping bounds, in forEachTile order (row-major), one buffer per
+    // channel: planes[tile * channels.size() + c] holds channel c (found by name: the cache's
+    // one-channel tiles, or any buffer that has it), with bounds = tile ∩ (a region containing
+    // `bounds`), the same for every channel of a tile. Empty bounds -> empty view.
+    TileView(core::Box2i bounds, ChannelSet channels, std::vector<TilePtr> planes);
 
     // Pixels outside bounds() read as 0 (at) or as the nearest edge pixel (atClamped).
     const core::Box2i& bounds() const { return bounds_; }
@@ -66,7 +68,7 @@ public:
     }
 
     // Number of cached tiles this view keeps alive.
-    std::size_t tileCount() const { return tiles_.size(); }
+    std::size_t tileCount() const { return slots_.size(); }
 
     // Geometry of one tile buffer (bounds = tile ∩ RoD, so edge tiles are smaller).
     struct SlotDesc {
@@ -110,7 +112,7 @@ private:
     core::Box2i bounds_;
     ChannelSet channels_;
     int tx1_ = 0, ty1_ = 0, tilesX_ = 0;
-    std::vector<TilePtr> tiles_;        // keeps the cached buffers alive (pinned against eviction)
+    std::vector<TilePtr> tiles_;        // keeps the cached buffers alive (pinned against eviction): [tile * channels + c]
     std::vector<SlotDesc> slots_;       // [tile], row-major over the tile grid of bounds_
     std::vector<const float*> planes_;  // [tile * channelCount + c]
     struct RowTables;

@@ -126,6 +126,24 @@ public:
     // getRegionsOfInterest(ctx, RoD)) and caches every tile of the result.
     virtual bool rendersWholeImage() const { return false; }
 
+    // True for nodes that render rows more cheaply across the whole width (a file reader
+    // decompresses whole scanlines): a missing tile renders its row of tiles across the RoD (the
+    // tile row's 256 rows) in one call, and every tile of it is cached.
+    virtual bool rendersTileRows() const { return false; }
+
+    // Channels. A request names the channels it needs (Evaluator::view / readRegion / sampled; all
+    // of getChannels() when it names none), and the cache keeps each tile of each channel on its
+    // own. A render produces channelsToRender(missing) (at least the missing ones, within
+    // getChannels()), and its out buffer has exactly those. Default: every channel (always right
+    // for a node that writes its channels by position). A node that can render some of them
+    // returns `missing`, plus what comes out of the same computation (a kernel writing rgb at
+    // once): those are cached too, and the next request finds them.
+    virtual image::ChannelSet channelsToRender(const RenderContext& ctx, const image::ChannelSet& missing) const;
+    // The channels of each input a render of `channels` reads (one set per input; channels an
+    // input lacks are left out of the request). Default: every channel of every input, which is
+    // always right; a node reading only some of them overrides it, so upstream renders less.
+    virtual std::vector<image::ChannelSet> getChannelsNeeded(const RenderContext& ctx, const image::ChannelSet& channels) const;
+
     // True if renderTile / renderTileViews writes every pixel of every channel of `out` (of its
     // region, for ViewNodes): the evaluator then doesn't clear the buffer first. Clearing fresh
     // tiles cost ~4 ms per 1080p frame of 5 channels on one thread. Default false (out starts at 0).
@@ -138,7 +156,7 @@ public:
     // hashed by the evaluator. Missing a parameter here means stale cached pixels.
     virtual void hashParams(core::Hasher& h, const RenderContext& ctx) const = 0;
 
-    // Fill out (bounds = tile ∩ RoD, channels = getChannels()). inputs holds one buffer per input
+    // Fill out (bounds = tile ∩ RoD, channels = channelsToRender(...): look channels up by name). inputs holds one buffer per input
     // and needed frame, flattened in getFramesNeeded() order: input 0's frames, then input 1's, ...
     // With the default (one frame per input), inputs[i] is input i. Each buffer covers exactly
     // getRegionsOfInterest(...)[i]; it has no channels if input i is unconnected.
@@ -181,7 +199,7 @@ private:
 // anything larger) there when the reads can't be bounded; nothing is copied, so that is cheap.
 class ViewNode : public Node {
 public:
-    // Fill `region` of out, and nothing else. out.bounds() = tile ∩ RoD, channels = getChannels();
+    // Fill `region` of out, and nothing else. out.bounds() = tile ∩ RoD, channels = channelsToRender(...);
     // region lies inside out.bounds(). The evaluator renders a tile as strips of rows
     // (render::kStripRows) and may call this for several strips of the same `out` at once, on
     // different threads, so a call must only write rows inside its region. inputs holds one view per

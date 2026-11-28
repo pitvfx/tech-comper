@@ -4,6 +4,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -29,8 +30,12 @@ public:
     explicit TileCache(std::size_t byteBudget) : budget_(byteBudget) {}
 
     TilePtr find(core::Hash key);  // marks the entry most recently used
+    // find() for keys[i] into out[i] (null: absent), under one lock; returns how many were found.
+    std::size_t findAll(std::span<const core::Hash> keys, TilePtr* out);
     void insert(core::Hash key, TilePtr tile);
     void insert(core::Hash key, TilePtr tile, core::Hash owner, core::Hash version);
+    // insert(key, tile, owner, version) for each entry, under one lock.
+    void insertAll(std::span<const std::pair<core::Hash, TilePtr>> tiles, core::Hash owner, core::Hash version);
     void clear();
 
     std::size_t bytesUsed() const;

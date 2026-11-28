@@ -68,15 +68,23 @@ TEST_CASE("Viewer: renders a node, y up, sRGB display, channels, exposure, inspe
     v.setGamma(2.0);
     CHECK(qRed(shown(v, 10, 50)) == srgb8(std::sqrt(0.125)));
     v.setGamma(1.0);
-    v.setChannel("depth.Z");  // 0 .. 299: clamps to white past 1
+    // Exact values of the channels shown (and alpha) under the cursor.
+    QString info = v.inspect(123, 45);
+    CHECK(info.startsWith("x 123  y 45"));
+    CHECK(info.contains("rgba.alpha 0.125"));
+    CHECK(!info.contains("depth.Z"));  // not rendered: only the channels shown are
+    CHECK(v.channels().contains("depth.Z"));  // the menu lists every channel
+    v.setChannel("depth.Z");  // 0 .. 299: clamps to white past 1; not rendered yet, so it renders
+    settle(v);
     CHECK(qRed(shown(v, 0, 0)) == 0);
     CHECK(qRed(shown(v, 200, 0)) == 255);
-    // Exact values of every channel under the cursor.
-    const QString info = v.inspect(123, 45);
-    CHECK(info.startsWith("x 123  y 45"));
-    CHECK(info.contains("rgba.red 0.5"));
+    info = v.inspect(123, 45);
     CHECK(info.contains("rgba.alpha 0.125"));
     CHECK(info.contains("depth.Z 123"));
+    CHECK(!info.contains("rgba.red"));
+    v.setChannel("RGB");  // from the display cache
+    settle(v);
+    CHECK(qBlue(shown(v, 10, 50)) == srgb8(0.25));
     CHECK(v.inspect(500, 5) == "x 500  y 5");
     // Widget <-> image coordinates round-trip.
     const QPointF w = v.toWidget(QPointF(42.5, 17.25));
@@ -173,7 +181,11 @@ TEST_CASE("Viewer: zoomed out renders every step-th pixel, exact values", "[app]
     CHECK(r.width() < 400);   // 200 visible + margins
     CHECK(r.height() < 300);
     CHECK(r.contains(1000, 500));
+    v.setChannel("depth.Z");
+    settle(v);
     CHECK(v.inspect(1001, 499).contains("depth.Z 1.00105e+07"));  // 10010499, 6 digits
+    v.setChannel("RGB");
+    settle(v);
     CHECK(v.inspect(1001, 499).startsWith("x 1001  y 499"));
     CHECK(qRed(shown(v, 1001, 499)) == srgb8(double(1001 % 7) / 7.0));
     CHECK(r.width() <= 201);  // at step 1, just what's visible (tiles are cached)

@@ -135,8 +135,9 @@ void ViewerWidget::redisplay() {
         b_->copyLook(*this);
         b_->redisplay();
     }
-    // A cached image has no pixel values to convert again: look up or render the new look.
-    if (fromCache_) return renderVisible();
+    // A cached image has no pixel values to convert again, and the pixels shown may lack the
+    // channel now asked for (only the shown channels are rendered): look up or render the new look.
+    if (fromCache_ || (rendered_ && !hasChannelsFor(channel_))) return renderVisible();
     rebuildDisplay();
     if (rendered_ && node_) {
         try {
@@ -531,13 +532,13 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
     r.display = look.display;
     r.displayView = look.view;
     r.exact = look.exact;
-    if (step == 1) {
-        r.view = evaluator.view(node, ctx, want);
-        for (const std::string& n : r.view.channels()) r.channels << QString::fromStdString(n);
-    } else {
-        r.samples = evaluator.sampled(node, ctx, want, step);
-        for (const std::string& n : r.samples.channels()) r.channels << QString::fromStdString(n);
-    }
+    // Only the channels shown (and alpha, for the inspector): a plate's other layers aren't read.
+    // The channel menu lists all of them.
+    const image::ChannelSet available = node ? node->getChannels(ctx) : image::ChannelSet{};
+    for (const std::string& n : available) r.channels << QString::fromStdString(n);
+    const image::ChannelSet fetch = fetchChannels(look.channel, available);
+    if (step == 1) r.view = evaluator.view(node, ctx, want, fetch);
+    else r.samples = evaluator.sampled(node, ctx, want, step, fetch);
     ctx.throwIfCancelled();
     r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
     r.image = displayImage(evaluator, r.view, r.samples, r.sampleBox, step, look);
@@ -566,8 +567,13 @@ void ViewerWidget::accept(Result& r) {
     rendered_ = true;
     fromCache_ = false;
     message_ = scriptMessage();
-    // The display settings changed while it rendered: convert again with the current ones.
+    // The display settings changed while it rendered: convert again with the current ones (or
+    // render again when the channel now shown wasn't rendered).
     const bool sameLook = this->sameLook(r);
+    if (!sameLook && !hasChannelsFor(channel_)) {
+        rendering_ = false;
+        return renderVisible();
+    }
     if (!sameLook) rebuildDisplay();
     if (!r.final) {
         shownKey_ = 0;  // previews aren't cached
@@ -755,6 +761,29 @@ float ViewerWidget::value(int c, int i, int j) const {
 
 void ViewerWidget::rebuildDisplay() {
     image_ = rendered_ ? displayImage(evaluator_, view_, samples_, sampleBox_, step_, look()) : QImage();
+}
+
+bool ViewerWidget::hasChannelsFor(const QString& channel) const {
+    image::ChannelSet available;
+    for (const QString& c : channels_) available.insert(c.toStdString());
+    const image::ChannelSet& have = step_ == 1 ? view_.channels() : samples_.channels();
+    for (const std::string& c : fetchChannels(channel, available))
+        if (available.contains(c) && !have.contains(c)) return false;
+    return true;
+}
+
+image::ChannelSet ViewerWidget::fetchChannels(const QString& channel, const image::ChannelSet& available) {
+    image::ChannelSet out;
+    if (channel == kRgb) {
+        for (const char* c : {"rgba.red", "rgba.green", "rgba.blue"})
+            if (available.contains(c)) out.insert(c);
+        if (out.empty() && !available.empty()) out.insert(available[0]);  // no rgb: the first channel as grey
+    } else {
+        const QString name = channel == "R" ? "rgba.red" : channel == "G" ? "rgba.green" : channel == "B" ? "rgba.blue" : channel == "A" ? "rgba.alpha" : channel;
+        out.insert(name.toStdString());
+    }
+    out.insert("rgba.alpha");
+    return out;
 }
 
 QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::TileView& view, const image::ImageBuffer& samples,

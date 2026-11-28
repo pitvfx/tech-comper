@@ -77,8 +77,11 @@ public:
     void reload();
 
     std::string_view typeName() const override { return "Read"; }
-    // A frame is read in one go (see renderTile): the evaluator then cuts it into tiles.
-    bool rendersWholeImage() const override { return true; }
+    // Rows of tiles: a request reads the 256-row bands of its tiles across the file's width (scanlines
+    // decompress whole), and only the channels asked for (see renderTile).
+    bool rendersTileRows() const override { return true; }
+    // r, g and b together when the file is converted into the working space (the conversion mixes them).
+    image::ChannelSet channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const override;
     core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;
     image::ChannelSet getChannels(const graph::RenderContext& ctx) const override;
     // The file's display window (empty when it can't be read).
