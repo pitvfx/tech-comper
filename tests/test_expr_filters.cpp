@@ -82,6 +82,38 @@ TEST_CASE("Filters: closed-form values", "[expr][filters]") {
     CHECK(w[1] == Approx(16.0 / 18));
 }
 
+TEST_CASE("Filters: windowed sincs from three sines match the direct formula", "[expr][filters]") {
+    // The weights use sin(pi (n + f)) = +-sin(pi f) and the window's angle addition (2026-11-28);
+    // the direct formula, sin of every tap's distance, agrees within rounding.
+    using tc::expr::Filter;
+    for (const Filter f : {Filter::Lanczos4, Filter::Lanczos6, Filter::Sinc4}) {
+        const int r = tc::expr::filterRadius(f), taps = 2 * r;
+        const double a = tc::expr::sincLobes(f);
+        for (int i = 0; i <= 1000; ++i) {
+            const double frac = i / 1000.0 * 0.999;
+            double w[tc::expr::kMaxFilterTaps], direct[tc::expr::kMaxFilterTaps], sum = 0.0;
+            float wf[tc::expr::kMaxFilterTaps];
+            tc::expr::filterWeights(f, 10.5 + frac, w);
+            tc::expr::filterWeights(f, float(10.5 + frac), wf);
+            for (int k = 0; k < taps; ++k) {
+                const double x = k < r ? (r - 1 - k) + frac : (k - r + 1) - frac;
+                const double px = tc::expr::kPi * x;
+                direct[k] = x == 0.0 ? 1.0 : (std::sin(px) / px) * (std::sin(px / a) / (px / a));
+                sum += direct[k];
+            }
+            for (int k = 0; k < taps; ++k) {
+                INFO(tc::expr::filterName(f) << " frac " << frac << " tap " << k);
+                CHECK(std::fabs(w[k] - direct[k] / sum) < 1e-13);
+                CHECK(std::fabs(double(wf[k]) - direct[k] / sum) < 2e-6);
+            }
+        }
+    }
+    CHECK(tc::expr::sincPhase(2, 1, false) == 1.0);
+    CHECK(tc::expr::sincPhase(2, 1, true) == 0.0);
+    CHECK(tc::expr::sincPhase(3, 3, true) == -1.0);
+    CHECK(tc::expr::sincPhase(4, 0, false) == 0.0);
+}
+
 TEST_CASE("Filters: weights sum to 1; interpolating filters return the pixel at its centre", "[expr][filters]") {
     for (Filter f : kAll) {
         INFO(filterName(f));

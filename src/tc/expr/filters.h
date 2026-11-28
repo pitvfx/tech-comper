@@ -84,6 +84,10 @@ inline constexpr int sincLobes(Filter f) { return filterRadius(f); }
 
 inline constexpr double kPi = 3.14159265358979323846;
 
+// sin(pi n / a) (cosine: cos(pi n / a)) in double, exact (0 or +-1) where pi n / a is a multiple
+// of pi / 2: the window's phase constants (see filterWeights).
+double sincPhase(int a, int n, bool cosine);
+
 // Saturating floor -> int for tap positions, limited to +-2^30 so tap arithmetic can't overflow.
 template <class T>
 std::int32_t tapIndex(T floored) {
@@ -94,7 +98,13 @@ std::int32_t tapIndex(T floored) {
 }
 
 // Weights of the taps for position u along one axis; returns the first tap index.
-// w receives filterTaps(f) weights. T is float or double.
+// w receives filterTaps(f) weights. T is float or double. They depend on the position only
+// through its fraction (frac below), so a caller may reuse them while it repeats bit for bit.
+//
+// Windowed sincs (2026-11-28): for x_k = n + f (k < r, n = r - 1 - k) or m - f (k >= r,
+// m = k - r + 1), sin(pi x_k) = +-sin(pi f) and sin(pi x_k / a) = S wc +- C ws, with
+// s = sin(pi f), ws = sin(pi f / a), wc = cos(pi f / a) (pi f is T(pi) * f, pi f / a that over a)
+// and S, C = sincPhase(a, n or m) rounded to T: three calls per axis instead of two per tap.
 //
 // Defined (and instantiated for float and double) only in filters.cpp, which is compiled without
 // FMA contraction. Not inline on purpose: an inline definition would be compiled into every

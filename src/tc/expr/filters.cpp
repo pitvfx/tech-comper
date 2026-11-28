@@ -14,6 +14,17 @@ std::optional<Filter> parseFilter(std::string_view name) {
     return std::nullopt;
 }
 
+double sincPhase(int a, int n, bool cosine) {
+    // pi n / a in quarter turns: exact values on the axes.
+    if ((2 * n) % a == 0) {
+        const int q = ((2 * n) / a) % 4;  // angle = q * pi / 2
+        static const double kSin[] = {0.0, 1.0, 0.0, -1.0}, kCos[] = {1.0, 0.0, -1.0, 0.0};
+        return cosine ? kCos[q] : kSin[q];
+    }
+    const double angle = kPi * double(n) / double(a);
+    return cosine ? std::cos(angle) : std::sin(angle);
+}
+
 template <class T>
 std::int32_t filterWeights(Filter f, T u, T* w) {
     if (f == Filter::Impulse) {
@@ -44,13 +55,26 @@ std::int32_t filterWeights(Filter f, T u, T* w) {
     }
     // Windowed sinc: sinc(x) * sinc(x / a), sinc(x) = sin(pi x) / (pi x), weight 1 at x = 0;
     // normalised so the weights sum to 1. |d_k| = (r - 1 - k) + f for k < r, (k - r + 1) - f above.
-    const T a = T(sincLobes(f));
+    // The sines come from three calls (see the header): sin(pi (n + f)) = (-1)^n s,
+    // sin(pi (m - f)) = (-1)^(m + 1) s, sin(pi (n + f) / a) = S_n wc + C_n ws,
+    // sin(pi (m - f) / a) = S_m wc - C_m ws.
+    const int lobes = sincLobes(f);
+    const T a = T(lobes);
+    const T pf = T(kPi) * frac;
+    const T s = std::sin(pf);
+    const T pfa = pf / a;
+    const T ws = std::sin(pfa), wc = std::cos(pfa);
     T sum = T(0);
     for (int k = 0; k < 2 * r; ++k) {
-        const T x = k < r ? T(r - 1 - k) + frac : T(k - r + 1) - frac;
+        const bool below = k < r;
+        const int n = below ? r - 1 - k : k - r + 1;
+        const T x = below ? T(n) + frac : T(n) - frac;
+        const T num = (below ? n % 2 == 0 : n % 2 == 1) ? s : -s;
+        const T sp = T(sincPhase(lobes, n, false)), cp = T(sincPhase(lobes, n, true));
+        const T win = below ? sp * wc + cp * ws : sp * wc - cp * ws;
         const T px = T(kPi) * x;
         const T pxa = px / a;
-        const T v = x == T(0) ? T(1) : (std::sin(px) / px) * (std::sin(pxa) / pxa);
+        const T v = x == T(0) ? T(1) : (num / px) * (win / pxa);
         w[k] = v;
         sum = k == 0 ? v : sum + v;
     }

@@ -87,7 +87,9 @@ The sections below hold everything open, in no fixed order.
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version
   LLVM widens 8 wide): up to 1.6x on 1 thread, nothing on 12 (memory-bound), compile time
   doubled: kept off (`kWindowsOnlyVersion`). Later: filter weights computed once per call when
-  the fraction is uniform (translates), cheaper sin for the sincs.
+  the fraction is uniform (translates), cheaper sin for the sincs (both done 2026-11-28: weights
+  reused while the fraction repeats, three sines per axis: translate lanczos4 160 -> 68 ms on one
+  thread). Later: fewer divisions per sinc tap, a vectorised sin.
 - Done 2026-11-28: channel requests and row reads. A request names its channels (viewer: the
   shown ones; Write: its channel list), nodes ask their inputs only for what they read, the cache
   keeps each tile of each channel on its own, and Read decodes only the rows of tiles and the
