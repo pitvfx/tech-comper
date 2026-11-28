@@ -399,7 +399,6 @@ QString ViewerWidget::scriptMessage() const {
 
 void ViewerWidget::clearShown() {
     view_ = image::TileView();
-    samples_ = image::ImageBuffer();
     shown_ = sampleBox_ = {};
     rendered_ = false;
     fromCache_ = false;
@@ -454,8 +453,7 @@ void ViewerWidget::renderVisible(bool force) {
         const CacheEntry& c = it->second;
         lru_.splice(lru_.begin(), lru_, c.lru);
         view_ = image::TileView();
-        samples_ = image::ImageBuffer();
-        image_ = c.image;
+            image_ = c.image;
         channels_ = c.channels;
         shown_ = c.shown;
         sampleBox_ = c.sampleBox;
@@ -537,11 +535,11 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
     const image::ChannelSet available = node ? node->getChannels(ctx) : image::ChannelSet{};
     for (const std::string& n : available) r.channels << QString::fromStdString(n);
     const image::ChannelSet fetch = fetchChannels(look.channel, available);
-    if (step == 1) r.view = evaluator.view(node, ctx, want, fetch);
-    else r.samples = evaluator.sampled(node, ctx, want, step, fetch);
+    // Zoomed out, a view in sample units (cached tiles of samples, not copied).
+    r.view = evaluator.sampledTiles(node, ctx, want, step, fetch);
     ctx.throwIfCancelled();
     r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
-    r.image = displayImage(evaluator, r.view, r.samples, r.sampleBox, step, look);
+    r.image = displayImage(evaluator, r.view, r.sampleBox, step, look);
     return r;
 }
 
@@ -558,7 +556,6 @@ void ViewerWidget::accept(Result& r) {
         return;
     }
     view_ = std::move(r.view);
-    samples_ = std::move(r.samples);
     shown_ = r.shown;
     sampleBox_ = r.sampleBox;
     step_ = r.step;
@@ -754,19 +751,16 @@ void ViewerWidget::setView(double zoom, QPointF at) {
     viewChanged();
 }
 
-float ViewerWidget::value(int c, int i, int j) const {
-    if (step_ == 1) return view_.at(c, i, j);
-    return samples_.bounds().contains(i, j) ? samples_.at(c, i, j) : 0.0f;
-}
+float ViewerWidget::value(int c, int i, int j) const { return view_.at(c, i, j); }
 
 void ViewerWidget::rebuildDisplay() {
-    image_ = rendered_ ? displayImage(evaluator_, view_, samples_, sampleBox_, step_, look()) : QImage();
+    image_ = rendered_ ? displayImage(evaluator_, view_, sampleBox_, step_, look()) : QImage();
 }
 
 bool ViewerWidget::hasChannelsFor(const QString& channel) const {
     image::ChannelSet available;
     for (const QString& c : channels_) available.insert(c.toStdString());
-    const image::ChannelSet& have = step_ == 1 ? view_.channels() : samples_.channels();
+    const image::ChannelSet& have = view_.channels();
     for (const std::string& c : fetchChannels(channel, available))
         if (available.contains(c) && !have.contains(c)) return false;
     return true;
@@ -786,14 +780,14 @@ image::ChannelSet ViewerWidget::fetchChannels(const QString& channel, const imag
     return out;
 }
 
-QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::TileView& view, const image::ImageBuffer& samples,
+QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::TileView& view,
                                   const core::Box2i& sampleBox, int step, const Look& look) {
     const QString& channel = look.channel;
     const auto& lut = look.lut;
     const double exposure = look.exposure;
-    const int nch = step == 1 ? int(view.channels().size()) : samples.channelCount();
+    const int nch = int(view.channels().size());
     if (sampleBox.empty() || nch == 0) return QImage();
-    const image::ChannelSet& names = step == 1 ? view.channels() : samples.channels();
+    const image::ChannelSet& names = view.channels();
     const int w = sampleBox.width(), h = sampleBox.height();
     QImage image(w, h, QImage::Format_RGB32);
     // Which channels go to red, green and blue.
@@ -839,12 +833,7 @@ QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::Til
             float* dstRow[3] = {R, G, B};
             for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
                 const int y = sb.y2 - 1 - r;
-                if (step > 1) {
-                    for (int k = 0; k < 3; ++k) {
-                        if (ch[k] < 0) std::fill_n(dstRow[k], w, 0.0f);
-                        else std::copy_n(samples.row(ch[k], y) + (sb.x1 - samples.bounds().x1), w, dstRow[k]);
-                    }
-                } else {
+                {
                     for (int x = sb.x1; x < sb.x2;) {
                         const int end = std::min(sb.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
                         const image::TileView::Pixel p = view.pixel(x, y);
@@ -867,12 +856,6 @@ QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::Til
         for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
             const int y = sb.y2 - 1 - r;  // the top row is the highest y
             auto* line = reinterpret_cast<std::uint32_t*>(bits + static_cast<std::ptrdiff_t>(r) * bytesPerLine);
-            if (step > 1) {
-                const float* src[3];
-                for (int k = 0; k < 3; ++k) src[k] = ch[k] >= 0 ? samples.row(ch[k], y) + (sb.x1 - samples.bounds().x1) : nullptr;
-                for (int i = 0; i < w; ++i) line[i] = pack(src, i);
-                continue;
-            }
             for (int x = sb.x1; x < sb.x2;) {
                 const int end = std::min(sb.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
                 const image::TileView::Pixel p = view.pixel(x, y);
@@ -940,7 +923,7 @@ QString ViewerWidget::inspect(int x, int y) const {
     if (!sampleBox_.contains(p.x(), p.y())) return QString("x %1  y %2").arg(x).arg(y);
     // Zoomed out: the pixel whose value is shown here.
     QString s = QString("x %1  y %2").arg(p.x() * step_).arg(p.y() * step_);
-    const image::ChannelSet& names = step_ == 1 ? view_.channels() : samples_.channels();
+    const image::ChannelSet& names = view_.channels();
     for (std::size_t c = 0; c < names.size(); ++c)
         s += QString("   %1 %2").arg(QString::fromStdString(names[c])).arg(double(value(int(c), p.x(), p.y())), 0, 'g', 6);
     if (step_ > 1) s += QString("   (1:%1)").arg(step_);

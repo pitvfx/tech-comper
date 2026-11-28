@@ -208,8 +208,7 @@ private:
     struct Result {
         std::uint64_t generation = 0;
         bool final = true;  // false: the coarse preview
-        image::TileView view;         // step 1
-        image::ImageBuffer samples;   // step > 1
+        image::TileView view;         // in sample units at step > 1
         core::Box2i shown, sampleBox;
         int step = 1;
         QStringList channels;
@@ -241,12 +240,12 @@ private:
     void startPrefetch();
     void clearShown();
     QString scriptMessage() const;  // "The script has errors ..." for a broken Expression, else empty
-    // view / samples -> a display image with the given settings, in parallel bands.
-    static QImage displayImage(render::Evaluator& evaluator, const image::TileView& view, const image::ImageBuffer& samples,
+    // view -> a display image with the given settings, in parallel bands.
+    static QImage displayImage(render::Evaluator& evaluator, const image::TileView& view,
                                const core::Box2i& sampleBox, int step, const Look& look);
     Look look() const;
     bool sameLook(const Result& r) const;
-    void rebuildDisplay();  // view_ / samples_ -> image_, with the display settings
+    void rebuildDisplay();  // view_ -> image_, with the display settings
     void redisplay();       // after a display setting changed
     void buildLut();
     // Renders what's visible now (at the step the zoom asks for); from the display cache when it
@@ -262,7 +261,7 @@ private:
     core::Box2i visibleBox() const;  // image pixels on screen, in the RoD
     // The sample (sample units) whose block holds image pixel (x, y).
     QPoint sampleAt(int x, int y) const;
-    // Copies of the channel values of sample (i, j) (sample units): from view_ or samples_.
+    // Copies of the channel values of sample (i, j) (sample units): from view_.
     float value(int c, int i, int j) const;
     void updateBox();  // box_ and the messages, from the node at the frame
     // B follows A (this): look, region of interest, the view mapping, and (refresh) the frame.
@@ -296,8 +295,7 @@ private:
     bool ocio_ = false;           // transform_ is OCIO's (else the built-in sRGB curve, in lut_)
     std::string configId_;
 
-    image::TileView view_;       // the last render at step 1: pinned cached tiles
-    image::ImageBuffer samples_;  // the last render at step > 1, in sample units
+    image::TileView view_;        // the last render, in sample units at step > 1: pinned cached tiles
     core::Box2i box_;             // the RoD
     core::Box2i shown_;           // the rendered region (full resolution, in the RoD)
     core::Box2i sampleBox_;       // shown_ in sample units
@@ -320,7 +318,7 @@ private:
     QTimer prefetchTimer_;
     QElapsedTimer renderClock_;
     bool rendered_ = false;  // shown_ / step_ are valid for the node and frame
-    bool fromCache_ = false;  // image_ came from the display cache: view_ / samples_ are empty
+    bool fromCache_ = false;  // image_ came from the display cache: view_ is empty
     bool playing_ = false;
     core::Hash shownKey_ = 0;
     struct CacheEntry {
