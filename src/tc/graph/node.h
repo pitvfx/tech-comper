@@ -217,6 +217,11 @@ public:
     // Inputs are views as above, over the ROIs of the full-resolution box the samples span. Called
     // for several regions of the same `out` at once. Others are rendered fully and subsampled.
     virtual bool rendersSampled(const RenderContext&) const { return false; }
+    // True when such a sampled render reads input i only at the pixel it computes (exact reads at
+    // (x, y) at any frame it lists, nothing else, no filter): the evaluator may then render that
+    // input sampled too (its view holds only the step-th pixels), so a chain zoomed out renders
+    // 1/step^2 of its pixels upstream as well. Reads elsewhere in the view are undefined.
+    virtual bool readsAtSamples(const RenderContext&, int) const { return false; }
     virtual void renderSampledViews(const RenderContext&, std::span<const image::TileView>, image::ImageBuffer&,
                                     const core::Box2i&, int) const {}
 

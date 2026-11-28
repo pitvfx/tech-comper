@@ -101,3 +101,69 @@ TEST_CASE("Kernels with a pixel step run only those pixels", "[expr][sampled]") 
     CHECK(s.at(1, 10, 3) == 12.0f);
     CHECK(cache.size() == 0);  // not cached, and nothing rendered through the cache
 }
+
+TEST_CASE("Sampled chains: inputs read only at the samples render sampled too", "[render][sampled]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(512ull << 20), fullCache(512ull << 20);
+    Evaluator ev(cache), evFull(fullCache);
+    auto& src = g.create<Expression>();
+    src.setFormat(Box2i{-37, -21, 600, 380});
+    REQUIRE(src.setSource("out = vec4(float(x) * 0.01, float(y) * 0.013, float(frame) * 0.1, 1.0);\n"
+                          "out.depth.Z = float(x + y);").empty());
+    // Pointwise: (x, y) at this frame and the one before; the depth passes through.
+    auto& grade = g.create<Expression>();
+    REQUIRE(grade.setSource("input s;\nparam float gain = 1.5;\n"
+                            "out.rgb = s(x, y).rgb * gain + s(x, y, frame - 1).rgb * 0.25;").empty());
+    REQUIRE(g.connect(grade, 0, &src));
+    // Pointwise on grade, and a second, smaller input read at (x, y) (its clamp moves reads off
+    // the samples: rendered at full resolution).
+    auto& small = g.create<Expression>();
+    small.setFormat(Box2i{0, 0, 200, 150});
+    REQUIRE(small.setSource("out = vec4(float(x) * 0.5, float(y), 0.0, 1.0);").empty());
+    auto& top = g.create<Expression>();
+    REQUIRE(top.setSource("input a, b;\nout.rgb = a(x, y).rgb * 2.0 - b(x, y).rgb;\nout.a = a(x, y).a;").empty());
+    REQUIRE(g.connect(top, 0, &grade));
+    REQUIRE(g.connect(top, 1, &small));
+    // A neighbourhood read of grade: grade renders at full resolution for it.
+    auto& blur = g.create<Expression>();
+    REQUIRE(blur.setSource("input s;\nout.rgb = (s(x - 1, y).rgb + s(x + 1, y).rgb) * 0.5;").empty());
+    REQUIRE(g.connect(blur, 0, &grade));
+
+    CHECK(top.readsAtSamples(RenderContext{}, 0));
+    CHECK(top.readsAtSamples(RenderContext{}, 1));
+    CHECK(!blur.readsAtSamples(RenderContext{}, 0));
+
+    const RenderContext ctx{3.0};
+    auto check = [&](const Expression& node, int step) {
+        const Box2i rod = node.getRegionOfDefinition(ctx);
+        const auto s = ev.sampled(&node, ctx, rod, step);
+        const auto full = evFull.readRegion(&node, ctx, rod);
+        REQUIRE(s.bounds() == Evaluator::sampleBox(rod, step));
+        for (int c = 0; c < s.channelCount(); ++c) {
+            const int fc = full.channels().indexOf(s.channels()[std::size_t(c)]);
+            REQUIRE(fc >= 0);
+            for (int j = s.bounds().y1; j < s.bounds().y2; ++j)
+                for (int i = s.bounds().x1; i < s.bounds().x2; ++i) {
+                    const float a = s.at(c, i, j), b = full.at(fc, i * step, j * step);
+                    if (std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b)) continue;
+                    FAIL("step " << step << ", " << s.channels()[std::size_t(c)] << " at " << i * step << "," << j * step << ": " << a
+                                 << " vs " << b);
+                }
+        }
+    };
+    for (const tc::expr::Backend backend : {tc::expr::Backend::Interpreter, tc::expr::Backend::Auto}) {
+        for (Expression* e : {&src, &grade, &small, &top, &blur}) e->setBackend(backend);
+        fullCache.clear();
+        for (int step : {2, 3, 8}) {
+            cache.clear();
+            check(top, step);
+            // grade ran only at the samples: none of its tiles are cached.
+            const std::size_t afterTop = cache.size();
+            CHECK(ev.view(&grade, ctx, Box2i{0, 0, 1, 1}, {"rgba.red"}).channels().size() == 1);
+            CHECK(cache.size() > afterTop);  // that view had to render grade's tile: it wasn't there
+            cache.clear();
+            check(blur, step);
+            check(top, step);  // grade is cached now (blur read it fully): the cached tiles are used
+        }
+    }
+}

@@ -735,6 +735,12 @@ image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const
     return out;
 }
 
+bool Expression::readsAtSamples(const graph::RenderContext&, int input) const {
+    if (!program_ || isScatter() || input < 0 || input >= programInputs()) return false;
+    const expr::InputAccess& a = program_->access[static_cast<std::size_t>(input)];
+    return !a.read || (a.roiBounded && a.dxMin == 0 && a.dxMax == 0 && a.dyMin == 0 && a.dyMax == 0);
+}
+
 image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const {
     if (!program_ || isScatter()) return getChannels(ctx);
     const auto& written = program_->function.outputs;
