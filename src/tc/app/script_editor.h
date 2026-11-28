@@ -6,12 +6,20 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QTextEdit>
+
+#include <optional>
 
 #include "tc/expr/diagnostic.h"
 #include "tc/expr/host.h"
 
+class QCheckBox;
 class QCompleter;
+class QLabel;
+class QLineEdit;
+class QPushButton;
 class QStandardItemModel;
+class QToolButton;
 
 namespace tc::app {
 
@@ -29,6 +37,17 @@ class ScriptHighlighter;
 //   names: built-ins (functions with their signature), keywords, types, filters, the script's
 //   inputs and params, and the other identifiers in the text (locals). Enter or Tab inserts the
 //   rest of the name, Escape closes it.
+// - Signature help (2026-11-28, the user's choices): with the cursor inside a call's parentheses,
+//   a tooltip-like label above the line shows the function's signature (every overload on its
+//   own line) with the current argument in bold: built-ins, the script's functions, input reads
+//   (`plate(x, y[, frame][, filter])`) and constructors. Escape hides it until the cursor leaves
+//   that call.
+// - Find/replace: Ctrl+F (find) / Ctrl+H (and replace) open a bar under the text: next/previous
+//   (Enter / Shift+Enter in the field, F3 / Shift+F3 in the editor), match case, whole word,
+//   Replace, Replace all (one undo step), the match count; every match highlighted; Escape closes.
+// - Go to: Ctrl+click or F12 on a name: a param asks for its knob (paramRequested: the panel
+//   scrolls to its row and flashes it); a function, input or variable moves the cursor to its
+//   declaration. Holding Ctrl underlines the name under the mouse when it can be followed.
 class ScriptEditor final : public QPlainTextEdit {
     Q_OBJECT
 public:
@@ -60,15 +79,55 @@ public:
     // A built-in function's signature ("lerp(a, b, t)"), or "".
     static QString signature(const QString& name);
 
+    // Signature help: the call the document position is inside (innermost), its signature lines
+    // (one per overload) and the argument the position is in (0-based).
+    struct CallInfo {
+        QString name;
+        int open = -1;  // position of its '('
+        int argument = 0;
+        QStringList lines;
+    };
+    std::optional<CallInfo> callAt(int pos) const;
+    // The label (objectName "signatureHelp"); its rich text, the current argument in <b>.
+    QLabel* signatureHelp() const { return sigLabel_; }
+
+    // Find/replace (the bar: objectName "findBar"; fields "find", "replace").
+    void showFind(bool withReplace);
+    void hideFind();
+    bool findVisible() const;
+    void setFindText(const QString& text);
+    void setFindOptions(bool matchCase, bool wholeWord);
+    void setReplaceText(const QString& text);
+    // The next (previous) match from the cursor, wrapping; selects it. False when there is none.
+    bool findNext(bool backward = false);
+    // Replaces the selected match and finds the next; replaces every match (one undo step).
+    bool replaceCurrent();
+    int replaceAll();
+    int matchCount() const { return static_cast<int>(matches_.size()); }
+
+    // Go to: the name at document position `pos`: a param emits paramRequested, a function, input
+    // or variable moves the cursor to its declaration. False when there is nothing to follow.
+    bool goToDefinition(int pos);
+    // Where goToDefinition(pos) would go: the declaration's position, -2 for a param, -1 for none.
+    int definitionOf(int pos) const;
+
 Q_SIGNALS:
     // After each check (live or checkNow).
     void checked();
     // Ctrl+Enter (also while the completion list is open).
     void applyRequested();
+    // Ctrl+click / F12 on a param: show its knob.
+    void paramRequested(const QString& name);
 
 protected:
     void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
     bool event(QEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void scheduleCheck();
@@ -80,6 +139,24 @@ private:
     // Document range [start, end) of the token at a diagnostic's line and column (1-based, bytes).
     std::pair<int, int> rangeOf(const expr::Diagnostic& d) const;
 
+    // The text with comments and strings blanked out (same positions), for the scanners.
+    QString code() const;
+    void updateSignatureHelp();
+    void updateMatches();
+    void updateSelections();
+    void setLink(int pos);  // Ctrl+hover: underline the name at pos if it can be followed (-1: none)
+    QTextDocument::FindFlags findFlags() const;
+    void layoutFindBar();
+
+    QList<QTextEdit::ExtraSelection> diagSel_, linkSel_;
+    QLabel* sigLabel_ = nullptr;
+    int sigDismissedAt_ = -1;  // Escape on the call opened here: hidden until another call
+    QWidget* findBar_ = nullptr;
+    QLineEdit *findEdit_ = nullptr, *replaceEdit_ = nullptr;
+    QCheckBox *caseBox_ = nullptr, *wordBox_ = nullptr;
+    QLabel* countLabel_ = nullptr;
+    QWidget* replaceRow_ = nullptr;
+    std::vector<std::pair<int, int>> matches_;  // [start, end) of every match
     expr::HostInterface host_;
     expr::Diagnostics diags_;
     bool compiles_ = false, scatter_ = false;

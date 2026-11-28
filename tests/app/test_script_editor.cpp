@@ -6,10 +6,12 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QListWidget>
 #include <QTextBlock>
 #include <QTextLayout>
 
+#include "tc/app/knobs_widget.h"
 #include "tc/app/properties_panel.h"
 #include "tc/app/script_editor.h"
 #include "tc/expr/filters.h"
@@ -196,4 +198,163 @@ TEST_CASE("Script editor: completion", "[app][editor]") {
     REQUIRE(e.completer()->popup()->isVisible());
     key(e.completer()->popup(), Qt::Key_Return);
     CHECK(e.toPlainText().endsWith("+ gain"));
+}
+
+TEST_CASE("Script editor: signature help shows the call and its current argument", "[app][editor]") {
+    ScriptEditor e;
+    e.setPlainText("input plate;\ninput plates[];\nfloat luma(vec3 c, float k) { return dot(c, vec3(0.3, 0.6, 0.1)) * k; }\n"
+                   "out.rgb = lerp(plate(x, y).rgb, vec3(luma(plate(x, y, frame - 1).rgb, 2.0)), 0.5); // lerp(a, b\n"
+                   "out.a = clamp(plates[0](x, y).a, 0.0, 1.0);\n");
+    e.checkNow();
+    const QString t = e.toPlainText();
+    auto at = [&](const QString& s, int extra = 0) { return int(t.indexOf(s)) + extra; };
+    // In lerp's first argument; in plate's third; in luma's second; in lerp's third.
+    auto call = e.callAt(at("plate(x, y).rgb", 7));
+    REQUIRE(call);
+    CHECK(call->name == "plate");
+    CHECK(call->argument == 0);
+    call = e.callAt(at("lerp(", 5));
+    REQUIRE(call);
+    CHECK(call->name == "lerp");
+    CHECK(call->argument == 0);
+    CHECK(call->lines.size() == 2);  // the 3- and 5-argument forms
+    call = e.callAt(at("frame - 1"));
+    REQUIRE(call);
+    CHECK(call->name == "plate");
+    CHECK(call->argument == 2);
+    CHECK(call->lines[0].startsWith("plate(x, y[, frame][, filter])"));
+    call = e.callAt(at(", 2.0)", 2));
+    REQUIRE(call);
+    CHECK(call->name == "luma");
+    CHECK(call->argument == 1);
+    CHECK(call->lines == QStringList{"float luma(vec3 c, float k)"});
+    call = e.callAt(at("0.5)"));
+    REQUIRE(call);
+    CHECK(call->name == "lerp");
+    CHECK(call->argument == 2);
+    // Constructors; an array element; not in comments, not outside calls, not `if (`.
+    call = e.callAt(at("0.3, 0.6", 5));
+    REQUIRE(call);
+    CHECK(call->name == "vec3");
+    CHECK(call->argument == 1);
+    call = e.callAt(at("(x, y).a", 3));
+    REQUIRE(call);
+    CHECK(call->name == "plates");
+    CHECK(call->argument == 1);
+    CHECK_FALSE(e.callAt(at("// lerp(a, b", 11)));
+    CHECK_FALSE(e.callAt(at("out.a")));
+    CHECK_FALSE(e.callAt(at("return")));  // inside a function body, no call around
+
+    // The label: shown while typing in a call, the argument in bold; Escape hides it.
+    e.show();
+    QApplication::setActiveWindow(&e);
+    e.setFocus();
+    QCoreApplication::processEvents();
+    QTextCursor c = e.textCursor();
+    c.setPosition(at("0.5)"));
+    e.setTextCursor(c);
+    QCoreApplication::processEvents();
+    REQUIRE(e.signatureHelp()->isVisible());
+    CHECK(e.signatureHelp()->text().contains("<b><u>t</u></b>"));
+    key(&e, Qt::Key_Escape);
+    CHECK_FALSE(e.signatureHelp()->isVisible());
+    c.setPosition(at("0.5)", 1));  // the same call: stays hidden
+    e.setTextCursor(c);
+    CHECK_FALSE(e.signatureHelp()->isVisible());
+    c.setPosition(at("0.0, 1.0"));  // another call: shown
+    e.setTextCursor(c);
+    REQUIRE(e.signatureHelp()->isVisible());
+    CHECK(e.signatureHelp()->text().contains("<b><u>lo</u></b>"));
+    c.setPosition(at("out.a"));
+    e.setTextCursor(c);
+    CHECK_FALSE(e.signatureHelp()->isVisible());
+}
+
+TEST_CASE("Script editor: find and replace", "[app][editor]") {
+    ScriptEditor e;
+    e.setPlainText("float gain = 1.0;\nfloat Gain2 = gain * 2.0; // gain\nout = vec4(gain);\n");
+    e.show();
+    key(&e, Qt::Key_F, Qt::ControlModifier);
+    CHECK(e.findVisible());
+    CHECK_FALSE(e.findChild<QWidget*>("replace")->isVisible());
+    e.setFindText("gain");
+    CHECK(e.matchCount() == 5);  // case-insensitive: Gain2 too, and the comment
+    e.setFindOptions(true, false);
+    CHECK(e.matchCount() == 4);
+    e.setFindOptions(true, true);
+    CHECK(e.matchCount() == 4);  // Gain2 isn't a whole-word match either way
+    e.setFindText("Gain");
+    CHECK(e.matchCount() == 0);  // case and whole word: only inside Gain2
+    e.setFindOptions(false, false);
+    e.setFindText("gain");
+    // Next / previous wrap; F3 in the editor.
+    QTextCursor c = e.textCursor();
+    c.setPosition(0);
+    e.setTextCursor(c);
+    REQUIRE(e.findNext());
+    CHECK(e.textCursor().selectionStart() == 6);
+    key(&e, Qt::Key_F3);
+    CHECK(e.textCursor().selectedText() == "Gain");
+    REQUIRE(e.findNext(true));
+    CHECK(e.textCursor().selectionStart() == 6);
+    REQUIRE(e.findNext(true));  // wraps to the last
+    CHECK(e.textCursor().selectionStart() == int(e.toPlainText().lastIndexOf("gain")));
+    // Replace one, then all (one undo step).
+    key(&e, Qt::Key_H, Qt::ControlModifier);
+    CHECK(e.findChild<QWidget*>("replace")->isVisible());
+    e.setFindOptions(true, true);
+    e.setReplaceText("level");
+    c.setPosition(0);
+    e.setTextCursor(c);
+    REQUIRE(e.findNext());
+    CHECK(e.replaceCurrent());
+    CHECK(e.toPlainText().startsWith("float level = 1.0;"));
+    CHECK(e.matchCount() == 3);
+    CHECK(e.replaceAll() == 3);
+    CHECK(e.toPlainText() == "float level = 1.0;\nfloat Gain2 = level * 2.0; // level\nout = vec4(level);\n");
+    e.undo();
+    CHECK(e.toPlainText() == "float level = 1.0;\nfloat Gain2 = gain * 2.0; // gain\nout = vec4(gain);\n");
+    // Escape closes the bar.
+    key(e.findChild<QWidget*>("find"), Qt::Key_Escape);
+    CHECK_FALSE(e.findVisible());
+}
+
+TEST_CASE("Script editor: go to a definition, or a param's knob", "[app][editor]") {
+    tc::graph::Graph g;
+    auto& n = g.create<tc::nodes::Expression>();
+    const std::string src = "input plate;\nparam float gain = 1.0;\nparam vec3 tint;\n"
+                            "float luma(vec3 c) { return dot(c, vec3(0.3, 0.6, 0.1)); }\n"
+                            "vec3 col = plate(x, y).rgb;\nfor (int i = 0; i < 3; ++i) col += vec3(float(i));\n"
+                            "out.rgb = col * luma(col) * gain + tint;\n";
+    REQUIRE(n.setSource(src).empty());
+    tc::app::PropertiesPanel panel(g);
+    panel.showNode(&n);
+    panel.show();
+    ScriptEditor* e = panel.scriptEditor();
+    const QString t = e->toPlainText();
+    const int use = int(t.indexOf("out.rgb"));
+    auto at = [&](const QString& s, int from = 0) { return int(t.indexOf(s, from)); };
+    CHECK(e->definitionOf(at("luma(col)", use) + 1) == at("luma("));
+    CHECK(e->definitionOf(at("col *", use)) == at("col ="));
+    CHECK(e->definitionOf(at("plate(x")) == at("plate;"));
+    CHECK(e->definitionOf(at("i < 3")) == at("i = 0"));
+    CHECK(e->definitionOf(at("c, vec3")) == at("c)"));  // a function's parameter
+    CHECK(e->definitionOf(at("gain + tint")) == -2);   // a param
+    CHECK(e->definitionOf(at("col =")) == -1);         // the declaration itself
+    CHECK(e->definitionOf(at("dot")) == -1);           // a built-in
+    CHECK(e->definitionOf(at("rgb;")) == -1);          // a channel
+    // F12 moves the cursor to the declaration.
+    QTextCursor c = e->textCursor();
+    c.setPosition(at("luma(col)", use) + 2);
+    e->setTextCursor(c);
+    key(e, Qt::Key_F12);
+    CHECK(e->textCursor().selectionStart() == at("luma("));
+    CHECK(e->textCursor().selectedText() == "luma");
+    // Ctrl+click on a param: its knob row is shown and flashes.
+    QString asked;
+    QObject::connect(e, &ScriptEditor::paramRequested, [&](const QString& name) { asked = name; });
+    REQUIRE(e->goToDefinition(at("tint", use)));
+    CHECK(asked == "tint");
+    CHECK(panel.knobs()->flashing("tint"));
+    CHECK_FALSE(panel.knobs()->flashing("gain"));
 }

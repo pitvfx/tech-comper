@@ -1,5 +1,9 @@
 #include "tc/app/knobs_widget.h"
 
+#include <QPointer>
+#include <QScrollArea>
+#include <QTimer>
+
 #include "tc/color/color.h"
 
 #include <QCheckBox>
@@ -436,6 +440,34 @@ QString KnobsWidget::setExpression(const QString& knob, int i, const QString& te
     const std::string err = node_->setParamExpression(knob.toStdString(), i, text.toStdString());
     updateValues();
     return QString::fromStdString(err);
+}
+
+bool KnobsWidget::focusKnob(const QString& name) {
+    Row* r = rowFor(name);
+    if (!r) return false;
+    QWidget* target = r->label;
+    if (!r->fields.empty()) target = r->fields.front();
+    else if (r->text) target = r->text;
+    else if (r->display) target = r->display;
+    for (QWidget* p = parentWidget(); p; p = p->parentWidget())
+        if (auto* area = qobject_cast<QScrollArea*>(p)) {
+            area->ensureWidgetVisible(r->label, 20, 60);
+            break;
+        }
+    target->setFocus(Qt::OtherFocusReason);
+    // A short flash of the label.
+    r->label->setStyleSheet("QLabel { background: #7a6420; border-radius: 3px; }");
+    QPointer<QLabel> label = r->label;
+    QTimer::singleShot(900, label, [label] {
+        if (label) label->setStyleSheet(QString());
+    });
+    return true;
+}
+
+bool KnobsWidget::flashing(const QString& name) const {
+    for (const Row& r : rows_)
+        if (QString::fromStdString(r.knob->name()) == name) return !r.label->styleSheet().isEmpty();
+    return false;
 }
 
 KnobsWidget::Row* KnobsWidget::rowFor(const QString& name) {

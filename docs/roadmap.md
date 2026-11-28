@@ -20,7 +20,8 @@ work started.
 6. Pipeline: undo with stable node IDs, OCIO, Python bindings (all done 2026-11-26).
 
 ## Next, in this order (the user's choice, 2026-11-28)
-1. Script editor help:
+1. Done 2026-11-28 (the recommended keys and look: a tooltip above the line, a bar under the
+   editor, Ctrl+click and F12). Script editor help:
    - Signature help: while typing inside a call, show that function's signature with the current
      argument highlighted (built-ins such as `lerp`, `fit` and `color_display`, user functions,
      and input reads with their optional frame and filter).
