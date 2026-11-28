@@ -1031,10 +1031,7 @@ private:
                 return out;
             }
             const int lobes = sincLobes(f);
-            llvm::Value* a = c(double(lobes));
-            llvm::Value* pf = b.CreateFMul(c(kPi), fr);
-            llvm::Value* sn = b.CreateUnaryIntrinsic(llvm::Intrinsic::sin, pf);
-            llvm::Value* pfa = b.CreateFDiv(pf, a);
+            llvm::Value* pfa = b.CreateFMul(c(kPi / double(lobes)), fr);
             llvm::Value* ws = b.CreateUnaryIntrinsic(llvm::Intrinsic::sin, pfa);
             llvm::Value* wc = b.CreateUnaryIntrinsic(llvm::Intrinsic::cos, pfa);
             llvm::Value* sum = nullptr;
@@ -1042,19 +1039,25 @@ private:
                 const bool below = kk < r;
                 const int n = below ? r - 1 - kk : kk - r + 1;
                 llvm::Value* x = below ? b.CreateFAdd(c(double(n)), fr) : b.CreateFSub(c(double(n)), fr);
-                llvm::Value* num = (below ? n % 2 == 0 : n % 2 == 1) ? sn : b.CreateFNeg(sn);
+                const bool plus = below ? n % 2 == 0 : n % 2 == 1;
                 llvm::Value* sp = c(sincPhase(lobes, n, false));
                 llvm::Value* cp = c(sincPhase(lobes, n, true));
                 llvm::Value* win = below ? b.CreateFAdd(b.CreateFMul(sp, wc), b.CreateFMul(cp, ws))
                                          : b.CreateFSub(b.CreateFMul(sp, wc), b.CreateFMul(cp, ws));
-                llvm::Value* px = b.CreateFMul(c(kPi), x);
-                llvm::Value* pxa = b.CreateFDiv(px, a);
-                llvm::Value* sinc = b.CreateFMul(b.CreateFDiv(num, px), b.CreateFDiv(win, pxa));
-                llvm::Value* v = b.CreateSelect(b.CreateFCmpOEQ(x, c(0.0)), c(1.0), sinc);
+                llvm::Value* q = b.CreateFDiv(fr, x);
+                llvm::Value* m = b.CreateFMul(win, b.CreateFMul(q, q));
+                llvm::Value* v = plus ? m : b.CreateFNeg(m);
                 out.push_back(v);
                 sum = kk == 0 ? v : b.CreateFAdd(sum, v);
             }
-            for (llvm::Value*& v : out) v = b.CreateFDiv(v, sum);
+            llvm::Value* inv = b.CreateFDiv(c(1.0), sum);
+            llvm::Value* at0 = b.CreateFCmpOEQ(fr, c(0.0));
+            llvm::Value* at1 = b.CreateFCmpOEQ(fr, c(1.0));
+            for (int kk = 0; kk < 2 * r; ++kk) {
+                llvm::Value* v = b.CreateFMul(out[std::size_t(kk)], inv);
+                v = b.CreateSelect(at1, c(kk == r ? 1.0 : 0.0), v);
+                out[std::size_t(kk)] = b.CreateSelect(at0, c(kk == r - 1 ? 1.0 : 0.0), v);
+            }
             return out;
         };
         if (!memo) {
@@ -1089,9 +1092,9 @@ private:
         return first;
     }
 
-    // Filtered read: weights inline; when the footprint lies inside the view and one tile, the taps
-    // are direct loads at base + j * stride + i. Otherwise (tile seams, edges, no view) the reference
-    // implementation is called. Both compute exactly what sampleFiltered() computes.
+    // Filtered read: weights inline; when the footprint lies inside the view, the taps are loads
+    // through the row tables (across a tile column seam each tap picks its column's row; at the
+    // view's edges the taps clamp). Without a view the reference implementation is called. Both compute exactly what sampleFiltered() computes.
     Comps sampleFiltered(const ir::Inst& I) {
         const int site = I.imm;
         const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
@@ -1154,33 +1157,85 @@ private:
             b.CreateBr(done);
             b.SetInsertPoint(check);
         }
-        b.CreateCondBr(b.CreateAnd(inside, oneTile), fast, slow);
+        // Inside the view in one tile column: the fast path. Otherwise, with a view (tile seams,
+        // edges): taps clamped to the view as in sampleFiltered; the clamped footprint is at most
+        // 8 < 256 pixels wide, so it spans at most two tile columns, and each tap picks its
+        // column's row. No view, or a NaN position: the reference.
+        // Sites with a window leave it only in calls without one (rare) or for NaN positions: no
+        // clamped path for them (a 5x5 blur of bilinear taps ran 11% slower with it).
+        const bool withClamped = !winStride_[static_cast<std::size_t>(site)];
+        auto* clamped = withClamped ? llvm::BasicBlock::Create(C, "f.clamped", fn_) : nullptr;
+        if (withClamped) {
+            auto* inView = llvm::BasicBlock::Create(C, "f.inview", fn_);
+            b.CreateCondBr(b.CreateAnd(inside, oneTile), fast, inView);
+            b.SetInsertPoint(inView);
+            // NaN positions (NaN weights) take the reference too, so the NaN's bits are its own.
+            llvm::Value* ordered = b.CreateFCmpORD(operand(I, 0)[0], operand(I, 1)[0]);
+            b.CreateCondBr(b.CreateAnd(v.nonEmpty, ordered), clamped, slow);
+        } else {
+            b.CreateCondBr(b.CreateAnd(inside, oneTile), fast, slow);
+        }
+
+        // Taps through the row tables at columns xs[i] and rows ys[j]; next: per tap, whether it
+        // reads the next tile column's row (table entry + 1), or empty for one column.
+        auto viewTaps = [&](const std::vector<llvm::Value*>& xs, const std::vector<llvm::Value*>& ys,
+                            const std::vector<llvm::Value*>& next) {
+            llvm::Value* col = b.CreateSExt(b.CreateSub(b.CreateAShr(xs[0], shift), v.tx1), i64);
+            llvm::Value* tilesX = b.CreateSExt(v.tilesX, i64);
+            Comps values;
+            for (int c = 0; c < n; ++c) {
+                llvm::Value* table = v.rowTable[static_cast<std::size_t>(c)];
+                llvm::Value* acc = nullptr;
+                for (int j = 0; j < taps; ++j) {
+                    llvm::Value* index =
+                        b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(ys[static_cast<std::size_t>(j)], v.by1), i64), tilesX), col);
+                    llvm::Value* rowAddr = rowAddress(table, index);
+                    llvm::Value* nextAddr = next.empty() ? nullptr : rowAddress(table, b.CreateAdd(index, b.getInt64(1)));
+                    llvm::Value* row = nullptr;
+                    for (int i = 0; i < taps; ++i) {
+                        llvm::Value* addr = next.empty() ? rowAddr : b.CreateSelect(next[static_cast<std::size_t>(i)], nextAddr, rowAddr);
+                        llvm::Value* p = pixelAt(addr, xs[static_cast<std::size_t>(i)]);
+                        if (t == f64) p = b.CreateFPExt(p, f64);
+                        llvm::Value* term = b.CreateFMul(wx[static_cast<std::size_t>(i)], p);
+                        row = i == 0 ? term : b.CreateFAdd(row, term);
+                    }
+                    llvm::Value* term = b.CreateFMul(wy[static_cast<std::size_t>(j)], row);
+                    acc = j == 0 ? term : b.CreateFAdd(acc, term);
+                }
+                // A missing channel is +0, as in sampleFiltered (not the sign of a weighted zero).
+                values.push_back(b.CreateSelect(b.CreateICmpSGE(v.channel[static_cast<std::size_t>(c)], b.getInt32(0)), acc,
+                                                realConst(t, 0.0)));
+            }
+            return values;
+        };
+        auto tapsFrom = [&](llvm::Value* first, llvm::Value* lo, llvm::Value* hi) {
+            std::vector<llvm::Value*> out;
+            for (int i = 0; i < taps; ++i) {
+                llvm::Value* p = b.CreateAdd(first, b.getInt32(i));
+                if (lo) p = b.CreateSelect(b.CreateICmpSLT(p, lo), lo, b.CreateSelect(b.CreateICmpSGT(p, hi), hi, p));
+                out.push_back(p);
+            }
+            return out;
+        };
 
         b.SetInsertPoint(fast);
-        llvm::Value* firstRow = rowIndexAt(v, ix0, iy0);
-        llvm::Value* rowStep = b.CreateSExt(v.tilesX, i64);
-        Comps fastValues;
-        for (int c = 0; c < n; ++c) {
-            llvm::Value* table = v.rowTable[static_cast<std::size_t>(c)];
-            llvm::Value* acc = nullptr;
-            for (int j = 0; j < taps; ++j) {
-                llvm::Value* rowAddr = rowAddress(table, b.CreateAdd(firstRow, b.CreateMul(rowStep, b.getInt64(j))));
-                llvm::Value* row = nullptr;
-                for (int i = 0; i < taps; ++i) {
-                    llvm::Value* p = pixelAt(rowAddr, b.CreateAdd(ix0, b.getInt32(i)));
-                    if (t == f64) p = b.CreateFPExt(p, f64);
-                    llvm::Value* term = b.CreateFMul(wx[static_cast<std::size_t>(i)], p);
-                    row = i == 0 ? term : b.CreateFAdd(row, term);
-                }
-                llvm::Value* term = b.CreateFMul(wy[static_cast<std::size_t>(j)], row);
-                acc = j == 0 ? term : b.CreateFAdd(acc, term);
-            }
-            // A missing channel is +0, as in sampleFiltered (not the sign of a weighted zero).
-            fastValues.push_back(b.CreateSelect(b.CreateICmpSGE(v.channel[static_cast<std::size_t>(c)], b.getInt32(0)), acc,
-                                                realConst(t, 0.0)));
-        }
+        const Comps fastValues = viewTaps(tapsFrom(ix0, nullptr, nullptr), tapsFrom(iy0, nullptr, nullptr), {});
         llvm::BasicBlock* fastEnd = b.GetInsertBlock();
         b.CreateBr(done);
+
+        Comps clampedValues;
+        llvm::BasicBlock* clampedEnd = nullptr;
+        if (withClamped) {
+            b.SetInsertPoint(clamped);
+            const std::vector<llvm::Value*> xs = tapsFrom(ix0, v.bx1, b.CreateSub(v.bx2, b.getInt32(1)));
+            const std::vector<llvm::Value*> ys = tapsFrom(iy0, v.by1, b.CreateSub(v.by2, b.getInt32(1)));
+            llvm::Value* seamX = b.CreateShl(b.CreateAdd(b.CreateAShr(xs[0], shift), b.getInt32(1)), shift);
+            std::vector<llvm::Value*> next;
+            for (llvm::Value* x : xs) next.push_back(b.CreateICmpSGE(x, seamX));
+            clampedValues = viewTaps(xs, ys, next);
+            clampedEnd = b.GetInsertBlock();
+            b.CreateBr(done);
+        }
 
         b.SetInsertPoint(slow);
         const Comps slowValues = sampleFilteredCall(I);
@@ -1190,8 +1245,9 @@ private:
         b.SetInsertPoint(done);
         Comps r;
         for (int c = 0; c < n; ++c) {
-            llvm::PHINode* phi = b.CreatePHI(t, winEnd ? 3 : 2);
+            llvm::PHINode* phi = b.CreatePHI(t, 2 + (winEnd ? 1 : 0) + (clampedEnd ? 1 : 0));
             phi->addIncoming(fastValues[static_cast<std::size_t>(c)], fastEnd);
+            if (clampedEnd) phi->addIncoming(clampedValues[static_cast<std::size_t>(c)], clampedEnd);
             phi->addIncoming(slowValues[static_cast<std::size_t>(c)], slowEnd);
             if (winEnd) phi->addIncoming(winValues[static_cast<std::size_t>(c)], winEnd);
             r.push_back(phi);

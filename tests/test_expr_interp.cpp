@@ -447,6 +447,11 @@ TEST_CASE("Filtered reads across tile seams, edges and odd positions (JIT == int
         fx.run("return vec4(A(sqrt(-1.0), 5.0, frame, " + f + ").r, A(1e30, -1e30, frame, " + f + ").g, "
                "A(float(x), 3.0, frame, " + f + ").motion.u, 1.0);",
                Box2i{0, 0, 4, 1});
+        // Fractions 0 (pixel centres), 1 by rounding (the float just below a centre), and tiny.
+        fx.run("float c = float(x) + 200.5; float below = c - c * 5.9604645e-8;\n"
+               "return vec4(A(c, 10.5, frame, " + f + ").r, A(below, 10.5, frame, " + f + ").g, "
+               "A(0.5 + 1e-30, 10.5 + float(y) * 1e-7, frame, " + f + ").b, A(double(x) + 0.5 + 1e-300, 7.5, frame, " + f + ").a);",
+               Box2i{0, 0, 60, 4});
     }
 }
 

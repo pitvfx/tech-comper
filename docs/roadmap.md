@@ -36,8 +36,12 @@ work started.
    Later: a frame radius; windows that pay off on 12 threads for few-tap reads with a large
    radius (bilinear warps +8% there); NaN positions of other proven filtered reads read at the
    view's edge, which follows the tile's ROI (make them read a fixed pixel).
-3. Sinc warps: fewer divisions per tap (another redefinition of the weights), the remaining
-   cost of lanczos and sinc warps.
+3. Done 2026-11-28. Sinc warps: one division per tap instead of three (sin(pi f) cancels in the
+   normalisation), and the JIT reads footprints across tile seams and at the view's edges inline
+   (before, they called the reference, ~1.2 us per sinc4 read). 1080p warp, 1 / 12 threads:
+   sinc4 365 -> 233 / 74 -> 50 ms, lanczos4 144 -> 103 / 29 -> 23 ms.
+   Later: the remaining cost is the taps (sinc4: 64 per channel); sites with a window keep the
+   reference call outside it.
 4. Render priorities: interactive renders ahead of prefetch, beyond the cancellation that
    exists today.
 
