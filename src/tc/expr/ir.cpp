@@ -192,6 +192,9 @@ std::optional<std::int64_t> evaluate(const std::vector<BoundExpr>& bounds, int e
     case BoundExpr::Kind::Mul:
         if (const auto a = evaluate(bounds, n.a, ctx)) r = *a * n.c;  // |c| <= 2^30, |a| <= 2^30: fits
         break;
+    case BoundExpr::Kind::Div:
+        if (const auto a = evaluate(bounds, n.a, ctx)) r = n.c == 0 ? 0 : *a / n.c;  // truncated, as the language's int division
+        break;
     }
     if (!r || *r > kLimit || *r < -kLimit) return std::nullopt;
     return r;

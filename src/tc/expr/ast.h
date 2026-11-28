@@ -187,6 +187,14 @@ struct InputDecl {
     // `input plates[];`: an input array, grown by the node as inputs are connected (its length
     // is HostInterface::inputArrayLength); at most one, declared last.
     bool array = false;
+    // `input plate max 20;` / `input plate max r;` (an int param): reads of this input reach at
+    // most that many pixels from the pixel on each axis (filtered reads: from its centre); farther
+    // positions are clamped to it (lowering inserts the clamp, so the range analysis proves the
+    // bound: an exact ROI and a window whatever the script computes).
+    bool hasRadius = false;
+    std::int64_t radius = 0;          // the constant, when radiusName is empty
+    std::string_view radiusName;      // an int param
+    SourceLoc radiusLoc;
 };
 
 // The parsed program: its inputs and params, then a Block of top-level statements (the body).
@@ -205,6 +213,9 @@ struct ColorSite {
 
 struct Ast {
     std::vector<InputDecl> inputs;
+    // Filled in by sema: per input slot (HostInterface::inputs), the read radius as an int
+    // expression (an IntLit or a param's Name), or null.
+    std::vector<const Expr*> inputRadius;
     std::vector<ParamDecl> params;
     std::vector<FuncDecl> functions;
     std::deque<Expr> exprs;  // deque: stable addresses

@@ -205,7 +205,18 @@ private:
     std::vector<std::int64_t> channelBase_;
     std::vector<std::int32_t> channels_;
     std::vector<const std::uintptr_t*> rowTables_;
-    std::vector<std::vector<float>> windows_;  // one buffer per (input, view) group: its planes
+    // The windows' planes, one buffer per call, taken from a per-thread free list and given back
+    // when the call ends: reused memory, already faulted in, no lock (fresh buffers per call
+    // faulted from 12 threads, and the shared plane pool's lock, cost more than windows save).
+    struct Scratch {
+        std::vector<float>* buf = nullptr;
+        Scratch() = default;
+        Scratch(const Scratch&) = delete;
+        Scratch& operator=(const Scratch&) = delete;
+        ~Scratch();
+        float* take(std::size_t floats);  // uninitialised beyond what earlier calls wrote
+    };
+    Scratch windows_;
     std::vector<std::intptr_t> windowPlanes_;
     std::vector<std::int64_t> windowStride_;
     std::vector<std::int32_t> windowBox_;

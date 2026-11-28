@@ -398,8 +398,15 @@ private:
         for (const InputDecl& d : ast_.inputs) slots += d.array ? static_cast<std::size_t>(elements(d.name)) : 1;
         const std::size_t first = host_.inputs.size() - std::min(slots, host_.inputs.size());
         int slot = static_cast<int>(first);
+        ast_.inputRadius.assign(host_.inputs.size(), nullptr);
         for (std::size_t k = 0; k < ast_.inputs.size(); ++k) {
             const InputDecl& d = ast_.inputs[k];
+            if (d.hasRadius) {
+                const Expr* r = radiusOf(d);
+                const int n = d.array ? elements(d.name) : 1;
+                for (int i = 0; i < n && static_cast<std::size_t>(slot + i) < ast_.inputRadius.size(); ++i)
+                    ast_.inputRadius[static_cast<std::size_t>(slot + i)] = r;
+            }
             if (d.array) {
                 const int n = elements(d.name);
                 if (array_) {
@@ -432,6 +439,32 @@ private:
             for (std::size_t j = 0; j < k; ++j) taken = taken || ast_.inputs[j].name == d.name;
             if (taken) d_.error(d.loc, quoted(d.name) + " is already an input");
         }
+    }
+
+    // `max 20` or `max r` (an int param, not an array): the radius as an int expression.
+    static constexpr std::int64_t kMaxRadius = 1 << 16;
+    const Expr* radiusOf(const InputDecl& d) {
+        if (d.radiusName.empty()) {
+            if (d.radius < 0 || d.radius > kMaxRadius) {
+                d_.error(d.radiusLoc, "a read radius is 0 to " + std::to_string(kMaxRadius) + " pixels");
+                return nullptr;
+            }
+            Expr* c = ast_.newExpr(ExprKind::IntLit, d.radiusLoc);
+            c->intValue = d.radius;
+            c->type = Type::intType();
+            return c;
+        }
+        const int u = findUniform(d.radiusName);
+        const UniformDecl* decl = u >= 0 ? &host_.uniforms[static_cast<std::size_t>(u)] : nullptr;
+        if (!decl || !decl->param || !(decl->type == Type::intType()) || decl->arrayLength > 0) {
+            std::vector<std::string> ints;
+            for (const UniformDecl& h : host_.uniforms)
+                if (h.param && h.type == Type::intType() && h.arrayLength == 0) ints.push_back(h.name);
+            d_.error(d.radiusLoc, "a read radius is a number of pixels or an int param, and " + quoted(d.radiusName) + " is " +
+                                      (decl ? "not an int param" : "not a param") + didYouMean(d.radiusName, ints));
+            return nullptr;
+        }
+        return uniformRead(u, d.radiusLoc);
     }
 
     // ---- input arrays and connected() -----------------------------------------------------

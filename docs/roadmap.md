@@ -29,8 +29,13 @@ work started.
    - Param to knob: Ctrl+click (or F12) on a param name scrolls to its knob row and flashes it;
      on a user function or variable, jump to its definition.
    - Confirm the keys and the look with the user first; app tests for each.
-2. Declared read radius (`input plate max 20;`): windows for neighbourhood loops the range
-   analysis can't prove, plus ranges through `%` and `/` by constants.
+2. Done 2026-11-28 (clamp beyond the radius; a constant or an int param). Declared read radius
+   (`input plate max 20;`): reads clamped to r of the pixel, so the analysis proves them (ROIs of
+   ±r, windows), plus ranges through `%`, `/` and `mod` by constants. A 512x512 region of a
+   motion-vector warp after a plate edit: 23.5 -> 16.2 ms on 12 threads.
+   Later: a frame radius; windows that pay off on 12 threads for few-tap reads with a large
+   radius (bilinear warps +8% there); NaN positions of other proven filtered reads read at the
+   view's edge, which follows the tile's ROI (make them read a fixed pixel).
 3. Sinc warps: fewer divisions per tap (another redefinition of the weights), the remaining
    cost of lanczos and sinc warps.
 4. Render priorities: interactive renders ahead of prefetch, beyond the cancellation that
@@ -73,9 +78,9 @@ The sections below hold everything open, in no fixed order.
   most every 500 ms, JIT at O3. Knob edit -> image at 1080p: 45 -> 8.5 ms (gain script).
 - Done 2026-11-27: variable-radius gathers, plan A (min/max/clamp bound unknown values; loop
   counters inside their body are within the test): `int r = min(int(coc), K)` blurs go from
-  the unproven path to windows (1080p: 412 -> 170 ms on 1 thread, 88 -> 29 on 12). Later:
-  plan B for shapes the analysis can't follow (a declared maximum, `input plate max 20;`),
-  ranges through `%` and `/` by constants (windows for filtered reads: done 2026-11-27).
+  the unproven path to windows (1080p: 412 -> 170 ms on 1 thread, 88 -> 29 on 12). Plan B
+  (`input plate max 20;`) and ranges through `%` and `/`: done 2026-11-28 (windows for filtered
+  reads: done 2026-11-27).
 - Neighbourhood reads, next: SIMD across x for windowed reads (tried 2026-11-27, see below:
   faster on 1 thread only); ranges for loops whose counter changes in the body.
 - Done 2026-11-26: background rendering with cancellation. Later: priorities (interactive over

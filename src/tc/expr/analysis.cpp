@@ -289,6 +289,11 @@ private:
         return n;
     }
     std::optional<std::int64_t> constInt(ValueId v) const {
+        if (f_[v].op == Op::Neg && isInt(v)) {  // -4 (a negated literal)
+            const auto c = constInt(f_[v].operands[0]);
+            if (c) return -*c;
+            return std::nullopt;
+        }
         if (f_[v].op != Op::Const || !isInt(v)) return std::nullopt;
         return static_cast<std::int64_t>(f_.constants[static_cast<std::size_t>(f_[v].imm)]);
     }
@@ -301,6 +306,53 @@ private:
     }
     // Two ranges combined need the same variable (x + .. with x + ..); otherwise unknown.
     static bool sameVar(const Rel& a, const Rel& b) { return a.var == b.var; }
+    // A value unbounded on both sides is any value, relative to any variable: min / max / clamp
+    // give it the others' variable (min(int(mv.x), x + 4) is at most x + 4).
+    static void adopt(std::initializer_list<Rel*> rs) {
+        int var = -2;
+        for (Rel* r : rs)
+            if (r->lo != kInf || r->hi != kInf) {
+                if (var != -2 && var != r->var) return;
+                var = r->var;
+            }
+        if (var == -2) return;
+        for (Rel* r : rs) r->var = var;
+    }
+    int quot(int a, std::int64_t k) { return a == kInf ? kInf : node(K::Div, a, -1, k); }
+    // a / k and a % k for a constant k (int division truncates; % has the sign of a, |a % k| < |k|).
+    Rel divide(const Rel& a, std::int64_t k) {
+        if (k == 0) {  // gives 0
+            const int z = cst(0);
+            return Rel{-1, z, z};
+        }
+        if (a.var >= 0 || k < -(1 << 30) || k > (1 << 30)) return Rel{};
+        if (k > 0) return Rel{-1, quot(a.lo, k), quot(a.hi, k)};
+        return Rel{-1, quot(a.hi, k), quot(a.lo, k)};
+    }
+    Rel remainder(const Rel& a, std::int64_t k) {
+        if (k == 0 || k < -(1 << 30) || k > (1 << 30)) {
+            const int z = cst(0);
+            return k == 0 ? Rel{-1, z, z} : Rel{};
+        }
+        const std::int64_t m = k < 0 ? -k : k;
+        if (a.var >= 0) return Rel{-1, cst(1 - m), cst(m - 1)};
+        // [min(0, max(lo, 1 - m)), max(0, min(hi, m - 1))]
+        return Rel{-1, node(K::Min, cst(0), maxKeep(a.lo, cst(1 - m))), node(K::Max, cst(0), minKeep(a.hi, cst(m - 1)))};
+    }
+    Rel minMaxClamp(BuiltinFn fn, const Inst& I, BlockId at) {
+        if (fn == BuiltinFn::Min || fn == BuiltinFn::Max) {
+            Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
+            adopt({&a, &b});
+            if (!sameVar(a, b)) return Rel{};
+            if (fn == BuiltinFn::Min) return Rel{a.var, minAny(a.lo, b.lo), minKeep(a.hi, b.hi)};
+            return Rel{a.var, maxKeep(a.lo, b.lo), maxAny(a.hi, b.hi)};
+        }
+        // clamp(v, lo, hi) = min(max(v, lo), hi)
+        Rel v0 = rel(I.operands[0], at), lo = rel(I.operands[1], at), hi = rel(I.operands[2], at);
+        adopt({&v0, &lo, &hi});
+        if (!sameVar(v0, lo) || !sameVar(v0, hi)) return Rel{};
+        return Rel{v0.var, minAny(maxKeep(v0.lo, lo.lo), hi.lo), minKeep(maxAny(v0.hi, lo.hi), hi.hi)};
+    }
 
     Rel compute(ValueId v, BlockId at) {
         const Inst& I = f_[v];
@@ -353,6 +405,13 @@ private:
             if (*k >= 0) return Rel{-1, mul(a.lo, *k), mul(a.hi, *k)};
             return Rel{-1, mul(a.hi, *k), mul(a.lo, *k)};
         }
+        case Op::Div:
+        case Op::Mod: {
+            const auto k = constInt(I.operands[1]);
+            if (!k) return Rel{};
+            const Rel a = rel(I.operands[0], at);
+            return I.op == Op::Div ? divide(a, *k) : remainder(a, *k);
+        }
         case Op::Select: {
             const Rel a = rel(I.operands[1], at), b = rel(I.operands[2], at);
             if (!sameVar(a, b)) return Rel{};
@@ -360,16 +419,11 @@ private:
         }
         case Op::Call: {
             const auto fn = static_cast<BuiltinFn>(I.imm);
-            if (fn == BuiltinFn::Min || fn == BuiltinFn::Max) {
-                const Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
-                if (!sameVar(a, b)) return Rel{};
-                if (fn == BuiltinFn::Min) return Rel{a.var, minAny(a.lo, b.lo), minKeep(a.hi, b.hi)};
-                return Rel{a.var, maxKeep(a.lo, b.lo), maxAny(a.hi, b.hi)};
-            }
-            if (fn == BuiltinFn::Clamp) {  // min(max(v, lo), hi)
-                const Rel v0 = rel(I.operands[0], at), lo = rel(I.operands[1], at), hi = rel(I.operands[2], at);
-                if (!sameVar(v0, lo) || !sameVar(v0, hi)) return Rel{};
-                return Rel{v0.var, minAny(maxKeep(v0.lo, lo.lo), hi.lo), minKeep(maxAny(v0.hi, lo.hi), hi.hi)};
+            if (fn == BuiltinFn::Min || fn == BuiltinFn::Max || fn == BuiltinFn::Clamp) return minMaxClamp(fn, I, at);
+            if (fn == BuiltinFn::Mod) {  // floored: [0, k - 1] for k > 0, [k + 1, 0] for k < 0, 0 for 0
+                const auto k = constInt(I.operands[1]);
+                if (!k || *k < -(1 << 30) || *k > (1 << 30)) return Rel{};
+                return *k >= 0 ? Rel{-1, cst(0), cst(*k > 0 ? *k - 1 : 0)} : Rel{-1, cst(*k + 1), cst(0)};
             }
             return Rel{};
         }
@@ -380,7 +434,7 @@ private:
 
     // Real scalars: constants (floor, ceil), real knobs (uniforms and their components), ints
     // converted, conversions between float and double, sums, differences, negations, selects,
-    // minima and maxima, and joins. Integer bounds of reals stay valid through rounding while the
+    // minima, maxima, clamps, and joins. Integer bounds of reals stay valid through rounding while the
     // values are below 2^24 (exact integers in float); larger ones are rejected per call.
     Rel computeReal(ValueId v, BlockId at) {
         const Inst& I = f_[v];
@@ -426,12 +480,11 @@ private:
             return Rel{a.var, minAny(a.lo, b.lo), maxAny(a.hi, b.hi)};
         }
         case Op::Call: {
+            // NaN passes min / max / clamp (GLSL order): filtered reads check NaN positions per
+            // pixel, so the bound only has to hold for numbers.
             const auto fn = static_cast<BuiltinFn>(I.imm);
-            if (fn != BuiltinFn::Min && fn != BuiltinFn::Max) return Rel{};
-            const Rel a = rel(I.operands[0], at), b = rel(I.operands[1], at);
-            if (!sameVar(a, b)) return Rel{};
-            if (fn == BuiltinFn::Min) return Rel{a.var, minAny(a.lo, b.lo), minKeep(a.hi, b.hi)};
-            return Rel{a.var, maxKeep(a.lo, b.lo), maxAny(a.hi, b.hi)};
+            if (fn != BuiltinFn::Min && fn != BuiltinFn::Max && fn != BuiltinFn::Clamp) return Rel{};
+            return minMaxClamp(fn, I, at);
         }
         case Op::Phi: {
             // Joins only (no real loop counters).
