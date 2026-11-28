@@ -190,7 +190,7 @@ private:
     }
 
     // input name [, name ...] ';'
-    // ['optional'] input name['[' ']'] {',' name['[' ']']} ';'
+    // ['optional'] input name['[' ']'] ['max' (N | param)] {',' ...} ';'
     void inputOrRecover(bool optional) {
         const std::size_t start = pos_;
         try {
@@ -206,6 +206,20 @@ private:
                                              std::string(d.name) + "[]");
                     ++pos_;
                     d.array = true;
+                }
+                if (at(Tok::Ident) && cur().text == "max") {  // a read radius: max 20, max r
+                    ++pos_;
+                    d.hasRadius = true;
+                    d.radiusLoc = cur().loc;
+                    if (at(Tok::IntLit)) {
+                        const auto [ptr, ec] = std::from_chars(cur().text.data(), cur().text.data() + cur().text.size(), d.radius);
+                        if (ec != std::errc() || ptr != cur().text.data() + cur().text.size()) d.radius = -1;  // sema reports it
+                    } else if (at(Tok::Ident)) {
+                        d.radiusName = cur().text;
+                    } else {
+                        error(cur().loc, "a read radius is a whole number of pixels or an int param, like 'max 20', found " + found());
+                    }
+                    ++pos_;
                 }
                 ast_.inputs.push_back(d);
             } while (accept(Tok::Comma));

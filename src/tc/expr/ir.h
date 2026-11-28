@@ -79,14 +79,14 @@ struct Block {
 };
 
 // A bound of an int value, evaluated once per kernel call: constants, int uniforms (knobs), the
-// built-ins frame, width and height, and sums, negations, constant multiples, minima and maxima of
-// those. Nodes are stored in SampleRef::bounds; a, b index that vector. Real values (filtered
+// built-ins frame, width and height, and sums, negations, constant multiples, quotients by
+// constants (truncated, as int division), minima and maxima of those. Nodes are stored in SampleRef::bounds; a, b index that vector. Real values (filtered
 // reads' positions) are bounded by integers: UniformFloor / UniformCeil are floor / ceil of a
 // float or double uniform's component (a knob; NaN or infinite: no bound this call).
 struct BoundExpr {
-    enum class Kind : std::uint8_t { Const, Uniform, Frame, Width, Height, Add, Neg, Mul, Min, Max, UniformFloor, UniformCeil };
+    enum class Kind : std::uint8_t { Const, Uniform, Frame, Width, Height, Add, Neg, Mul, Min, Max, UniformFloor, UniformCeil, Div };
     Kind kind = Kind::Const;
-    std::int64_t c = 0;  // Const: the value; Uniform*: its index; Mul: the factor (times a)
+    std::int64_t c = 0;  // Const: the value; Uniform*: its index; Mul: the factor (times a); Div: the divisor (a / c, truncated)
     int a = -1, b = -1;
     std::int16_t comp = 0;  // UniformFloor / Ceil: the component
     bool dbl = false;       // UniformFloor / Ceil: a double uniform (else float)

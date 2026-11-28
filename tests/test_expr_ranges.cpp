@@ -227,6 +227,61 @@ TEST_CASE("Ranges: min, max and clamp bound values the analysis can't follow (va
     CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 1);
 }
 
+TEST_CASE("Ranges: through / and % by constants (a loop over k reading k % n, k / n)", "[expr][ranges]") {
+    auto rs = allRanges("input s;\nvec4 a = vec4(0.0);\nfor (int k = 0; k < 25; ++k) a += s(x + k % 5 - 2, y + k / 5 - 2);\nout = a;");
+    CHECK(has(rs, -2, 2, -2, 2));
+    // Negative values: % keeps the sign of the value, at most |n| - 1; / truncates; negative divisors.
+    rs = allRanges("input s;\nvec4 a = vec4(0.0);\nfor (int k = -12; k <= 12; ++k) a += s(x + k % 5, y + k / -4);\nout = a;");
+    CHECK(has(rs, -4, 4, -3, 3));
+    rs = allRanges("input s;\nvec4 a = vec4(0.0);\nfor (int k = 3; k <= 7; ++k) a += s(x + k % 10, y + k / 2);\nout = a;");
+    CHECK(has(rs, 0, 7, 1, 3));  // k % 10 is k here, but the analysis only keeps the sign
+    // A knob divided; mod() floored ([0, n - 1] for n > 0, [n + 1, 0] below); by 0 gives 0.
+    rs = allRanges("input s;\nparam int r = 6;\nvec4 a = vec4(0.0);\nfor (int i = -r; i <= r; ++i) a += s(x + i / 2, y + mod(i, -3));\nout = a;",
+                   {9});
+    CHECK(has(rs, -4, 4, -2, 0));
+    rs = allRanges("input s;\nint d = int(s(x, y).r * 100.0);\nout = s(x + d % 3, y + mod(d, 4) + d / 0);");
+    CHECK(has(rs, -2, 2, 0, 3));
+    // Data-dependent values divided stay unbounded; x itself can't be divided.
+    rs = allRanges("input s;\nint d = int(s(x, y).r * 100.0);\nout = s(x + d / 3, y);");
+    CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 1);
+    rs = allRanges("input s;\nout = s(x / 2, y);");
+    CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 0);
+}
+
+TEST_CASE("Ranges: a declared read radius bounds any position", "[expr][ranges]") {
+    // Data-dependent exact reads: [-4, 4] on x; y stays exact.
+    auto rs = allRanges("input s max 4;\nout = s(x + int(s(x, y).r * 100.0), y);");
+    CHECK(has(rs, 0, 0, 0, 0));
+    CHECK(has(rs, -4, 4, 0, 0));
+    // Tighter proofs keep theirs; an int param as the radius (with its value), and its negative is 0.
+    rs = allRanges("param int r = 3;\ninput s max r;\nout = s(x + 1, y + int(s(x, y).g * 1e6));", {5});
+    CHECK(has(rs, 1, 1, -5, 5));
+    rs = allRanges("param int r = 3;\ninput s max r;\nout = s(x + 1, y + int(s(x, y).g * 1e6));", {-7});
+    CHECK(has(rs, 0, 0, 0, 0));  // both the inner read and x + 1 clamped to x
+    CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 2);
+    // Filtered: the position within r of the pixel's centre, [x - r, x + r + 1] as integers, widened
+    // by the filter (bilinear: 2 below, 1 above).
+    rs = allRanges("input s max 4;\nvec2 mv = s(x, y).rg * 50.0;\nout = s(float(x) + 0.5 + mv.x, float(y) + 0.5 + mv.y);");
+    CHECK(has(rs, -4 - 2, 5 + 1, -4 - 2, 5 + 1));
+    // Optional inputs, arrays (every element), `in`, other inputs unaffected.
+    rs = allRanges("input a;\noptional input b max 2;\nint d = int(in.r * 9.0);\nout = a(x + d, y) + b(x + d, y - d);");
+    CHECK(has(rs, -2, 2, -2, 2));
+    CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 2);  // in, and b
+}
+
+TEST_CASE("Read radius: messages", "[expr][ranges]") {
+    auto first = [](const std::string& src) {
+        const CompileResult r = compile(src, HostInterface{}, {.jit = false});
+        return r.diagnostics.empty() ? std::string() : r.diagnostics[0].message;
+    };
+    CHECK(first("input s max;\nout = s(x, y);").find("a read radius is a whole number of pixels or an int param") != std::string::npos);
+    CHECK(first("input s max 100000;\nout = s(x, y);").find("0 to 65536") != std::string::npos);
+    CHECK(first("param float r = 2.0;\ninput s max r;\nout = s(x, y);").find("'r' is not an int param") != std::string::npos);
+    CHECK(first("param int radius = 2;\ninput s max radiu;\nout = s(x, y);").find("did you mean 'radius'") != std::string::npos);
+    CHECK(first("input s max 2, t max 3;\nout = s(x, y) + t(x, y);").empty());
+    CHECK(first("input p[] max 2;\nout = vec4(0.0);").empty());
+}
+
 #include "tc/expr/kernel_args.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
@@ -242,7 +297,7 @@ TEST_CASE("Kernel calls build windows for bounded neighbourhood reads only", "[e
     const std::string script = "input s;\nvec4 a = vec4(0.0);\n"
                                "for (int i = -2; i <= 2; ++i) a += s(x + i, y);\n"  // windowed
                                "a += s(x, y);\n"                                     // one pixel, in the same group
-                               "a += s(x + int(a.r) % 3, y);\n"                      // data-dependent: never
+                               "a += s(x + int(a.r), y);\n"                          // data-dependent: never
                                "out = a;";
     const CompileResult r = compile(script, HostInterface{}, {.jit = false});
     REQUIRE(r.ok());
@@ -318,6 +373,51 @@ TEST_CASE("Variable-radius blur: the proven (windowed) path gives the same bits 
                 for (int x = box.x1; x < box.x2; ++x)
                     if (const float u = a.at(ch, x, y), w = c.at(ch, x, y); std::memcmp(&u, &w, sizeof(float)) != 0)
                         FAIL("differs at " << x << "," << y << " channel " << ch << ": " << u << " vs " << w);
+    }
+}
+
+TEST_CASE("Read radius: the same bits as the clamp written by hand (unproven), NaN and huge positions too", "[expr][ranges]") {
+    constexpr tc::core::Box2i box{-20, -10, 300, 270};  // across tile seams
+    tc::graph::Graph g;
+    auto& plate = g.create<tc::nodes::Expression>();
+    plate.setFormat(box);
+    REQUIRE(plate.setSource("float v = fract(float(x * 7 + y * 13) / 29.0) * 2.0 - 1.0;\n"
+                            "if ((x + y) % 23 == 0) v = sqrt(-1.0);\n"
+                            "if ((x * y) % 31 == 5) v = 1e30;\n"
+                            "out = vec4(v, fract(float(x) / 9.0), float(y) * 0.01, 1.0);").empty());
+    auto& radius = g.create<tc::nodes::Expression>();
+    REQUIRE(radius.setSource("param int r = 3;\ninput s max r;\nfloat v = s(x, y).r;\nint d = int(v * 10.0);\n"
+                             "out = s(x + d, y - d) * 0.5 + s(float(x) + 0.5 + v * 6.0, float(y) + 0.5 - v * 5.0, cubic);").empty());
+    auto& hand = g.create<tc::nodes::Expression>();
+    REQUIRE(hand.setSource("param int r = 3;\ninput s;\nfloat v = s(x, y).r;\nint d = int(v * 10.0);\n"
+                           "int px = x + d;\nint py = y - d;\n"
+                           "px = x - r < px ? px : x - r; px = x + r < px ? x + r : px;\n"
+                           "py = y - r < py ? py : y - r; py = y + r < py ? y + r : py;\n"
+                           "float cx = float(x) + 0.5;\nfloat cy = float(y) + 0.5;\n"
+                           "float qx = cx + v * 6.0;\nfloat qy = cy - v * 5.0;\n"
+                           "qx = cx - float(r) < qx ? qx : cx - float(r); qx = cx + float(r) < qx ? cx + float(r) : qx;\n"
+                           "qy = cy - float(r) < qy ? qy : cy - float(r); qy = cy + float(r) < qy ? cy + float(r) : qy;\n"
+                           "out = s(px, py) * 0.5 + s(qx, qy, cubic);").empty());
+    REQUIRE(g.connect(radius, 0, &plate));
+    REQUIRE(g.connect(hand, 0, &plate));
+    // Exact reads [-3, 3]; cubic at [x - 3, x + 4] widened by 3 below and 2 above: [-6, 6].
+    CHECK(radius.getRegionsOfInterest({1.0}, tc::core::Box2i{0, 0, 64, 64})[0] == (tc::core::Box2i{-6, -6, 70, 70}));
+    CHECK(hand.getRegionsOfInterest({1.0}, tc::core::Box2i{0, 0, 64, 64})[0] == box);
+    for (const int r : {3, 0, 11}) {
+        radius.setParam("r", {double(r)});
+        hand.setParam("r", {double(r)});
+        for (const Backend b : kJitAvailable ? std::vector<Backend>{Backend::Interpreter, Backend::Jit} : std::vector<Backend>{Backend::Interpreter}) {
+            radius.setBackend(b);
+            hand.setBackend(b);
+            tc::render::TileCache cache(256ull << 20);
+            tc::render::Evaluator ev(cache);
+            const auto a = ev.readRegion(&radius, {1.0}, box), c = ev.readRegion(&hand, {1.0}, box);
+            for (int ch = 0; ch < 4; ++ch)
+                for (int y = box.y1; y < box.y2; ++y)
+                    for (int x = box.x1; x < box.x2; ++x)
+                        if (const float u = a.at(ch, x, y), w = c.at(ch, x, y); std::memcmp(&u, &w, sizeof(float)) != 0)
+                            FAIL("r " << r << ": differs at " << x << "," << y << " channel " << ch << ": " << u << " vs " << w);
+        }
     }
 }
 
@@ -397,6 +497,49 @@ TEST_CASE("Filtered reads 1080p: translate and a filtered blur, 1 and 12 threads
             BENCHMARK(std::string(c.name) + ", " + std::to_string(threads) + "t") {
                 e.setParam("gen", {double(++gen)});
                 return ev.readRegion(&e, {1.0}, full).byteSize();
+            };
+        }
+    }
+}
+
+TEST_CASE("Read radius 1080p: warps by motion vectors, with and without a declared radius", "[!benchmark][expr][ranges]") {
+    tc::graph::Graph g;
+    const tc::core::Box2i full{0, 0, 1920, 1080};
+    auto& plate = g.create<tc::nodes::Expression>();
+    plate.setFormat(full);
+    REQUIRE(plate.setSource("param int gen;\nout = vec4(fract(float(x) * 0.01), fract(float(y) * 0.013), 0.5, 1.0);\n"
+                            "out.motion.u = noise(vec2(float(x), float(y)) * 0.01) * 12.0;\n"
+                            "out.motion.v = noise(vec2(float(x), float(y)) * 0.01, 7) * 12.0;").empty());
+    struct Case {
+        const char* name;
+        std::string src;
+    };
+    const std::string mv = "param int gen;\nfloat u = A(x, y).motion.u;\nfloat v = A(x, y).motion.v;\n";
+    const std::vector<Case> cases{
+        {"warp bilinear", "input A;\n" + mv + "out = A(float(x) + 0.5 + u, float(y) + 0.5 + v);"},
+        {"warp bilinear, max 16", "input A max 16;\n" + mv + "out = A(float(x) + 0.5 + u, float(y) + 0.5 + v);"},
+        {"warp cubic", "input A;\n" + mv + "out = A(float(x) + 0.5 + u, float(y) + 0.5 + v, cubic);"},
+        {"warp cubic, max 16", "input A max 16;\n" + mv + "out = A(float(x) + 0.5 + u, float(y) + 0.5 + v, cubic);"},
+        {"pick exact", "input A;\n" + mv + "out = A(x + int(u), y + int(v));"},
+        {"pick exact, max 16", "input A max 16;\n" + mv + "out = A(x + int(u), y + int(v));"},
+    };
+    for (const int threads : {1, 12}) {
+        tc::render::TileCache cache(4ull << 30);
+        tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
+        int gen = 0;
+        for (const Case& c : cases) {
+            auto& e = g.create<tc::nodes::Expression>();
+            REQUIRE(e.setSource(c.src).empty());
+            REQUIRE(g.connect(e, 0, &plate));
+            (void)ev.readRegion(&plate, {1.0}, full);
+            BENCHMARK(std::string(c.name) + ", full frame, " + std::to_string(threads) + "t") {
+                e.setParam("gen", {double(++gen)});
+                return ev.readRegion(&e, {1.0}, full).byteSize();
+            };
+            // The plate edited, a 512 x 512 region asked for: without a radius the whole plate renders.
+            BENCHMARK(std::string(c.name) + ", plate edited, 512x512, " + std::to_string(threads) + "t") {
+                plate.setParam("gen", {double(++gen)});
+                return ev.readRegion(&e, {1.0}, tc::core::Box2i{700, 300, 1212, 812}).byteSize();
             };
         }
     }

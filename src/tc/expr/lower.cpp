@@ -497,7 +497,9 @@ private:
         return result;
     }
 
-    ValueId sampleOf(const Expr* e, int input, const std::vector<ValueId>& args) {
+    ValueId sampleOf(const Expr* e, int input, std::vector<ValueId> args) {
+        if (input >= 0 && static_cast<std::size_t>(input) < ast_.inputRadius.size() && ast_.inputRadius[static_cast<std::size_t>(input)])
+            clampToRadius(ast_.inputRadius[static_cast<std::size_t>(input)], args, e->loc);
         const std::int32_t s = static_cast<std::int32_t>(f_.samples.size());
         ir::SampleRef ref;
         ref.input = input;
@@ -505,6 +507,35 @@ private:
         ref.filter = static_cast<Filter>(e->builtin < 0 ? 0 : e->builtin);
         f_.samples.push_back(std::move(ref));
         return emit(Op::Sample, e->type, args, e->loc, s);
+    }
+
+    // `input plate max r;`: the position is clamped to [x - r, x + r] x [y - r, y + r] (exact
+    // reads), or to r from the pixel's centre (filtered reads: [x + 0.5 - r, x + 0.5 + r] in the
+    // position's type); a knob's r is clamped to [0, kMaxRadius] (no overflow in x + r); NaN
+    // positions read at the low edge. Plain IR (min/max selects, GLSL order), so
+    // both backends agree, and the range analysis proves the bound from it.
+    static constexpr int kMaxRadius = 1 << 16;  // as sema's limit for constants
+    void clampToRadius(const Expr* radius, std::vector<ValueId>& args, SourceLoc loc) {
+        const Type it = Type::intType();
+        if (args.size() < 2) return;  // `in`: at (x, y)
+        ValueId r = expr(radius);
+        r = emit(Op::Call, it, {r, constant(it, {0.0}), constant(it, {double(kMaxRadius)})}, loc, static_cast<int>(BuiltinFn::Clamp));
+        for (int axis = 0; axis < 2; ++axis) {
+            const ValueId p = args[static_cast<std::size_t>(axis)];
+            const Type t = f_[p].type;
+            ValueId c = entryValue(Op::Builtin, it, static_cast<std::int32_t>(axis == 0 ? BuiltinVar::X : BuiltinVar::Y));
+            ValueId rr = r;
+            if (t.isReal()) {
+                c = emit(Op::Add, t, {emit(Op::Convert, t, {c}, loc), constant(t, {0.5})}, loc);
+                rr = emit(Op::Convert, t, {r}, loc);
+            }
+            const ValueId lo = emit(Op::Sub, t, {c, rr}, loc), hi = emit(Op::Add, t, {c, rr}, loc);
+            // min(max(lo, p), hi): GLSL's max(lo, p) = lo < p ? p : lo, so a NaN position reads at
+            // lo, the same pixel whatever the view (a NaN read would otherwise clamp to the view's
+            // edge, which follows the tile's ROI).
+            const ValueId m = emit(Op::Call, t, {lo, p}, loc, static_cast<int>(BuiltinFn::Max));
+            args[static_cast<std::size_t>(axis)] = emit(Op::Call, t, {m, hi}, loc, static_cast<int>(BuiltinFn::Min));
+        }
     }
 
     // plates[i](...) with i known only at run time: a chain of tests, each element's read on its

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <string>
@@ -183,6 +184,27 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     buildWindows(samples, ctx, box);
 }
 
+namespace {
+thread_local std::vector<std::unique_ptr<std::vector<float>>> tScratch;  // free buffers of this thread
+}
+
+float* KernelCall::Scratch::take(std::size_t floats) {
+    if (!buf) {
+        if (tScratch.empty()) {
+            buf = new std::vector<float>();
+        } else {
+            buf = tScratch.back().release();
+            tScratch.pop_back();
+        }
+    }
+    if (buf->size() < floats) buf->resize(floats);
+    return buf->data();
+}
+
+KernelCall::Scratch::~Scratch() {
+    if (buf) tScratch.emplace_back(buf);
+}
+
 void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const ExecContext& ctx, const core::Box2i& box) {
     const std::size_t n = samples.size();
     windowPlanes_.assign(n * 4, 0);
@@ -234,9 +256,12 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
         g->sites.push_back(s);
     }
 
-    windows_.reserve(groups.size());
-    for (Group& g : groups) {
-        const core::Box2i& w = g.window;
+    // One buffer for every group's planes: first the sizes, then the copies.
+    std::vector<std::size_t> offset(groups.size(), 0);
+    std::size_t total = 0;
+    std::vector<bool> use(groups.size(), false);
+    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+        const Group& g = groups[gi];
         // Reads of one pixel per output pixel (`in`, s(x + 2, y)): the view path is as fast. A
         // sampled call (step > 1) copies every pixel of its box but runs only every step^2-th:
         // windows only for footprints of 8 step^2 pixels or more (1080p, 9x9 blur: step 2 with
@@ -245,16 +270,28 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
         const std::int64_t step = args_.step;
         if (footprint <= 1 || (step > 1 && footprint < 8 * step * step)) continue;
         // A window much larger than the call (offsets of hundreds of pixels): not worth the copy.
-        if (w.area() > 4 * box.area() + 65536) continue;
+        if (g.window.area() > 4 * box.area() + 65536) continue;
+        use[gi] = true;
+        offset[gi] = total;
+        total += static_cast<std::size_t>(g.window.area()) * g.channels.size();
+    }
+    float* const scratch = total > 0 ? windows_.take(total) : nullptr;
+    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+        if (!use[gi]) continue;
+        const Group& g = groups[gi];
+        const core::Box2i& w = g.window;
         const std::size_t area = static_cast<std::size_t>(w.area());
-        std::vector<float>& buf = windows_.emplace_back(area * g.channels.size());
+        float* const buf = scratch + offset[gi];
         const image::TileView* v = g.view >= 0 ? &ctx.inputs[g.input].views[static_cast<std::size_t>(g.view)] : nullptr;
         const core::Box2i vb = v ? v->bounds() : core::Box2i{};
         const bool empty = !v || vb.empty() || v->channels().empty();
         for (std::size_t k = 0; k < g.channels.size(); ++k) {
-            float* plane = buf.data() + k * area;
+            float* plane = buf + k * area;
             const int c = g.channels[k];
-            if (empty || c < 0) continue;  // zeros (the vector is zero-initialised)
+            if (empty || c < 0) {  // zeros
+                std::fill(plane, plane + area, 0.0f);
+                continue;
+            }
             for (int y = w.y1; y < w.y2; ++y) {
                 const int cy = std::clamp(y, vb.y1, vb.y2 - 1);
                 float* row = plane + static_cast<std::size_t>(y - w.y1) * static_cast<std::size_t>(w.width()) - w.x1;
@@ -277,7 +314,7 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
             for (std::size_t i = 0; i < r.channels.size(); ++i) {
                 const int c = g.view >= 0 ? channels_[static_cast<std::size_t>(channelBase_[s]) + static_cast<std::size_t>(g.view) * r.channels.size() + i] : -1;
                 const std::size_t k = static_cast<std::size_t>(std::find(g.channels.begin(), g.channels.end(), c) - g.channels.begin());
-                const auto base = reinterpret_cast<std::intptr_t>(buf.data() + k * area);
+                const auto base = reinterpret_cast<std::intptr_t>(buf + k * area);
                 windowPlanes_[s * 4 + i] = base - static_cast<std::intptr_t>((std::int64_t(w.y1) * stride + w.x1) * std::int64_t(sizeof(float)));
             }
             windowBox_[s * 4] = w.x1;
