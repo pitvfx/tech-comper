@@ -194,6 +194,9 @@ public:
     bool rendersWholeImage() const override { return isScatter(); }
     // Gathers compute each pixel on its own, so they render sampled (scatters can't).
     bool rendersSampled(const graph::RenderContext&) const override { return program_ && !isScatter(); }
+    // Exact reads at (x, y) only (at any constant frame offset), or none: the passed-through copy
+    // reads there too.
+    bool readsAtSamples(const graph::RenderContext& ctx, int input) const override;
     void renderSampledViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                             image::ImageBuffer& out, const core::Box2i& region, int step) const override;
     // The source, every uniform declaration and value, every knob's value at the frame, the frame

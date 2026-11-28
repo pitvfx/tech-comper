@@ -364,6 +364,99 @@ core::Box2i Evaluator::sampleBox(const core::Box2i& box, int step) {
     return {ceilDiv(box.x1), ceilDiv(box.y1), ceilDiv(box.x2), ceilDiv(box.y2)};
 }
 
+bool Evaluator::cached(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, const image::ChannelSet& want) {
+    node = resolveIdentity(node, ctx);
+    if (!node) return true;
+    const core::Box2i bounds = roi.intersect(node->getRegionOfDefinition(ctx));
+    const image::ChannelSet channels = channelsFor(*node, ctx, &want);
+    if (bounds.empty() || channels.empty()) return true;
+    const core::Hash key = nodeHash(*node, ctx);
+    const std::vector<image::TileCoord> coords = tilesOf(bounds);
+    std::vector<core::Hash> keys;
+    keys.reserve(coords.size() * channels.size());
+    for (const image::TileCoord& t : coords)
+        for (const std::string& c : channels) keys.push_back(planeKey(key, t, c));
+    std::vector<TilePtr> found(keys.size());
+    return cache_.findAll(keys, found.data()) == keys.size();
+}
+
+TileView Evaluator::sampledView(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& full, int step,
+                                const image::ChannelSet& want) {
+    // Per grid tile of the view, the samples inside it, rendered on their own (a small buffer from
+    // the plane pool, warm: whole-image buffers are fresh memory, and faulting it in cost more than
+    // the samples) and stored strided: sample row j of the tile at block row j, its sample i at
+    // column i * step, so that slot (x1, y1, stride = columns) finds each sampled pixel where any
+    // view would.
+    const int tx1 = image::floorDiv(full.x1, image::kTileSize), ty1 = image::floorDiv(full.y1, image::kTileSize);
+    const int tilesX = image::floorDiv(full.x2 - 1, image::kTileSize) - tx1 + 1, tilesY = image::floorDiv(full.y2 - 1, image::kTileSize) - ty1 + 1;
+    const std::size_t n = static_cast<std::size_t>(tilesX) * static_cast<std::size_t>(tilesY);
+    std::vector<TilePtr> blocks(n);
+    std::vector<TileView::SlotDesc> slots(n);
+    std::vector<image::ChannelSet> channels(n);
+    auto firstOnGrid = [&](int lo, int origin) { return origin + std::max(0, -image::floorDiv(-(lo - origin), step)) * step; };
+    detail::parallelFor(static_cast<int>(n), [&](int t) {
+        ctx.throwIfCancelled();
+        const core::Box2i tile = image::tileBox({tx1 + t % tilesX, ty1 + t / tilesX}).intersect(full);
+        const int x1 = firstOnGrid(tile.x1, full.x1), y1 = firstOnGrid(tile.y1, full.y1);
+        if (x1 >= tile.x2 || y1 >= tile.y2) return;  // no sample in this tile
+        const core::Box2i box{x1, y1, tile.x2, tile.y2};
+        const image::ImageBuffer samples = sampledIn(&node, ctx, box, step, &want);
+        const core::Box2i& sb = samples.bounds();
+        const int cols = sb.width(), rows = sb.height(), nch = samples.channelCount();
+        auto block = std::make_shared<image::ImageBuffer>(core::Box2i{0, 0, cols * step, rows}, samples.channels(), image::ImageBuffer::Uninitialized{});
+        for (int c = 0; c < nch; ++c)
+            for (int j = 0; j < rows; ++j) {
+                const float* from = samples.row(c, sb.y1 + j);
+                float* to = block->row(c, j);
+                for (int i = 0; i < cols; ++i) to[std::size_t(i) * std::size_t(step)] = from[i];
+            }
+        slots[static_cast<std::size_t>(t)] = {x1, y1, cols, 0, 0};
+        channels[static_cast<std::size_t>(t)] = samples.channels();
+        blocks[static_cast<std::size_t>(t)] = std::move(block);
+    });
+    image::ChannelSet chs;
+    for (const image::ChannelSet& c : channels)
+        if (!c.empty()) {
+            chs = c;
+            break;
+        }
+    return TileView::withSlots(full, std::move(chs), std::move(blocks), std::move(slots));
+}
+
+std::vector<TileView> Evaluator::sampledInputViews(const graph::ViewNode& node, const graph::RenderContext& ctx, const core::Box2i& full,
+                                                   int step, const image::ChannelSet& channels) {
+    const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, full);
+    const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
+    const InputFrames frames(node, ctx);
+    std::vector<std::pair<int, double>> reads;  // (input, frame)
+    for (int i = 0; i < node.inputCount(); ++i)
+        for (double f : frames(i)) reads.emplace_back(i, f);
+    std::vector<TileView> views(reads.size());
+    static const image::ChannelSet kNone;
+    detail::parallelFor(static_cast<int>(reads.size()), [&](int k) {
+        const auto [input, frame] = reads[static_cast<std::size_t>(k)];
+        const std::size_t in = static_cast<std::size_t>(input);
+        const graph::RenderContext fctx = atFrame(ctx, frame);
+        const image::ChannelSet& want = in < needed.size() ? needed[in] : kNone;
+        const graph::Node* src = resolveIdentity(node.input(input), fctx);
+        // Read only at the samples, the samples all inside the input (the kernel's clamp to its
+        // edge never moves a read off them), and not already cached at full resolution (then the
+        // cached tiles are cheaper): render the input sampled too.
+        // Only for sources that render sampled themselves: the others render full tiles into the
+        // cache anyway.
+        const auto* srcView = src && src->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(src) : nullptr;
+        if (step > 1 && srcView && srcView->rendersSampled(fctx) && node.readsAtSamples(ctx, input) &&
+            full.intersect(src->getRegionOfDefinition(fctx)) == full &&
+            !cached(src, fctx, full, want)) {
+            views[static_cast<std::size_t>(k)] = sampledView(*src, fctx, full, step, want);
+            return;
+        }
+        const core::Box2i roi = in < rois.size() ? rois[in] : core::Box2i{};
+        views[static_cast<std::size_t>(k)] = viewIn(node.input(input), fctx, roi, &want);
+    });
+    return views;
+}
+
 image::ImageBuffer Evaluator::sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step) {
     image::ImageBuffer out;
     arena_->execute([&] { out = sampledIn(node, ctx, roi, step, nullptr); });
@@ -396,7 +489,7 @@ image::ImageBuffer Evaluator::sampledIn(const graph::Node* node, const graph::Re
         image::ChannelSet render;
         for (const std::string& c : node->getChannels(ctx))
             if (wanted.contains(c) || channels.contains(c)) render.insert(c);
-        const std::vector<TileView> views = inputViews(*node, ctx, full, render);
+        const std::vector<TileView> views = sampledInputViews(*viewNode, ctx, full, step, render);
         image::ImageBuffer out(sb, std::move(render));
         detail::parallelFor(strips, [&](int i) {
             ctx.throwIfCancelled();

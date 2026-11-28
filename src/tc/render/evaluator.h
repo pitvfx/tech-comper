@@ -108,6 +108,17 @@ private:
     std::vector<TileView> inputViews(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
                                      const image::ChannelSet& channels);
 
+    // inputViews for a sampled render (full: the full-resolution box the samples span): inputs the
+    // node reads only at its samples (ViewNode::readsAtSamples) are rendered sampled when they
+    // aren't cached (a strided view of their samples), the others as views over their ROIs.
+    std::vector<TileView> sampledInputViews(const graph::ViewNode& node, const graph::RenderContext& ctx, const core::Box2i& full,
+                                            int step, const image::ChannelSet& channels);
+    // `node` sampled at step over full (on the step grid) as a view of its samples (see sampledInputViews).
+    TileView sampledView(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& full, int step,
+                         const image::ChannelSet& want);
+    // Every tile of `want` of `node` over roi is in the cache.
+    bool cached(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, const image::ChannelSet& want);
+
     // The cached tile t of each of `channels` (all channels of the node) into out[0 .. channels.size()),
     // rendering the missing ones.
     void getPlanes(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey, image::TileCoord t,

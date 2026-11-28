@@ -36,6 +36,13 @@ public:
     // `bounds`), the same for every channel of a tile. Empty bounds -> empty view.
     TileView(core::Box2i bounds, ChannelSet channels, std::vector<TilePtr> planes);
 
+    // A view with an explicit layout (render::Evaluator's views of samples): slots[t], one per
+    // grid tile overlapping bounds (row-major), finds pixel (x, y) of channel c at
+    // blocks[t]->row(c', 0) + (y - slot.y1) * slot.stride + (x - slot.x1), c' the block's index of
+    // channels[c] (slot.planes is ignored and set here). A null block: nothing of that tile is read.
+    struct SlotDesc;
+    static TileView withSlots(core::Box2i bounds, ChannelSet channels, std::vector<TilePtr> blocks, std::vector<SlotDesc> slots);
+
     // Pixels outside bounds() read as 0 (at) or as the nearest edge pixel (atClamped).
     const core::Box2i& bounds() const { return bounds_; }
     const ChannelSet& channels() const { return channels_; }

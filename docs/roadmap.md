@@ -62,8 +62,11 @@ The sections below hold everything open, in no fixed order.
 - Neighbourhood reads, next: SIMD across x for windowed reads (tried 2026-11-27, see below:
   faster on 1 thread only); ranges for loops whose counter changes in the body.
 - Done 2026-11-26: background rendering with cancellation. Later: priorities (interactive over
-  prefetch), cancel checks inside long single-thread scatters, the coarse preview passing its
-  step upstream (today an upstream gather still renders at full resolution for it).
+  prefetch), cancel checks inside long single-thread scatters.
+- Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
+  its own pixel render sampled too (4K fitted, a grade edited under a look: 121 -> 23 ms).
+  Later: neighbourhood reads through a sampled input (a blur under a zoomed-out viewer still
+  renders its input at full resolution; a proxy would change the pixels), caching sampled tiles.
 - Done 2026-11-27: per-frame hoisting (uniform work in loops over a uniform counter computed
   once per call into a table: `rotation(rot@(f))` in a 21-frame loop 381 -> 18.8 ms at 1080p).
   Later: nested hoisted loops, steps other than +-1, a heap table instead of the general version
