@@ -99,7 +99,12 @@ TEST_CASE("Kernels with a pixel step run only those pixels", "[expr][sampled]") 
     CHECK(s.bounds() == Box2i{0, 0, 64, 64});
     CHECK(s.at(0, 10, 3) == 40.0f);
     CHECK(s.at(1, 10, 3) == 12.0f);
-    CHECK(cache.size() == 0);  // not cached, and nothing rendered through the cache
+    // Cached as samples: one tile of 64 x 64 samples per channel, nothing at full resolution.
+    CHECK(cache.size() == 4);
+    CHECK(cache.bytesUsed() == 4u * 64 * 64 * sizeof(float));
+    const auto again = ev.sampled(&e, RenderContext{1.0}, Box2i{0, 0, 256, 256}, 4);
+    CHECK(again.at(0, 10, 3) == 40.0f);
+    CHECK(cache.size() == 4);
 }
 
 TEST_CASE("Sampled chains: inputs read only at the samples render sampled too", "[render][sampled]") {
@@ -165,5 +170,15 @@ TEST_CASE("Sampled chains: inputs read only at the samples render sampled too", 
             check(blur, step);
             check(top, step);  // grade is cached now (blur read it fully): the cached tiles are used
         }
+        // Cached samples follow edits: a knob of grade (upstream) and of top.
+        cache.clear();
+        check(top, 4);
+        grade.setParam("gain", {2.25});
+        check(top, 4);
+        top.setSource("input a, b;\nout.rgb = a(x, y).rgb * 3.0 - b(x, y).rgb;\nout.a = a(x, y).a;");
+        check(top, 4);
+        check(top, 2);
+        grade.setParam("gain", {1.5});
     }
 }
+

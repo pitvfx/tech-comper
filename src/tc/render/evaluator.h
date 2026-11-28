@@ -72,14 +72,19 @@ public:
 
     // `node` at every step-th pixel (the viewer zoomed out): pixel (i, j) of the result is the
     // node's pixel (i * step, j * step), the same value a full render gives it. The result's bounds
-    // are sampleBox(roi ∩ RoD, step). Not cached: nodes that can (rendersSampled, e.g. Expression
-    // gathers) run only at those pixels, reading their inputs through the cache at full resolution;
-    // the others render roi through the cache and are subsampled. step >= 1. With `channels`, the
-    // result has at least those the node has (a node computing several channels at once returns
-    // what it computed: Node::channelsToRender).
+    // are sampleBox(roi ∩ RoD, step). Nodes that can (rendersSampled, e.g. Expression gathers) run
+    // only at those pixels, in tiles of 256 x 256 samples cached per step (a new version of the
+    // node drops them with its full-resolution tiles), reading their inputs through the cache; the
+    // others render roi through the cache at full resolution and are subsampled. step >= 1.
+    // Channels as in readRegion.
     image::ImageBuffer sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step);
     image::ImageBuffer sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step,
                                const image::ChannelSet& channels);
+    // sampled() as a view in sample units (bounds = sampleBox(roi ∩ RoD, step)): for nodes that
+    // render sampled, their cached tiles of samples, pinned, not copied; others are rendered as by
+    // sampled() and wrapped. step 1: view().
+    TileView sampledTiles(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step,
+                          const image::ChannelSet& channels);
     // The sample-unit box of the pixels of `box` on the step grid (multiples of step).
     static core::Box2i sampleBox(const core::Box2i& box, int step);
 
@@ -114,15 +119,20 @@ private:
     std::vector<TileView> sampledInputViews(const graph::ViewNode& node, const graph::RenderContext& ctx, const core::Box2i& full,
                                             int step, const image::ChannelSet& channels);
     // `node` sampled at step over full (on the step grid) as a view of its samples (see sampledInputViews).
-    TileView sampledView(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& full, int step,
+    TileView stridedSamples(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& full, int step,
                          const image::ChannelSet& want);
     // Every tile of `want` of `node` over roi is in the cache.
     bool cached(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, const image::ChannelSet& want);
 
     // The cached tile t of each of `channels` (all channels of the node) into out[0 .. channels.size()),
     // rendering the missing ones.
+    // step > 1: tile t of the node's samples at that step (tile coordinates in sample units; nodes
+    // that render sampled only), cached under their own keys.
     void getPlanes(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey, image::TileCoord t,
-                   const image::ChannelSet& channels, TilePtr* out);
+                   const image::ChannelSet& channels, TilePtr* out, int step = 1);
+    // Renders `channels` of the samples in `box` (sample units) of a node that renders sampled.
+    std::shared_ptr<image::ImageBuffer> renderSampled(const graph::ViewNode& node, const graph::RenderContext& ctx, const core::Box2i& box,
+                                                      int step, const image::ChannelSet& channels);
     // Renders `channels` of `box` of `node` (inputs gathered per its ROIs, frames and channels) into a new buffer.
     std::shared_ptr<image::ImageBuffer> render(const graph::Node& node, const graph::RenderContext& ctx,
                                                const core::Box2i& box, const image::ChannelSet& channels);

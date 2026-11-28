@@ -170,7 +170,8 @@ TEST_CASE("Viewer: zoomed out renders every step-th pixel, exact values", "[app]
     CHECK(qGreen(shown(v, 12, 8)) == srgb8(double(8 % 5) / 5.0));
     const QString info = v.inspect(13, 9);
     CHECK(info.startsWith("x 12  y 8"));
-    CHECK(info.contains("depth.Z 120008"));
+    CHECK(info.contains("rgba.alpha 1"));
+    CHECK(!info.contains("depth.Z"));  // only the channels shown (and alpha) are rendered
     CHECK(info.contains("(1:4)"));
 
     // Zoomed in: only what's visible (plus a margin) renders, every pixel.

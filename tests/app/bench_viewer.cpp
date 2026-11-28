@@ -135,9 +135,9 @@ TEST_CASE("Viewer: upstream knob edit in a chain, fitted", "[!benchmark][app][vi
     const char* grade = "input src;\nparam float gain = 1.0;\nparam float gamma = 1.0;\nvec3 c = src(x, y).rgb * gain;\n"
                         "out.rgb = vec3(pow(max(c.x, 0.0), 1.0 / gamma), pow(max(c.y, 0.0), 1.0 / gamma), pow(max(c.z, 0.0), 1.0 / gamma));\n";
     const char* below[][2] = {
-        {"look", "input src;\nvec3 c = src(x, y).rgb;\nfloat l = dot(c, vec3(0.2126, 0.7152, 0.0722));\nout.rgb = lerp(vec3(l), c, 1.2) * 0.9 + 0.02;\n"},
-        {"blur9", "input src;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
-                  "out.rgb = s / 81.0;\n"},
+        {"look", "input src;\nparam float k = 1.0;\nvec3 c = src(x, y).rgb;\nfloat l = dot(c, vec3(0.2126, 0.7152, 0.0722));\nout.rgb = lerp(vec3(l), c, 1.2) * 0.9 * k + 0.02;\n"},
+        {"blur9", "input src;\nparam float k = 1.0;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
+                  "out.rgb = s / 81.0 * k;\n"},
     };
     for (const int size : {1920, 4096}) {
         tc::render::TileCache cache(std::size_t{4} << 30);
@@ -159,16 +159,19 @@ TEST_CASE("Viewer: upstream knob edit in a chain, fitted", "[!benchmark][app][vi
             viewer.resize(960, 540);
             viewer.setNode(&e);
             REQUIRE(viewer.waitForRender());
-            std::vector<double> total;
-            for (int i = 0; i < 9; ++i) {
-                gr.setParam("gain", {1.0 + 0.01 * (i + 1)});
-                const auto t0 = std::chrono::steady_clock::now();
-                viewer.refresh();
-                REQUIRE(viewer.waitForRender());
-                total.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            for (const bool editBelow : {false, true}) {
+                std::vector<double> total;
+                for (int i = 0; i < 9; ++i) {
+                    if (editBelow) e.setParam("k", {1.0 + 0.01 * (i + 1)});
+                    else gr.setParam("gain", {1.0 + 0.01 * (i + 1)});
+                    const auto t0 = std::chrono::steady_clock::now();
+                    viewer.refresh();
+                    REQUIRE(viewer.waitForRender());
+                    total.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                }
+                std::printf("grade -> %-5s %4dx%-4d fitted, %-5s edited -> image: %6.1f ms  step %d\n", name, format.width(), format.height(),
+                            editBelow ? name : "grade", median(total), viewer.step());
             }
-            std::printf("grade -> %-5s %4dx%-4d fitted, grade edited -> image: %6.1f ms  step %d\n", name, format.width(), format.height(),
-                        median(total), viewer.step());
         }
     }
 }
