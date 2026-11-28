@@ -19,6 +19,22 @@ work started.
    playing, preempted by interactive renders.
 6. Pipeline: undo with stable node IDs, OCIO, Python bindings (all done 2026-11-26).
 
+## Next, in this order (the user's choice, 2026-11-28)
+1. Script editor help:
+   - Signature help: while typing inside a call, show that function's signature with the current
+     argument highlighted (built-ins such as `lerp`, `fit` and `color_display`, user functions,
+     and input reads with their optional frame and filter).
+   - Find/replace: Ctrl+F / Ctrl+H in the editor, with next/previous, match case and whole word.
+   - Param to knob: Ctrl+click (or F12) on a param name scrolls to its knob row and flashes it;
+     on a user function or variable, jump to its definition.
+   - Confirm the keys and the look with the user first; app tests for each.
+2. Declared read radius (`input plate max 20;`): windows for neighbourhood loops the range
+   analysis can't prove, plus ranges through `%` and `/` by constants.
+3. Sinc warps: fewer divisions per tap (another redefinition of the weights), the remaining
+   cost of lanczos and sinc warps.
+4. Render priorities: interactive renders ahead of prefetch, beyond the cancellation that
+   exists today.
+
 The sections below hold everything open, in no fixed order.
 
 ## Language
