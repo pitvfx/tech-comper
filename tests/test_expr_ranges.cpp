@@ -481,6 +481,13 @@ TEST_CASE("Filtered reads 1080p: translate and a filtered blur, 1 and 12 threads
         {"warp cubic", "input A;\nparam int gen;\nout = A(float(x) * 0.93 + 7.5, float(y) * 1.07 - 3.25, cubic);"},
         {"warp lanczos4", "input A;\nparam int gen;\nout = A(float(x) * 0.93 + 7.5, float(y) * 1.07 - 3.25, lanczos4);"},
         {"warp sinc4", "input A;\nparam int gen;\nout = A(float(x) * 0.93 + 7.5, float(y) * 1.07 - 3.25, sinc4);"},
+        // A local warp (at most 3 pixels, a new fraction at every pixel), unproven and with a
+        // declared radius (windows: no tile seams, no row tables).
+        {"wobble lanczos4", "input A;\nparam int gen;\nout = A(float(x) + 0.5 + fract(float(x) * 0.37) * 3.0, float(y) + 0.5 + fract(float(y) * 0.29) * 3.0, lanczos4);"},
+        {"wobble lanczos4, max 4", "input A max 4;\nparam int gen;\nout = A(float(x) + 0.5 + fract(float(x) * 0.37) * 3.0, float(y) + 0.5 + fract(float(y) * 0.29) * 3.0, lanczos4);"},
+        {"wobble sinc4", "input A;\nparam int gen;\nout = A(float(x) + 0.5 + fract(float(x) * 0.37) * 3.0, float(y) + 0.5 + fract(float(y) * 0.29) * 3.0, sinc4);"},
+        {"wobble sinc4, max 4", "input A max 4;\nparam int gen;\nout = A(float(x) + 0.5 + fract(float(x) * 0.37) * 3.0, float(y) + 0.5 + fract(float(y) * 0.29) * 3.0, sinc4);"},
+        {"wobble cubic", "input A;\nparam int gen;\nout = A(float(x) + 0.5 + fract(float(x) * 0.37) * 3.0, float(y) + 0.5 + fract(float(y) * 0.29) * 3.0, cubic);"},
         {"blur 5x5 bilinear taps", "input A;\nparam int gen;\nvec4 a = vec4(0.0);\n"
                                    "for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) a += A(float(x + i) + 0.75, float(y + j) + 0.25);\n"
                                    "out = a / 25.0;"},

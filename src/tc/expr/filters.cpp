@@ -53,32 +53,33 @@ std::int32_t filterWeights(Filter f, T u, T* w) {
         w[3] = poly(k.outer, T(2) - frac);
         return first;
     }
-    // Windowed sinc: sinc(x) * sinc(x / a), sinc(x) = sin(pi x) / (pi x), weight 1 at x = 0;
-    // normalised so the weights sum to 1. |d_k| = (r - 1 - k) + f for k < r, (k - r + 1) - f above.
-    // The sines come from three calls (see the header): sin(pi (n + f)) = (-1)^n s,
-    // sin(pi (m - f)) = (-1)^(m + 1) s, sin(pi (n + f) / a) = S_n wc + C_n ws,
-    // sin(pi (m - f) / a) = S_m wc - C_m ws.
+    // Windowed sinc: sinc(x) * sinc(x / a), sinc(x) = sin(pi x) / (pi x), normalised so the
+    // weights sum to 1. |d_k| = x_k = (r - 1 - k) + f for k < r, (k - r + 1) - f above.
+    // sin(pi x_k) = +-sin(pi f) is the same size on every tap, and so are the constants pi^2 / a,
+    // so they cancel in the normalisation; what is left, scaled by f^2 so nothing overflows as f
+    // goes to 0: v_k = +-win_k * (f / x_k)^2, win_k = sin(pi x_k / a) from the angle addition
+    // (see the header). One division per tap and one per axis. f = 0 (or 1 by rounding) puts a
+    // tap on the pixel: weight 1 there, 0 elsewhere.
     const int lobes = sincLobes(f);
-    const T a = T(lobes);
-    const T pf = T(kPi) * frac;
-    const T s = std::sin(pf);
-    const T pfa = pf / a;
+    const T pfa = T(kPi / double(lobes)) * frac;
     const T ws = std::sin(pfa), wc = std::cos(pfa);
+    T v[kMaxFilterTaps];
     T sum = T(0);
     for (int k = 0; k < 2 * r; ++k) {
         const bool below = k < r;
         const int n = below ? r - 1 - k : k - r + 1;
         const T x = below ? T(n) + frac : T(n) - frac;
-        const T num = (below ? n % 2 == 0 : n % 2 == 1) ? s : -s;
+        const bool plus = below ? n % 2 == 0 : n % 2 == 1;
         const T sp = T(sincPhase(lobes, n, false)), cp = T(sincPhase(lobes, n, true));
         const T win = below ? sp * wc + cp * ws : sp * wc - cp * ws;
-        const T px = T(kPi) * x;
-        const T pxa = px / a;
-        const T v = x == T(0) ? T(1) : (num / px) * (win / pxa);
-        w[k] = v;
-        sum = k == 0 ? v : sum + v;
+        const T q = frac / x;
+        const T m = win * (q * q);
+        v[k] = plus ? m : -m;
+        sum = k == 0 ? v[k] : sum + v[k];
     }
-    for (int k = 0; k < 2 * r; ++k) w[k] = w[k] / sum;
+    const T inv = T(1) / sum;
+    const int on = frac == T(0) ? r - 1 : (frac == T(1) ? r : -1);
+    for (int k = 0; k < 2 * r; ++k) w[k] = on >= 0 ? (k == on ? T(1) : T(0)) : v[k] * inv;
     return first;
 }
 

@@ -103,8 +103,11 @@ std::int32_t tapIndex(T floored) {
 //
 // Windowed sincs (2026-11-28): for x_k = n + f (k < r, n = r - 1 - k) or m - f (k >= r,
 // m = k - r + 1), sin(pi x_k) = +-sin(pi f) and sin(pi x_k / a) = S wc +- C ws, with
-// s = sin(pi f), ws = sin(pi f / a), wc = cos(pi f / a) (pi f is T(pi) * f, pi f / a that over a)
-// and S, C = sincPhase(a, n or m) rounded to T: three calls per axis instead of two per tap.
+// ws = sin(pi f / a), wc = cos(pi f / a) (pi f / a is T(pi / a) * f) and S, C = sincPhase(a, n or m)
+// rounded to T: two calls per axis. The common factor sin(pi f) a / pi^2 cancels in the
+// normalisation, so v_k = +-win_k * (f / x_k)^2 and w_k = v_k * (1 / sum v): one division per tap
+// and one per axis (filters.cpp has the exact steps). f == 0, or f == 1 (rounding of tiny negative
+// positions), gives weight 1 on the tap at distance 0 and 0 elsewhere.
 //
 // Defined (and instantiated for float and double) only in filters.cpp, which is compiled without
 // FMA contraction. Not inline on purpose: an inline definition would be compiled into every

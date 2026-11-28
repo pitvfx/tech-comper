@@ -108,6 +108,31 @@ TEST_CASE("Filters: windowed sincs from three sines match the direct formula", "
             }
         }
     }
+    // Fractions near 0 and 1: finite weights summing to 1, tending to the pixel; a position just
+    // below a centre whose fraction rounds to 1 in float gives that pixel exactly.
+    for (const Filter f : {Filter::Lanczos4, Filter::Lanczos6, Filter::Sinc4}) {
+        const int r = tc::expr::filterRadius(f);
+        for (const double tiny : {1e-300, 1e-30, 1e-12, 1e-6}) {
+            double w[tc::expr::kMaxFilterTaps], sum = 0.0;
+            tc::expr::filterWeights(f, 10.5 + tiny, w);
+            for (int k = 0; k < 2 * r; ++k) {
+                REQUIRE(std::isfinite(w[k]));
+                sum += w[k];
+            }
+            CHECK(sum == Approx(1.0).margin(1e-12));
+            CHECK(w[r - 1] == Approx(1.0).margin(1e-5));
+        }
+        for (const float tiny : {1e-40f, 1e-30f, 1e-12f}) {
+            float w[tc::expr::kMaxFilterTaps];
+            tc::expr::filterWeights(f, 10.5f + tiny, w);  // rounds to 10.5: the pixel
+            CHECK(w[r - 1] == 1.0f);
+            tc::expr::filterWeights(f, 0.5f + tiny, w);  // fraction tiny but not 0
+            for (int k = 0; k < 2 * r; ++k) REQUIRE(std::isfinite(w[k]));
+            CHECK(w[r - 1] == Approx(1.0f).margin(1e-5));
+            tc::expr::filterWeights(f, std::nextafter(0.5f, 0.0f), w);  // t = -2^-25: fraction rounds to 1.0f
+            for (int k = 0; k < 2 * r; ++k) CHECK(w[k] == (k == r ? 1.0f : 0.0f));
+        }
+    }
     CHECK(tc::expr::sincPhase(2, 1, false) == 1.0);
     CHECK(tc::expr::sincPhase(2, 1, true) == 0.0);
     CHECK(tc::expr::sincPhase(3, 3, true) == -1.0);
