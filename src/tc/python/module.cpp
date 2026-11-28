@@ -739,15 +739,20 @@ NB_MODULE(tech_comper, m) {
         .def_prop_ro("threads", [](const Renderer& r) { return r.ev->threads(); })
         .def(
             "render",
-            [](Renderer& r, const NodeRef& node, double frame, std::optional<Box> region) {
+            [](Renderer& r, const NodeRef& node, double frame, std::optional<Box> region, std::optional<std::vector<std::string>> channels) {
                 graph::Node& n = node.node();
                 const graph::RenderContext ctx{frame};
                 const core::Box2i roi = region ? toBox(*region) : n.getRegionOfDefinition(ctx);
+                image::ChannelSet want;
+                if (channels)
+                    for (const std::string& c : *channels) want.insert(c);
                 RenderScope scope(*node.g);
                 nb::gil_scoped_release release;
-                return Image{std::make_shared<image::ImageBuffer>(r.ev->readRegion(&n, ctx, roi))};
+                return Image{std::make_shared<image::ImageBuffer>(channels ? r.ev->readRegion(&n, ctx, roi, want) : r.ev->readRegion(&n, ctx, roi))};
             },
-            "node"_a, "frame"_a = 1.0, "region"_a = nb::none(), "The node's pixels at a frame (its bounds, or region (x1, y1, x2, y2))")
+            "node"_a, "frame"_a = 1.0, "region"_a = nb::none(), "channels"_a = nb::none(),
+            "The node's pixels at a frame (its bounds, or region (x1, y1, x2, y2)); channels: a list of names to render only those "
+            "(the ones the node has), else all")
         .def(
             "sample",
             [](Renderer& r, const NodeRef& node, double frame, int x, int y, const std::string& channel) {

@@ -67,6 +67,11 @@ public:
     // "RGB" shows rgba.red/green/blue; "R", "G", "B", "A" one of them as grey; any other name
     // that channel as grey.
     static constexpr const char* kRgb = "RGB";
+    // The channels rendered to show `channel` ("RGB", R/G/B/A or a channel name) of a node with
+    // `available` channels: the shown ones and rgba.alpha (the inspector lists them).
+    static image::ChannelSet fetchChannels(const QString& channel, const image::ChannelSet& available);
+    // The pixels shown have every channel `channel` needs (channels_ lists the node's).
+    bool hasChannelsFor(const QString& channel) const;
 
     ViewerWidget(render::Evaluator& evaluator, QWidget* parent = nullptr);
     ~ViewerWidget() override;

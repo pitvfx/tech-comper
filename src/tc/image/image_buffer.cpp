@@ -55,7 +55,17 @@ void ImageBuffer::copyFrom(const ImageBuffer& src, const core::Box2i& region) {
 }
 
 std::size_t ImageBuffer::byteSize() const {
-    return planes_.size() * static_cast<std::size_t>(bounds_.area()) * sizeof(float);
+    std::size_t n = 0;
+    for (const Plane& p : planes_) n += p.size;
+    return n * sizeof(float);
+}
+
+ImageBuffer ImageBuffer::takeChannel(int c) {
+    ImageBuffer out;
+    out.bounds_ = bounds_;
+    out.channels_ = ChannelSet{channels_[static_cast<std::size_t>(c)]};
+    out.planes_.push_back(std::move(planes_[static_cast<std::size_t>(c)]));
+    return out;
 }
 
 }  // namespace tc::image

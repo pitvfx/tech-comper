@@ -735,6 +735,32 @@ image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const
     return out;
 }
 
+image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const {
+    if (!program_ || isScatter()) return getChannels(ctx);
+    const auto& written = program_->function.outputs;
+    const bool kernel = std::any_of(written.begin(), written.end(), [&](const std::string& c) { return missing.contains(c); });
+    if (!kernel) return missing;
+    image::ChannelSet out = missing;
+    for (const std::string& c : written) out.insert(c);
+    return out;
+}
+
+std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const {
+    if (program_ && isScatter()) return Node::getChannelsNeeded(ctx, channels);
+    std::vector<image::ChannelSet> out(static_cast<std::size_t>(inputCount()));
+    if (!program_) return out;  // a compile error renders black: nothing to read
+    const auto& written = program_->function.outputs;
+    const bool kernel = std::any_of(written.begin(), written.end(), [&](const std::string& c) { return channels.contains(c); });
+    if (kernel)
+        for (const expr::ir::SampleRef& s : program_->function.samples)
+            if (s.input >= 0 && s.input < inputCount())
+                for (const std::string& c : s.channels) out[static_cast<std::size_t>(s.input)].insert(c);
+    if (inputCount() > 0)
+        for (const std::string& c : channels)
+            if (std::find(written.begin(), written.end(), c) == written.end()) out[0].insert(c);  // passed through
+    return out;
+}
+
 void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                                  image::ImageBuffer& out, const core::Box2i& region) const {
     if (!program_) return;  // compile error: black (out starts zeroed)
@@ -755,7 +781,8 @@ void Expression::renderSampledViews(const graph::RenderContext& ctx, std::span<c
 void Expression::renderGather(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                               image::ImageBuffer& out, const core::Box2i& region, int step) const {
     const CallSetup call(*this, ctx, inputs);
-    if (!program_->function.outputs.empty()) {
+    // The kernel computes every written channel; a render of passed-through channels only skips it.
+    if (!program_->function.outputs.empty() && out.channels().contains(program_->function.outputs.front())) {
         // The full-resolution pixels of `region` (the same box when step is 1).
         const core::Box2i pixels{region.x1 * step, region.y1 * step, (region.x2 - 1) * step + 1, (region.y2 - 1) * step + 1};
         expr::execute(*program_, call.exec, pixels, out, backend_, step);

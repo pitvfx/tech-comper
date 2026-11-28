@@ -110,8 +110,9 @@ TEST_CASE("Splat: renders its whole image once; cache keys follow source and uni
     REQUIRE(s.splat.setSource("input A;\nwrite(float(x) + 0.5 + shift, float(y) + 0.5, A(x, y).rgba);").empty());
     const std::size_t before = s.cache.size();
     CHECK(s.ev.sample(s.splat, s.ctx, 300, 100, "rgba.red") == 300.5f);
-    // One request: the input's 12 tiles and all 12 of the splat's tiles are cached.
-    CHECK(s.cache.size() == before + 12 + 12);
+    // One request: the input's 12 tiles and all 12 of the splat's tiles are cached, every channel
+    // of each (one entry per tile and channel: the source's rgba, the splat's rgba, weight and depth).
+    CHECK(s.cache.size() == before + 12 * 4 + 12 * 6);
     const auto key = s.ev.nodeHash(s.splat, s.ctx);
     s.splat.setUniform("shift", {1.0});
     CHECK(s.ev.nodeHash(s.splat, s.ctx) != key);

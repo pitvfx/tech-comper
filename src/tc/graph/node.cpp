@@ -18,6 +18,15 @@ std::vector<core::Box2i> Node::getRegionsOfInterest(const RenderContext&, const 
     return std::vector<core::Box2i>(static_cast<std::size_t>(inputCount()), outRoi);
 }
 
+image::ChannelSet Node::channelsToRender(const RenderContext& ctx, const image::ChannelSet&) const { return getChannels(ctx); }
+
+std::vector<image::ChannelSet> Node::getChannelsNeeded(const RenderContext& ctx, const image::ChannelSet&) const {
+    std::vector<image::ChannelSet> out(static_cast<std::size_t>(inputCount()));
+    for (int i = 0; i < inputCount(); ++i)
+        if (input(i)) out[static_cast<std::size_t>(i)] = input(i)->getChannels(ctx);
+    return out;
+}
+
 void ViewNode::renderTile(const RenderContext&, std::span<const image::ImageBuffer>, image::ImageBuffer&) const {
     assert(false && "ViewNode is rendered through renderTileViews()");
 }

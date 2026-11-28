@@ -10,12 +10,33 @@ TilePtr TileCache::find(core::Hash key) {
     return it->second->second;
 }
 
+std::size_t TileCache::findAll(std::span<const core::Hash> keys, TilePtr* out) {
+    std::size_t found = 0;
+    std::lock_guard lock(mutex_);
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        auto it = index_.find(keys[i]);
+        if (it == index_.end()) {
+            out[i] = nullptr;
+            continue;
+        }
+        lru_.splice(lru_.begin(), lru_, it->second);
+        out[i] = it->second->second;
+        ++found;
+    }
+    return found;
+}
+
 void TileCache::insert(core::Hash key, TilePtr tile) {
     std::lock_guard lock(mutex_);
     insertLocked(key, std::move(tile));
 }
 
 void TileCache::insert(core::Hash key, TilePtr tile, core::Hash owner, core::Hash version) {
+    const std::pair<core::Hash, TilePtr> one{key, std::move(tile)};
+    insertAll({&one, 1}, owner, version);
+}
+
+void TileCache::insertAll(std::span<const std::pair<core::Hash, TilePtr>> tiles, core::Hash owner, core::Hash version) {
     std::lock_guard lock(mutex_);
     Owner& o = owners_[owner];
     if (o.version != version) {
@@ -23,8 +44,10 @@ void TileCache::insert(core::Hash key, TilePtr tile, core::Hash owner, core::Has
         o.version = version;
         o.keys.clear();
     }
-    if (!index_.count(key)) o.keys.push_back(key);
-    insertLocked(key, std::move(tile));
+    for (const auto& [key, tile] : tiles) {
+        if (!index_.count(key)) o.keys.push_back(key);
+        insertLocked(key, tile);
+    }
 }
 
 void TileCache::eraseLocked(core::Hash key) {

@@ -166,49 +166,82 @@ void Read::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
     h.add(std::string_view(color::Config::current()->id()));
 }
 
+image::ChannelSet Read::channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const {
+    static const char* const kRgb[] = {"rgba.red", "rgba.green", "rgba.blue"};
+    image::ChannelSet out = missing;
+    if (!(missing.contains(kRgb[0]) || missing.contains(kRgb[1]) || missing.contains(kRgb[2]))) return out;
+    const auto hdr = header(ctx.frame);
+    if (!hdr->error.empty()) return out;
+    const auto config = color::Config::current();
+    const std::string space = colorspace_.empty() ? config->autoSpace(hdr->floatData) : colorspace_;
+    if (config->isData(space)) return out;
+    try {
+        if (config->processor(space, config->workingSpace()).isNoOp()) return out;
+    } catch (const std::exception&) {
+        // an unknown colorspace: the render reports it
+    }
+    for (const char* c : kRgb)
+        if (hdr->channels.contains(c)) out.insert(c);
+    return out;
+}
+
 void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::ImageBuffer>,
                       image::ImageBuffer& out) const {
     const auto hdr = header(ctx.frame);
     if (!hdr->error.empty() || out.channelCount() == 0) return;
 
-    // The whole data window (rendersWholeImage), decompressed in parallel bands of scanlines on the
-    // evaluator's threads, one ImageInput per band (OpenEXR's own thread pool off for them: it
-    // competed with the evaluator's threads). Tile-by-tile reads through OIIO's ImageCache took
-    // ~250 ms for a 1080p zip EXR from the evaluator's threads, and cached the pixels a second time.
-    // Multi-part files: every part's bands are work items of the same parallel loop.
+    // out's rows across the data window (rendersTileRows) and channels, decompressed in parallel
+    // bands of scanlines on the evaluator's threads, one ImageInput per band (OpenEXR's own thread
+    // pool off for them: it competed with the evaluator's threads). Tile-by-tile reads through
+    // OIIO's ImageCache took ~250 ms for a 1080p zip EXR from the evaluator's threads, and cached
+    // the pixels a second time. Multi-part files: the bands of every part that has a channel of out
+    // are work items of the same parallel loop; only the file channels out needs are converted to
+    // float (a part's chunks still decompress whole: zip and piz compress all channels together).
     const core::Box2i& b = out.bounds();
     constexpr int kBandRows = 32;  // a multiple of EXR's zip (16) and piz/dwaa (32) blocks
     struct PartRead {
         const Header::Part* part;
         core::Box2i box;  // the part's pixels inside out
-        int chBegin = INT_MAX, chEnd = 0, fileY1 = 0, bands = 0;
+        int chBegin = INT_MAX, chEnd = 0, fileY1 = 0;
         std::vector<int> outChannels;  // per part channel: its plane in out (-1: not there)
         std::unique_ptr<float[]> buf;  // interleaved file rows, top (highest y) first; every value is read in
         // Rows are read whole (the part's width); box's columns are copied out.
         std::size_t rowFloats() const { return std::size_t(part->dataWindow.width()) * std::size_t(chEnd - chBegin); }
     };
     std::vector<PartRead> reads;
-    std::vector<std::pair<int, int>> items;  // (read, band)
+    struct Item {
+        int read, r1, r2;  // rows of the read's box, from its top
+    };
+    std::vector<Item> items;
     for (const Header::Part& part : hdr->parts) {
         PartRead r;
         r.part = &part;
         r.box = part.dataWindow.intersect(b);
         if (r.box.empty()) continue;
-        for (int fc : part.fileChannels) {
-            r.chBegin = std::min(r.chBegin, fc);
-            r.chEnd = std::max(r.chEnd, fc + 1);
+        for (std::size_t k = 0; k < part.channels.size(); ++k) {
+            const int oc = out.channels().indexOf(hdr->channels[std::size_t(part.channels[k])]);
+            r.outChannels.push_back(oc);
+            if (oc < 0) continue;
+            r.chBegin = std::min(r.chBegin, part.fileChannels[k]);
+            r.chEnd = std::max(r.chEnd, part.fileChannels[k] + 1);
         }
-        for (int c : part.channels) r.outChannels.push_back(out.channels().indexOf(hdr->channels[std::size_t(c)]));
+        if (r.chBegin >= r.chEnd) continue;  // nothing of this part is asked for
         r.fileY1 = part.fileFlip - r.box.y2;
-        r.bands = (r.box.height() + kBandRows - 1) / kBandRows;
         r.buf.reset(new float[r.rowFloats() * std::size_t(r.box.height())]);
-        for (int k = 0; k < r.bands; ++k) items.emplace_back(int(reads.size()), k);
+        // Bands on the file's block grid (from the part's top row), so no block is decompressed by
+        // two bands; out's first and last bands may be shorter.
+        const int top = part.fileFlip - part.dataWindow.y2, h = r.box.height();
+        for (int r1 = 0; r1 < h;) {
+            const int r2 = std::min(h, r1 + kBandRows - (r.fileY1 + r1 - top) % kBandRows);
+            items.push_back({int(reads.size()), r1, r2});
+            r1 = r2;
+        }
         reads.push_back(std::move(r));
     }
     std::vector<std::string> errors(items.size());
     render::detail::parallelFor(int(items.size()), [&](int item) {
         ctx.throwIfCancelled();  // a 4K plate is ~70 bands: stop between them
-        const auto [ri, band] = items[std::size_t(item)];
+        const auto [ri, r1, r2] = items[std::size_t(item)];
         const PartRead& r = reads[std::size_t(ri)];
         std::string& err = errors[std::size_t(item)];
         auto in = OIIO::ImageInput::open(hdr->path);
@@ -228,8 +261,6 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
             err = hdr->path + " changed while it was being read";
             return;
         }
-        const int h = r.box.height();
-        const int r1 = band * kBandRows, r2 = std::min(h, r1 + kBandRows);
         if (!in->read_scanlines(si, 0, r.fileY1 + r1, r.fileY1 + r2, 0, r.chBegin, r.chEnd, OIIO::TypeDesc::FLOAT,
                                 r.buf.get() + std::size_t(r1) * r.rowFloats()))
             err = in->geterror();

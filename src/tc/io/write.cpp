@@ -140,7 +140,11 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
 std::string writeFrame(render::Evaluator& evaluator, const graph::Node& node, double frame, const std::string& pathPattern,
                        const WriteOptions& options, const std::atomic<bool>* cancel) {
     const graph::RenderContext ctx{frame, cancel};
-    const image::ImageBuffer image = evaluator.readRegion(&node, ctx, node.getRegionOfDefinition(ctx));
+    const core::Box2i rod = node.getRegionOfDefinition(ctx);
+    // Only the channels written (all of them without a list): nothing else upstream renders.
+    image::ChannelSet want;
+    for (const std::string& c : options.channels) want.insert(c);
+    const image::ImageBuffer image = options.channels.empty() ? evaluator.readRegion(&node, ctx, rod) : evaluator.readRegion(&node, ctx, rod, want);
     return writeImage(resolveFramePath(pathPattern, frame), image, options);
 }
 

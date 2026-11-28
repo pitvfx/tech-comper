@@ -15,6 +15,8 @@ public:
     core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;
     std::optional<int> isIdentity(const graph::RenderContext&) const override;
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override { h.add(gain_); }
+    // Renders the channels asked for (looked up by name).
+    image::ChannelSet channelsToRender(const graph::RenderContext&, const image::ChannelSet& missing) const override { return missing; }
     void renderTile(const graph::RenderContext&, std::span<const image::ImageBuffer> inputs,
                     image::ImageBuffer& out) const override;
 

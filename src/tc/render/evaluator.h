@@ -56,19 +56,30 @@ public:
     void parallelFor(int n, const std::function<void(int)>& body);
 
     // Pixels of `node` inside roi (zero outside its RoD). A null node yields a buffer with no channels.
+    // With `channels`, only those (the ones the node has, in its order) are rendered and returned;
+    // without, every channel.
     image::ImageBuffer readRegion(const graph::Node* node, const graph::RenderContext& ctx,
                                   const core::Box2i& roi);
+    image::ImageBuffer readRegion(const graph::Node* node, const graph::RenderContext& ctx,
+                                  const core::Box2i& roi, const image::ChannelSet& channels);
 
     // Zero-copy access to `node` over roi: renders missing tiles, then pins the cached tiles
-    // instead of copying them. A null node yields an empty view with no channels.
+    // instead of copying them. A null node yields an empty view with no channels. Channels as in
+    // readRegion.
     TileView view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
+    TileView view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi,
+                  const image::ChannelSet& channels);
 
     // `node` at every step-th pixel (the viewer zoomed out): pixel (i, j) of the result is the
     // node's pixel (i * step, j * step), the same value a full render gives it. The result's bounds
     // are sampleBox(roi ∩ RoD, step). Not cached: nodes that can (rendersSampled, e.g. Expression
     // gathers) run only at those pixels, reading their inputs through the cache at full resolution;
-    // the others render roi through the cache and are subsampled. step >= 1.
+    // the others render roi through the cache and are subsampled. step >= 1. With `channels`, the
+    // result has at least those the node has (a node computing several channels at once returns
+    // what it computed: Node::channelsToRender).
     image::ImageBuffer sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step);
+    image::ImageBuffer sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step,
+                               const image::ChannelSet& channels);
     // The sample-unit box of the pixels of `box` on the step grid (multiples of step).
     static core::Box2i sampleBox(const core::Box2i& box, int step);
 
@@ -85,21 +96,29 @@ private:
     // Follows isIdentity() upstream to the node that actually renders (may return null).
     static const graph::Node* resolveIdentity(const graph::Node* node, const graph::RenderContext& ctx);
 
-    // The public calls without entering the arena (they are called from inside it).
-    image::ImageBuffer readRegionIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
-    TileView viewIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi);
-    // Views of every (input, frame) `node` reads to render `box`, in getFramesNeeded() order, fetched in parallel.
-    std::vector<TileView> inputViews(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box);
+    // The public calls without entering the arena (they are called from inside it). want: the
+    // channels asked for (null: all).
+    image::ImageBuffer readRegionIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi,
+                                    const image::ChannelSet* want);
+    TileView viewIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, const image::ChannelSet* want);
+    image::ImageBuffer sampledIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step,
+                                 const image::ChannelSet* want);
+    // Views of every (input, frame) `node` reads to render `channels` of `box`, in getFramesNeeded()
+    // order, fetched in parallel.
+    std::vector<TileView> inputViews(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
+                                     const image::ChannelSet& channels);
 
-    TilePtr getTile(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey,
-                    image::TileCoord tile);
-    // Renders `box` of `node` (inputs gathered per its ROIs and frames) into a new buffer.
+    // The cached tile t of each of `channels` (all channels of the node) into out[0 .. channels.size()),
+    // rendering the missing ones.
+    void getPlanes(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey, image::TileCoord t,
+                   const image::ChannelSet& channels, TilePtr* out);
+    // Renders `channels` of `box` of `node` (inputs gathered per its ROIs, frames and channels) into a new buffer.
     std::shared_ptr<image::ImageBuffer> render(const graph::Node& node, const graph::RenderContext& ctx,
-                                               const core::Box2i& box);
+                                               const core::Box2i& box, const image::ChannelSet& channels);
 
     TileCache& cache_;
     std::unique_ptr<detail::Arena> arena_;
-    // Renders in progress, by tile key (by node key for whole-image nodes).
+    // Renders in progress, by render unit (a tile, a row of tiles or the whole image) and channels.
     std::mutex inFlightMutex_;
     std::unordered_map<core::Hash, std::shared_ptr<InFlight>> inFlight_;
 };

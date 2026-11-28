@@ -197,6 +197,11 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(self.r.sample(self.ramp, 1, 42, 9), 84.0)
         self.assertGreater(self.r.threads, 0)
 
+    def test_render_only_some_channels(self):
+        img = self.r.render(self.ramp, 1, channels=["rgba.green", "nope"])
+        self.assertEqual(img.channels, ["rgba.green"])
+        self.assertEqual(rows(img["rgba.green"])[7][3], 7.0)
+
     def test_editing_while_another_thread_renders_raises(self):
         slow = self.g.expression("param float k = 1.0;\nfloat s = 0.0;\nfor (int i = 0; i < 400; i++) s += sin(float(i + x));\nout = vec4(s * k);")
         slow.format = (0, 0, 1920, 1080)

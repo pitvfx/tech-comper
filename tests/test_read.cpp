@@ -288,3 +288,81 @@ TEST_CASE("Read: a single part named by a renderer keeps plain names", "[io]") {
     tc::io::Read read(path);
     CHECK(read.getChannels(RenderContext{}) == tc::image::rgbaChannels());
 }
+
+TEST_CASE("Read: a request reads only its channels and its row of tiles", "[io][render][channels]") {
+    TempDir dir;
+    const std::string path = dir.file("tall.exr");
+    OIIO::ImageSpec spec(300, 700, 5, OIIO::TypeDesc::FLOAT);  // 2 x 3 tiles
+    spec.channelnames = {"R", "G", "B", "A", "Z"};
+    spec.attribute("compression", "zip");
+    writeExr(path, spec);
+    tc::io::Read read(path);
+    const RenderContext ctx;
+    tc::render::TileCache cache(256 << 20);
+    tc::render::Evaluator ev(cache);
+
+    // A few pixels of the middle row of tiles, depth only: that row across the width, one channel.
+    const tc::image::TileView z = ev.view(&read, ctx, Box2i{100, 300, 110, 310}, {"depth.Z"});
+    CHECK(z.channels() == tc::image::ChannelSet{"depth.Z"});
+    CHECK(cache.size() == 2);
+    CHECK(z.at(0, 105, 305) == encode(4, 105, 699 - 305));
+    // The rest of the depth channel: the two other rows, read once each.
+    const tc::image::ImageBuffer depth = ev.readRegion(&read, ctx, Box2i{0, 0, 300, 700}, {"depth.Z"});
+    CHECK(cache.size() == 6);
+    for (int y = 0; y < 700; y += 13)
+        for (int x = 0; x < 300; x += 11) REQUIRE(depth.at(0, x, y) == encode(4, x, 699 - y));
+    // Then everything: the other channels only.
+    const tc::image::ImageBuffer all = ev.readRegion(&read, ctx, Box2i{0, 0, 300, 700});
+    CHECK(cache.size() == 6 * 5);
+    for (int c = 0; c < 5; ++c)
+        for (int y = 0; y < 700; y += 17) REQUIRE(all.at(c, 299, y) == encode(c, 299, 699 - y));
+}
+
+TEST_CASE("Read: multi-part files read only the parts asked for, same pixels", "[io][render][channels]") {
+    TempDir dir;
+    const std::string path = dir.file("aovs.exr");
+    writeMultiPart(path, {
+                             {"rgba", {"R", "G", "B", "A"}, 0, 0, 300, 260, 0.0f},
+                             {"diffuse", {"R", "G", "B"}, 20, 10, 150, 240, 0.5f},
+                             {"depth", {"Z"}, -8, -4, 316, 268, 0.25f},
+                         });
+    tc::io::Read read(path);
+    const RenderContext ctx;
+    tc::render::TileCache cache(256 << 20), fresh(256 << 20);
+    tc::render::Evaluator ev(cache), evAll(fresh);
+    const tc::image::ImageBuffer full = evAll.readRegion(&read, ctx, read.getRegionOfDefinition(ctx));
+    for (const char* ch : {"diffuse.green", "depth.Z", "rgba.alpha"}) {
+        const tc::image::ImageBuffer one = ev.readRegion(&read, ctx, full.bounds(), {ch});
+        REQUIRE(one.channelCount() == 1);
+        const int fc = full.channels().indexOf(ch);
+        for (int y = full.bounds().y1; y < full.bounds().y2; y += 3)
+            for (int x = full.bounds().x1; x < full.bounds().x2; x += 3) REQUIRE(one.at(0, x, y) == full.at(fc, x, y));
+    }
+}
+
+TEST_CASE("Read: asking for one of r, g, b converts them together", "[io][render][channels]") {
+    TempDir dir;
+    const std::string path = dir.file("plate.tif");
+    {
+        OIIO::ImageSpec spec(64, 40, 3, OIIO::TypeDesc::UINT8);
+        std::vector<unsigned char> px(std::size_t(64 * 40 * 3));
+        for (std::size_t i = 0; i < px.size(); ++i) px[i] = static_cast<unsigned char>((i * 37) % 256);
+        auto out = OIIO::ImageOutput::create(path);
+        REQUIRE(out);
+        REQUIRE(out->open(path, spec));
+        REQUIRE(out->write_image(OIIO::TypeDesc::UINT8, px.data()));
+        REQUIRE(out->close());
+    }
+    tc::io::Read read(path);
+    const RenderContext ctx;
+    tc::render::TileCache cache(64 << 20), fresh(64 << 20);
+    tc::render::Evaluator ev(cache), evAll(fresh);
+    const tc::image::ImageBuffer full = evAll.readRegion(&read, ctx, Box2i{0, 0, 64, 40});
+    for (const char* ch : {"rgba.green", "rgba.red", "rgba.blue"}) {
+        const tc::image::ImageBuffer one = ev.readRegion(&read, ctx, Box2i{0, 0, 64, 40}, {ch});
+        const int fc = full.channels().indexOf(ch);
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < 64; ++x) REQUIRE(one.at(0, x, y) == full.at(fc, x, y));
+    }
+    CHECK(cache.size() == 3);  // the first request converted (and cached) all three
+}

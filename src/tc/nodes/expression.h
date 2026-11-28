@@ -179,6 +179,13 @@ public:
                                                   const core::Box2i& outRoi) const override;
     std::optional<graph::FramesNeeded> getFramesNeeded(const graph::RenderContext& ctx) const override;
     image::ChannelSet getChannels(const graph::RenderContext& ctx) const override;
+    // A gather computes every channel the script writes at once (one kernel call): asked for one of
+    // them, it renders all of them; channels it passes through are copied one by one. A scatter
+    // renders every channel (a whole image).
+    image::ChannelSet channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const override;
+    // A gather reads the channels its reads name (when it runs the kernel) and the passed-through
+    // channels asked for from the first input; a scatter, every channel.
+    std::vector<image::ChannelSet> getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const override;
     // Gathers that compiled write every output channel at every pixel (the kernel, or the
     // pass-through copy, which clears what it can't copy).
     bool writesEveryPixel(const graph::RenderContext&) const override { return program_ && !isScatter(); }

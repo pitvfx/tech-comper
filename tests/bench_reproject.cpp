@@ -271,7 +271,9 @@ TEST_CASE("ReprojectCleanup as a ViewNode matches the direct kernel", "[render][
     // The node reads frames 200..220, so all of them are in its key.
     const auto key = ev.nodeHash(cleanup, ctx);
     CHECK(ev.nodeHash(cleanup, tc::graph::RenderContext{kFrame + 1.0}) != key);
-    CHECK(cache.size() == 21 * 2 + 2);  // 320x180 = 2 tiles per scene frame, + 2 output tiles
+    // 320x180 = 2 tiles per scene frame, + 2 output tiles; one cache entry per tile and channel (all of them:
+    // the node reads and renders every channel).
+    CHECK(cache.size() == 21 * 2 * cleanup.input(0)->getChannels(ctx).size() + 2 * cleanup.getChannels(ctx).size());
 }
 
 TEST_CASE("Reprojection cleanup written in the DSL matches the hand-written kernel", "[render][reproject][expr]") {

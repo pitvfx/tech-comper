@@ -45,7 +45,20 @@ std::vector<image::TileCoord> tilesOf(const core::Box2i& box) {
     return tiles;
 }
 
-core::Hash tileKey(core::Hash nodeKey, image::TileCoord c) { return core::Hasher().add(nodeKey).add(c.tx).add(c.ty).value(); }
+// One channel of one tile: the cache's unit.
+core::Hash planeKey(core::Hash nodeKey, image::TileCoord c, std::string_view channel) {
+    return core::Hasher().add(nodeKey).add(c.tx).add(c.ty).add(channel).value();
+}
+
+// The node's channels that `want` asks for, in the node's order (all of them without `want`).
+image::ChannelSet channelsFor(const graph::Node& node, const graph::RenderContext& ctx, const image::ChannelSet* want) {
+    image::ChannelSet all = node.getChannels(ctx);
+    if (!want) return all;
+    image::ChannelSet out;
+    for (const std::string& c : all)
+        if (want->contains(c)) out.insert(c);
+    return out;
+}
 
 // The cache's owner of a node's tiles at a frame: a new key for it (a knob edit) supersedes the
 // old tiles (TileCache versions). By address: the node's identity while it lives.
@@ -59,7 +72,9 @@ core::Hash ownerKey(const graph::Node& node, const graph::RenderContext& ctx) {
 // here for them after the entry leaves the map.
 struct Evaluator::InFlight {
     detail::OnceFlag once;
-    std::vector<std::pair<image::TileCoord, TilePtr>> tiles;  // one, or every tile of a whole-image render
+    image::ChannelSet channels;  // what it renders
+    // Per tile it covers (one, a row of tiles, or every tile of a whole image): one plane per channel.
+    std::vector<std::pair<image::TileCoord, std::vector<TilePtr>>> tiles;
 };
 
 Evaluator::Evaluator(TileCache& cache, EvaluatorOptions options)
@@ -76,69 +91,102 @@ void Evaluator::parallelFor(int n, const std::function<void(int)>& body) {
 image::ImageBuffer Evaluator::readRegion(const graph::Node* node, const graph::RenderContext& ctx,
                                          const core::Box2i& roi) {
     image::ImageBuffer out;
-    arena_->execute([&] { out = readRegionIn(node, ctx, roi); });
+    arena_->execute([&] { out = readRegionIn(node, ctx, roi, nullptr); });
+    return out;
+}
+
+image::ImageBuffer Evaluator::readRegion(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi,
+                                         const image::ChannelSet& channels) {
+    image::ImageBuffer out;
+    arena_->execute([&] { out = readRegionIn(node, ctx, roi, &channels); });
     return out;
 }
 
 TileView Evaluator::view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi) {
     TileView v;
-    arena_->execute([&] { v = viewIn(node, ctx, roi); });
+    arena_->execute([&] { v = viewIn(node, ctx, roi, nullptr); });
+    return v;
+}
+
+TileView Evaluator::view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi,
+                         const image::ChannelSet& channels) {
+    TileView v;
+    arena_->execute([&] { v = viewIn(node, ctx, roi, &channels); });
     return v;
 }
 
 float Evaluator::sample(const graph::Node& node, const graph::RenderContext& ctx, int x, int y,
                         std::string_view channel) {
-    // Single-tile fast path: no buffer, no view, just the cached tile.
+    // Single-tile fast path: no buffer, no view, just the cached tile of that channel.
     const graph::Node* n = resolveIdentity(&node, ctx);
     if (!n || !n->getRegionOfDefinition(ctx).contains(x, y)) return 0.0f;
-    const int c = n->getChannels(ctx).indexOf(channel);
-    if (c < 0) return 0.0f;
+    if (!n->getChannels(ctx).contains(channel)) return 0.0f;
     const image::TileCoord t{image::floorDiv(x, image::kTileSize), image::floorDiv(y, image::kTileSize)};
     float v = 0.0f;
-    arena_->execute([&] { v = getTile(*n, ctx, nodeHash(*n, ctx), t)->at(c, x, y); });
+    arena_->execute([&] {
+        TilePtr plane;
+        getPlanes(*n, ctx, nodeHash(*n, ctx), t, image::ChannelSet{channel}, &plane);
+        v = plane->at(0, x, y);
+    });
     return v;
 }
 
 image::ImageBuffer Evaluator::readRegionIn(const graph::Node* node, const graph::RenderContext& ctx,
-                                           const core::Box2i& roi) {
+                                           const core::Box2i& roi, const image::ChannelSet* want) {
     node = resolveIdentity(node, ctx);
     if (!node) return image::ImageBuffer(roi, {});
 
-    image::ImageBuffer out(roi, node->getChannels(ctx));
+    const image::ChannelSet channels = channelsFor(*node, ctx, want);
+    image::ImageBuffer out(roi, channels);
     const core::Box2i live = roi.intersect(node->getRegionOfDefinition(ctx));
-    if (live.empty()) return out;
+    if (live.empty() || channels.empty()) return out;
 
     const core::Hash key = nodeHash(*node, ctx);
     const std::vector<image::TileCoord> tiles = tilesOf(live);
+    const std::size_t nch = channels.size();
     // Tiles are disjoint, so each task copies into its own part of `out`.
     detail::parallelFor(static_cast<int>(tiles.size()), [&](int i) {
         ctx.throwIfCancelled();
-        const TilePtr tile = getTile(*node, ctx, key, tiles[static_cast<std::size_t>(i)]);
-        out.copyFrom(*tile, live);
+        std::vector<TilePtr> planes(nch);
+        getPlanes(*node, ctx, key, tiles[static_cast<std::size_t>(i)], channels, planes.data());
+        const core::Box2i r = live.intersect(planes[0]->bounds());
+        for (std::size_t c = 0; c < nch; ++c)
+            for (int y = r.y1; y < r.y2; ++y)
+                std::copy_n(planes[c]->row(0, y) + (r.x1 - planes[c]->bounds().x1), r.width(), out.row(static_cast<int>(c), y) + (r.x1 - roi.x1));
     });
     return out;
 }
 
-TileView Evaluator::viewIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi) {
+TileView Evaluator::viewIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi,
+                           const image::ChannelSet* want) {
     node = resolveIdentity(node, ctx);
     if (!node) return {};
     const core::Box2i bounds = roi.intersect(node->getRegionOfDefinition(ctx));
-    image::ChannelSet channels = node->getChannels(ctx);
-    if (bounds.empty()) return TileView({}, std::move(channels), {});
+    image::ChannelSet channels = channelsFor(*node, ctx, want);
+    if (bounds.empty() || channels.empty()) return TileView({}, std::move(channels), {});
 
     const core::Hash key = nodeHash(*node, ctx);
     const std::vector<image::TileCoord> coords = tilesOf(bounds);
-    std::vector<TilePtr> tiles(coords.size());  // row-major, as TileView expects
+    const std::size_t nch = channels.size();
+    std::vector<TilePtr> planes(coords.size() * nch);  // [tile * nch + c], tiles row-major as TileView expects
     // Cached tiles first, on this thread: a view of cached tiles copies nothing, so handing the
     // lookups to other threads costs more than they take (waking workers: ~40 us per 2K view).
-    std::vector<std::size_t> missing;
+    std::vector<core::Hash> keys(planes.size());
     for (std::size_t k = 0; k < coords.size(); ++k)
-        if (!(tiles[k] = cache_.find(tileKey(key, coords[k])))) missing.push_back(k);
+        for (std::size_t c = 0; c < nch; ++c) keys[k * nch + c] = planeKey(key, coords[k], channels[c]);
+    std::vector<std::size_t> missing;
+    if (cache_.findAll(keys, planes.data()) != planes.size())  // one lock for all of them
+        for (std::size_t k = 0; k < coords.size(); ++k)
+            for (std::size_t c = 0; c < nch; ++c)
+                if (!planes[k * nch + c]) {
+                    missing.push_back(k);
+                    break;
+                }
     detail::parallelFor(static_cast<int>(missing.size()), [&](int i) {
         const std::size_t k = missing[static_cast<std::size_t>(i)];
-        tiles[k] = getTile(*node, ctx, key, coords[k]);
+        getPlanes(*node, ctx, key, coords[k], channels, planes.data() + k * nch);
     });
-    return TileView(bounds, std::move(channels), std::move(tiles));
+    return TileView(bounds, std::move(channels), std::move(planes));
 }
 
 const graph::Node* Evaluator::resolveIdentity(const graph::Node* node, const graph::RenderContext& ctx) {
@@ -171,25 +219,48 @@ core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderConte
     return h.value();
 }
 
-TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey,
-                           image::TileCoord t) {
-    const core::Hash key = tileKey(nodeKey, t);
-    if (TilePtr hit = cache_.find(key)) return hit;
+void Evaluator::getPlanes(const graph::Node& node, const graph::RenderContext& ctx, core::Hash nodeKey, image::TileCoord t,
+                          const image::ChannelSet& channels, TilePtr* out) {
+    const std::size_t nch = channels.size();
+    std::vector<core::Hash> keys(nch);
+    for (std::size_t c = 0; c < nch; ++c) keys[c] = planeKey(nodeKey, t, channels[c]);
+    auto lookup = [&] {  // the channels still missing (one lock for all)
+        image::ChannelSet missing;
+        if (cache_.findAll(keys, out) == nch) return missing;
+        for (std::size_t c = 0; c < nch; ++c)
+            if (!out[c]) missing.insert(channels[c]);
+        return missing;
+    };
+    image::ChannelSet missing = lookup();
+    if (missing.empty()) return;
 
-    // Join the render of this tile if one is running, else start it. A whole-image node renders
-    // all its tiles at once, so its renders are keyed by the node. Under the lock, the cache is
-    // checked again: a render inserts its tiles before it leaves the map, so a tile is always in
-    // one of the two (or evicted, and then rendering it again is right).
-    const bool whole = node.rendersWholeImage();
-    const core::Hash flightKey = whole ? nodeKey : key;
+    // The unit a miss renders: the tile, its row of tiles across the RoD, or the whole RoD; and
+    // the channels: what the node renders together with the missing ones (within its channels).
+    const bool whole = node.rendersWholeImage(), rows = !whole && node.rendersTileRows();
+    const core::Box2i rod = node.getRegionOfDefinition(ctx);
+    const core::Box2i box = whole ? rod
+                            : rows ? core::Box2i{rod.x1, t.ty * image::kTileSize, rod.x2, (t.ty + 1) * image::kTileSize}.intersect(rod)
+                                   : image::tileBox(t).intersect(rod);
+    // (Within getChannels(), by the contract; in any order: renders look channels up by name.)
+    image::ChannelSet render = node.channelsToRender(ctx, missing);
+    for (const std::string& c : missing) render.insert(c);  // no-op unless a node left one out
+
+    // Join the render of this unit and channels if one is running, else start it. Under the lock
+    // the cache is checked again: a render inserts its tiles before it leaves the map, so a tile is
+    // always in one of the two (or evicted, and then rendering it again is right).
+    core::Hasher fh;
+    fh.add(nodeKey).add(int(whole ? 0 : rows ? 1 : 2)).add(whole ? 0 : t.ty).add(whole || rows ? 0 : t.tx);
+    render.hash(fh);
+    const core::Hash flightKey = fh.value();
     std::shared_ptr<InFlight> flight;
     {
         std::lock_guard lock(inFlightMutex_);
         if (auto it = inFlight_.find(flightKey); it != inFlight_.end()) {
             flight = it->second;
         } else {
-            if (TilePtr hit = cache_.find(key)) return hit;
+            if (lookup().empty()) return;
             flight = std::make_shared<InFlight>();
+            flight->channels = render;
             inFlight_.emplace(flightKey, flight);
         }
     }
@@ -208,45 +279,55 @@ TilePtr Evaluator::getTile(const graph::Node& node, const graph::RenderContext& 
             }
         } leave{*this, flightKey, flight.get()};
 
-        const core::Box2i rod = node.getRegionOfDefinition(ctx);
-        if (whole) {
-            // One render of the whole RoD, cut into tiles; all of them go into the cache.
-            const std::shared_ptr<image::ImageBuffer> image = render(node, ctx, rod);
-            // Cut in parallel: at 2K that's ~50 MB to allocate and copy.
-            const std::vector<image::TileCoord> coords = tilesOf(rod);
-            std::vector<TilePtr> cut(coords.size());
-            detail::parallelFor(static_cast<int>(coords.size()), [&](int i) {
-                const core::Box2i box = image::tileBox(coords[static_cast<std::size_t>(i)]).intersect(rod);
-                auto tile = std::make_shared<image::ImageBuffer>(box, image->channels());
-                tile->copyFrom(*image, box);
-                cut[static_cast<std::size_t>(i)] = std::move(tile);
-            });
-            for (std::size_t i = 0; i < coords.size(); ++i) {
-                cache_.insert(tileKey(nodeKey, coords[i]), cut[i], ownerKey(node, ctx), nodeKey);
-                flight->tiles.emplace_back(coords[i], std::move(cut[i]));
-            }
+        const std::shared_ptr<image::ImageBuffer> image = this->render(node, ctx, box, render);
+        const std::vector<image::TileCoord> coords = tilesOf(box);
+        const std::size_t n = render.size();
+        std::vector<std::vector<TilePtr>> cut(coords.size(), std::vector<TilePtr>(n));
+        if (coords.size() == 1) {
+            // One tile: its planes move into the cache as they are.
+            for (std::size_t c = 0; c < n; ++c) cut[0][c] = std::make_shared<image::ImageBuffer>(image->takeChannel(static_cast<int>(c)));
         } else {
-            TilePtr tile = render(node, ctx, image::tileBox(t).intersect(rod));
-            cache_.insert(key, tile, ownerKey(node, ctx), nodeKey);
-            flight->tiles.emplace_back(t, std::move(tile));
+            // Cut in parallel: a whole 2K image is ~50 MB to allocate and copy.
+            detail::parallelFor(static_cast<int>(coords.size() * n), [&](int i) {
+                const std::size_t k = static_cast<std::size_t>(i) / n, c = static_cast<std::size_t>(i) % n;
+                const core::Box2i b = image::tileBox(coords[k]).intersect(box);
+                auto plane = std::make_shared<image::ImageBuffer>(b, image::ChannelSet{render[c]}, image::ImageBuffer::Uninitialized{});
+                for (int y = b.y1; y < b.y2; ++y)
+                    std::copy_n(image->row(static_cast<int>(c), y) + (b.x1 - box.x1), b.width(), plane->row(0, y));
+                cut[k][c] = std::move(plane);
+            });
         }
+        std::vector<std::pair<core::Hash, TilePtr>> entries;
+        entries.reserve(coords.size() * n);
+        for (std::size_t k = 0; k < coords.size(); ++k)
+            for (std::size_t c = 0; c < n; ++c) entries.emplace_back(planeKey(nodeKey, coords[k], render[c]), cut[k][c]);
+        cache_.insertAll(entries, ownerKey(node, ctx), nodeKey);  // one lock
+        for (std::size_t k = 0; k < coords.size(); ++k) flight->tiles.emplace_back(coords[k], std::move(cut[k]));
     });
 
-    for (const auto& [c, tile] : flight->tiles)
-        if (c == t) return tile;
-    assert(false && "a render produced every tile it was asked for");
-    return nullptr;
+    for (const auto& [c, planes] : flight->tiles) {
+        if (c != t) continue;
+        for (std::size_t i = 0; i < nch; ++i)
+            if (!out[i]) {
+                const int k = flight->channels.indexOf(channels[i]);
+                if (k >= 0) out[i] = planes[static_cast<std::size_t>(k)];
+            }
+    }
+    // A joined render covers what this one would have rendered (same unit and channels). Anything
+    // left (evicted between the lookup and the join): look again, or render it.
+    for (std::size_t i = 0; i < nch; ++i)
+        if (!out[i]) return getPlanes(node, ctx, nodeKey, t, channels, out);
 }
 
 namespace {
 
 // A render's output, cleared (pixels a node doesn't write are 0) unless the node writes every
-// pixel. A whole image is cleared in parallel: at 2K, 5 channels, that's ~40 MB (~19 ms on one thread).
-std::shared_ptr<image::ImageBuffer> outputBuffer(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box) {
-    if (node.writesEveryPixel(ctx))
-        return std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx), image::ImageBuffer::Uninitialized{});
-    if (!node.rendersWholeImage()) return std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx));
-    auto out = std::make_shared<image::ImageBuffer>(box, node.getChannels(ctx), image::ImageBuffer::Uninitialized{});
+// pixel. A whole image or a row of tiles is cleared in parallel: at 2K, 5 channels, that's ~40 MB (~19 ms on one thread).
+std::shared_ptr<image::ImageBuffer> outputBuffer(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
+                                                 const image::ChannelSet& channels) {
+    if (node.writesEveryPixel(ctx)) return std::make_shared<image::ImageBuffer>(box, channels, image::ImageBuffer::Uninitialized{});
+    if (box.area() <= std::int64_t(image::kTileSize) * image::kTileSize) return std::make_shared<image::ImageBuffer>(box, channels);
+    auto out = std::make_shared<image::ImageBuffer>(box, channels, image::ImageBuffer::Uninitialized{});
     constexpr int kRows = 64;
     const int bands = (box.height() + kRows - 1) / kRows;
     detail::parallelFor(bands * out->channelCount(), [&](int i) {
@@ -258,17 +339,21 @@ std::shared_ptr<image::ImageBuffer> outputBuffer(const graph::Node& node, const 
 
 }  // namespace
 
-std::vector<TileView> Evaluator::inputViews(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box) {
+std::vector<TileView> Evaluator::inputViews(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
+                                            const image::ChannelSet& channels) {
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
+    const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
     const InputFrames frames(node, ctx);
     std::vector<std::pair<int, double>> reads;  // (input, frame)
     for (int i = 0; i < node.inputCount(); ++i)
         for (double f : frames(i)) reads.emplace_back(i, f);
     std::vector<TileView> views(reads.size());
+    static const image::ChannelSet kNone;
     detail::parallelFor(static_cast<int>(reads.size()), [&](int k) {
         const auto [input, frame] = reads[static_cast<std::size_t>(k)];
-        const core::Box2i roi = static_cast<std::size_t>(input) < rois.size() ? rois[static_cast<std::size_t>(input)] : core::Box2i{};
-        views[static_cast<std::size_t>(k)] = viewIn(node.input(input), atFrame(ctx, frame), roi);
+        const std::size_t in = static_cast<std::size_t>(input);
+        const core::Box2i roi = in < rois.size() ? rois[in] : core::Box2i{};
+        views[static_cast<std::size_t>(k)] = viewIn(node.input(input), atFrame(ctx, frame), roi, in < needed.size() ? &needed[in] : &kNone);
     });
     return views;
 }
@@ -280,47 +365,62 @@ core::Box2i Evaluator::sampleBox(const core::Box2i& box, int step) {
 }
 
 image::ImageBuffer Evaluator::sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step) {
-    if (step < 1) throw std::invalid_argument("Evaluator::sampled: step must be >= 1");
     image::ImageBuffer out;
-    arena_->execute([&] {
-        node = resolveIdentity(node, ctx);
-        if (!node) {
-            out = image::ImageBuffer(sampleBox(roi, step), {});
-            return;
-        }
-        const core::Box2i sb = sampleBox(roi.intersect(node->getRegionOfDefinition(ctx)), step);
-        out = image::ImageBuffer(sb, node->getChannels(ctx));
-        if (sb.empty()) return;
-        // The full-resolution box the samples span.
-        const core::Box2i full{sb.x1 * step, sb.y1 * step, (sb.x2 - 1) * step + 1, (sb.y2 - 1) * step + 1};
-        const int strips = (sb.height() + kStripRows - 1) / kStripRows;
-        auto strip = [&](int i) { return core::Box2i{sb.x1, sb.y1 + i * kStripRows, sb.x2, std::min(sb.y1 + (i + 1) * kStripRows, sb.y2)}; };
-        const auto* viewNode = node->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(node) : nullptr;
-        if (viewNode && viewNode->rendersSampled(ctx)) {
-            const std::vector<TileView> views = inputViews(*node, ctx, full);
-            detail::parallelFor(strips, [&](int i) {
-                ctx.throwIfCancelled();
-                viewNode->renderSampledViews(ctx, views, out, strip(i), step);
-            });
-            return;
-        }
-        // Render through the cache, then pick the samples.
-        const TileView v = viewIn(node, ctx, full);
-        const int channels = out.channelCount();
+    arena_->execute([&] { out = sampledIn(node, ctx, roi, step, nullptr); });
+    return out;
+}
+
+image::ImageBuffer Evaluator::sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step,
+                                      const image::ChannelSet& channels) {
+    image::ImageBuffer out;
+    arena_->execute([&] { out = sampledIn(node, ctx, roi, step, &channels); });
+    return out;
+}
+
+image::ImageBuffer Evaluator::sampledIn(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step,
+                                        const image::ChannelSet* want) {
+    if (step < 1) throw std::invalid_argument("Evaluator::sampled: step must be >= 1");
+    node = resolveIdentity(node, ctx);
+    if (!node) return image::ImageBuffer(sampleBox(roi, step), {});
+    const core::Box2i sb = sampleBox(roi.intersect(node->getRegionOfDefinition(ctx)), step);
+    image::ChannelSet channels = channelsFor(*node, ctx, want);
+    if (sb.empty() || channels.empty()) return image::ImageBuffer(sb, std::move(channels));
+    // The full-resolution box the samples span.
+    const core::Box2i full{sb.x1 * step, sb.y1 * step, (sb.x2 - 1) * step + 1, (sb.y2 - 1) * step + 1};
+    const int strips = (sb.height() + kStripRows - 1) / kStripRows;
+    auto strip = [&](int i) { return core::Box2i{sb.x1, sb.y1 + i * kStripRows, sb.x2, std::min(sb.y1 + (i + 1) * kStripRows, sb.y2)}; };
+    const auto* viewNode = node->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(node) : nullptr;
+    if (viewNode && viewNode->rendersSampled(ctx)) {
+        // What the node computes together with the channels asked for.
+        const image::ChannelSet wanted = node->channelsToRender(ctx, channels);
+        image::ChannelSet render;
+        for (const std::string& c : node->getChannels(ctx))
+            if (wanted.contains(c) || channels.contains(c)) render.insert(c);
+        const std::vector<TileView> views = inputViews(*node, ctx, full, render);
+        image::ImageBuffer out(sb, std::move(render));
         detail::parallelFor(strips, [&](int i) {
-            const core::Box2i r = strip(i);
-            for (int j = r.y1; j < r.y2; ++j)
-                for (int c = 0; c < channels; ++c) {
-                    float* row = out.row(c, j) - sb.x1;
-                    for (int k = r.x1; k < r.x2; ++k) row[k] = v.at(c, k * step, j * step);
-                }
+            ctx.throwIfCancelled();
+            viewNode->renderSampledViews(ctx, views, out, strip(i), step);
         });
+        return out;
+    }
+    // Render through the cache, then pick the samples.
+    const TileView v = viewIn(node, ctx, full, &channels);
+    image::ImageBuffer out(sb, std::move(channels));
+    const int nch = out.channelCount();
+    detail::parallelFor(strips, [&](int i) {
+        const core::Box2i r = strip(i);
+        for (int j = r.y1; j < r.y2; ++j)
+            for (int c = 0; c < nch; ++c) {
+                float* row = out.row(c, j) - sb.x1;
+                for (int k = r.x1; k < r.x2; ++k) row[k] = v.at(c, k * step, j * step);
+            }
     });
     return out;
 }
 
 std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, const graph::RenderContext& ctx,
-                                                      const core::Box2i& box) {
+                                                      const core::Box2i& box, const image::ChannelSet& channels) {
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
     const InputFrames frames(node, ctx);
     auto roiOf = [&](int i) { return static_cast<std::size_t>(i) < rois.size() ? rois[static_cast<std::size_t>(i)] : core::Box2i{}; };
@@ -342,8 +442,8 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
     // previous tile's (already faulted-in) input memory; the reverse order made cold renders ~1.6x slower.
     std::shared_ptr<image::ImageBuffer> out;
     if (node.inputAccess() == graph::InputAccess::Views) {
-        const std::vector<TileView> views = inputViews(node, ctx, box);
-        out = outputBuffer(node, ctx, box);
+        const std::vector<TileView> views = inputViews(node, ctx, box, channels);
+        out = outputBuffer(node, ctx, box, channels);
         const auto& viewNode = static_cast<const graph::ViewNode&>(node);
         if (node.rendersWholeImage()) {
             ctx.throwIfCancelled();
@@ -360,12 +460,15 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
             });
         }
     } else {
+        const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
+        static const image::ChannelSet kNone;
         std::vector<image::ImageBuffer> inputs(reads.size());
         detail::parallelFor(n, [&](int k) {
-            inputs[static_cast<std::size_t>(k)] =
-                readRegionIn(node.input(readAt(k).input), atFrame(ctx, readAt(k).frame), roiOf(readAt(k).input));
+            const std::size_t in = static_cast<std::size_t>(readAt(k).input);
+            inputs[static_cast<std::size_t>(k)] = readRegionIn(node.input(readAt(k).input), atFrame(ctx, readAt(k).frame),
+                                                               roiOf(readAt(k).input), in < needed.size() ? &needed[in] : &kNone);
         });
-        out = outputBuffer(node, ctx, box);
+        out = outputBuffer(node, ctx, box, channels);
         ctx.throwIfCancelled();
         node.renderTile(ctx, inputs, *out);
     }
