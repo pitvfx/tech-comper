@@ -87,6 +87,7 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     script_->setMinimumHeight(220);
     el->addWidget(script_, 3);
     connect(script_, &ScriptEditor::checked, this, &PropertiesPanel::showDiagnostics);
+    connect(script_, &ScriptEditor::paramRequested, knobs_, &KnobsWidget::focusKnob);  // Ctrl+click / F12 on a param
     auto* row = new QHBoxLayout;
     row->addWidget(new QLabel("Ctrl+Enter applies"));
     row->addStretch();

@@ -1,11 +1,19 @@
 #include "tc/app/script_editor.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
+#include <QCheckBox>
 #include <QCompleter>
 #include <QFontDatabase>
 #include <QHelpEvent>
+#include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QRegularExpression>
+#include <QToolButton>
+#include <QVBoxLayout>
 #include <QScrollBar>
 #include <QStandardItemModel>
 #include <QSyntaxHighlighter>
@@ -14,6 +22,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <vector>
 
 #include "tc/expr/color_math.h"
 #include "tc/expr/compile.h"
@@ -244,6 +253,94 @@ ScriptEditor::ScriptEditor(QWidget* parent) : QPlainTextEdit(parent) {
     connect(completer_, qOverload<const QString&>(&QCompleter::activated), this, &ScriptEditor::insertCompletion);
     rebuildModel();
 
+    // Signature help: a tooltip-like label above the line.
+    sigLabel_ = new QLabel(this, Qt::ToolTip | Qt::FramelessWindowHint);
+    sigLabel_->setObjectName("signatureHelp");
+    sigLabel_->setTextFormat(Qt::RichText);
+    sigLabel_->setFont(font());
+    sigLabel_->setMargin(4);
+    sigLabel_->setStyleSheet("QLabel { background: #2b2d33; color: #d8dae0; border: 1px solid #5a5e68; }");
+    sigLabel_->hide();
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, &ScriptEditor::updateSignatureHelp);
+
+    // Find/replace bar, inside the editor's frame under the text (viewport margin).
+    findBar_ = new QWidget(this);
+    findBar_->setObjectName("findBar");
+    findBar_->setAutoFillBackground(true);
+    auto* bl = new QVBoxLayout(findBar_);
+    bl->setContentsMargins(4, 3, 4, 3);
+    bl->setSpacing(3);
+    auto* findRow = new QHBoxLayout;
+    findEdit_ = new QLineEdit;
+    findEdit_->setObjectName("find");
+    findEdit_->setPlaceholderText("Find");
+    auto tool = [&](const QString& text, const QString& tip) {
+        auto* b = new QToolButton;
+        b->setText(text);
+        b->setToolTip(tip);
+        b->setAutoRaise(true);
+        return b;
+    };
+    QToolButton* prev = tool("\u2191", "Previous match (Shift+Enter, Shift+F3)");
+    QToolButton* next = tool("\u2193", "Next match (Enter, F3)");
+    caseBox_ = new QCheckBox("Aa");
+    caseBox_->setObjectName("matchCase");
+    caseBox_->setToolTip("Match case");
+    wordBox_ = new QCheckBox("Word");
+    wordBox_->setObjectName("wholeWord");
+    wordBox_->setToolTip("Whole words only");
+    countLabel_ = new QLabel;
+    countLabel_->setObjectName("findCount");
+    QToolButton* close = tool("\u2715", "Close (Escape)");
+    findRow->addWidget(findEdit_, 1);
+    findRow->addWidget(prev);
+    findRow->addWidget(next);
+    findRow->addWidget(caseBox_);
+    findRow->addWidget(wordBox_);
+    findRow->addWidget(countLabel_);
+    findRow->addWidget(close);
+    bl->addLayout(findRow);
+    replaceRow_ = new QWidget;
+    auto* rl = new QHBoxLayout(replaceRow_);
+    rl->setContentsMargins(0, 0, 0, 0);
+    replaceEdit_ = new QLineEdit;
+    replaceEdit_->setObjectName("replace");
+    replaceEdit_->setPlaceholderText("Replace");
+    auto* replaceOne = new QPushButton("Replace");
+    auto* replaceEvery = new QPushButton("Replace all");
+    replaceOne->setObjectName("replaceOne");
+    replaceEvery->setObjectName("replaceAll");
+    rl->addWidget(replaceEdit_, 1);
+    rl->addWidget(replaceOne);
+    rl->addWidget(replaceEvery);
+    bl->addWidget(replaceRow_);
+    findBar_->hide();
+    findEdit_->installEventFilter(this);
+    replaceEdit_->installEventFilter(this);
+    connect(findEdit_, &QLineEdit::textEdited, this, [this] {
+        // As you type: the first match from where the selection starts.
+        QTextCursor c = textCursor();
+        c.setPosition(c.selectionStart());
+        setTextCursor(c);
+        updateMatches();
+        if (!findEdit_->text().isEmpty()) findNext();
+    });
+    connect(caseBox_, &QCheckBox::toggled, this, &ScriptEditor::updateMatches);
+    connect(wordBox_, &QCheckBox::toggled, this, &ScriptEditor::updateMatches);
+    connect(prev, &QToolButton::clicked, this, [this] { findNext(true); });
+    connect(next, &QToolButton::clicked, this, [this] { findNext(false); });
+    connect(close, &QToolButton::clicked, this, &ScriptEditor::hideFind);
+    connect(replaceOne, &QPushButton::clicked, this, &ScriptEditor::replaceCurrent);
+    connect(replaceEvery, &QPushButton::clicked, this, &ScriptEditor::replaceAll);
+    connect(this, &QPlainTextEdit::textChanged, this, [this] {
+        if (findVisible()) updateMatches();
+    });
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+        if (findVisible()) updateSelections();
+    });
+    setMouseTracking(true);
+    viewport()->setMouseTracking(true);
+
     checkTimer_.setSingleShot(true);
     checkTimer_.setInterval(250);
     connect(&checkTimer_, &QTimer::timeout, this, &ScriptEditor::checkNow);
@@ -284,6 +381,15 @@ void ScriptEditor::checkNow() {
         for (auto it = inputDecl.globalMatch(text); it.hasNext();)
             for (QString n : it.next().captured(1).split(',', Qt::SkipEmptyParts)) inputs_.insert(n.remove('[').remove(']').trimmed());
         for (auto it = paramDecl.globalMatch(text); it.hasNext();) params_.insert(it.next().captured(1));
+        // Function definitions as written (signature help, go to), `type name(params) {`.
+        static const QRegularExpression fnDecl(
+            R"(^[ \t]*((?:void|bool|int|float|double|d?vec[234]|d?mat[34])\s+([A-Za-z_]\w*)\s*\([^)]*\))\s*\{)",
+            QRegularExpression::MultilineOption);
+        functions_.clear();
+        for (auto it = fnDecl.globalMatch(text); it.hasNext();) {
+            const auto m = it.next();
+            functions_.insert(m.captured(2), m.captured(1).simplified());
+        }
         for (const std::string& in : host_.inputs) inputs_.insert(QString::fromStdString(in));
     }
     const QList<QString> fnNames = functions_.keys();
@@ -338,7 +444,26 @@ void ScriptEditor::showUnderlines() {
         s.format.setUnderlineColor(d.severity == expr::Diagnostic::Severity::Error ? QColor(235, 90, 80) : QColor(230, 190, 90));
         sel << s;
     }
-    setExtraSelections(sel);
+    diagSel_ = sel;
+    updateSelections();
+}
+
+void ScriptEditor::updateSelections() {
+    QList<QTextEdit::ExtraSelection> all = diagSel_;
+    if (findVisible()) {
+        const QTextCursor cur = textCursor();
+        for (const auto& [a, b] : matches_) {
+            QTextEdit::ExtraSelection s;
+            s.cursor = QTextCursor(document());
+            s.cursor.setPosition(a);
+            s.cursor.setPosition(b, QTextCursor::KeepAnchor);
+            const bool current = cur.selectionStart() == a && cur.selectionEnd() == b;
+            s.format.setBackground(current ? QColor(160, 120, 40) : QColor(90, 80, 45));
+            all << s;
+        }
+    }
+    all << linkSel_;
+    setExtraSelections(all);
 }
 
 QString ScriptEditor::diagnosticAt(int pos) const {
@@ -351,6 +476,16 @@ QString ScriptEditor::diagnosticAt(int pos) const {
 }
 
 bool ScriptEditor::event(QEvent* e) {
+    if (e->type() == QEvent::ShortcutOverride) {
+        // Our keys before any window shortcut.
+        auto* k = static_cast<QKeyEvent*>(e);
+        const bool ctrl = k->modifiers() & Qt::ControlModifier;
+        if ((ctrl && (k->key() == Qt::Key_F || k->key() == Qt::Key_H)) || k->key() == Qt::Key_F3 || k->key() == Qt::Key_F12 ||
+            (k->key() == Qt::Key_Escape && (sigLabel_->isVisible() || findVisible()))) {
+            e->accept();
+            return true;
+        }
+    }
     if (e->type() == QEvent::ToolTip) {
         auto* help = static_cast<QHelpEvent*>(e);
         const QTextCursor c = cursorForPosition(viewport()->mapFrom(this, help->pos()));
@@ -454,6 +589,36 @@ void ScriptEditor::insertCompletion(const QString& name) {
 
 void ScriptEditor::keyPressEvent(QKeyEvent* e) {
     QAbstractItemView* popup = completer_->popup();
+    const bool ctrl = e->modifiers() & Qt::ControlModifier, shift = e->modifiers() & Qt::ShiftModifier;
+    if (ctrl && (e->key() == Qt::Key_F || e->key() == Qt::Key_H)) {
+        showFind(e->key() == Qt::Key_H);
+        e->accept();
+        return;
+    }
+    if (e->key() == Qt::Key_F3) {
+        if (!findEdit_->text().isEmpty()) findNext(shift);
+        e->accept();
+        return;
+    }
+    if (e->key() == Qt::Key_F12) {
+        goToDefinition(textCursor().position());
+        e->accept();
+        return;
+    }
+    if (e->key() == Qt::Key_Control) setLink(cursorForPosition(viewport()->mapFromGlobal(QCursor::pos())).position());
+    if (e->key() == Qt::Key_Escape && !popup->isVisible()) {
+        if (sigLabel_->isVisible()) {
+            if (const auto call = callAt(textCursor().position())) sigDismissedAt_ = call->open;
+            sigLabel_->hide();
+            e->accept();
+            return;
+        }
+        if (findVisible()) {
+            hideFind();
+            e->accept();
+            return;
+        }
+    }
     if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && (e->modifiers() & Qt::ControlModifier)) {
         popup->hide();
         e->accept();
@@ -488,6 +653,423 @@ void ScriptEditor::keyPressEvent(QKeyEvent* e) {
     if (!t.isEmpty() && isIdentChar(t[0]) && !(e->modifiers() & Qt::ControlModifier)) updateCompleter(false);
     else if (popup->isVisible() && (e->key() == Qt::Key_Backspace)) updateCompleter(false);
     else if (!t.isEmpty()) popup->hide();
+}
+
+namespace {
+
+// Constructors and the forms the signature table doesn't list.
+QString constructorSignature(const QString& name) {
+    static const QHash<QString, QString> s = {
+        {"vec2", "vec2(x, y);  vec2(v)"}, {"vec3", "vec3(x, y, z);  vec3(v2, z);  vec3(v)"},
+        {"vec4", "vec4(x, y, z, w);  vec4(v3, w);  vec4(v)"}, {"dvec2", "dvec2(x, y);  dvec2(v)"},
+        {"dvec3", "dvec3(x, y, z);  dvec3(v2, z);  dvec3(v)"}, {"dvec4", "dvec4(x, y, z, w);  dvec4(v3, w);  dvec4(v)"},
+        {"mat3", "mat3(row0, row1, row2);  mat3(m00, m01, m02, m10, m11, m12, m20, m21, m22)"},
+        {"dmat3", "dmat3(row0, row1, row2);  dmat3(9 numbers)"},
+        {"mat4", "mat4(row0, row1, row2, row3);  mat4(16 numbers)"}, {"dmat4", "dmat4(row0, row1, row2, row3);  dmat4(16 numbers)"},
+        {"int", "int(x)  saturating, NaN -> 0"}, {"float", "float(x)"}, {"double", "double(x)"}, {"bool", "bool(x)"},
+    };
+    return s.value(name);
+}
+
+// The arguments of a signature line "name(a, b[, c])  note": [start, end) of each, at depth 1.
+std::vector<std::pair<int, int>> argumentSpans(const QString& line) {
+    std::vector<std::pair<int, int>> out;
+    const int open = int(line.indexOf('('));
+    if (open < 0) return out;
+    int depth = 0, start = open + 1;
+    for (int i = open; i < line.size(); ++i) {
+        const QChar c = line[i];
+        if (c == '(') {
+            ++depth;
+        } else if (c == ')') {
+            if (--depth == 0) {
+                if (i > start || !out.empty()) out.emplace_back(start, i);
+                break;
+            }
+        } else if (c == ',' && depth == 1) {
+            out.emplace_back(start, i);
+            start = i + 1;
+        }
+    }
+    for (auto& [a, b] : out)  // without the spaces around
+        while (a < b && line[a].isSpace()) ++a;
+    return out;
+}
+
+const QStringList& declarationTypes() {
+    static const QStringList t = {"void", "let", "bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4",
+                                  "mat3", "dmat3", "mat4", "dmat4"};
+    return t;
+}
+
+}  // namespace
+
+QString ScriptEditor::code() const {
+    QString t = toPlainText();
+    const int n = int(t.size());
+    for (int i = 0; i < n;) {
+        if (t[i] == '/' && i + 1 < n && t[i + 1] == '/') {
+            while (i < n && t[i] != '\n') t[i++] = ' ';
+        } else if (t[i] == '/' && i + 1 < n && t[i + 1] == '*') {
+            t[i] = t[i + 1] = ' ';
+            i += 2;
+            while (i < n && !(t[i] == '*' && i + 1 < n && t[i + 1] == '/')) {
+                if (t[i] != '\n') t[i] = ' ';
+                ++i;
+            }
+            if (i < n) t[i] = t[i + 1] = ' ', i += 2;
+        } else if (t[i] == '"') {
+            t[i++] = ' ';
+            while (i < n && t[i] != '"' && t[i] != '\n') {
+                if (t[i] == '\\' && i + 1 < n) t[i++] = ' ';
+                t[i++] = ' ';
+            }
+            if (i < n && t[i] == '"') t[i++] = ' ';
+        } else {
+            ++i;
+        }
+    }
+    return t;
+}
+
+std::optional<ScriptEditor::CallInfo> ScriptEditor::callAt(int pos) const {
+    const QString t = code();
+    pos = std::clamp(pos, 0, int(t.size()));
+    struct Open {
+        QChar c;
+        int at, commas;
+    };
+    std::vector<Open> stack;
+    for (int i = 0; i < pos; ++i) {
+        const QChar c = t[i];
+        if (c == '(' || c == '[' || c == '{') stack.push_back({c, i, 0});
+        else if ((c == ')' || c == ']' || c == '}') && !stack.empty()) stack.pop_back();
+        else if (c == ',' && !stack.empty()) ++stack.back().commas;
+    }
+    static const QStringList notCalls = {"if", "for", "while", "return"};
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        if (it->c == '{') break;  // a block: no call around it
+        if (it->c != '(') continue;
+        // The name before '(' (or before `name[...]`, an input array element).
+        int j = it->at - 1;
+        while (j >= 0 && t[j].isSpace()) --j;
+        if (j >= 0 && t[j] == ']') {
+            int depth = 0;
+            for (; j >= 0; --j) {
+                if (t[j] == ']') ++depth;
+                else if (t[j] == '[' && --depth == 0) break;
+            }
+            --j;
+            while (j >= 0 && t[j].isSpace()) --j;
+        }
+        const int end = j + 1;
+        while (j >= 0 && isIdentChar(t[j])) --j;
+        const QString name = t.mid(j + 1, end - j - 1);
+        if (name.isEmpty() || !isIdentStart(name[0]) || notCalls.contains(name)) continue;  // `(a + b)`, `if (`, `cam@(f)`
+        QString sig = functions_.value(name);
+        if (sig.isEmpty() && inputs_.contains(name))
+            sig = name + "(x, y[, frame][, filter])  int positions read the pixel; real ones filter (default bilinear)";
+        if (sig.isEmpty()) sig = signature(name);
+        if (sig.isEmpty()) sig = constructorSignature(name);
+        if (sig.isEmpty()) continue;
+        CallInfo info;
+        info.name = name;
+        info.open = it->at;
+        info.argument = it->commas;
+        for (const QString& line : sig.split(";  ")) info.lines << line.trimmed();
+        return info;
+    }
+    return std::nullopt;
+}
+
+void ScriptEditor::updateSignatureHelp() {
+    const auto call = hasFocus() || sigLabel_->isVisible() ? callAt(textCursor().position()) : std::nullopt;
+    if (!call || call->open == sigDismissedAt_) {
+        if (!call) sigDismissedAt_ = -1;
+        sigLabel_->hide();
+        return;
+    }
+    QStringList html;
+    for (const QString& line : call->lines) {
+        const auto spans = argumentSpans(line);
+        QString h;
+        int last = 0;
+        if (call->argument < int(spans.size())) {
+            const auto [a, b] = spans[static_cast<std::size_t>(call->argument)];
+            h = line.left(a).toHtmlEscaped() + "<b><u>" + line.mid(a, b - a).toHtmlEscaped() + "</u></b>";
+            last = b;
+        }
+        const QString rest = line.mid(last);
+        // The note after the signature, dimmer.
+        const int note = int(rest.indexOf("  "));
+        if (note >= 0) h += rest.left(note).toHtmlEscaped() + "<span style='color:#9097a3'>" + rest.mid(note).toHtmlEscaped() + "</span>";
+        else h += rest.toHtmlEscaped();
+        html << h;
+    }
+    sigLabel_->setText("<span style='white-space:pre'>" + html.join("<br>") + "</span>");
+    sigLabel_->adjustSize();
+    // Above the line of the call's '(' (or the cursor's line if it is lower).
+    QTextCursor at(document());
+    at.setPosition(call->open);
+    const QRect r = cursorRect(at), cur = cursorRect();
+    const QPoint p = viewport()->mapToGlobal(QPoint(std::max(0, r.left() - 8), std::min(r.top(), cur.top()) - sigLabel_->height() - 2));
+    sigLabel_->move(p);
+    sigLabel_->show();
+    sigLabel_->raise();
+}
+
+void ScriptEditor::focusOutEvent(QFocusEvent* e) {
+    sigLabel_->hide();
+    setLink(-1);
+    QPlainTextEdit::focusOutEvent(e);
+}
+
+// --- find / replace ---
+
+bool ScriptEditor::findVisible() const { return findBar_ && !findBar_->isHidden(); }
+
+QTextDocument::FindFlags ScriptEditor::findFlags() const {
+    QTextDocument::FindFlags f;
+    if (caseBox_->isChecked()) f |= QTextDocument::FindCaseSensitively;
+    if (wordBox_->isChecked()) f |= QTextDocument::FindWholeWords;
+    return f;
+}
+
+void ScriptEditor::layoutFindBar() {
+    if (!findVisible()) {
+        setViewportMargins(0, 0, 0, 0);
+        return;
+    }
+    const int h = findBar_->sizeHint().height();
+    setViewportMargins(0, 0, 0, h);
+    const QRect cr = contentsRect();
+    findBar_->setGeometry(cr.left(), cr.bottom() + 1 - h, cr.width(), h);
+}
+
+void ScriptEditor::resizeEvent(QResizeEvent* e) {
+    QPlainTextEdit::resizeEvent(e);
+    layoutFindBar();
+}
+
+void ScriptEditor::showFind(bool withReplace) {
+    const QString sel = textCursor().selectedText();
+    if (!sel.isEmpty() && !sel.contains(QChar::ParagraphSeparator)) findEdit_->setText(sel);
+    replaceRow_->setVisible(withReplace);
+    findBar_->show();
+    layoutFindBar();
+    updateMatches();
+    if (withReplace && !findEdit_->text().isEmpty()) replaceEdit_->setFocus();
+    else findEdit_->setFocus();
+    findEdit_->selectAll();
+}
+
+void ScriptEditor::hideFind() {
+    findBar_->hide();
+    layoutFindBar();
+    matches_.clear();
+    updateSelections();
+    setFocus();
+}
+
+void ScriptEditor::setFindText(const QString& text) {
+    findEdit_->setText(text);
+    updateMatches();
+}
+
+void ScriptEditor::setFindOptions(bool matchCase, bool wholeWord) {
+    caseBox_->setChecked(matchCase);
+    wordBox_->setChecked(wholeWord);
+    updateMatches();
+}
+
+void ScriptEditor::setReplaceText(const QString& text) { replaceEdit_->setText(text); }
+
+void ScriptEditor::updateMatches() {
+    matches_.clear();
+    const QString text = findEdit_->text();
+    if (!text.isEmpty()) {
+        QTextCursor c(document());
+        constexpr std::size_t kMax = 10000;
+        while (matches_.size() < kMax) {
+            c = document()->find(text, c, findFlags());
+            if (c.isNull()) break;
+            matches_.emplace_back(c.selectionStart(), c.selectionEnd());
+        }
+    }
+    countLabel_->setText(text.isEmpty() ? QString() : matches_.empty() ? QString("no matches") : QString("%1 found").arg(matches_.size()));
+    updateSelections();
+}
+
+bool ScriptEditor::findNext(bool backward) {
+    const QString text = findEdit_->text();
+    if (text.isEmpty()) return false;
+    QTextDocument::FindFlags f = findFlags();
+    if (backward) f |= QTextDocument::FindBackward;
+    QTextCursor c = document()->find(text, textCursor(), f);
+    if (c.isNull()) {  // wrap
+        QTextCursor from(document());
+        if (backward) from.movePosition(QTextCursor::End);
+        c = document()->find(text, from, f);
+    }
+    if (c.isNull()) {
+        updateSelections();
+        return false;
+    }
+    setTextCursor(c);
+    ensureCursorVisible();
+    updateSelections();
+    return true;
+}
+
+bool ScriptEditor::replaceCurrent() {
+    const QString text = findEdit_->text();
+    if (text.isEmpty()) return false;
+    QTextCursor c = textCursor();
+    const bool selected = std::any_of(matches_.begin(), matches_.end(), [&](const std::pair<int, int>& m) {
+        return m.first == c.selectionStart() && m.second == c.selectionEnd();
+    });
+    if (selected) {
+        c.insertText(replaceEdit_->text());
+        setTextCursor(c);
+    }
+    findNext();
+    return selected;
+}
+
+int ScriptEditor::replaceAll() {
+    const QString text = findEdit_->text();
+    if (text.isEmpty()) return 0;
+    int n = 0;
+    QTextCursor edit(document());
+    edit.beginEditBlock();  // one undo step
+    QTextCursor c(document());
+    while (true) {
+        c = document()->find(text, c, findFlags());
+        if (c.isNull()) break;
+        c.insertText(replaceEdit_->text());  // continues after the inserted text
+        ++n;
+    }
+    edit.endEditBlock();
+    updateMatches();
+    countLabel_->setText(QString("%1 replaced").arg(n));
+    return n;
+}
+
+bool ScriptEditor::eventFilter(QObject* watched, QEvent* e) {
+    if ((watched == findEdit_ || watched == replaceEdit_) && e->type() == QEvent::KeyPress) {
+        auto* k = static_cast<QKeyEvent*>(e);
+        const bool shift = k->modifiers() & Qt::ShiftModifier;
+        if (k->key() == Qt::Key_Escape) {
+            hideFind();
+            return true;
+        }
+        if (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) {
+            if (watched == replaceEdit_) replaceCurrent();
+            else findNext(shift);
+            return true;
+        }
+        if (k->key() == Qt::Key_F3) {
+            findNext(shift);
+            return true;
+        }
+    }
+    return QPlainTextEdit::eventFilter(watched, e);
+}
+
+// --- go to ---
+
+int ScriptEditor::definitionOf(int pos) const {
+    const QString t = code();
+    if (pos < 0 || pos > t.size()) return -1;
+    int a = pos, b = pos;
+    while (a > 0 && isIdentChar(t[a - 1])) --a;
+    while (b < t.size() && isIdentChar(t[b])) ++b;
+    if (a == b || !isIdentStart(t[a]) || (a > 0 && t[a - 1] == '.')) return -1;  // not a name (or a channel)
+    const QString name = t.mid(a, b - a);
+    const QString n = QRegularExpression::escape(name);
+    if (params_.contains(name) || QRegularExpression(R"(\bparam\s+\w+\s+)" + n + R"(\b)").match(t).hasMatch()) return -2;
+    // Functions: `type name(` at a statement start.
+    const QString types = declarationTypes().join('|');
+    const QRegularExpression fn("\\b(?:" + types + ")\\s+(" + n + ")\\s*\\(");
+    if (const auto m = fn.match(t); m.hasMatch() && m.capturedStart(1) != a) return int(m.capturedStart(1));
+    // Inputs: `[optional] input a, b[];`
+    static const QRegularExpression inputDecl(R"(\binput\s+([^;]*);)");
+    for (auto it = inputDecl.globalMatch(t); it.hasNext();) {
+        const auto m = it.next();
+        const QRegularExpression word("\\b" + n + "\\b");
+        const auto w = word.match(t, m.capturedStart(1));
+        if (w.hasMatch() && w.capturedStart() < m.capturedEnd(1)) return w.capturedStart() == a ? -1 : int(w.capturedStart());
+    }
+    // Variables and function parameters: `type name` not followed by '(' (out/inout params too):
+    // the last declaration before the use, else the first after.
+    const QRegularExpression var("\\b(?:" + types + ")\\s+(" + n + ")\\b(?!\\s*\\()");
+    int before = -1, after = -1;
+    for (auto it = var.globalMatch(t); it.hasNext();) {
+        const int at = int(it.next().capturedStart(1));
+        if (at == a) return -1;  // the declaration itself
+        if (at < a) before = at;
+        else if (after < 0) after = at;
+    }
+    return before >= 0 ? before : after;
+}
+
+bool ScriptEditor::goToDefinition(int pos) {
+    const int at = definitionOf(pos);
+    if (at == -1) return false;
+    if (at == -2) {
+        QString t = toPlainText();
+        int a = pos, b = pos;
+        while (a > 0 && isIdentChar(t[a - 1])) --a;
+        while (b < t.size() && isIdentChar(t[b])) ++b;
+        Q_EMIT paramRequested(t.mid(a, b - a));
+        return true;
+    }
+    QTextCursor c(document());
+    c.setPosition(at);
+    c.movePosition(QTextCursor::EndOfWord, QTextCursor::KeepAnchor);
+    setTextCursor(c);
+    ensureCursorVisible();
+    return true;
+}
+
+void ScriptEditor::setLink(int pos) {
+    linkSel_.clear();
+    if (pos >= 0 && definitionOf(pos) != -1) {
+        QTextCursor c(document());
+        c.setPosition(pos);
+        c.select(QTextCursor::WordUnderCursor);
+        QTextEdit::ExtraSelection s;
+        s.cursor = c;
+        s.format.setFontUnderline(true);
+        s.format.setForeground(QColor(120, 170, 255));
+        linkSel_ << s;
+        viewport()->setCursor(Qt::PointingHandCursor);
+    } else {
+        viewport()->setCursor(Qt::IBeamCursor);
+    }
+    updateSelections();
+}
+
+void ScriptEditor::mousePressEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton && (e->modifiers() & Qt::ControlModifier)) {
+        if (goToDefinition(cursorForPosition(e->pos()).position())) {
+            setLink(-1);
+            e->accept();
+            return;
+        }
+    }
+    QPlainTextEdit::mousePressEvent(e);
+}
+
+void ScriptEditor::mouseMoveEvent(QMouseEvent* e) {
+    if (e->modifiers() & Qt::ControlModifier) setLink(cursorForPosition(e->pos()).position());
+    else if (!linkSel_.isEmpty()) setLink(-1);
+    QPlainTextEdit::mouseMoveEvent(e);
+}
+
+void ScriptEditor::keyReleaseEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_Control && !linkSel_.isEmpty()) setLink(-1);
+    QPlainTextEdit::keyReleaseEvent(e);
 }
 
 }  // namespace tc::app

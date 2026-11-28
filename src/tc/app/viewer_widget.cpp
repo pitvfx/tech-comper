@@ -781,7 +781,7 @@ image::ChannelSet ViewerWidget::fetchChannels(const QString& channel, const imag
 }
 
 QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::TileView& view,
-                                  const core::Box2i& sampleBox, int step, const Look& look) {
+                                  const core::Box2i& sampleBox, [[maybe_unused]] int step, const Look& look) {
     const QString& channel = look.channel;
     const auto& lut = look.lut;
     const double exposure = look.exposure;

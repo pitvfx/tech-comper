@@ -54,6 +54,11 @@ public:
     QString setExpression(const QString& knob, int i, const QString& text);
     // "constant", "animated" or "key" (at the current frame).
     QString state(const QString& knob) const;
+    // Shows a knob's row (the script editor's go to): scrolls the enclosing scroll area to it,
+    // flashes it and focuses its first field. False without such a row.
+    bool focusKnob(const QString& knob);
+    // Whether that row is flashing (for tests).
+    bool flashing(const QString& knob) const;
 
 private:
     struct Row {
