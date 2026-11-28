@@ -376,6 +376,11 @@ TEST_CASE("Filtered reads 1080p: translate and a filtered blur, 1 and 12 threads
         {"translate bilinear", "input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int gen;\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y);"},
         {"translate cubic", "input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int gen;\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, cubic);"},
         {"translate lanczos4", "input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int gen;\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, lanczos4);"},
+        {"translate lanczos6", "input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int gen;\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, lanczos6);"},
+        // A warp: the fraction changes at every pixel.
+        {"warp cubic", "input A;\nparam int gen;\nout = A(float(x) * 0.93 + 7.5, float(y) * 1.07 - 3.25, cubic);"},
+        {"warp lanczos4", "input A;\nparam int gen;\nout = A(float(x) * 0.93 + 7.5, float(y) * 1.07 - 3.25, lanczos4);"},
+        {"warp sinc4", "input A;\nparam int gen;\nout = A(float(x) * 0.93 + 7.5, float(y) * 1.07 - 3.25, sinc4);"},
         {"blur 5x5 bilinear taps", "input A;\nparam int gen;\nvec4 a = vec4(0.0);\n"
                                    "for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) a += A(float(x + i) + 0.75, float(y + j) + 0.25);\n"
                                    "out = a / 25.0;"},

@@ -995,7 +995,10 @@ private:
     }
 
     // filterWeights() of filters.h, operation for operation. Returns the first tap index.
-    llvm::Value* filterWeightsIR(Filter f, llvm::Type* t, llvm::Value* u, std::vector<llvm::Value*>& w) {
+    // Mirrors filterWeights(). memo: the weights (cubics and sincs) are kept per call site in stack
+    // slots with the fraction they were computed for, and computed again only when the fraction's
+    // bits change (they depend on nothing else): a translate computes them once per row and call.
+    llvm::Value* filterWeightsIR(Filter f, llvm::Type* t, llvm::Value* u, std::vector<llvm::Value*>& w, bool memo = false) {
         w.clear();
         auto c = [&](double v) { return realConst(t, v); };
         if (f == Filter::Impulse) {
@@ -1012,32 +1015,77 @@ private:
             w.push_back(frac);
             return first;
         }
-        if (isCubic(f)) {
-            const CubicCoefficients k = cubicCoefficients(f);
-            auto poly = [&](const double* a, llvm::Value* x) {
-                llvm::Value* p = b.CreateFAdd(b.CreateFMul(c(a[0]), x), c(a[1]));
-                p = b.CreateFAdd(b.CreateFMul(p, x), c(a[2]));
-                return b.CreateFAdd(b.CreateFMul(p, x), c(a[3]));
-            };
-            w.push_back(poly(k.outer, b.CreateFAdd(c(1.0), frac)));
-            w.push_back(poly(k.inner, frac));
-            w.push_back(poly(k.inner, b.CreateFSub(c(1.0), frac)));
-            w.push_back(poly(k.outer, b.CreateFSub(c(2.0), frac)));
+        auto weightsOf = [&](llvm::Value* fr) {
+            std::vector<llvm::Value*> out;
+            if (isCubic(f)) {
+                const CubicCoefficients k = cubicCoefficients(f);
+                auto poly = [&](const double* a, llvm::Value* x) {
+                    llvm::Value* p = b.CreateFAdd(b.CreateFMul(c(a[0]), x), c(a[1]));
+                    p = b.CreateFAdd(b.CreateFMul(p, x), c(a[2]));
+                    return b.CreateFAdd(b.CreateFMul(p, x), c(a[3]));
+                };
+                out.push_back(poly(k.outer, b.CreateFAdd(c(1.0), fr)));
+                out.push_back(poly(k.inner, fr));
+                out.push_back(poly(k.inner, b.CreateFSub(c(1.0), fr)));
+                out.push_back(poly(k.outer, b.CreateFSub(c(2.0), fr)));
+                return out;
+            }
+            const int lobes = sincLobes(f);
+            llvm::Value* a = c(double(lobes));
+            llvm::Value* pf = b.CreateFMul(c(kPi), fr);
+            llvm::Value* sn = b.CreateUnaryIntrinsic(llvm::Intrinsic::sin, pf);
+            llvm::Value* pfa = b.CreateFDiv(pf, a);
+            llvm::Value* ws = b.CreateUnaryIntrinsic(llvm::Intrinsic::sin, pfa);
+            llvm::Value* wc = b.CreateUnaryIntrinsic(llvm::Intrinsic::cos, pfa);
+            llvm::Value* sum = nullptr;
+            for (int kk = 0; kk < 2 * r; ++kk) {
+                const bool below = kk < r;
+                const int n = below ? r - 1 - kk : kk - r + 1;
+                llvm::Value* x = below ? b.CreateFAdd(c(double(n)), fr) : b.CreateFSub(c(double(n)), fr);
+                llvm::Value* num = (below ? n % 2 == 0 : n % 2 == 1) ? sn : b.CreateFNeg(sn);
+                llvm::Value* sp = c(sincPhase(lobes, n, false));
+                llvm::Value* cp = c(sincPhase(lobes, n, true));
+                llvm::Value* win = below ? b.CreateFAdd(b.CreateFMul(sp, wc), b.CreateFMul(cp, ws))
+                                         : b.CreateFSub(b.CreateFMul(sp, wc), b.CreateFMul(cp, ws));
+                llvm::Value* px = b.CreateFMul(c(kPi), x);
+                llvm::Value* pxa = b.CreateFDiv(px, a);
+                llvm::Value* sinc = b.CreateFMul(b.CreateFDiv(num, px), b.CreateFDiv(win, pxa));
+                llvm::Value* v = b.CreateSelect(b.CreateFCmpOEQ(x, c(0.0)), c(1.0), sinc);
+                out.push_back(v);
+                sum = kk == 0 ? v : b.CreateFAdd(sum, v);
+            }
+            for (llvm::Value*& v : out) v = b.CreateFDiv(v, sum);
+            return out;
+        };
+        if (!memo) {
+            w = weightsOf(frac);
             return first;
         }
-        llvm::Value* a = c(double(sincLobes(f)));
-        llvm::Value* sum = nullptr;
-        for (int kk = 0; kk < 2 * r; ++kk) {
-            llvm::Value* x = kk < r ? b.CreateFAdd(c(double(r - 1 - kk)), frac) : b.CreateFSub(c(double(kk - r + 1)), frac);
-            llvm::Value* px = b.CreateFMul(c(kPi), x);
-            llvm::Value* pxa = b.CreateFDiv(px, a);
-            llvm::Value* sinc = b.CreateFMul(b.CreateFDiv(b.CreateUnaryIntrinsic(llvm::Intrinsic::sin, px), px),
-                                             b.CreateFDiv(b.CreateUnaryIntrinsic(llvm::Intrinsic::sin, pxa), pxa));
-            llvm::Value* v = b.CreateSelect(b.CreateFCmpOEQ(x, c(0.0)), c(1.0), sinc);
-            w.push_back(v);
-            sum = kk == 0 ? v : b.CreateFAdd(sum, v);
+        const int taps = 2 * r;
+        llvm::Type* bitsTy = t == f64 ? static_cast<llvm::Type*>(i64) : static_cast<llvm::Type*>(i32);
+        llvm::Type* arr = llvm::ArrayType::get(t, static_cast<std::uint64_t>(taps));
+        llvm::Value *lastBits, *lastW;
+        {
+            // Once per call: no fraction yet (an all-ones NaN pattern, with NaN weights: what that
+            // fraction would give).
+            llvm::IRBuilder<> eb(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+            lastBits = eb.CreateAlloca(bitsTy);
+            lastW = eb.CreateAlloca(arr);
+            eb.CreateStore(llvm::ConstantInt::get(bitsTy, ~std::uint64_t{0}), lastBits);
+            for (int k = 0; k < taps; ++k)
+                eb.CreateStore(llvm::ConstantFP::getNaN(t), eb.CreateConstInBoundsGEP2_32(arr, lastW, 0, static_cast<unsigned>(k)));
         }
-        for (llvm::Value*& v : w) v = b.CreateFDiv(v, sum);
+        llvm::Value* bits = b.CreateBitCast(frac, bitsTy);
+        auto* miss = llvm::BasicBlock::Create(C, "w.miss", fn_);
+        auto* join = llvm::BasicBlock::Create(C, "w.join", fn_);
+        b.CreateCondBr(b.CreateICmpEQ(bits, b.CreateLoad(bitsTy, lastBits)), join, miss);
+        b.SetInsertPoint(miss);
+        const std::vector<llvm::Value*> fresh = weightsOf(frac);
+        for (int k = 0; k < taps; ++k) b.CreateStore(fresh[static_cast<std::size_t>(k)], b.CreateConstInBoundsGEP2_32(arr, lastW, 0, static_cast<unsigned>(k)));
+        b.CreateStore(bits, lastBits);
+        b.CreateBr(join);
+        b.SetInsertPoint(join);
+        for (int k = 0; k < taps; ++k) w.push_back(b.CreateLoad(t, b.CreateConstInBoundsGEP2_32(arr, lastW, 0, static_cast<unsigned>(k))));
         return first;
     }
 
@@ -1053,8 +1101,8 @@ private:
         llvm::Value* frame = I.operands.size() > 2 ? operand(I, 2)[0] : frame_;
         const View v = viewLookup(site, in, n, frame);
         std::vector<llvm::Value*> wx, wy;
-        llvm::Value* ix0 = filterWeightsIR(ref.filter, t, operand(I, 0)[0], wx);
-        llvm::Value* iy0 = filterWeightsIR(ref.filter, t, operand(I, 1)[0], wy);
+        llvm::Value* ix0 = filterWeightsIR(ref.filter, t, operand(I, 0)[0], wx, true);
+        llvm::Value* iy0 = filterWeightsIR(ref.filter, t, operand(I, 1)[0], wy, true);
         const int taps = filterTaps(ref.filter);
         llvm::Value* ix1 = b.CreateAdd(ix0, b.getInt32(taps - 1));
         llvm::Value* iy1 = b.CreateAdd(iy0, b.getInt32(taps - 1));
@@ -1277,8 +1325,8 @@ private:
 
         b.SetInsertPoint(body);
         std::vector<llvm::Value*> wx, wy;
-        llvm::Value* ix0 = filterWeightsIR(filter, t, px, wx);
-        llvm::Value* iy0 = filterWeightsIR(filter, t, py, wy);
+        llvm::Value* ix0 = filterWeightsIR(filter, t, px, wx, true);
+        llvm::Value* iy0 = filterWeightsIR(filter, t, py, wy, true);
         const int taps = filterTaps(filter);
         llvm::Value* inside =
             b.CreateAnd(b.CreateAnd(b.CreateICmpSGE(ix0, accX1_), b.CreateICmpSLT(b.CreateAdd(ix0, b.getInt32(taps - 1)), accX2_)),
