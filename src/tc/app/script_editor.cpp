@@ -39,7 +39,7 @@ const QStringList& keywords() {
     return k;
 }
 const QStringList& typeNames() {
-    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "mat4", "dmat4", "camera", "colorspace", "display"};
+    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "mat4", "dmat4", "camera", "colorspace", "display", "path"};
     return t;
 }
 QStringList filterNames() {
@@ -215,6 +215,12 @@ QString ScriptEditor::signature(const QString& name) {
                           "or color_display(c, dv, forward|inverse[, colorspace]) with a `param display dv`"},
         {"color_look", "color_look(c, \"Look\", forward|inverse[, colorspace])  an OCIO look, in the working space (or the colorspace)"},
         {"color_cdl", "color_cdl(c, slope, offset, power, saturation)  ASC CDL (vec3 or numbers; Rec.709 luma)"},
+        {"draw", "draw(p, width[, softness[, t0, t1]])  a path param's stroke coverage at the pixel (t0..t1: part of its length)"},
+        {"fill", "fill(p[, softness])  a path param's fill coverage (nonzero; open paths closed by a line)"},
+        {"path_distance", "path_distance(p[, pos])  distance to the path (negative inside a closed one)"},
+        {"path_at", "path_at(p, t)  vec2 at fraction t of the path's length"},
+        {"path_tangent", "path_tangent(p, t)  unit vec2 direction at fraction t"},
+        {"path_length", "path_length(p)  the path's length in pixels"},
         {"rgb_to_hsv", "rgb_to_hsv(c)  (h 0..1, s, v)"}, {"hsv_to_rgb", "hsv_to_rgb(hsv)"},
         {"rgb_to_hsl", "rgb_to_hsl(c)  (h 0..1, s, l)"}, {"hsl_to_rgb", "hsl_to_rgb(hsl)"},
         {"rgb_to_hsi", "rgb_to_hsi(c)  (h 0..1, s, i)"}, {"hsi_to_rgb", "hsi_to_rgb(hsi)"},

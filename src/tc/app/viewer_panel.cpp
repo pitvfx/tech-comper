@@ -157,6 +157,7 @@ bool ViewerPanel::setDisplayView(const QString& display, const QString& view) {
 void ViewerPanel::showNode(graph::Node* node) { viewer_->setNode(node); }
 
 void ViewerPanel::nodeAboutToBeRemoved(graph::Node* node) {
+    viewer_->forgetNode(node);  // its paths: not edited or drawn any more
     if (viewer_->node() == node) viewer_->setNode(nullptr);
     if (viewer_->compareNode() == node) viewer_->setCompareNode(nullptr);
 }

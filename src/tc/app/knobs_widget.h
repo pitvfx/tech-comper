@@ -59,6 +59,14 @@ public:
     bool focusKnob(const QString& knob);
     // Whether that row is flashing (for tests).
     bool flashing(const QString& knob) const;
+    // Path params: the row whose Edit button is on ("" = none), and setting it (as clicking
+    // Edit does: pathEditToggled follows).
+    QString pathEditing() const { return pathEditing_; }
+    void setPathEditing(const QString& knob);
+
+Q_SIGNALS:
+    // A path row's Edit button: edit that path in the viewer (on), or stop (off).
+    void pathEditToggled(const QString& knob, bool on);
 
 private:
     struct Row {
@@ -70,8 +78,12 @@ private:
         QComboBox* text = nullptr;     // a colorspace param: the config's colorspaces (data: the name; "" = default)
         QComboBox* display = nullptr;  // a display param: the config's displays, and the chosen one's views
         QComboBox* view = nullptr;
+        QLabel* summary = nullptr;       // a path: "N points"
+        QWidget* closed = nullptr;       // a path: its Closed checkbox
+        QToolButton* edit = nullptr;     // a path: edit it in the viewer
         double sliderLo = 0.0, sliderHi = 1.0;
     };
+    QString pathEditing_;
 
     void rebuild();
     void updateValues();

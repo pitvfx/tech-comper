@@ -1,5 +1,7 @@
 #include "tc/app/viewer_widget.h"
 
+#include "tc/app/path_editor.h"
+
 #include <QCoreApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -37,6 +39,7 @@ ViewerWidget::ViewerWidget(render::Evaluator& evaluator, QWidget* parent) : QWid
     buildLut();
     prefetchTimer_.setSingleShot(true);
     connect(&prefetchTimer_, &QTimer::timeout, this, &ViewerWidget::startPrefetch);
+    paths_ = std::make_unique<PathEditor>(*this);
 }
 
 ViewerWidget::~ViewerWidget() {
@@ -1041,6 +1044,7 @@ void ViewerWidget::paintEvent(QPaintEvent*) {
     };
     if (!roi_.empty()) drawRoi(QRectF(toWidget(QPointF(roi_.x1, roi_.y2)), toWidget(QPointF(roi_.x2, roi_.y1))), QColor(240, 170, 60));
     if (roiDragging_) drawRoi(QRectF(roiStart_, roiEnd_).normalized(), QColor(240, 200, 120));
+    if (paths_) paths_->paint(p);
     if ((rendering_ || (withB && b_->rendering_)) && renderClock_.isValid() && renderClock_.elapsed() >= kIndicatorMs) {
         p.setPen(QColor(150, 190, 240));
         p.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignTop | Qt::AlignRight, coarseShown_ && step_ > requestedStep_ ? "rendering (preview)..." : "rendering...");
@@ -1075,6 +1079,7 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
         update();
         return;
     }
+    if (paths_ && paths_->active() && paths_->press(event)) return;  // editing a path: clicks are its
     if (event->button() == Qt::LeftButton && compare_ == Compare::Wipe && compareNode()) {
         draggingWipe_ = true;
         setWipe(width() > 0 ? event->position().x() / width() : 0.5);
@@ -1082,6 +1087,7 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
 }
 
 void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
+    if (paths_ && paths_->move(event)) return;
     if (panning_) {
         pan_ += event->pos() - lastMouse_;
         lastMouse_ = event->pos();
@@ -1111,7 +1117,8 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 }
 
-void ViewerWidget::mouseReleaseEvent(QMouseEvent*) {
+void ViewerWidget::mouseReleaseEvent(QMouseEvent* event) {
+    if (paths_ && paths_->release(event)) return;
     if (panning_) {
         panning_ = false;
         unsetCursor();
@@ -1125,7 +1132,27 @@ void ViewerWidget::mouseReleaseEvent(QMouseEvent*) {
     }
 }
 
+void ViewerWidget::contextMenuEvent(QContextMenuEvent* event) {
+    if (paths_ && paths_->active() && paths_->contextMenu(event)) return;
+    QWidget::contextMenuEvent(event);
+}
+
+void ViewerWidget::setPathEdit(nodes::Expression* node, const std::string& knob) { paths_->setTarget(node, knob); }
+
+void ViewerWidget::setPathOverlays(std::vector<nodes::Expression*> nodes) {
+    paths_->setOverlays(std::move(nodes));
+    update();
+}
+
+void ViewerWidget::endPathEdit() {
+    paths_->setTarget(nullptr, {});
+    Q_EMIT pathEditEnded();
+}
+
+void ViewerWidget::forgetNode(const graph::Node* node) { paths_->forget(node); }
+
 void ViewerWidget::keyPressEvent(QKeyEvent* event) {
+    if (paths_ && paths_->key(event)) return;
     const auto mods = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier);
     if ((event->key() == Qt::Key_Equal || event->key() == Qt::Key_Plus) && (mods & Qt::ControlModifier)) return zoomBy(2.0);
     if (event->key() == Qt::Key_Minus && (mods & Qt::ControlModifier)) return zoomBy(0.5);

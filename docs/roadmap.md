@@ -86,6 +86,12 @@ work started.
 8. Then the rest, in no fixed order (the sections below): undo marking the scene unmodified,
    Python completion and callbacks, viewer tools, curve editor, language additions.
 
+Done 2026-11-29 (the user's request): path params (`param path p;`, Bezier, animatable points,
+draw / fill / path_distance / path_at / path_tangent / path_length, write-on, drawn and edited
+in the viewer). Later there: feathered fills with per-point feather, stroke caps and joins,
+box selection of points, moving a whole shape with a transform handle, paths in the curve
+editor's tree by point, several shapes per param, Python helpers to build shapes.
+
 The sections below hold everything open, in no fixed order.
 
 ## Language

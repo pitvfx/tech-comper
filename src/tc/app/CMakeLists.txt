@@ -11,6 +11,7 @@ add_library(tc_app_ui STATIC
   node_graph_scene.cpp
   node_graph_view.cpp
   node_item.cpp
+  path_editor.cpp
   properties_bin.cpp
   properties_panel.cpp
   python_console.cpp

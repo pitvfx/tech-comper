@@ -28,7 +28,13 @@ namespace tc::render {
 class Evaluator;
 }
 
+namespace tc::nodes {
+class Expression;
+}
+
 namespace tc::app {
+
+class PathEditor;
 
 // Shows one node's image at a frame. Renders in the background (its own render::RenderThread,
 // through the evaluator's cache) when told to refresh, and when zooming or panning brings in pixels
@@ -190,6 +196,15 @@ public:
     // Zooms around the view's centre by `factor`, snapped to a power of two (Ctrl+= / Ctrl+-).
     void zoomBy(double factor);
 
+    // Path params (path_editor.h): the path edited in the viewer (null: none) and the nodes whose
+    // paths are drawn faintly (the open panels'). Escape ends editing (pathEditEnded).
+    void setPathEdit(nodes::Expression* node, const std::string& knob);
+    void setPathOverlays(std::vector<nodes::Expression*> nodes);
+    PathEditor* pathEditor() const { return paths_.get(); }
+    void endPathEdit();  // the editor's Escape: emits pathEditEnded
+    void forgetNode(const graph::Node* node);  // a node going away: no path of it is edited or drawn
+    double frame() const { return frame_; }
+
     // Image coordinates (continuous, y up) <-> widget coordinates.
     QPointF toWidget(QPointF image) const;
     QPointF toImage(QPointF widget) const;
@@ -202,6 +217,7 @@ Q_SIGNALS:
     void hovered(const QString& info);  // pixel inspector line, under the cursor
     void prefetched(int frame);         // a frame's image went into the display cache in the background
     void viewMoved();                   // zoom or pan changed (the zoom readout)
+    void pathEditEnded();               // Escape while editing a path
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -210,6 +226,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
 private:
@@ -283,6 +300,7 @@ private:
     core::Box2i boxFromWidget(QPointF a, QPointF b) const;     // image pixels under a widget rectangle
 
     std::unique_ptr<ViewerWidget> b_;
+    std::unique_ptr<PathEditor> paths_;
     Compare compare_ = Compare::Off;
     double wipe_ = 0.5;
     bool draggingWipe_ = false;

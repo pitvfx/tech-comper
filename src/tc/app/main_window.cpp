@@ -1,5 +1,8 @@
 #include "tc/app/main_window.h"
 
+#include "tc/app/path_editor.h"
+#include "tc/app/knobs_widget.h"
+
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
@@ -120,6 +123,27 @@ MainWindow::MainWindow(QWidget* parent)
         for (PropertiesPanel* panel : properties_->panels())
             if (auto* e = dynamic_cast<nodes::Expression*>(panel->node())) list.push_back(e);
         curveEditor_->setNodes(list);
+        // Paths: the open panels' are drawn in the viewer; editing stops when its panel closes.
+        ViewerWidget* v = viewer_->viewer();
+        v->setPathOverlays(list);
+        if (PathEditor* pe = v->pathEditor(); pe->node() && std::find(list.begin(), list.end(), pe->node()) == list.end())
+            v->setPathEdit(nullptr, {});
+    });
+    // A path row's Edit: one path at a time, in the viewer.
+    connect(properties_, &PropertiesBin::pathEditToggled, this, [this](graph::Node* node, const QString& knob, bool on) {
+        ViewerWidget* v = viewer_->viewer();
+        auto* e = dynamic_cast<nodes::Expression*>(node);
+        if (on && e) {
+            for (PropertiesPanel* panel : properties_->panels())
+                if (panel->node() != node) panel->knobs()->setPathEditing({});
+            v->setPathEdit(e, knob.toStdString());
+            v->setFocus();
+        } else if (v->pathEditor()->node() == e && v->pathEditor()->knobName() == knob.toStdString()) {
+            v->setPathEdit(nullptr, {});
+        }
+    });
+    connect(viewer_->viewer(), &ViewerWidget::pathEditEnded, this, [this] {
+        for (PropertiesPanel* panel : properties_->panels()) panel->knobs()->setPathEditing({});
     });
     connect(scene_, &NodeGraphScene::nodeUpdated, this, [this](graph::Node* n) {
         if (auto* e = dynamic_cast<nodes::Expression*>(n)) curveEditor_->nodeUpdated(e);
