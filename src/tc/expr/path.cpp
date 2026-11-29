@@ -45,6 +45,18 @@ void flatten(Pt p0, Pt p1, Pt p2, Pt p3, int depth, std::vector<Pt>& out) {
     flatten(m, e, c, p3, depth + 1, out);
 }
 
+// The squared distance (searches compare these; sqrt is monotonic, so sqrt of the smallest is the
+// smallest distance, the same bits as comparing distances).
+double segDistance2(double px, double py, const PathData::Seg& s) {
+    const double vx = s.x1 - s.x0, vy = s.y1 - s.y0;
+    const double wx = px - s.x0, wy = py - s.y0;
+    const double l2 = vx * vx + vy * vy;
+    double t = l2 > 0.0 ? (wx * vx + wy * vy) / l2 : 0.0;
+    t = std::clamp(t, 0.0, 1.0);
+    const double dx = wx - t * vx, dy = wy - t * vy;
+    return dx * dx + dy * dy;
+}
+
 double segDistance(double px, double py, const PathData::Seg& s) {
     const double vx = s.x1 - s.x0, vy = s.y1 - s.y0;
     const double wx = px - s.x0, wy = py - s.y0;
@@ -143,6 +155,35 @@ PathData buildPath(std::span<const double> v, bool closed) {
         std::vector<std::uint32_t> fill(p.cellStart.begin(), p.cellStart.end() - 1);
         for (std::uint32_t i = 0; i < p.segs.size(); ++i) forCells(p.segs[i], [&](std::size_t c) { p.cellSegs[fill[c]++] = i; });
     }
+    // The tree: halves of the segment range down to 8 segments (balanced: depth <= 32).
+    {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> todo;
+        auto make = [&](std::uint32_t b, std::uint32_t e) {
+            PathData::Node nd{kInf, kInf, -kInf, -kInf, b, e, -1, -1};
+            for (std::uint32_t i = b; i < e; ++i) {
+                const auto& g = p.segs[i];
+                nd.x1 = std::min({nd.x1, g.x0, g.x1});
+                nd.y1 = std::min({nd.y1, g.y0, g.y1});
+                nd.x2 = std::max({nd.x2, g.x0, g.x1});
+                nd.y2 = std::max({nd.y2, g.y0, g.y1});
+            }
+            p.tree.push_back(nd);
+            return static_cast<std::int32_t>(p.tree.size() - 1);
+        };
+        std::vector<std::int32_t> stack{make(0, static_cast<std::uint32_t>(p.segs.size()))};
+        while (!stack.empty()) {
+            const std::int32_t i = stack.back();
+            stack.pop_back();
+            const std::uint32_t b = p.tree[std::size_t(i)].begin, e = p.tree[std::size_t(i)].end;
+            if (e - b <= 8) continue;
+            const std::uint32_t m = b + (e - b) / 2;
+            const std::int32_t l = make(b, m), r = make(m, e);
+            p.tree[std::size_t(i)].left = l;
+            p.tree[std::size_t(i)].right = r;
+            stack.push_back(l);
+            stack.push_back(r);
+        }
+    }
     // Rows of the filled outline (segs, plus the closing segment of an open path).
     const bool closing = p.hasClosing;
     p.rowStart.assign(std::size_t(p.ny) + 1, 0);
@@ -190,17 +231,28 @@ double PathData::distance(double px, double py, double reach, double s0, double 
 }
 
 double PathData::distanceUnbounded(double px, double py) const {
-    if (segs.empty()) return kInf;
-    // Search squares of growing reach (a segment within reach r lies in the cells the square
-    // touches, so a hit within r is the nearest), then everything.
-    const double far = std::max(bx2 - bx1, by2 - by1) + std::fabs(px - std::clamp(px, bx1, bx2)) + std::fabs(py - std::clamp(py, by1, by2));
-    for (double r = 2.0 * cell; r < far; r *= 4.0) {
-        const double d = distance(px, py, r, 0.0, length);
-        if (d <= r) return d;
+    if (segs.empty() || tree.empty()) return kInf;
+    auto boxDistance = [&](const Node& n) {  // squared
+        const double dx = std::max({n.x1 - px, 0.0, px - n.x2}), dy = std::max({n.y1 - py, 0.0, py - n.y2});
+        return dx * dx + dy * dy;
+    };
+    double best = kInf;  // squared
+    std::int32_t stack[64];
+    int top = 0;
+    stack[top++] = 0;
+    while (top > 0) {
+        const Node& n = tree[std::size_t(stack[--top])];
+        if (boxDistance(n) >= best) continue;
+        if (n.left < 0) {
+            for (std::uint32_t i = n.begin; i < n.end; ++i) best = std::min(best, segDistance2(px, py, segs[i]));
+            continue;
+        }
+        // The nearer child is searched first (pushed last).
+        const bool leftFirst = boxDistance(tree[std::size_t(n.left)]) <= boxDistance(tree[std::size_t(n.right)]);
+        stack[top++] = leftFirst ? n.right : n.left;
+        stack[top++] = leftFirst ? n.left : n.right;
     }
-    double best = kInf;
-    for (const Seg& g : segs) best = std::min(best, segDistance(px, py, g));
-    return best;
+    return std::sqrt(best);
 }
 
 int PathData::winding(double px, double py) const {
