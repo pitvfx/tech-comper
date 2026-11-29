@@ -313,6 +313,59 @@ TEST_CASE("Viewer prefetch: fills the range from the playhead, wraps, follows ed
     CHECK(v.cachedFrames(1, 6) == std::vector<int>{2});
 }
 
+TEST_CASE("Viewer prefetch: at once after frame changes (scrubbing, in their direction), after the idle wait after edits", "[app][viewer][prefetch]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    ViewerWidget v(ev);
+    g.setEditGuard([&] { v.stopRendering(); });
+    v.resize(400, 200);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 800, 400});
+    REQUIRE(e.setSource("param float k = 1.0;\nout = vec4(float(frame) * 0.1 * k, 0.0, 0.0, 1.0);").empty());
+    std::vector<int> order;
+    QObject::connect(&v, &ViewerWidget::prefetched, [&](int f) { order.push_back(f); });
+    v.setNode(&e);
+    v.setFrame(10);
+    settle(v);
+    v.setPrefetchRange(1, 20);
+    // An edit: nothing for kPrefetchIdleMs.
+    QElapsedTimer t;
+    REQUIRE(until([&] { return v.cachedFrames(1, 20).size() == 20; }));
+    order.clear();
+    t.start();  // the wait counts from the edit
+    e.setParam("k", {0.5});
+    v.refresh();
+    settle(v);
+    while (t.elapsed() < ViewerWidget::kPrefetchIdleMs / 2) QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+    CHECK(order.empty());
+    CHECK_FALSE(v.prefetchRunning());
+    REQUIRE(until([&] { return !order.empty(); }));
+    CHECK(t.elapsed() >= ViewerWidget::kPrefetchIdleMs * 0.94);  // Qt's coarse timers may fire up to 5% early
+
+    // A frame change backwards (paused), once the edit's wait is over: prefetch starts at once,
+    // from the playhead backwards. (No range while waiting, so nothing is prefetched before.)
+    v.setPrefetchRange(1, 0);
+    e.setParam("k", {0.25});
+    v.refresh();
+    settle(v);
+    t.start();
+    while (t.elapsed() < ViewerWidget::kPrefetchIdleMs + 50) QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+    v.setPrefetchRange(1, 20);
+    order.clear();
+    v.setFrame(9);
+    settle(v);
+    t.start();
+    REQUIRE(until([&] { return order.size() >= 2; }));
+    CHECK(t.elapsed() < ViewerWidget::kPrefetchIdleMs);
+    CHECK(order[0] == 8);
+    CHECK(order[1] == 7);
+    // The frames ahead show from the cache.
+    v.setFrame(8);
+    CHECK(v.fromCache());
+    CHECK(qRed(shown(v, 10, 10)) == srgb8(0.8f * 0.25f));
+}
+
 TEST_CASE("Prefetch in the window: the timeline's range fills while paused, then plays from the cache", "[app][viewer][prefetch][timeline]") {
     tc::app::MainWindow window;
     window.resize(1200, 800);

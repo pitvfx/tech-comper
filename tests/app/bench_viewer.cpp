@@ -258,10 +258,144 @@ TEST_CASE("Viewer: a knob drag on a heavy script doesn't block the UI", "[!bench
                 drag, median(blocked), *std::max_element(blocked.begin(), blocked.end()), viewer.coarseShown() - coarse0, finals - 1, tail);
 }
 
+TEST_CASE("Viewer: interactive renders and prefetch", "[!benchmark][app][viewer][prefetch]") {
+    // A 1080p frame-dependent plate through a 5x5 blur and a grade, 960x540 viewer (fitted, 1:2).
+    // What priorities could win: (1) the wait for a new frame while a prefetch renders another vs
+    // idle, (2) scrubbing: images shown and frames prefetched meanwhile, (3) playback of uncached
+    // frames at 24 fps with prefetch on and off.
+    tc::render::TileCache cache(std::size_t{4} << 30);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    auto& src = g.create<tc::nodes::Expression>();
+    src.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
+    REQUIRE(src.setSource("param int gen;\nout = vec4(float((x + frame * 7 + gen) % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("input s;\nparam float gain = 1.2;\nvec3 a = vec3(0.0);\n"
+                        "for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) a += s(x + i, y + j).rgb;\n"
+                        "out.rgb = pow(a / 25.0 * gain, vec3(0.8));").empty());
+    REQUIRE(g.connect(e, 0, &src));
+    auto& heavy = g.create<tc::nodes::Expression>();  // ~45 ms per frame: about the frame period
+    heavy.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
+    REQUIRE(heavy.setSource("param int gen;\nout = vec4(vec3(fbm(vec3(float(x) * 0.01, float(y) * 0.01, float(frame + gen) * 0.1), 3)), 1.0);").empty());
+    tc::app::ViewerWidget viewer(ev);
+    g.setEditGuard([&] { viewer.stopRendering(); });
+    viewer.resize(960, 540);
+    viewer.setNode(&e);
+    REQUIRE(viewer.waitForRender());
+    using clock = std::chrono::steady_clock;
+    auto ms = [](clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    auto pump = [](int forMs) {
+        const auto t0 = clock::now();
+        while (clock::now() - t0 < std::chrono::milliseconds(forMs)) QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+    };
+    int gen = 0;
+    auto fresh = [&] {  // nothing cached: every frame renders again
+        viewer.stopRendering();
+        src.setParam("gen", {double(++gen)});
+        heavy.setParam("gen", {double(gen)});
+        viewer.clearCache();
+        pump(5);
+        REQUIRE(viewer.waitForRender());
+    };
+    // (1) Frame changes, idle vs with a prefetch mid-render (started at a random point of it).
+    std::mt19937 rng(7);
+    for (const bool prefetching : {false, true}) {
+        viewer.setPrefetchEnabled(prefetching);
+        viewer.setPrefetchRange(1, 400);
+        std::vector<double> waits;
+        int f = 1;
+        for (int k = 0; k < 16; ++k) {
+            fresh();
+            if (prefetching) {
+                const auto t0 = clock::now();
+                while (!viewer.prefetchRunning()) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                    if (clock::now() - t0 > std::chrono::seconds(5)) FAIL("no prefetch");
+                }
+            }
+            pump(int(rng() % 12));  // into the prefetch's render (same wait when idle)
+            f += 100;  // never the frame being prefetched
+            const auto t0 = clock::now();
+            viewer.setFrame(f);
+            REQUIRE(viewer.waitForRender());
+            waits.push_back(ms(clock::now() - t0));
+        }
+        std::printf("new frame -> image, %s: median %.1f ms, max %.1f ms\n", prefetching ? "while prefetching" : "idle", median(waits),
+                    *std::max_element(waits.begin(), waits.end()));
+    }
+    // (2) Scrubbing: a frame every 40 ms over 50 frames (2 s).
+    viewer.setPrefetchEnabled(true);
+    viewer.setPrefetchRange(1, 100);
+    viewer.setFrame(1);
+    fresh();
+    {
+        int shown = 0;
+        auto c = QObject::connect(&viewer, &tc::app::ViewerWidget::rendered, [&] { ++shown; });
+        const int p0 = viewer.prefetchedFrames();
+        std::vector<double> waits;
+        for (int f = 1; f <= 50; ++f) {
+            const auto begin = clock::now();
+            viewer.setFrame(f);
+            REQUIRE(viewer.waitForRender());
+            waits.push_back(ms(clock::now() - begin));
+            while (clock::now() - begin < std::chrono::milliseconds(40)) QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+        }
+        QObject::disconnect(c);
+        std::printf("scrub 50 frames in 2 s: %d images shown, %d frames prefetched meanwhile, frame -> image median %.1f ms, max %.1f ms\n", shown,
+                    viewer.prefetchedFrames() - p0, median(waits), *std::max_element(waits.begin(), waits.end()));
+    }
+    // (3) Playback at 24 fps (as Timeline: the next frame 1/fps after the previous began, at once if
+    // it took longer), 48 uncached frames.
+    for (const bool isHeavy : {false, true})
+    for (const bool prefetching : {false, true}) {
+        if (isHeavy) REQUIRE(g.connect(e, 0, &heavy));
+        viewer.setPrefetchEnabled(prefetching);
+        viewer.setPrefetchRange(1, 48);
+        viewer.setFrame(1);
+        fresh();
+        viewer.setPlaying(true);
+        const auto t0 = clock::now();
+        std::vector<double> waits;
+        for (int f = 1; f <= 48; ++f) {
+            const auto begin = clock::now();
+            viewer.setFrame(f);
+            REQUIRE(viewer.waitForRender());
+            waits.push_back(ms(clock::now() - begin));
+            while (clock::now() - begin < std::chrono::microseconds(41667)) QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+        }
+        viewer.setPlaying(false);
+        const double s = std::chrono::duration<double>(clock::now() - t0).count();
+        std::printf("playback at 24 fps, %s, prefetch %s: %.1f fps, frame request -> image median %.1f ms, max %.1f ms\n",
+                    isHeavy ? "heavy" : "light", prefetching ? "on" : "off", 48 / s, median(waits), *std::max_element(waits.begin(), waits.end()));
+    }
+    REQUIRE(g.connect(e, 0, &src));
+    // The render alone, for scale.
+    fresh();
+    viewer.setPrefetchEnabled(false);
+    std::vector<double> renders;
+    for (int k = 0; k < 8; ++k) {
+        const auto t0 = clock::now();
+        viewer.setFrame(1000 + k);
+        REQUIRE(viewer.waitForRender());
+        renders.push_back(ms(clock::now() - t0));
+    }
+    std::printf("one frame's render, idle: median %.1f ms:", median(renders));
+    for (double r : renders) std::printf(" %.1f", r);
+    std::printf("\n");
+    for (int k = 0; k < 8; ++k) {
+        pump(400);
+        const auto t0 = clock::now();
+        viewer.setFrame(2000 + k);
+        REQUIRE(viewer.waitForRender());
+        std::printf(" %.1f", ms(clock::now() - t0));
+    }
+    std::printf(" (each after 400 ms idle)\n");
+}
+
 TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmark][app][viewer][color]") {
     // The display conversion alone (no render): an exposure change re-displays the shown pixels.
     // A 1080p image in a 960x540 viewer (step 2: 960x540 samples) and in a 1920x1080 one (step 1).
-    tc::render::TileCache cache(std::size_t{1} << 30);
+    tc::render::TileCache cache(std::size_t{4} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
     auto& e = g.create<tc::nodes::Expression>();
