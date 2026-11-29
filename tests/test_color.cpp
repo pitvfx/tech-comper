@@ -2,6 +2,10 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <string>
 #include <functional>
 #include <random>
 #include <cmath>
@@ -164,6 +168,41 @@ TEST_CASE("Colour: a display transform baked into a 129^3 LUT, against the exact
                 CHECK(share < 0.10);
                 CHECK(mean < 0.15);
                 CHECK(worst <= 45);
+            }
+        }
+    }
+}
+
+TEST_CASE("Colour: a processor's row apply gives its per-pixel bits (any row length or offset)", "[color]") {
+    // The JIT converts chunks of rows at top-level colour calls while the interpreter converts
+    // pixel by pixel: they must agree bit for bit. Measured 2026-11-29 (1080p, 1 thread): ACES
+    // 1.0 SDR 496 ms per pixel vs 331 in rows of 256; Un-tone-mapped 70 vs 35.
+    if (!tc::color::kOcioAvailable) return;
+    std::string error;
+    const auto c = tc::color::Config::load("ocio://default", error);
+    REQUIRE(c);
+    const int n = 4000;
+    std::vector<float> r(n), g(n), b(n);
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> u(-0.1f, 4.0f);
+    for (int i = 0; i < n; ++i) r[i] = u(rng), g[i] = u(rng), b[i] = u(rng);
+    r[7] = std::nanf(""), g[8] = INFINITY, b[9] = -INFINITY, r[10] = 1e30f, g[11] = -1e-30f, b[12] = 65504.0f;
+    for (const char* view : {"ACES 1.0 - SDR Video", "Un-tone-mapped"}) {
+        INFO(view);
+        const auto p = c->displayProcessor("sRGB - Display", view);
+        for (const auto& proc : {p, c->processor("ACEScg", "sRGB Encoded Rec.709 (sRGB)")}) {
+            std::vector<float> pr(r), pg(g), pb(b);
+            for (int i = 0; i < n; ++i) {
+                float v[3] = {pr[i], pg[i], pb[i]};
+                proc.applyPixel(v);
+                pr[i] = v[0], pg[i] = v[1], pb[i] = v[2];
+            }
+            for (int len : {1, 3, 7, 64, 100, 1000}) {
+                std::vector<float> rr(r), gg(g), bb(b);
+                for (int i = 0; i < n; i += len) proc.apply(&rr[i], &gg[i], &bb[i], std::size_t(std::min(len, n - i)));
+                for (int i = 0; i < n; ++i)
+                    if (std::memcmp(&rr[i], &pr[i], 4) || std::memcmp(&gg[i], &pg[i], 4) || std::memcmp(&bb[i], &pb[i], 4))
+                        FAIL("rows of " << len << ": pixel " << i << " differs");
             }
         }
     }

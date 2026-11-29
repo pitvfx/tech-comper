@@ -47,6 +47,10 @@ std::optional<int> parseColorStandard(std::string_view name);
 // Transform, the standard of YCbCr/YPbPr. Transform works in float (OCIO's precision).
 void colorCallF(const KernelArgs* a, std::int32_t op, std::int32_t arg, float* v);
 void colorCallD(const KernelArgs* a, std::int32_t op, std::int32_t arg, double* v);
+// A Transform on n pixels of planar float rows in place: what colorCallF does to each of them
+// (nothing without a processor; the host's row apply, which gives the same bits as its per-pixel
+// one, else per pixel). The JIT calls it once per chunk of a row at top-level colour calls.
+void colorRowsF(const KernelArgs* a, std::int32_t site, float* r, float* g, float* b, std::int64_t n);
 
 // The math alone, in double (tests): `m` is the 18-number working-space XYZ matrix and its inverse.
 void colorMath(ColorOp op, int standard, const double* m, double v[3]);

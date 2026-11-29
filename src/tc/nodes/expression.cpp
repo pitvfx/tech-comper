@@ -649,6 +649,9 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
         for (const color::Processor& p : colorProcessors) colorProcs.push_back(p.isNoOp() ? nullptr : &p);
         exec.colorProcs = colorProcs;
         exec.colorApply = [](const void* p, float* rgb) { static_cast<const color::Processor*>(p)->applyPixel(rgb); };
+        exec.colorApplyRows = [](const void* p, float* r, float* g, float* b, std::int64_t n) {
+            static_cast<const color::Processor*>(p)->apply(r, g, b, std::size_t(n));
+        };
         if (node.program_->usesColorMatrix) {
             const auto& m = config->xyz();
             std::copy(m.toXyz.begin(), m.toXyz.end(), colorMatrix.begin());

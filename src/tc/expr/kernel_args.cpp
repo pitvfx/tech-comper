@@ -71,6 +71,7 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.colorProcs = ctx.colorProcs.empty() ? nullptr : ctx.colorProcs.data();
     a.colorApply = ctx.colorApply;
     a.colorMatrix = ctx.colorMatrix;
+    a.colorApplyRows = ctx.colorApplyRows;
     a.width = ctx.width;
     a.height = ctx.height;
     if (out) {

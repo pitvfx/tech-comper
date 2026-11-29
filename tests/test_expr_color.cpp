@@ -13,6 +13,7 @@
 #include "tc/color/color.h"
 #include "tc/expr/color_math.h"
 #include "tc/expr/compile.h"
+#include "tc/expr/jit.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
@@ -335,6 +336,74 @@ TEST_CASE("Colour functions: messages", "[expr][color]") {
     CHECK(firstError("input A;\nparam colorspace src;\nparam colorspace dst = \"ACEScct\";\nvec4 c = in;\n"
                      "out = color_transform(c, src, dst);\nout.rgb = rgb_to_oklch(color_display(c.rgb, \"sRGB - Display\", \"Raw\", inverse, dst));")
               .empty());
+}
+
+TEST_CASE("Colour calls batched per chunk of a row (JIT) give the interpreter's bits", "[expr][color]") {
+    UseConfig use(cgConfig());
+    // Which scripts the JIT splits (its IR has a segment after each batched call).
+    auto splits = [](const std::string& src) {
+        int n = 0;
+#if defined(TC_HAS_JIT)
+        const CompileResult r = compile(src, {}, {.jit = false});
+        REQUIRE(r.ok());
+        const std::string ll = jitDumpIR(r.program->function);
+        for (std::size_t at = ll.find(".resume:"); at != std::string::npos; at = ll.find(".resume:", at + 1)) ++n;
+#else
+        (void)src;
+#endif
+        return n;
+    };
+    const std::string colours = std::string(kColours);
+    const std::string disp = "\"sRGB - Display\", \"ACES 1.0 - SDR Video\", forward";
+    struct Case {
+        std::string src;
+        int splits;
+    };
+    const std::vector<Case> cases{
+        // One call, float.
+        {colours + "out.rgb = color_display(c, " + disp + ");", 1},
+        // Two calls; ints, bools, doubles, vectors and a loop's and a branch's results carried across.
+        {colours + "int k = x % 7;\nbool odd = y % 2 == 1;\ndouble d = double(x) * 0.1;\nvec4 q = vec4(c, 0.5);\n"
+                   "float s = 0.0;\nfor (int i = 0; i < k; ++i) s += 0.01;\nfloat t = 0.0;\nif (odd) t = 0.3; else t = 0.6;\n"
+                   "vec3 a = color_transform(c * 2.0, \"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");\n"
+                   "vec3 e = color_display(a * 0.5 + vec3(float(k) * 0.01, s, t), " + disp + ");\n"
+                   "out.rgb = odd ? e : a + vec3(float(d));\nout.a = float(k) + q.a + float(d) * 0.001;", 2},
+        // Doubles, a vec4 with alpha, a processor that does nothing (the colour stays double).
+        {colours + "dvec4 dc = dvec4(dvec3(c) * 1.1d, double(y) * 0.25d);\ndvec4 r = color_transform(dc, \"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");\n"
+                   "dvec3 same = color_transform(dvec3(c) / 3.0d, \"ACEScg\", \"ACEScg\");\n"
+                   "out.rgb = vec3(r.rgb * 0.5d + same);\nout.a = float(r.a);", 2},
+        // Not batched: in a branch, in a loop, after an early return (per pixel, the same bits).
+        {colours + "if (x % 3 == 0) c = color_display(c, " + disp + ");\nout.rgb = c;", 0},
+        {colours + "for (int i = 0; i < 2; ++i) c = color_transform(c, \"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");\nout.rgb = c;", 0},
+        {colours + "if (x == 5) return vec4(1.0);\nout.rgb = color_display(c, " + disp + ");", 0},
+    };
+    for (const Case& k : cases) {
+        INFO(k.src);
+        if (kJitAvailable) CHECK(splits(k.src) == k.splits);
+        // Chunks of 64 pixels: rows of 337 (5 full chunks and a part), from x = -37, two tile columns.
+        (void)render(k.src, Box2i{-37, -3, 300, 9});
+    }
+    // Sampled (step 3): chunks of 64 samples.
+    if (kJitAvailable) {
+        tc::graph::Graph g;
+        auto& e = g.create<Expression>();
+        const Box2i box{-37, -3, 400, 20};
+        e.setFormat(box);
+        REQUIRE(e.setSource(cases[1].src).empty());
+        tc::render::TileCache c1(64ull << 20), c2(64ull << 20);
+        tc::render::Evaluator ev1(c1), ev2(c2);
+        e.setBackend(Backend::Interpreter);
+        const auto a = ev1.sampled(&e, RenderContext{1.0}, box, 3);
+        e.setBackend(Backend::Jit);
+        const auto b = ev2.sampled(&e, RenderContext{1.0}, box, 3);
+        REQUIRE(a.bounds() == b.bounds());
+        for (int ch = 0; ch < a.channelCount(); ++ch)
+            for (int y = a.bounds().y1; y < a.bounds().y2; ++y)
+                for (int x = a.bounds().x1; x < a.bounds().x2; ++x) {
+                    const float u = a.at(ch, x, y), v = b.at(ch, x, y);
+                    if (std::memcmp(&u, &v, sizeof u) != 0) FAIL("sampled: JIT differs at " << x << "," << y);
+                }
+    }
 }
 
 TEST_CASE("Colour functions cost at 1080p", "[!benchmark][expr][color]") {
