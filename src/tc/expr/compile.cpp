@@ -326,7 +326,7 @@ namespace {
 }  // namespace
 
 void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
-                  Backend backend, const ParallelFor& parallel) {
+                  Backend backend, const ParallelFor& parallel, const std::function<void()>& checkpoint) {
     if (box.empty()) return;
     if (program.host.kind != KernelKind::Splat) throw std::invalid_argument("executeSplat: not a splat kernel");
     const std::size_t numValues = program.function.outputs.size();
@@ -461,15 +461,22 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
         return;
     }
 
-    KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, {}, nullptr, &target);
-    auto run = [&] { runCall(call); };
+    // Serial: bands of source rows in order (the accumulation order of one call over the box),
+    // so a cancel can stop between them (2026-11-29: one call over a 4K source couldn't stop).
+    auto pass = [&](int p) {
+        for (int y = box.y1; y < box.y2; y += kSplatChunkRows) {
+            if (checkpoint) checkpoint();
+            KernelCall call(program.interp.samples, program.interp.uniforms, ctx, core::Box2i{box.x1, y, box.x2, std::min(y + kSplatChunkRows, box.y2)},
+                            {}, nullptr, &target);
+            call.setSplatPass(p);
+            runCall(call);
+        }
+    };
     if (program.splatUsesDepth) {
         std::fill(target.zNear, target.zNear + target.box.area(), std::numeric_limits<double>::infinity());
-        call.setSplatPass(0);
-        run();
+        pass(0);
     }
-    call.setSplatPass(1);
-    run();
+    pass(1);
 }
 
 }  // namespace tc::expr

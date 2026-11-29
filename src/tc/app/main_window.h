@@ -144,6 +144,7 @@ private:
     QTabWidget* lowerTabs_ = nullptr;
     QMenu* recentScripts_ = nullptr;
     void updateRecentScripts();
+    const void* scriptControl_ = nullptr;  // the running script's PythonRuntime::Control (PythonBridge::poll)
     struct PythonBridge;  // tc.app for scripts (python::App)
     std::unique_ptr<PythonBridge> python_;
     // One Python run as one undo step (`label`), responsive and cancellable (see scriptRunning).

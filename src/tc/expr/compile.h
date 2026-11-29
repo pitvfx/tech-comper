@@ -161,7 +161,9 @@ using ParallelFor = std::function<void(int n, const std::function<void(int)>& bo
 inline constexpr int kSplatBandRows = 16;
 inline constexpr int kSplatBin = 64;  // replay unit: kSplatBin x kSplatBin output pixels
 inline constexpr int kSplatChunkRows = 256;
+// Without `parallel` the source runs serially in bands of kSplatChunkRows rows (the same order,
+// the same bits), calling `checkpoint` before each (a cancel check: it may throw).
 void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
-                  Backend backend = Backend::Auto, const ParallelFor& parallel = {});
+                  Backend backend = Backend::Auto, const ParallelFor& parallel = {}, const std::function<void()>& checkpoint = {});
 
 }  // namespace tc::expr

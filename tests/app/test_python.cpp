@@ -167,6 +167,35 @@ TEST_CASE("Python in the app: long scripts keep the app responsive, input waits,
     CHECK(output(w).contains("after 42"));
 }
 
+TEST_CASE("Python in the app: Cancel stops a render from a script mid-frame; the app stays live meanwhile", "[app][python]") {
+    if (!PythonRuntime::available()) return;
+    MainWindow w;
+    w.show();
+    int ticks = 0;
+    QTimer tick;
+    QObject::connect(&tick, &QTimer::timeout, [&] { ++ticks; });
+    tick.start(20);
+    QTimer::singleShot(400, [&] {
+        auto* cancel = w.findChild<QPushButton*>("cancelScript");
+        REQUIRE(cancel);
+        cancel->click();
+    });
+    QElapsedTimer t;
+    t.start();
+    // One frame of this takes many seconds on one thread.
+    CHECK_FALSE(w.runScript("import tech_comper as tc\n"
+                            "g = tc.Graph()\n"
+                            "e = g.expression('float s = 0.0;\\nfor (int i = 0; i < 20000; i++) s += sin(float(i + x));\\nout = vec4(s);')\n"
+                            "e.format = (0, 0, 1920, 1080)\n"
+                            "tc.Renderer(threads=1).render(e, 1)\n"));
+    CHECK(t.elapsed() < 3000);
+    CHECK(ticks >= 5);  // timers ran while the render did
+    CHECK(output(w).contains("KeyboardInterrupt"));
+    CHECK_FALSE(w.scriptRunning());
+    REQUIRE(w.runScript("print('after', 6 * 7)"));
+    CHECK(output(w).contains("after 42"));
+}
+
 TEST_CASE("Python in the app: tc.app.add_menu entries run as one undo step each; remove_menu", "[app][python]") {
     if (!PythonRuntime::available()) return;
     MainWindow w;

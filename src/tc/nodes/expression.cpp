@@ -956,7 +956,7 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
                 body(i);
             });
         };
-    expr::executeSplat(*program_, call.exec, source, target, backend_, parallel);
+    expr::executeSplat(*program_, call.exec, source, target, backend_, parallel, [&ctx] { ctx.throwIfCancelled(); });
 
     // Resolve.
     std::vector<int> outCh(nch);
