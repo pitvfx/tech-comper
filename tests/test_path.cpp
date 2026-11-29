@@ -282,3 +282,48 @@ TEST_CASE("Path params: messages", "[path][expr]") {
     CHECK(firstMessage("float path = 1.0;\nout = vec4(path);").find("is a type") != std::string::npos);
     CHECK(firstMessage("param path p;\nout.rg = path_at(p, 0.5) + path_tangent(p, 1) * path_length(p);").empty());
 }
+
+#include <catch2/benchmark/catch_benchmark.hpp>
+
+TEST_CASE("Paths 1080p: stroke, fill, write-on and path_at of a 50-point path", "[!benchmark][path][expr]") {
+    // A closed wavy loop over most of the frame: 50 smooth points.
+    std::vector<double> pts;
+    for (int i = 0; i < 50; ++i) {
+        const double a = 2 * 3.14159265358979 * i / 50, r = 400 + 60 * std::sin(a * 7);
+        const double x = 960 + r * std::cos(a), y = 540 + 0.9 * r * std::sin(a);
+        const double tx = -std::sin(a) * 25, ty = std::cos(a) * 25;
+        for (double v : {x, y, -tx, -ty, tx, ty}) pts.push_back(v);
+    }
+    BENCHMARK("build the path data (flatten + grid, uncached)") { return tc::expr::buildPath(pts, true).segs.size(); };
+    const Box2i hd{0, 0, 1920, 1080};
+    tc::graph::Graph g;
+    struct Case {
+        const char* name;
+        const char* src;
+    };
+    const Case cases[] = {
+        {"stroke", "param path p;\nparam int gen;\nout = vec4(draw(p, 6.0));"},
+        {"fill", "param path p;\nparam int gen;\nout = vec4(fill(p, 1.5));"},
+        {"write-on", "param path p;\nparam int gen;\nout = vec4(draw(p, 6.0, 1.0, 0.2, 0.7));"},
+        {"distance", "param path p;\nparam int gen;\nout = vec4(path_distance(p) * 0.01);"},
+        {"path_at (a dot moving along)", "param path p;\nparam int gen;\nvec2 m = path_at(p, fract(float(frame) * 0.01));\n"
+                                         "out = vec4(length(vec2(float(x), float(y)) - m) < 20.0 ? 1.0 : 0.0);"},
+    };
+    int gen = 0;
+    for (const int threads : {1, 0}) {
+        tc::render::TileCache cache(1ull << 30);
+        tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
+        for (const Case& c : cases) {
+            auto& e = g.create<tc::nodes::Expression>();
+            e.setFormat(hd);
+            REQUIRE(e.setSource(c.src).empty());
+            tc::graph::Knob* k = e.knob("p");
+            for (int i = 0; i < 50; ++i) k->insertPathPoint(i, std::span<const double>(pts).subspan(std::size_t(i) * 6, 6));
+            k->setClosed(true);
+            BENCHMARK(std::string(c.name) + (threads == 1 ? ", 1 thread" : ", all threads")) {
+                e.setParam("gen", {double(++gen)});
+                return ev.readRegion(&e, RenderContext{1.0}, hd).at(0, 10, 10);
+            };
+        }
+    }
+}

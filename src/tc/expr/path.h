@@ -32,6 +32,14 @@ struct PathData {
     std::vector<std::uint32_t> cellStart, cellSegs, rowStart, rowSegs;
     Seg closing{};  // last point -> first (fill of an open path; a closed path's is in segs)
     bool hasClosing = false;
+    // A bounding-volume tree over runs of consecutive segments (path_distance anywhere: nearest
+    // first, boxes farther than the best so far skipped, so the result is the exact minimum).
+    struct Node {
+        double x1, y1, x2, y2;
+        std::uint32_t begin, end;  // segments [begin, end)
+        std::int32_t left = -1, right = -1;
+    };
+    std::vector<Node> tree;
 
     // Distance from (px, py) to the path (the parts in [s0, s1] of the arc length), at least
     // `reach` meaning "farther than reach": callers ask only as far as they need.
