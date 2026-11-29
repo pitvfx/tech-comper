@@ -223,6 +223,23 @@ class RenderTest(unittest.TestCase):
         t.join()
         slow.set("k", 2.0)  # fine afterwards
 
+    def test_path_params(self):
+        e = self.g.expression("param path p;\nout = vec4(draw(p, 4.0), fill(p), 0.0, 1.0);")
+        e.format = (0, 0, 100, 100)
+        self.assertEqual(e.get("p"), {"closed": False, "points": []})
+        e.set("p", {"points": [(10, 10), (90, 10), (50, 90, -20, 0, 20, 0)], "closed": True})
+        got = e.get("p")
+        self.assertTrue(got["closed"])
+        self.assertEqual(got["points"][2], (50.0, 90.0, -20.0, 0.0, 20.0, 0.0))
+        self.assertEqual(self.r.sample(e, 1, 50, 40, "rgba.green"), 1.0)  # inside the triangle
+        self.assertEqual(self.r.sample(e, 1, 50, 10, "rgba.red"), 1.0)  # on its bottom edge
+        # Keys: every component at a frame (the same number of points).
+        e.set_key("p", 1, [(10, 10), (90, 10), (50, 90)])
+        e.set_key("p", 11, [(10, 30), (90, 30), (50, 90)])
+        self.assertAlmostEqual(e.get("p", 6)["points"][0][1], 20.0, places=4)
+        with self.assertRaises(ValueError):
+            e.set("p", [(1, 2, 3)])
+
     def test_ctrl_c_stops_a_render_mid_frame(self):
         # SIGINT while a heavy frame renders (on a worker; this thread checks every 20 ms): the
         # render is cancelled and KeyboardInterrupt raised well before the frame would finish.

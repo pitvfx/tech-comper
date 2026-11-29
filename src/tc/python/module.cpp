@@ -198,6 +198,19 @@ const char* interpName(graph::Interp i) {
 }
 
 // A number, or a sequence of numbers.
+// A path's points from Python: a sequence of (x, y) or (x, y, in_x, in_y, out_x, out_y).
+std::vector<double> pathPoints(nb::handle seq) {
+    std::vector<double> out;
+    for (nb::handle pt : seq) {
+        std::vector<double> v;
+        for (nb::handle x : pt) v.push_back(nb::cast<double>(x));
+        if (v.size() == 2) v.insert(v.end(), 4, 0.0);
+        if (v.size() != 6) throw nb::value_error("a path point is (x, y) or (x, y, in_x, in_y, out_x, out_y)");
+        out.insert(out.end(), v.begin(), v.end());
+    }
+    return out;
+}
+
 std::vector<double> numbers(nb::handle v) {
     if (nb::isinstance<nb::float_>(v) || nb::isinstance<nb::int_>(v) || nb::isinstance<nb::bool_>(v)) return {nb::cast<double>(v)};
     std::vector<double> out;
@@ -424,22 +437,50 @@ NB_MODULE(tech_comper, m) {
                 if (k->kind() == graph::KnobKind::Text) return nb::object(nb::str(k->text().c_str()));
                 std::vector<double> v(std::size_t(k->components()));
                 k->values(frame, v);
+                if (k->kind() == graph::KnobKind::Path) {
+                    nb::list pts;
+                    for (std::size_t p = 0; p + 5 < v.size(); p += 6) pts.append(nb::make_tuple(v[p], v[p + 1], v[p + 2], v[p + 3], v[p + 4], v[p + 5]));
+                    nb::dict d;
+                    d["closed"] = k->closed();
+                    d["points"] = pts;
+                    return nb::object(d);
+                }
                 return numbersOut(v);
             },
             "name"_a, "frame"_a = 1.0,
-            "A param's value at a frame: a float, a list for vectors, matrices, arrays, cameras, or a colorspace's name (str; '' = the default)")
+            "A param's value at a frame: a float, a list for vectors, matrices, arrays, cameras, a colorspace's name (str; '' = the "
+            "default), or for a path {'closed': bool, 'points': [(x, y, in_x, in_y, out_x, out_y), ...]}")
         .def(
             "set",
             [](ExpressionRef& r, const std::string& name, nb::handle value) {
-                if (nb::isinstance<nb::str>(value)) r.as<nodes::Expression>().setParamText(name, nb::cast<std::string>(value));
-                else r.as<nodes::Expression>().setParam(name, numbers(value));
+                nodes::Expression& e = r.as<nodes::Expression>();
+                const graph::Knob* k = e.knob(name);
+                if (k && k->kind() == graph::KnobKind::Path) {
+                    std::optional<bool> closed;
+                    nb::handle pts = value;
+                    if (nb::isinstance<nb::dict>(value)) {
+                        nb::dict d = nb::borrow<nb::dict>(value);
+                        if (d.contains("closed")) closed = nb::cast<bool>(d["closed"]);
+                        pts = d.contains("points") ? d["points"] : nb::handle(nb::list());
+                    }
+                    e.setParamPath(name, pathPoints(pts), closed);
+                } else if (nb::isinstance<nb::str>(value)) {
+                    e.setParamText(name, nb::cast<std::string>(value));
+                } else {
+                    e.setParam(name, numbers(value));
+                }
                 r.g->edited();
             },
-            "name"_a, "value"_a, "Sets a param to a constant (removes its animation); a colorspace param takes a name (str)")
+            "name"_a, "value"_a,
+            "Sets a param to a constant (removes its animation); a colorspace param takes a name (str); a path a list of points "
+            "((x, y) or (x, y, in_x, in_y, out_x, out_y)) or {'points': [...], 'closed': bool}")
         .def(
             "set_key",
             [](ExpressionRef& r, const std::string& name, double frame, nb::handle value, const std::string& interp) {
-                r.as<nodes::Expression>().setParamKey(name, frame, numbers(value), interpFrom(interp));
+                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+                const bool path = k && k->kind() == graph::KnobKind::Path;
+                nb::handle v = path && nb::isinstance<nb::dict>(value) ? nb::handle(nb::borrow<nb::dict>(value)["points"]) : value;
+                r.as<nodes::Expression>().setParamKey(name, frame, path ? pathPoints(v) : numbers(value), interpFrom(interp));
                 r.g->edited();
             },
             "name"_a, "frame"_a, "value"_a, "interp"_a = "smooth", "Keys a param at a frame (smooth, linear or constant)")
