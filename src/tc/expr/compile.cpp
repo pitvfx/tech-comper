@@ -247,6 +247,12 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     analyzeRanges(p->function);
     analyzeHoisting(p->function);
     p->access = analyzeAccess(p->function, full.numInputs());
+    p->frameRadius.resize(static_cast<std::size_t>(full.numInputs()));
+    for (std::size_t i = 0; i < ast.inputFrameRadius.size() && i < p->frameRadius.size(); ++i)
+        if (const Expr* r = ast.inputFrameRadius[i]) {
+            if (r->kind == ExprKind::IntLit) p->frameRadius[i].constant = static_cast<int>(r->intValue);
+            else p->frameRadius[i].param = r->name;
+        }
     p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)
         if (I.op == ir::Op::Splat && (I.imm & ir::kSplatDepth)) p->splatUsesDepth = true;

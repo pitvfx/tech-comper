@@ -399,13 +399,19 @@ private:
         const std::size_t first = host_.inputs.size() - std::min(slots, host_.inputs.size());
         int slot = static_cast<int>(first);
         ast_.inputRadius.assign(host_.inputs.size(), nullptr);
+        ast_.inputFrameRadius.assign(host_.inputs.size(), nullptr);
         for (std::size_t k = 0; k < ast_.inputs.size(); ++k) {
             const InputDecl& d = ast_.inputs[k];
+            const int n = d.array ? elements(d.name) : 1;
             if (d.hasRadius) {
-                const Expr* r = radiusOf(d);
-                const int n = d.array ? elements(d.name) : 1;
+                const Expr* r = radiusOf(d.radius, d.radiusName, d.radiusLoc, false);
                 for (int i = 0; i < n && static_cast<std::size_t>(slot + i) < ast_.inputRadius.size(); ++i)
                     ast_.inputRadius[static_cast<std::size_t>(slot + i)] = r;
+            }
+            if (d.hasFrames) {
+                const Expr* r = radiusOf(d.frames, d.framesName, d.framesLoc, true);
+                for (int i = 0; i < n && static_cast<std::size_t>(slot + i) < ast_.inputFrameRadius.size(); ++i)
+                    ast_.inputFrameRadius[static_cast<std::size_t>(slot + i)] = r;
             }
             if (d.array) {
                 const int n = elements(d.name);
@@ -441,30 +447,34 @@ private:
         }
     }
 
-    // `max 20` or `max r` (an int param, not an array): the radius as an int expression.
+    // `max 20` or `max r` (an int param, not an array): the radius as an int expression; the
+    // same for `frames 2` / `frames r` (frames: kMaxFrameRadius).
     static constexpr std::int64_t kMaxRadius = 1 << 16;
-    const Expr* radiusOf(const InputDecl& d) {
-        if (d.radiusName.empty()) {
-            if (d.radius < 0 || d.radius > kMaxRadius) {
-                d_.error(d.radiusLoc, "a read radius is 0 to " + std::to_string(kMaxRadius) + " pixels");
+    static constexpr std::int64_t kMaxFrameRadius = 256;
+    const Expr* radiusOf(std::int64_t value, std::string_view name, SourceLoc loc, bool frames) {
+        const char* what = frames ? "a frame radius" : "a read radius";
+        if (name.empty()) {
+            const std::int64_t limit = frames ? kMaxFrameRadius : kMaxRadius;
+            if (value < 0 || value > limit) {
+                d_.error(loc, std::string(what) + " is 0 to " + std::to_string(limit) + (frames ? " frames" : " pixels"));
                 return nullptr;
             }
-            Expr* c = ast_.newExpr(ExprKind::IntLit, d.radiusLoc);
-            c->intValue = d.radius;
+            Expr* c = ast_.newExpr(ExprKind::IntLit, loc);
+            c->intValue = value;
             c->type = Type::intType();
             return c;
         }
-        const int u = findUniform(d.radiusName);
+        const int u = findUniform(name);
         const UniformDecl* decl = u >= 0 ? &host_.uniforms[static_cast<std::size_t>(u)] : nullptr;
         if (!decl || !decl->param || !(decl->type == Type::intType()) || decl->arrayLength > 0) {
             std::vector<std::string> ints;
             for (const UniformDecl& h : host_.uniforms)
                 if (h.param && h.type == Type::intType() && h.arrayLength == 0) ints.push_back(h.name);
-            d_.error(d.radiusLoc, "a read radius is a number of pixels or an int param, and " + quoted(d.radiusName) + " is " +
-                                      (decl ? "not an int param" : "not a param") + didYouMean(d.radiusName, ints));
+            d_.error(loc, std::string(what) + " is a number of " + (frames ? "frames" : "pixels") + " or an int param, and " +
+                                      quoted(name) + " is " + (decl ? "not an int param" : "not a param") + didYouMean(name, ints));
             return nullptr;
         }
-        return uniformRead(u, d.radiusLoc);
+        return uniformRead(u, loc);
     }
 
     // ---- input arrays and connected() -----------------------------------------------------

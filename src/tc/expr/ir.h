@@ -105,6 +105,7 @@ struct SampleRef {
     std::vector<BoundExpr> bounds;
     int dxLo = -1, dxHi = -1, dyLo = -1, dyHi = -1;
     int frameOffset = 0;
+    bool inLoop = false;  // the read is in a loop (analyzeRanges): it may run many times per pixel
     bool bounded() const { return dxLo >= 0; }
 };
 

@@ -437,7 +437,8 @@ void Expression::recompileImpl() {
                        "set a frame window, or other frames read the nearest one evaluated");
     for (int i = 0; i < program_->host.numInputs(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
-        if (a.read && !a.framesBounded)
+        const expr::Program::FrameRadius& fr = program_->frameRadius[static_cast<std::size_t>(i)];
+        if (a.read && !a.framesBounded && fr.constant < 0 && fr.param.empty())
             diags_.warning(a.unboundedFrameAt, "the frame of this " + program_->host.inputs[static_cast<std::size_t>(i)] +
                                                    "(...) read is computed, so the node can't tell which frames to load; "
                                                    "set a frame window, or frames other than the current one read 0");
@@ -526,13 +527,31 @@ std::vector<std::vector<int>> Expression::framesFor(const graph::RenderContext& 
         if (!a.read && !copy) continue;
         std::vector<int> offsets = a.read ? a.frameOffsets : std::vector<int>{};
         if (copy) offsets.push_back(0);
-        if (a.read && !a.framesBounded && windowSet_)
-            for (int o = windowFirst_; o <= windowLast_; ++o) offsets.push_back(o);
+        if (a.read && !a.framesBounded) {
+            // Computed frames: the declared frame radius (`input plate frames r;`, clamped there),
+            // else the node's frame window.
+            if (const int r = frameRadius(ctx, i); r >= 0) {
+                for (int o = -r; o <= r; ++o) offsets.push_back(o);
+            } else if (windowSet_) {
+                for (int o = windowFirst_; o <= windowLast_; ++o) offsets.push_back(o);
+            }
+        }
         std::sort(offsets.begin(), offsets.end());
         offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
         for (int o : offsets) frames[static_cast<std::size_t>(i)].push_back(f0 + o);
     }
     return frames;
+}
+
+int Expression::frameRadius(const graph::RenderContext& ctx, int input) const {
+    if (!program_ || input < 0 || static_cast<std::size_t>(input) >= program_->frameRadius.size()) return -1;
+    const expr::Program::FrameRadius& r = program_->frameRadius[static_cast<std::size_t>(input)];
+    if (r.constant >= 0) return r.constant;
+    if (r.param.empty()) return -1;
+    const graph::Knob* k = knob(r.param);
+    if (!k) return -1;
+    const double v = k->value(ctx.frame, 0);
+    return v != v ? 0 : static_cast<int>(std::clamp(std::round(v), 0.0, 256.0));  // as the kernel's clamp
 }
 
 std::optional<graph::FramesNeeded> Expression::getFramesNeeded(const graph::RenderContext& ctx) const {
@@ -623,6 +642,7 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
         }
         exec.uniforms = &uniforms;
     }
+    exec.threads = render::detail::currentConcurrency();
     // Colour functions: one processor per site, and the working space's XYZ matrices.
     if (node.program_ && node.program_->usesColor()) {
         const auto config = color::Config::current();

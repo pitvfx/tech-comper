@@ -36,6 +36,9 @@ struct ExecContext {
     std::span<const void* const> colorProcs;
     void (*colorApply)(const void* proc, float* rgb) = nullptr;
     const double* colorMatrix = nullptr;
+    // The evaluator's thread count (0: unknown): windows that copy much more than the call reads
+    // lose on many threads (memory-bound) and are skipped there (KernelCall::buildWindows).
+    int threads = 0;
     // Optional: n pixels of planar rows in place, the same bits as colorApply per pixel (the JIT
     // converts a chunk of a row at once at top-level colour calls; without it, per pixel).
     void (*colorApplyRows)(const void* proc, float* r, float* g, float* b, std::int64_t n) = nullptr;

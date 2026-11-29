@@ -28,7 +28,9 @@ double sincPhase(int a, int n, bool cosine) {
 template <class T>
 std::int32_t filterWeights(Filter f, T u, T* w) {
     if (f == Filter::Impulse) {
-        w[0] = T(1);
+        // A NaN or infinite position reads NaN, as with the other filters (their weights are NaN
+        // there), rather than a pixel at the view's edge (2026-11-29).
+        w[0] = u - u == T(0) ? T(1) : std::numeric_limits<T>::quiet_NaN();
         return tapIndex(std::floor(u));
     }
     const T t = u - T(0.5);

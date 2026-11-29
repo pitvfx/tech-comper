@@ -165,6 +165,13 @@ std::optional<int> offsetFrom(const Function& f, ValueId v, BuiltinVar which) {
     };
     if (isVar(v)) return 0;
     const Inst& I = f[v];
+    // min / max of two exact offsets is the min / max of the offsets (a declared radius's clamp).
+    if (I.op == Op::Call && I.type == Type::intType() && I.operands.size() == 2 &&
+        (static_cast<BuiltinFn>(I.imm) == BuiltinFn::Min || static_cast<BuiltinFn>(I.imm) == BuiltinFn::Max)) {
+        const auto a = offsetFrom(f, I.operands[0], which), b = offsetFrom(f, I.operands[1], which);
+        if (!a || !b) return std::nullopt;
+        return static_cast<BuiltinFn>(I.imm) == BuiltinFn::Min ? std::min(*a, *b) : std::max(*a, *b);
+    }
     if ((I.op != Op::Add && I.op != Op::Sub) || I.type != Type::intType()) return std::nullopt;
     const ValueId a = I.operands[0], b = I.operands[1];
     if (isVar(a))
@@ -524,14 +531,14 @@ private:
         if (firstIsBack == dominates(b, B.preds[1])) return Rel{};
         const ValueId init = I.operands[firstIsBack ? 1 : 0], back = I.operands[firstIsBack ? 0 : 1];
         const Inst& Bk = f_[back];
-        std::optional<std::int64_t> step;
-        if (Bk.op == Op::Add && Bk.operands[0] == v) step = constInt(Bk.operands[1]);
-        else if (Bk.op == Op::Add && Bk.operands[1] == v) step = constInt(Bk.operands[0]);
-        else if (Bk.op == Op::Sub && Bk.operands[0] == v) {
-            step = constInt(Bk.operands[1]);
-            if (step) step = -*step;
-        }
-        if (!step || *step == 0 || *step > (1 << 20) || *step < -(1 << 20) || Bk.block == b) return Rel{};
+        // The step: back = v + d with d in [dlo, dhi], constants, through adds and subtracts of
+        // constants and joins in the body (2026-11-29: counters changed in the body too, e.g.
+        // `if (c) i += 2;` before the loop's ++i). All steps go one way.
+        const auto steps = stepsFrom(back, v, b, 0);
+        if (!steps || Bk.block == b) return Rel{};
+        const auto [dlo, dhi] = *steps;
+        if (dlo > (1 << 20) || dhi < -(1 << 20) || (dlo <= 0 && dhi >= 0)) return Rel{};
+        const std::optional<std::int64_t> step = dlo > 0 ? dhi : dlo;  // the largest step: what leaving can add
         // The header's test: `v rel k`, and which branch stays in the loop.
         const Inst& T = f_.terminator(b);
         if (T.op != Op::CondBr) return Rel{};
@@ -576,6 +583,76 @@ private:
         return Rel{};
     }
 
+public:
+    // A block in a cycle (it can reach itself).
+    bool inLoop(BlockId b) const {
+        std::vector<bool> seen(f_.blocks.size(), false);
+        std::vector<BlockId> todo;
+        auto succ = [&](BlockId x) {
+            const Inst& t = f_.terminator(x);
+            if (t.op == Op::Br) todo.push_back(t.target[0]);
+            else if (t.op == Op::CondBr) todo.push_back(t.target[0]), todo.push_back(t.target[1]);
+        };
+        succ(b);
+        while (!todo.empty()) {
+            const BlockId x = todo.back();
+            todo.pop_back();
+            if (x == b) return true;
+            if (seen[x]) continue;
+            seen[x] = true;
+            succ(x);
+        }
+        return false;
+    }
+
+private:
+    // An int that is a constant, or a select between such (cond ? 2 : 4), as [min, max].
+    std::optional<std::pair<std::int64_t, std::int64_t>> constSpan(ValueId k, int depth) const {
+        if (const auto c = constInt(k)) {
+            if (*c > (1 << 20) || *c < -(1 << 20)) return std::nullopt;
+            return std::pair<std::int64_t, std::int64_t>{*c, *c};
+        }
+        const Inst& I = f_[k];
+        if (I.op != Op::Select || depth > 8) return std::nullopt;
+        const auto a = constSpan(I.operands[1], depth + 1), b = constSpan(I.operands[2], depth + 1);
+        if (!a || !b) return std::nullopt;
+        return std::pair<std::int64_t, std::int64_t>{std::min(a->first, b->first), std::max(a->second, b->second)};
+    }
+    // back - v as a constant interval, if back is v plus or minus constants through adds,
+    // subtracts and joins (phis of the loop's body, not its header).
+    std::optional<std::pair<std::int64_t, std::int64_t>> stepsFrom(ValueId back, ValueId v, BlockId header, int depth) const {
+        if (back == v) return std::pair<std::int64_t, std::int64_t>{0, 0};
+        if (depth > 32) return std::nullopt;
+        const Inst& I = f_[back];
+        auto shifted = [&](ValueId a, ValueId k, int sign) -> std::optional<std::pair<std::int64_t, std::int64_t>> {
+            const auto c = constSpan(k, 0);
+            if (!c) return std::nullopt;
+            const auto r = stepsFrom(a, v, header, depth + 1);
+            if (!r) return std::nullopt;
+            const std::int64_t lo = sign > 0 ? c->first : -c->second, hi = sign > 0 ? c->second : -c->first;
+            return std::pair<std::int64_t, std::int64_t>{r->first + lo, r->second + hi};
+        };
+        switch (I.op) {
+        case Op::Add:
+            if (auto r = shifted(I.operands[0], I.operands[1], 1)) return r;
+            return shifted(I.operands[1], I.operands[0], 1);
+        case Op::Sub: return shifted(I.operands[0], I.operands[1], -1);
+        case Op::Phi: {
+            if (I.block == header) return std::nullopt;
+            for (BlockId p : f_.blocks[I.block].preds)
+                if (dominates(I.block, p)) return std::nullopt;  // another loop's header
+            std::optional<std::pair<std::int64_t, std::int64_t>> r;
+            for (ValueId o : I.operands) {
+                const auto a = stepsFrom(o, v, header, depth + 1);
+                if (!a) return std::nullopt;
+                r = r ? std::pair<std::int64_t, std::int64_t>{std::min(r->first, a->first), std::max(r->second, a->second)} : *a;
+            }
+            return r;
+        }
+        default: return std::nullopt;
+        }
+    }
+
     const Function& f_;
     std::vector<BlockId> idom_;
     std::map<std::pair<ValueId, BlockId>, Rel> memo_;
@@ -593,6 +670,7 @@ void analyzeRanges(Function& f) {
             SampleRef& ref = f.samples[static_cast<std::size_t>(I.imm)];
             ref.bounds.clear();
             ref.dxLo = ref.dxHi = ref.dyLo = ref.dyHi = -1;
+            ref.inLoop = ra.inLoop(I.block);
             Rel rx = ra.rel(I.operands[0], I.block), ry = ra.rel(I.operands[1], I.block);
             if (rx.var != static_cast<int>(BuiltinVar::X) || ry.var != static_cast<int>(BuiltinVar::Y)) continue;
             if (rx.lo == kInf || rx.hi == kInf || ry.lo == kInf || ry.hi == kInf) continue;  // unbounded on a side

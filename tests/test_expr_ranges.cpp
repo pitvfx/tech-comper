@@ -107,8 +107,6 @@ TEST_CASE("Ranges: loops over knobs, built-ins, min/max/clamp, while and break",
 TEST_CASE("Ranges: what isn't proven stays unbounded", "[expr][ranges]") {
     // Data-dependent positions.
     CHECK_FALSE(ranges("input s;\nout = s(x + int(s(x, y).r * 10.0), y);", 1).bounded);
-    // The counter changes in the body as well.
-    CHECK_FALSE(ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 3; ++i) { i += 1; a += s(x + i, y); }\nout = a;").bounded);
     // A loop whose test isn't on the counter.
     CHECK_FALSE(ranges("input s;\nvec4 a = vec4(0.0);\nint i = 0;\nfor (int k = 0; k < 3; ++k) { a += s(x + i, y); i++; }\nout = a;").bounded);
     // Not relative to x (an absolute column), computed frames, filtered reads.
@@ -248,6 +246,90 @@ TEST_CASE("Ranges: through / and % by constants (a loop over k reading k % n, k 
     CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 0);
 }
 
+TEST_CASE("Ranges: loop counters changed in the body (steps through adds and joins)", "[expr][ranges]") {
+    // `i += 2` on some iterations before ++i: steps of 1 or 3, the counter in [0, 8] in the body.
+    auto rs = allRanges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 9; ++i) {\n  a += s(x + i, y);\n  if (s(x, y).r > 0.5) i += 2;\n  a += s(x, y + i);\n}\nout = a;");
+    CHECK(has(rs, 0, 8, 0, 0));
+    CHECK(has(rs, 0, 0, 0, 10));  // after the += 2: up to 8 + 2
+    // A while loop stepping by 2 or 4 down from 10 to above -3; the exit value bounds reads after it.
+    rs = allRanges("input s;\nvec4 a = vec4(0.0);\nint j = 10;\nwhile (j > -3) {\n  a += s(x, y + j);\n  j -= s(x, y).g > 0.5 ? 2 : 4;\n}\nout = a + s(x + j, y);");
+    CHECK(has(rs, 0, 0, -2, 10));
+    CHECK(has(rs, -6, 10, 0, 0));  // after the loop: [-2 - 4, 10]
+    // Rendered (in Debug the interpreter checks every windowed read lies in its window) on both
+    // backends, the same bits.
+    {
+        constexpr tc::core::Box2i box{-20, -10, 300, 270};
+        tc::graph::Graph g;
+        auto& plate = g.create<tc::nodes::Expression>();
+        plate.setFormat(box);
+        REQUIRE(plate.setSource("out = vec4(fract(float(x * 7 + y) / 13.0), fract(float(x + 3 * y) / 11.0), 0.5, 1.0);").empty());
+        for (const char* src : {"input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 9; ++i) {\n  a += s(x + i, y);\n  if (s(x, y).r > 0.5) i += 2;\n  a += s(x, y + i);\n}\nout = a;",
+                                "input s;\nvec4 a = vec4(0.0);\nint j = 10;\nwhile (j > -3) {\n  a += s(x, y + j);\n  j -= s(x, y).g > 0.5 ? 2 : 4;\n}\nout = a + s(x + j, y);"}) {
+            auto& e = g.create<tc::nodes::Expression>();
+            REQUIRE(e.setSource(src).empty());
+            REQUIRE(g.connect(e, 0, &plate));
+            std::vector<tc::image::ImageBuffer> out;
+            for (const Backend b : kJitAvailable ? std::vector<Backend>{Backend::Interpreter, Backend::Jit} : std::vector<Backend>{Backend::Interpreter}) {
+                e.setBackend(b);
+                tc::render::TileCache cache(256ull << 20);
+                tc::render::Evaluator ev(cache);
+                out.push_back(ev.readRegion(&e, {1.0}, box));
+            }
+            for (std::size_t k = 1; k < out.size(); ++k)
+                for (int ch = 0; ch < 4; ++ch)
+                    for (int y = box.y1; y < box.y2; ++y)
+                        for (int x = box.x1; x < box.x2; ++x)
+                            if (const float u = out[0].at(ch, x, y), w = out[k].at(ch, x, y); std::memcmp(&u, &w, sizeof(float)) != 0)
+                                FAIL("JIT differs at " << x << "," << y);
+        }
+    }
+    // The counter changed on every iteration (steps of 2): i in [0, 2] at the test, i + 1 read.
+    const Ranges every = ranges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 3; ++i) { i += 1; a += s(x + i, y); }\nout = a;");
+    CHECK(every.bounded);
+    CHECK(every.dxLo == 1);
+    CHECK(every.dxHi == 3);
+    // Steps of both signs (or 0) aren't a counter: unbounded.
+    rs = allRanges("input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 9; ++i) {\n  if (s(x, y).r > 0.5) i -= 1;\n  a += s(x + i, y);\n}\nout = a;");
+    CHECK(std::count_if(rs.begin(), rs.end(), [](const Ranges& r) { return r.bounded; }) == 1);  // only s(x, y)
+}
+
+TEST_CASE("Filtered reads at NaN or infinite positions read NaN with every filter, proven or not", "[expr][ranges]") {
+    // clamp() passes NaN (GLSL order), so a proven read can still see one; it must not read a
+    // pixel at its view's edge (which follows the tile's ROI).
+    constexpr tc::core::Box2i box{-20, -10, 300, 270};
+    tc::graph::Graph g;
+    auto& plate = g.create<tc::nodes::Expression>();
+    plate.setFormat(box);
+    REQUIRE(plate.setSource("out = vec4(fract(float(x * 7 + y) / 13.0), 0.25, 0.5, 1.0);").empty());
+    const std::string bad = "float n = (x + y) % 5 == 0 ? sqrt(-1.0) : (x + y) % 5 == 1 ? 1.0 / 0.0 : 0.25;\n";
+    for (const char* filter : {"impulse", "bilinear", "cubic", "lanczos4"}) {
+        INFO(filter);
+        auto& proven = g.create<tc::nodes::Expression>();
+        REQUIRE(proven.setSource("input s;\n" + bad + "out = s(float(x) + 0.5 + clamp(n, -1.0, 1.0), float(y) + 0.5, " + filter + ");").empty());
+        REQUIRE(g.connect(proven, 0, &plate));
+        REQUIRE(proven.program()->function.samples.back().bounded());
+        auto& unproven = g.create<tc::nodes::Expression>();
+        REQUIRE(unproven.setSource("input s;\n" + bad + "out = s(float(x) + 0.5 + n, float(y) + 0.5, " + filter + ");").empty());
+        REQUIRE(g.connect(unproven, 0, &plate));
+        for (const Backend b : kJitAvailable ? std::vector<Backend>{Backend::Interpreter, Backend::Jit} : std::vector<Backend>{Backend::Interpreter}) {
+            proven.setBackend(b);
+            unproven.setBackend(b);
+            tc::render::TileCache cache(256ull << 20);
+            tc::render::Evaluator ev(cache);
+            const auto a = ev.readRegion(&proven, {1.0}, box), c = ev.readRegion(&unproven, {1.0}, box);
+            for (int y = box.y1; y < box.y2; ++y)
+                for (int x = box.x1; x < box.x2; ++x) {
+                    const int k = (x + y) % 5;  // truncated, as the DSL's %
+                    const float u = a.at(0, x, y), w = c.at(0, x, y);
+                    // clamp() passes NaN only (an infinite n clamps to 1: a finite position).
+                    if (k == 0 && !(u != u)) FAIL("proven read at NaN isn't NaN at " << x << "," << y << ": " << u);
+                    if ((k == 0 || k == 1) && !(w != w)) FAIL("unproven read at a non-finite position isn't NaN at " << x << "," << y << ": " << w);
+                    if (k != 0 && k != 1 && std::memcmp(&u, &w, sizeof u) != 0) FAIL("differs at " << x << "," << y);
+                }
+        }
+    }
+}
+
 TEST_CASE("Ranges: a declared read radius bounds any position", "[expr][ranges]") {
     // Data-dependent exact reads: [-4, 4] on x; y stays exact.
     auto rs = allRanges("input s max 4;\nout = s(x + int(s(x, y).r * 100.0), y);");
@@ -280,12 +362,71 @@ TEST_CASE("Read radius: messages", "[expr][ranges]") {
     CHECK(first("param int radius = 2;\ninput s max radiu;\nout = s(x, y);").find("did you mean 'radius'") != std::string::npos);
     CHECK(first("input s max 2, t max 3;\nout = s(x, y) + t(x, y);").empty());
     CHECK(first("input p[] max 2;\nout = vec4(0.0);").empty());
+    // Frame radii.
+    CHECK(first("input s frames;\nout = s(x, y);").find("a frame radius is a whole number of frames or an int param") != std::string::npos);
+    CHECK(first("input s frames 300;\nout = s(x, y);").find("a frame radius is 0 to 256 frames") != std::string::npos);
+    CHECK(first("param float r = 2.0;\ninput s frames r;\nout = s(x, y);").find("'r' is not an int param") != std::string::npos);
+    CHECK(first("input s max 2 frames 3, t frames 1 max 4;\nout = s(x, y) + t(x, y);").empty());
+    CHECK(first("param int r = 1;\ninput s frames r;\nout = s(x, y, frame + 1);").empty());
 }
 
 #include "tc/expr/kernel_args.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
+
+TEST_CASE("Frame radius: frames clamped to frame +- r, loaded without a frame window, the same pixels as the clamp by hand", "[expr][ranges]") {
+    constexpr tc::core::Box2i box{-20, -10, 300, 140};
+    tc::graph::Graph g;
+    auto& plate = g.create<tc::nodes::Expression>();
+    plate.setFormat(box);
+    REQUIRE(plate.setSource("out = vec4(float(frame) * 0.01 + fract(float(x * 7 + y) / 13.0), float(frame), 0.5, 1.0);").empty());
+    auto make = [&](const std::string& src) {
+        auto& e = g.create<tc::nodes::Expression>();
+        REQUIRE_FALSE(e.setSource(src).hasErrors());  // the hand clamp warns until its window is set
+        REQUIRE(g.connect(e, 0, &plate));
+        return &e;
+    };
+    const tc::graph::RenderContext ctx{10.0};
+    auto frames = [&](tc::nodes::Expression* e) {
+        const auto f = e->getFramesNeeded(ctx);
+        REQUIRE(f);
+        return std::vector<double>((*f)[0].begin(), (*f)[0].end());
+    };
+    // Computed frames: frame +- 2 loaded, no warning.
+    const std::string d = "int d = int(s(x, y).r * 40.0) % 9 - 4;\n";
+    auto* radius = make("input s frames 2;\n" + d + "out = s(x, y, frame + d);");
+    CHECK(frames(radius) == std::vector<double>{8, 9, 10, 11, 12});
+    CHECK(radius->diagnostics().empty());
+    // Exact frames stay exact (one frame), clamped to the radius.
+    CHECK(frames(make("input s frames 2;\nout = s(x, y, frame - 1);")) == std::vector<double>{9});
+    CHECK(frames(make("input s frames 2;\nout = s(x, y, frame + 5);")) == std::vector<double>{12});
+    // A knob: its value at the frame (clamped to 0..256).
+    auto* knob = make("param int r = 1;\ninput s frames r;\n" + d + "out = s(x, y, frame + d);");
+    CHECK(frames(knob) == std::vector<double>{9, 10, 11});
+    knob->setParam("r", {3.0});
+    CHECK(frames(knob) == std::vector<double>{7, 8, 9, 10, 11, 12, 13});
+    knob->setParam("r", {-4.0});
+    CHECK(frames(knob) == std::vector<double>{10});
+    knob->setParam("r", {2.0});
+    // The same pixels as the clamp written by hand with a frame window, on both backends.
+    auto* byHand = make("input s;\n" + d + "out = s(x, y, clamp(frame + d, frame - 2, frame + 2));");
+    byHand->setFrameWindow(-2, 2);
+    for (const Backend b : kJitAvailable ? std::vector<Backend>{Backend::Interpreter, Backend::Jit} : std::vector<Backend>{Backend::Interpreter}) {
+        for (auto* e : {radius, knob, byHand}) e->setBackend(b);
+        tc::render::TileCache cache(512ull << 20);
+        tc::render::Evaluator ev(cache);
+        const auto want = ev.readRegion(byHand, ctx, box);
+        for (auto* e : {radius, knob}) {
+            const auto got = ev.readRegion(e, ctx, box);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int y = box.y1; y < box.y2; ++y)
+                    for (int x = box.x1; x < box.x2; ++x)
+                        if (const float u = got.at(ch, x, y), w = want.at(ch, x, y); std::memcmp(&u, &w, sizeof u) != 0)
+                            FAIL("differs at " << x << "," << y << ": " << u << " vs " << w);
+        }
+    }
+}
 
 TEST_CASE("Kernel calls build windows for bounded neighbourhood reads only", "[expr][ranges]") {
     tc::graph::Graph g;

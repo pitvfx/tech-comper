@@ -207,17 +207,21 @@ private:
                     ++pos_;
                     d.array = true;
                 }
-                if (at(Tok::Ident) && cur().text == "max") {  // a read radius: max 20, max r
+                // Read radii, in either order: max 20 / max r (pixels), frames 2 / frames r.
+                while (at(Tok::Ident) && ((cur().text == "max" && !d.hasRadius) || (cur().text == "frames" && !d.hasFrames))) {
+                    const bool frames = cur().text == "frames";
                     ++pos_;
-                    d.hasRadius = true;
-                    d.radiusLoc = cur().loc;
+                    (frames ? d.hasFrames : d.hasRadius) = true;
+                    (frames ? d.framesLoc : d.radiusLoc) = cur().loc;
+                    std::int64_t& value = frames ? d.frames : d.radius;
                     if (at(Tok::IntLit)) {
-                        const auto [ptr, ec] = std::from_chars(cur().text.data(), cur().text.data() + cur().text.size(), d.radius);
-                        if (ec != std::errc() || ptr != cur().text.data() + cur().text.size()) d.radius = -1;  // sema reports it
+                        const auto [ptr, ec] = std::from_chars(cur().text.data(), cur().text.data() + cur().text.size(), value);
+                        if (ec != std::errc() || ptr != cur().text.data() + cur().text.size()) value = -1;  // sema reports it
                     } else if (at(Tok::Ident)) {
-                        d.radiusName = cur().text;
+                        (frames ? d.framesName : d.radiusName) = cur().text;
                     } else {
-                        error(cur().loc, "a read radius is a whole number of pixels or an int param, like 'max 20', found " + found());
+                        error(cur().loc, frames ? "a frame radius is a whole number of frames or an int param, like 'frames 2', found " + found()
+                                                : "a read radius is a whole number of pixels or an int param, like 'max 20', found " + found());
                     }
                     ++pos_;
                 }

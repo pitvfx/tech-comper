@@ -272,6 +272,21 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
         if (footprint <= 1 || (step > 1 && footprint < 8 * step * step)) continue;
         // A window much larger than the call (offsets of hundreds of pixels): not worth the copy.
         if (g.window.area() > 4 * box.area() + 65536) continue;
+        // Many threads and reads outside loops with few taps per pixel for the copy (warps by a
+        // declared radius): the copy costs more memory traffic than the view path's row tables.
+        // Skipped when the sites' taps per pixel are under 8 x (window pixels / call pixels)
+        // (2026-11-29, 1080p warps by motion vectors with `max 16`, copy ratio ~3.4, 12 threads:
+        // bilinear 37.1 -> 33.1 ms, cubic 41.5 -> 38.7, exact 32.6 -> 31.5; a sinc4 wobble with
+        // `max 4`, 64 taps at a ratio of ~2.3, keeps its window: 47 vs 66 ms without; on 1 thread
+        // windows always win: bilinear 82 vs 103).
+        if (ctx.threads > 4 && std::none_of(g.sites.begin(), g.sites.end(), [&](std::size_t s) { return samples[s].inLoop; })) {
+            std::int64_t taps = 0;
+            for (std::size_t s : g.sites) {
+                const int t = samples[s].filter == Filter::None ? 1 : filterTaps(samples[s].filter);
+                taps += std::int64_t(t) * t;
+            }
+            if (taps * box.area() < 8 * g.window.area()) continue;
+        }
         use[gi] = true;
         offset[gi] = total;
         total += static_cast<std::size_t>(g.window.area()) * g.channels.size();
