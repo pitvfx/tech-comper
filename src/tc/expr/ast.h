@@ -195,6 +195,12 @@ struct InputDecl {
     std::int64_t radius = 0;          // the constant, when radiusName is empty
     std::string_view radiusName;      // an int param
     SourceLoc radiusLoc;
+    // `input plate frames 2;` / `frames r` (2026-11-29): frames read are clamped to
+    // [frame - r, frame + r], and the node loads those (computed frames need no frame window).
+    bool hasFrames = false;
+    std::int64_t frames = 0;
+    std::string_view framesName;
+    SourceLoc framesLoc;
 };
 
 // The parsed program: its inputs and params, then a Block of top-level statements (the body).
@@ -216,6 +222,7 @@ struct Ast {
     // Filled in by sema: per input slot (HostInterface::inputs), the read radius as an int
     // expression (an IntLit or a param's Name), or null.
     std::vector<const Expr*> inputRadius;
+    std::vector<const Expr*> inputFrameRadius;  // the same for `frames r`
     std::vector<ParamDecl> params;
     std::vector<FuncDecl> functions;
     std::deque<Expr> exprs;  // deque: stable addresses

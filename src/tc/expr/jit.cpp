@@ -1147,8 +1147,9 @@ private:
     llvm::Value* filterWeightsIR(Filter f, llvm::Type* t, llvm::Value* u, std::vector<llvm::Value*>& w, bool memo = false) {
         w.clear();
         auto c = [&](double v) { return realConst(t, v); };
-        if (f == Filter::Impulse) {
-            w.push_back(c(1.0));
+        if (f == Filter::Impulse) {  // weight 1, NaN at NaN or infinite positions
+            llvm::Value* finite = b.CreateFCmpOEQ(b.CreateFSub(u, u), c(0.0));
+            w.push_back(b.CreateSelect(finite, c(1.0), llvm::ConstantFP::getNaN(t)));
             return tapIndex(b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, u));
         }
         llvm::Value* tt = b.CreateFSub(u, c(0.5));

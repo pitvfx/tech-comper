@@ -500,6 +500,8 @@ private:
     ValueId sampleOf(const Expr* e, int input, std::vector<ValueId> args) {
         if (input >= 0 && static_cast<std::size_t>(input) < ast_.inputRadius.size() && ast_.inputRadius[static_cast<std::size_t>(input)])
             clampToRadius(ast_.inputRadius[static_cast<std::size_t>(input)], args, e->loc);
+        if (input >= 0 && static_cast<std::size_t>(input) < ast_.inputFrameRadius.size() && ast_.inputFrameRadius[static_cast<std::size_t>(input)])
+            clampFrame(ast_.inputFrameRadius[static_cast<std::size_t>(input)], args, e->loc);
         const std::int32_t s = static_cast<std::int32_t>(f_.samples.size());
         ir::SampleRef ref;
         ref.input = input;
@@ -536,6 +538,22 @@ private:
             const ValueId m = emit(Op::Call, t, {lo, p}, loc, static_cast<int>(BuiltinFn::Max));
             args[static_cast<std::size_t>(axis)] = emit(Op::Call, t, {m, hi}, loc, static_cast<int>(BuiltinFn::Min));
         }
+    }
+
+    // `input plate frames r;`: the frame read is clamped to [frame - r, frame + r] (r clamped to
+    // [0, kMaxFrameRadius]); reads without a frame are at `frame`. min(max(frame - r, f), frame + r):
+    // with a constant r, an exact frame + c stays exact (offsetFrom folds min/max of offsets).
+    static constexpr int kMaxFrameRadius = 256;  // as sema's limit for constants
+    void clampFrame(const Expr* radius, std::vector<ValueId>& args, SourceLoc loc) {
+        if (args.size() < 3) return;
+        const Type it = Type::intType();
+        ValueId r = expr(radius);
+        if (radius->kind != ExprKind::IntLit)
+            r = emit(Op::Call, it, {r, constant(it, {0.0}), constant(it, {double(kMaxFrameRadius)})}, loc, static_cast<int>(BuiltinFn::Clamp));
+        const ValueId f0 = entryValue(Op::Builtin, it, static_cast<std::int32_t>(BuiltinVar::Frame));
+        const ValueId lo = emit(Op::Sub, it, {f0, r}, loc), hi = emit(Op::Add, it, {f0, r}, loc);
+        const ValueId m = emit(Op::Call, it, {lo, args[2]}, loc, static_cast<int>(BuiltinFn::Max));
+        args[2] = emit(Op::Call, it, {m, hi}, loc, static_cast<int>(BuiltinFn::Min));
     }
 
     // plates[i](...) with i known only at run time: a chain of tests, each element's read on its

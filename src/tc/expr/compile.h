@@ -67,6 +67,13 @@ struct Program {
     ParamFrames paramFrames;
     ir::Function function;
     std::vector<InputAccess> access;  // per input
+    // Per input: `frames r` (its reads' frames clamped to [frame - r, frame + r], so the node loads
+    // those): a constant (>= 0), or an int param's name; -1 and empty: none.
+    struct FrameRadius {
+        int constant = -1;
+        std::string param;
+    };
+    std::vector<FrameRadius> frameRadius;
     // Per input: may it stay unconnected? The script's `optional input`s, array elements and the
     // host's own inputs; plain `input`s are required.
     std::vector<bool> inputOptional;

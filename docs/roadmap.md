@@ -33,9 +33,7 @@ work started.
    (`input plate max 20;`): reads clamped to r of the pixel, so the analysis proves them (ROIs of
    ±r, windows), plus ranges through `%`, `/` and `mod` by constants. A 512x512 region of a
    motion-vector warp after a plate edit: 23.5 -> 16.2 ms on 12 threads.
-   Later: a frame radius; windows that pay off on 12 threads for few-tap reads with a large
-   radius (bilinear warps +8% there); NaN positions of other proven filtered reads read at the
-   view's edge, which follows the tile's ROI (make them read a fixed pixel).
+   (Its later items: done 2026-11-29, step 5 below.)
 3. Done 2026-11-28. Sinc warps: one division per tap instead of three (sin(pi f) cancels in the
    normalisation), and the JIT reads footprints across tile seams and at the view's edges inline
    (before, they called the reference, ~1.2 us per sinc4 read). 1080p warp, 1 / 12 threads:
@@ -68,9 +66,12 @@ work started.
    371 -> 339 ms (12 threads -5 to -8%), compile +8 / +27 ms. Measured and left: own sin/cos
    (libm ~3.4-5.5 ns per call; would change every script's last bits), an SPMD JIT for math-heavy
    kernels (fbm: the only one here not memory-bound on 12 threads).
-5. Range analysis: loops whose counter changes in the body; a frame radius (`max` for frames);
-   windows that pay off on 12 threads for few-tap reads (bilinear warps +8% there); NaN positions
-   of other proven filtered reads reading a fixed pixel.
+5. Done 2026-11-29 (the user's choices: `input plate frames 2;`, NaN for every filter). Range
+   analysis: counters changed in loop bodies (`if (c) i += 2;`, `j -= c ? 2 : 4`) are proven;
+   `input plate frames r;` clamps frames to frame +- r and loads those for computed frames (no
+   frame window needed); filtered reads at NaN or infinite positions read NaN with every filter
+   (impulse read a view-edge pixel); with many threads, few-tap reads outside loops skip windows
+   that copy much more than they read (warps with `max 16`, 12 threads: bilinear 37.1 -> 33.6 ms).
 6. Responsiveness: cancel checks inside long single-thread scatters; cancelling renders from
    Python (the Script Editor's bar, Ctrl+C mid-frame).
 7. Zoomed-out neighbourhood reads: a blur under a zoomed-out viewer still renders its input at full
@@ -117,7 +118,8 @@ The sections below hold everything open, in no fixed order.
   (`input plate max 20;`) and ranges through `%` and `/`: done 2026-11-28 (windows for filtered
   reads: done 2026-11-27).
 - Neighbourhood reads, next: SIMD across x for windowed reads (tried 2026-11-27, see below:
-  faster on 1 thread only); ranges for loops whose counter changes in the body.
+  faster on 1 thread only); windows shared by a tile's strips (each 16-row strip copies its own
+  margins: ~3.4x the pixels for a radius of 16; 64-row strips were slower, load balance).
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed). Later: cancel checks inside long single-thread scatters.
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
