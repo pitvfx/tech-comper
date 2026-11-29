@@ -4,8 +4,9 @@
 
 // random(), noise() and fbm() in the DSL. Integer hashing and plain float arithmetic only (no libm
 // transcendentals), so values are identical on every machine and in both backends: the
-// interpreter calls these functions, the JIT inlines random() with the same integer operations and
-// calls noiseF/noiseD.
+// interpreter calls these functions, the JIT inlines random(), noise() and fbm() with the same
+// operations (2026-11-29). A NaN result is the canonical quiet NaN (which NaN an operation passes on
+// depends on its operands' order, which compilers may swap).
 namespace tc::expr {
 
 // The hash: h = mix(h, word) per 32-bit word of the arguments, from kHashSeed. mix is
