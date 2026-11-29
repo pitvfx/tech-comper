@@ -63,8 +63,11 @@ work started.
    count. 2K translate scatter: 1 thread bilinear 249 -> 138 ms, cubic 1213 -> 178 ms; 12 threads
    118-129 -> 111 / 152 -> 133 ms. Later: record from JIT code without the call and compute the
    weights while recording (threads gain little over the serial path now: 111 vs 138 ms).
-4. Vectorised math for float kernels: an own 8-wide sin/cos (0.86 ns vs libm's 3.0) for the sinc
-   weights and noise, noise inlined in the JIT; then revisit the SPMD JIT for math-heavy kernels.
+4. Done 2026-11-29 (the user's choice: inline noise only, no own sin/cos, no SPMD yet). noise
+   and fbm inline in the JIT, the same bits: noise(vec2) 1 thread 40.6 -> 32 ms, fbm(vec3, 5)
+   371 -> 339 ms (12 threads -5 to -8%), compile +8 / +27 ms. Measured and left: own sin/cos
+   (libm ~3.4-5.5 ns per call; would change every script's last bits), an SPMD JIT for math-heavy
+   kernels (fbm: the only one here not memory-bound on 12 threads).
 5. Range analysis: loops whose counter changes in the body; a frame radius (`max` for frames);
    windows that pay off on 12 threads for few-tap reads (bilinear warps +8% there); NaN positions
    of other proven filtered reads reading a fixed pixel.
@@ -90,7 +93,7 @@ The sections below hold everything open, in no fixed order.
   write.weight normalises every channel).
 - Param UI hints beyond range and label (done): tooltip, hidden, colour pickers for vec3/vec4.
 - Done 2026-11-25: `random(...)`, `noise(p[, seed])`, `fbm(p, octaves[, seed])` (deterministic
-  everywhere). Later: cellular/Worley noise, curl noise, noise inlined in the JIT.
+  everywhere); 2026-11-29 noise and fbm inline in the JIT. Later: cellular/Worley noise, curl noise.
 - Done 2026-11-25: optional inputs (`optional input matte;`, `connected(matte)`; plain inputs are
   required) and input arrays (`input plates[];`, `plates[i](x, y)`, `plates.length`; a port per
   connection). Later: several input arrays, or one not declared last; an array element's own

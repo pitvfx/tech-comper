@@ -119,6 +119,27 @@ out.motion.u = fbm(vec3(float(x), float(y), 2.5) * 0.05, 4, 2);
     CHECK(img.at(0, 17, 9) == noiseF(p, 2, 0, 0));
 }
 
+TEST_CASE("noise() and fbm() inline in the JIT give noiseF / noiseD's bits, odd positions and knob octaves too", "[expr][random]") {
+    // The JIT emits noise.cpp's operations (2026-11-29); every channel is compared bit for bit.
+    const Box2i box{-40, -6, 160, 10};
+    const char* positions =
+        "float big = float(x) * 3.0e8;\n"
+        "float odd = x == 3 ? sqrt(-1.0) : x == 4 ? 1.0 / 0.0 : x == 5 ? -1.0 / 0.0 : x == 6 ? 2147483520.0 : x == 7 ? -2147483648.0 : float(x) * 0.37 + 0.5;\n"
+        "double dodd = x == 3 ? double(sqrt(-1.0)) : x == 6 ? 2147483647.0d : x == 7 ? -2147483649.0d : double(x) * 0.37d;\n";
+    for (const std::string body : {
+             "out = vec4(noise(odd), noise(vec2(odd, float(y) * 0.29)), noise(vec3(float(x) * 0.13, odd, float(y) * 0.71), -5), noise(big));",
+             "out = vec4(float(noise(dodd)), float(noise(dvec2(dodd, double(y) * 0.29d), 9)), float(noise(dvec3(double(x) * 0.13d, dodd, double(y)))), float(fbm(dodd, 3)));",
+             "out = vec4(fbm(vec2(odd, float(y) * 0.1), 16), fbm(vec3(float(x), float(y), odd) * 0.07, 20, 3), fbm(odd, 1), float(fbm(dvec3(dodd, 0.5d, double(y)), 2)));",
+             "out = vec4(fbm(vec2(odd, float(y) * 0.1), oct), fbm(vec3(float(x), float(y), odd) * 0.07, oct, 3), fbm(odd, oct), float(fbm(dvec2(dodd, double(y)), oct)));"}) {
+        for (const int oct : {0, -2, 3, 40}) {
+            INFO(body << " oct " << oct);
+            const std::string src = std::string("param int oct = ") + std::to_string(oct) + ";\n" + positions + body;
+            (void)render(src, box);
+            if (body.find("oct)") == std::string::npos && body.find("oct,") == std::string::npos) break;  // no knob: once
+        }
+    }
+}
+
 TEST_CASE("random and noise messages", "[expr][random]") {
     CHECK(firstError("float r = random();").find("'random' takes 1 to 4 numbers") == 0);
     CHECK(firstError("float r = random(1, 2, 3, 4, 5);").find("'random' takes 1 to 4 numbers") == 0);
@@ -143,13 +164,17 @@ TEST_CASE("random and noise cost at 1080p", "[!benchmark][expr][random]") {
     auto& r = make("param float k = 1.0;\nout = vec4(random(x, y, frame) * k);");
     auto& n = make("param float k = 1.0;\nout = vec4(noise(vec2(float(x), float(y)) * 0.01 * k));");
     auto& f = make("param float k = 1.0;\nout = vec4(fbm(vec3(float(x), float(y), float(frame)) * 0.01 * k, 5));");
-    tc::render::TileCache cache(1ull << 30);
-    tc::render::Evaluator ev(cache);
+    auto& n3 = make("param float k = 1.0;\nout = vec4(noise(vec3(float(x), float(y), float(frame)) * 0.01 * k));");
     double v = 1.0;
-    for (auto [name, e] : {std::pair<const char*, Expression*>{"random(x, y, frame)", &r}, {"noise(vec2)", &n}, {"fbm(vec3, 5)", &f}}) {
-        BENCHMARK(name) {
-            e->setParam("k", {v += 1e-6});
-            return ev.readRegion(e, RenderContext{1.0}, hd).at(0, 10, 10);
-        };
+    for (const int threads : {0, 1}) {
+        tc::render::TileCache cache(1ull << 30);
+        tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
+        const std::string label = threads == 0 ? "" : ", 1 thread";
+        for (auto [name, e] : {std::pair<const char*, Expression*>{"random(x, y, frame)", &r}, {"noise(vec2)", &n}, {"noise(vec3)", &n3}, {"fbm(vec3, 5)", &f}}) {
+            BENCHMARK(name + label) {
+                e->setParam("k", {v += 1e-6});
+                return ev.readRegion(e, RenderContext{1.0}, hd).at(0, 10, 10);
+            };
+        }
     }
 }

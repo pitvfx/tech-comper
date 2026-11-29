@@ -692,21 +692,163 @@ private:
         // hashToUnit: float(h >> 8) * 2^-24 (exact)
         return b.CreateFMul(b.CreateUIToFP(b.CreateLShr(h, 8), f32), llvm::ConstantFP::get(f32, 1.0 / 16777216.0));
     }
-    // noise / fbm: a call of noiseF / noiseD (noise.h) by address, the position in a stack array.
+    // noise / fbm (2026-11-29): noise.cpp inline, operation for operation in C++'s order and forms
+    // ((-s) * x, not -(s * x): a NaN's sign), so the bits are noiseF / noiseD's; the interpreter
+    // still calls those. Before, a call by address per noise (registers saved around it).
+    llvm::Value* noiseHash(llvm::Value* h, llvm::Value* x) { return hashMixIR(h, x); }
+    llvm::Value* fadeIR(llvm::Type* t, llvm::Value* x) {  // t * t * t * (t * (t * 6 - 15) + 10)
+        auto c = [&](double v) { return realConst(t, v); };
+        llvm::Value* inner = b.CreateFAdd(b.CreateFMul(x, b.CreateFSub(b.CreateFMul(x, c(6.0)), c(15.0))), c(10.0));
+        return b.CreateFMul(b.CreateFMul(b.CreateFMul(x, x), x), inner);
+    }
+    llvm::Value* lerpIR(llvm::Value* a, llvm::Value* c, llvm::Value* t) { return b.CreateFAdd(a, b.CreateFMul(b.CreateFSub(c, a), t)); }
+    // cell(): floor as an int, saturated (NaN -> 0): exactly fptosi.sat; frac = v - floor(v).
+    llvm::Value* cellIR(llvm::Value* v, llvm::Value*& frac) {
+        llvm::Value* f = b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, v);
+        frac = b.CreateFSub(v, f);
+        return b.CreateCall(intrinsic(&M, llvm::Intrinsic::fptosi_sat, {i32, v->getType()}), {f});
+    }
+    // v negated when bit `index` of `mask` is set (fneg and a select: float-domain operations).
+    llvm::Value* flipIf(llvm::Value* v, llvm::Value* index, std::uint32_t mask) { return b.CreateSelect(bitOf(index, mask), b.CreateFNeg(v), v); }
+    llvm::Value* bitOf(llvm::Value* index, std::uint32_t mask) {
+        return b.CreateICmpNE(b.CreateAnd(b.CreateLShr(b.getInt32(mask), index), b.getInt32(1)), b.getInt32(0));
+    }
+    llvm::Value* grad1IR(llvm::Type* t, llvm::Value* h, llvm::Value* x) {  // (T(hashToUnit(h)) * 2 - 1) * x
+        llvm::Value* unit = b.CreateFMul(b.CreateUIToFP(b.CreateLShr(h, 8), f32), llvm::ConstantFP::get(f32, 1.0 / 16777216.0));
+        if (t == f64) unit = b.CreateFPExt(unit, f64);
+        return b.CreateFMul(b.CreateFSub(b.CreateFMul(unit, realConst(t, 2.0)), realConst(t, 1.0)), x);
+    }
+    // grad3 of noise.cpp as operand selects and sign flips: for values that aren't NaN,
+    // -a == a with its sign bit flipped, (-s) * x == -(s * x) and a - b == a + (-b), exactly (a NaN
+    // result is canonical anyway). Cases with one term stay one term (no + 0: the sign of zero).
+    // grad2: the eight values and a select tree on h >> 29 (measured faster than selects and
+    // sign flips for 2D: 1080p noise(vec2) on 1 thread 32 vs 41 ms).
+    llvm::Value* grad2IR(llvm::Type* t, llvm::Value* h, llvm::Value* x, llvm::Value* y) {
+        llvm::Value* s = realConst(t, 0.70710678118654752);
+        llvm::Value* ns = realConst(t, -0.70710678118654752);
+        llvm::Value *sx = b.CreateFMul(s, x), *sy = b.CreateFMul(s, y), *nsx = b.CreateFMul(ns, x);
+        std::vector<llvm::Value*> v{x, b.CreateFNeg(x), y, b.CreateFNeg(y), b.CreateFAdd(sx, sy), b.CreateFAdd(nsx, sy), b.CreateFSub(sx, sy), b.CreateFSub(nsx, sy)};
+        llvm::Value* index = b.CreateLShr(h, 29);
+        for (std::uint32_t bit = 0; v.size() > 1; ++bit) {  // low bit first
+            llvm::Value* set = b.CreateICmpNE(b.CreateAnd(index, b.getInt32(1u << bit)), b.getInt32(0));
+            std::vector<llvm::Value*> next;
+            for (std::size_t k = 0; k < v.size(); k += 2) next.push_back(b.CreateSelect(set, v[k + 1], v[k]));
+            v = std::move(next);
+        }
+        return v[0];
+    }
+    llvm::Value* grad3IR(llvm::Value* h, llvm::Value* x, llvm::Value* y, llvm::Value* z) {
+        // h >> 28: u = x or y, v = y or z, each maybe negated, u + v (noise.cpp's sixteen cases:
+        // u is y in 8-11, 14, 15; v is z in 4-11, 14, 15; u negated in 1, 3, 5, 7, 9, 11, 13-15;
+        // v negated in 2, 3, 6, 7, 10, 11, 15).
+        llvm::Value* c = b.CreateLShr(h, 28);
+        llvm::Value* u = flipIf(b.CreateSelect(bitOf(c, 0xCF00), y, x), c, 0xEAAA);
+        llvm::Value* v = flipIf(b.CreateSelect(bitOf(c, 0xCFF0), z, y), c, 0x8CCC);
+        return b.CreateFAdd(u, v);
+    }
+    // noise(p, seed) of noise.cpp; q: 1-3 components.
+    llvm::Value* noiseIR(llvm::Type* t, const std::vector<llvm::Value*>& q, llvm::Value* seed) {
+        auto c = [&](double v) { return realConst(t, v); };
+        llvm::Value* h0 = noiseHash(b.getInt32(kHashSeed), seed);
+        auto inc = [&](llvm::Value* v) { return b.CreateAdd(v, b.getInt32(1)); };
+        if (q.size() == 1) {
+            llvm::Value* fx;
+            llvm::Value* ix = cellIR(q[0], fx);
+            llvm::Value* n = lerpIR(grad1IR(t, noiseHash(h0, ix), fx), grad1IR(t, noiseHash(h0, inc(ix)), b.CreateFSub(fx, c(1.0))), fadeIR(t, fx));
+            return b.CreateFMul(n, c(2.0));
+        }
+        if (q.size() == 2) {
+            llvm::Value *fx, *fy;
+            llvm::Value* ix = cellIR(q[0], fx);
+            llvm::Value* iy = cellIR(q[1], fy);
+            llvm::Value *u = fadeIR(t, fx), *v = fadeIR(t, fy);
+            llvm::Value *hx0 = noiseHash(h0, ix), *hx1 = noiseHash(h0, inc(ix));
+            llvm::Value *fx1 = b.CreateFSub(fx, c(1.0)), *fy1 = b.CreateFSub(fy, c(1.0));
+            llvm::Value* a = lerpIR(grad2IR(t, noiseHash(hx0, iy), fx, fy), grad2IR(t, noiseHash(hx1, iy), fx1, fy), u);
+            llvm::Value* bb = lerpIR(grad2IR(t, noiseHash(hx0, inc(iy)), fx, fy1), grad2IR(t, noiseHash(hx1, inc(iy)), fx1, fy1), u);
+            return b.CreateFMul(lerpIR(a, bb, v), c(1.41421356237309505));
+        }
+        llvm::Value *fx, *fy, *fz;
+        llvm::Value* ix = cellIR(q[0], fx);
+        llvm::Value* iy = cellIR(q[1], fy);
+        llvm::Value* iz = cellIR(q[2], fz);
+        llvm::Value *u = fadeIR(t, fx), *v = fadeIR(t, fy), *w = fadeIR(t, fz);
+        llvm::Value *fx1 = b.CreateFSub(fx, c(1.0)), *fy1 = b.CreateFSub(fy, c(1.0));
+        llvm::Value *hx0 = noiseHash(h0, ix), *hx1 = noiseHash(h0, inc(ix));
+        llvm::Value *h00 = noiseHash(hx0, iy), *h10 = noiseHash(hx1, iy), *h01 = noiseHash(hx0, inc(iy)), *h11 = noiseHash(hx1, inc(iy));
+        llvm::Value* layer[2];
+        for (int k = 0; k < 2; ++k) {
+            llvm::Value* z = b.CreateFSub(fz, c(double(k)));
+            llvm::Value* izk = b.CreateAdd(iz, b.getInt32(k));
+            llvm::Value* a = lerpIR(grad3IR(noiseHash(h00, izk), fx, fy, z), grad3IR(noiseHash(h10, izk), fx1, fy, z), u);
+            llvm::Value* bb = lerpIR(grad3IR(noiseHash(h01, izk), fx, fy1, z), grad3IR(noiseHash(h11, izk), fx1, fy1, z), u);
+            layer[k] = lerpIR(a, bb, v);
+        }
+        return lerpIR(layer[0], layer[1], w);
+    }
     llvm::Value* noise(const ir::Inst& I, bool fbm) {
+        // A NaN result is the canonical quiet NaN, as noiseF / noiseD return (noise.cpp).
+        llvm::Value* v = noiseValue(I, fbm);
+        llvm::Value* nan = llvm::ConstantFP::getNaN(v->getType());
+        return b.CreateSelect(b.CreateFCmpUNO(v, v), nan, v);
+    }
+    llvm::Value* noiseValue(const ir::Inst& I, bool fbm) {
         const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
         llvm::Type* t = dbl ? f64 : f32;
-        const Comps& p = operand(I, 0);
-        llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
-        llvm::Value* buf = entry.CreateAlloca(llvm::ArrayType::get(t, 3));
-        for (std::size_t c = 0; c < p.size(); ++c) b.CreateStore(p[c], b.CreateConstInBoundsGEP2_32(llvm::ArrayType::get(t, 3), buf, 0, unsigned(c)));
-        llvm::Value* first = b.CreateConstInBoundsGEP2_32(llvm::ArrayType::get(t, 3), buf, 0, 0);
-        auto* fnTy = llvm::FunctionType::get(t, {ptrTo(t), i32, i32, i32}, false);
-        const auto address = dbl ? reinterpret_cast<std::uint64_t>(&noiseD) : reinterpret_cast<std::uint64_t>(&noiseF);
-        llvm::Value* callee = b.CreateIntToPtr(b.getInt64(address), ptrTo(fnTy));
-        llvm::Value* octaves = fbm ? operand(I, 1)[0] : b.getInt32(0);
+        auto c = [&](double v) { return realConst(t, v); };
+        const Comps p(operand(I, 0).begin(), operand(I, 0).begin() + std::min<std::ptrdiff_t>(3, std::ptrdiff_t(operand(I, 0).size())));
         llvm::Value* seed = operand(I, I.operands.size() - 1)[0];
-        return b.CreateCall(fnTy, callee, {first, b.getInt32(int(p.size())), seed, octaves});
+        if (!fbm) return noiseIR(t, p, seed);
+        // fbm: octaves (clamped to 16; <= 0: plain noise) of noise at doubling frequency and halving
+        // amplitude, octave i hashed with seed + i, divided by the summed amplitude.
+        llvm::Value* octaves = operand(I, 1)[0];
+        // A loop over the octaves, not unrolled: one copy of the noise code (unrolled, five octaves
+        // of 3D noise took 110 ms to compile instead of 33). It runs at least once; octaves <= 0
+        // return the first octave's noise as it is (0 + n would turn -0 into +0).
+        if (auto* k = llvm::dyn_cast<llvm::ConstantInt>(octaves); k && k->getSExtValue() <= 0) return noiseIR(t, p, seed);
+        llvm::BasicBlock* pre = b.GetInsertBlock();
+        auto* body = llvm::BasicBlock::Create(C, "fbm.body", fn_);
+        auto* exitL = llvm::BasicBlock::Create(C, "fbm.exit", fn_);
+        llvm::Value* n = b.CreateSelect(b.CreateICmpSGT(octaves, b.getInt32(16)), b.getInt32(16), octaves);
+        b.CreateBr(body);
+        b.SetInsertPoint(body);
+        llvm::PHINode* i = b.CreatePHI(i32, 2);
+        llvm::PHINode* sumP = b.CreatePHI(t, 2);
+        llvm::PHINode* ampP = b.CreatePHI(t, 2);
+        llvm::PHINode* normP = b.CreatePHI(t, 2);
+        llvm::PHINode* firstP = b.CreatePHI(t, 2);
+        std::vector<llvm::PHINode*> qP;
+        for (std::size_t d = 0; d < p.size(); ++d) qP.push_back(b.CreatePHI(t, 2));
+        i->addIncoming(b.getInt32(0), pre);
+        sumP->addIncoming(c(0.0), pre);
+        ampP->addIncoming(c(1.0), pre);
+        normP->addIncoming(c(0.0), pre);
+        firstP->addIncoming(c(0.0), pre);
+        for (std::size_t d = 0; d < p.size(); ++d) qP[d]->addIncoming(p[d], pre);
+        std::vector<llvm::Value*> q(qP.begin(), qP.end());
+        llvm::Value* value = noiseIR(t, q, b.CreateAdd(seed, i));
+        llvm::Value* sum = b.CreateFAdd(sumP, b.CreateFMul(ampP, value));
+        llvm::Value* norm = b.CreateFAdd(normP, ampP);
+        llvm::Value* amp = b.CreateFMul(ampP, c(0.5));
+        for (llvm::Value*& v : q) v = b.CreateFMul(v, c(2.0));
+        llvm::Value* first = b.CreateSelect(b.CreateICmpEQ(i, b.getInt32(0)), value, firstP);
+        llvm::Value* next = b.CreateAdd(i, b.getInt32(1));
+        llvm::BasicBlock* bodyEnd = b.GetInsertBlock();
+        i->addIncoming(next, bodyEnd);
+        sumP->addIncoming(sum, bodyEnd);
+        ampP->addIncoming(amp, bodyEnd);
+        normP->addIncoming(norm, bodyEnd);
+        firstP->addIncoming(first, bodyEnd);
+        for (std::size_t d = 0; d < p.size(); ++d) qP[d]->addIncoming(q[d], bodyEnd);
+        llvm::BranchInst* back = b.CreateCondBr(b.CreateICmpSLT(next, n), body, exitL);
+        {
+            llvm::Metadata* noUnroll[] = {llvm::MDString::get(C, "llvm.loop.unroll.disable")};
+            llvm::MDNode* loop = llvm::MDNode::getDistinct(C, {nullptr, llvm::MDNode::get(C, noUnroll)});
+            loop->replaceOperandWith(0, loop);
+            back->setMetadata(llvm::LLVMContext::MD_loop, loop);
+        }
+        b.SetInsertPoint(exitL);
+        return b.CreateSelect(b.CreateICmpSLE(octaves, b.getInt32(0)), first, b.CreateFDiv(sum, norm));
     }
 
     // ColorCall: color_math.h's colorCallF/D by address, the colour in a stack array.

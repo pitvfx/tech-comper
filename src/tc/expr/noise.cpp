@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 // Part of tc_expr, compiled with -ffp-contract=off: the arithmetic below is the definition.
 namespace tc::expr {
@@ -26,6 +27,9 @@ std::int32_t cell(T v, T& frac) {
     if (f >= T(2147483647.0)) return INT32_MAX;
     return static_cast<std::int32_t>(f);
 }
+
+// The next lattice point, wrapping at the int range's end (as two's complement: no UB).
+std::int32_t inc(std::int32_t v, int k = 1) { return static_cast<std::int32_t>(static_cast<std::uint32_t>(v) + static_cast<std::uint32_t>(k)); }
 
 std::uint32_t corner(std::uint32_t seed, std::int32_t x) { return hashMix(hashMix(kHashSeed, seed), std::uint32_t(x)); }
 std::uint32_t corner(std::uint32_t seed, std::int32_t x, std::int32_t y) { return hashMix(corner(seed, x), std::uint32_t(y)); }
@@ -77,15 +81,15 @@ T noise(const T* p, int dims, std::uint32_t seed) {
     if (dims == 1) {
         T fx;
         const std::int32_t ix = cell(p[0], fx);
-        const T n = lerp(grad1(corner(seed, ix), fx), grad1(corner(seed, ix + 1), fx - T(1)), fade(fx));
+        const T n = lerp(grad1(corner(seed, ix), fx), grad1(corner(seed, inc(ix)), fx - T(1)), fade(fx));
         return n * T(2);
     }
     if (dims == 2) {
         T fx, fy;
         const std::int32_t ix = cell(p[0], fx), iy = cell(p[1], fy);
         const T u = fade(fx), v = fade(fy);
-        const T a = lerp(grad2(corner(seed, ix, iy), fx, fy), grad2(corner(seed, ix + 1, iy), fx - T(1), fy), u);
-        const T b = lerp(grad2(corner(seed, ix, iy + 1), fx, fy - T(1)), grad2(corner(seed, ix + 1, iy + 1), fx - T(1), fy - T(1)), u);
+        const T a = lerp(grad2(corner(seed, ix, iy), fx, fy), grad2(corner(seed, inc(ix), iy), fx - T(1), fy), u);
+        const T b = lerp(grad2(corner(seed, ix, inc(iy)), fx, fy - T(1)), grad2(corner(seed, inc(ix), inc(iy)), fx - T(1), fy - T(1)), u);
         return lerp(a, b, v) * T(1.41421356237309505);
     }
     T fx, fy, fz;
@@ -94,9 +98,9 @@ T noise(const T* p, int dims, std::uint32_t seed) {
     T layer[2];
     for (int k = 0; k < 2; ++k) {
         const T z = fz - T(k);
-        const T a = lerp(grad3(corner(seed, ix, iy, iz + k), fx, fy, z), grad3(corner(seed, ix + 1, iy, iz + k), fx - T(1), fy, z), u);
-        const T b = lerp(grad3(corner(seed, ix, iy + 1, iz + k), fx, fy - T(1), z),
-                         grad3(corner(seed, ix + 1, iy + 1, iz + k), fx - T(1), fy - T(1), z), u);
+        const T a = lerp(grad3(corner(seed, ix, iy, inc(iz, k)), fx, fy, z), grad3(corner(seed, inc(ix), iy, inc(iz, k)), fx - T(1), fy, z), u);
+        const T b = lerp(grad3(corner(seed, ix, inc(iy), inc(iz, k)), fx, fy - T(1), z),
+                         grad3(corner(seed, inc(ix), inc(iy), inc(iz, k)), fx - T(1), fy - T(1), z), u);
         layer[k] = lerp(a, b, v);
     }
     return lerp(layer[0], layer[1], w);
@@ -120,7 +124,14 @@ T noiseOrFbm(const T* p, std::int32_t dims, std::int32_t seed, std::int32_t octa
 
 }  // namespace
 
-float noiseF(const float* p, std::int32_t dims, std::int32_t seed, std::int32_t octaves) { return noiseOrFbm(p, dims, seed, octaves); }
-double noiseD(const double* p, std::int32_t dims, std::int32_t seed, std::int32_t octaves) { return noiseOrFbm(p, dims, seed, octaves); }
+// A NaN result is the canonical quiet NaN: which NaN an operation passes on depends on its
+// operands' order, which compilers may swap (the JIT's inline noise returns the same).
+template <class T>
+T canonical(T v) {
+    return v != v ? std::numeric_limits<T>::quiet_NaN() : v;
+}
+
+float noiseF(const float* p, std::int32_t dims, std::int32_t seed, std::int32_t octaves) { return canonical(noiseOrFbm(p, dims, seed, octaves)); }
+double noiseD(const double* p, std::int32_t dims, std::int32_t seed, std::int32_t octaves) { return canonical(noiseOrFbm(p, dims, seed, octaves)); }
 
 }  // namespace tc::expr
