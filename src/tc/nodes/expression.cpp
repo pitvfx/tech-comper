@@ -370,7 +370,8 @@ void Expression::setParamKey(std::string_view name, double frame, const std::vec
 void Expression::rebuildKnobs() {
     std::vector<std::unique_ptr<graph::Knob>> next;
     for (const expr::ParamInfo& p : program_->params) {
-        const graph::KnobKind kind = p.colorspace                         ? graph::KnobKind::Text
+        const graph::KnobKind kind = p.path                               ? graph::KnobKind::Path
+                                     : p.colorspace                         ? graph::KnobKind::Text
                                      : p.type.scalar == expr::Scalar::Bool  ? graph::KnobKind::Bool
                                      : p.type.scalar == expr::Scalar::Int ? graph::KnobKind::Int
                                                                           : graph::KnobKind::Real;
@@ -380,7 +381,9 @@ void Expression::rebuildKnobs() {
                                static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
                                ((*old)->hints().typeName == "camera") == p.camera &&  // a dmat3 isn't a camera
                                ((*old)->hints().typeName == "display") == p.display;  // nor a colorspace a display
-        if (sameShape && !(*old)->isDefault()) {
+        // A path keeps its points (any number) while the script still declares a path of that name.
+        const bool samePath = p.path && old != knobs_.end() && (*old)->kind() == graph::KnobKind::Path;
+        if ((sameShape || samePath) && !(*old)->isDefault()) {
             next.push_back(std::move(*old));
             next.back()->setDefaultText(p.defaultText);
         } else {
@@ -393,9 +396,9 @@ void Expression::rebuildKnobs() {
         hints.rangeLo = p.rangeLo;
         hints.rangeHi = p.rangeHi;
         hints.label = p.label;
-        hints.typeName = p.camera ? "camera" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
-        hints.rows = p.camera ? 1 : p.type.rows;
-        hints.cols = p.camera ? 1 : p.type.cols;
+        hints.typeName = p.camera ? "camera" : p.path ? "path" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
+        hints.rows = p.camera || p.path ? 1 : p.type.rows;
+        hints.cols = p.camera || p.path ? 1 : p.type.cols;
         hints.arrayLength = p.arrayLength;
         next.back()->setHints(std::move(hints));
         next.back()->setOwner(this);
@@ -574,6 +577,7 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
         h.add(std::string_view(k->name())).add(k->components());
         for (int i = 0; i < k->components(); ++i) h.add(k->value(ctx.frame, i));
         if (k->kind() == graph::KnobKind::Text) h.add(std::string_view(k->text()));
+        if (k->kind() == graph::KnobKind::Path) h.add(k->closed());  // the points are its components, hashed above
     }
     // Colour functions convert through the config: another config, other pixels.
     if (program_ && program_->usesColor()) h.add(std::string_view(color::Config::current()->id()));
@@ -644,6 +648,22 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
     }
     exec.threads = render::detail::currentConcurrency();
     // Colour functions: one processor per site, and the working space's XYZ matrices.
+    // Paths: each site's points at the frame, flattened and indexed once (expr::pathData caches).
+    if (node.program_ && !node.program_->paths.empty()) {
+        for (const int param : node.program_->paths) {
+            const graph::Knob* k = static_cast<std::size_t>(param) < node.knobs_.size() ? node.knobs_[static_cast<std::size_t>(param)].get() : nullptr;
+            if (!k || k->kind() != graph::KnobKind::Path || k->components() == 0) {
+                pathData.push_back(nullptr);
+                pathPtrs.push_back(nullptr);
+                continue;
+            }
+            std::vector<double> v(static_cast<std::size_t>(k->components()));
+            k->values(ctx.frame, v);
+            pathData.push_back(expr::pathData(v, k->closed()));
+            pathPtrs.push_back(pathData.back().get());
+        }
+        exec.paths = pathPtrs;
+    }
     if (node.program_ && node.program_->usesColor()) {
         const auto config = color::Config::current();
         const auto& sites = node.program_->colorSites;
@@ -716,7 +736,7 @@ expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) cons
     }
     for (std::size_t k = 0; k < program_->params.size() && k < knobs_.size(); ++k) {
         const graph::Knob& knob = *knobs_[k];
-        if (program_->params[k].colorspace) continue;  // text: resolved into colour processors per call
+        if (program_->params[k].colorspace || program_->params[k].path) continue;  // text / points: resolved per call
         std::vector<double>* dst = &uniforms[static_cast<std::size_t>(program_->params[k].uniform)];
         if (program_->params[k].camera && knob.components() == expr::kCameraComponents) {
             double v[expr::kCameraComponents];

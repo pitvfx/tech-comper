@@ -41,6 +41,9 @@ struct ParamInfo {
     std::string defaultText;
     // `param display dv;` (also colorspace: a text knob): "display\nview", empty = the config's defaults.
     bool display = false;
+    // `param path p;`: a path knob (kPathComponents numbers per point), no uniform (uniform = -1);
+    // the node builds its PathData per call (ExecContext::paths, by Program::paths site).
+    bool path = false;
 };
 
 // `param@(f)` reads: the host fills, per call, the first frame of the tables (host uniform
@@ -67,6 +70,8 @@ struct Program {
     ParamFrames paramFrames;
     ir::Function function;
     std::vector<InputAccess> access;  // per input
+    // Path sites: per site (KernelArgs::paths index), the index of its `param path` in `params`.
+    std::vector<int> paths;
     // Per input: `frames r` (its reads' frames clamped to [frame - r, frame + r], so the node loads
     // those): a constant (>= 0), or an int param's name; -1 and empty: none.
     struct FrameRadius {

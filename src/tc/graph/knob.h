@@ -15,8 +15,11 @@ class Node;
 
 // How a knob's numbers are read. Values are stored and animated as doubles; Int and Bool knobs
 // round when read (an animated int steps at the halfway point between keys). Text knobs hold one
-// string instead (a colorspace's name): no components, not animatable.
-enum class KnobKind : std::uint8_t { Real, Int, Bool, Text };
+// string instead (a colorspace's name): no components, not animatable. Path knobs hold a Bezier
+// path: kPathComponents components per point (x, y, then the in and out handles as offsets from
+// the point), each animatable like any component, and a variable number of points.
+enum class KnobKind : std::uint8_t { Real, Int, Bool, Text, Path };
+inline constexpr int kPathComponents = 6;  // x y inX inY outX outY
 
 // A named parameter with N numeric components, each a constant or an animation curve: gain (1),
 // a position (2), a colour (4), a camera matrix per frame (189). Free of any UI toolkit, so it can
@@ -85,6 +88,19 @@ public:
     // Every expression's references to node `from` now name `to`.
     bool renameNode(const std::string& from, const std::string& to);
 
+    // Path knobs: points of kPathComponents components each, inserted and removed with their
+    // constants, curves and expressions; a closed flag and per point a smooth flag (the UI moves
+    // a smooth point's handles mirrored). Throw std::logic_error on other kinds.
+    int pathPoints() const { return components() / kPathComponents; }
+    void insertPathPoint(int index, std::span<const double> point);  // kPathComponents numbers, constant
+    void removePathPoint(int index);
+    bool closed() const { return closed_; }
+    void setClosed(bool closed);
+    bool smooth(int point) const { return smooth_.at(static_cast<std::size_t>(point)); }
+    void setSmooth(int point, bool smooth);
+    // Every key frame of every component, sorted (a path's key frames).
+    std::vector<double> keyFrames() const;
+
     // Component i at `frame`: rounded for Int knobs (saturating to int32, NaN -> 0), 0 or 1 for Bool.
     double value(double frame, int i = 0) const;
     // Component i's own value (its constant or curve), without its expression.
@@ -102,6 +118,8 @@ private:
     std::vector<double> constants_;
     std::vector<Curve> curves_;  // per component; empty = the constant
     std::string text_, defaultText_;  // Text knobs
+    bool closed_ = false;              // Path knobs
+    std::vector<bool> smooth_;         // Path knobs: per point
     std::vector<std::string> exprText_;               // per component; empty: none
     std::vector<std::shared_ptr<const KnobExpr>> expr_;
     const Node* owner_ = nullptr;

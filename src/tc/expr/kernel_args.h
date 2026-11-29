@@ -36,6 +36,8 @@ struct ExecContext {
     std::span<const void* const> colorProcs;
     void (*colorApply)(const void* proc, float* rgb) = nullptr;
     const double* colorMatrix = nullptr;
+    // Path params (path.h): per path site, its PathData at this frame (null: an empty path).
+    std::span<const void* const> paths;
     // The evaluator's thread count (0: unknown): windows that copy much more than the call reads
     // lose on many threads (memory-bound) and are skipped there (KernelCall::buildWindows).
     int threads = 0;
@@ -135,6 +137,7 @@ struct KernelArgs {
     const double* colorMatrix = nullptr;
     std::int32_t passX1 = 0, passY1 = 0;  // see passPlanes
     void (*colorApplyRows)(const void* proc, float* r, float* g, float* b, std::int64_t n) = nullptr;  // see ExecContext
+    const void* const* paths = nullptr;  // see ExecContext::paths
 };
 
 // At most this many channels per write (value and pass channels together).
@@ -270,7 +273,7 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) ==
               offsetof(KernelArgs, windowPlanes) == 256 && offsetof(KernelArgs, windowStride) == 264 &&
               offsetof(KernelArgs, windowBox) == 272 && offsetof(KernelArgs, colorProcs) == 280 &&
               offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && offsetof(KernelArgs, passX1) == 304 &&
-              offsetof(KernelArgs, colorApplyRows) == 312 && sizeof(KernelArgs) == 320);
+              offsetof(KernelArgs, colorApplyRows) == 312 && offsetof(KernelArgs, paths) == 320 && sizeof(KernelArgs) == 328);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr

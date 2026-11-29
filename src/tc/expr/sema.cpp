@@ -368,8 +368,8 @@ private:
         else if (const int u = findUniform(s->name); u >= 0)
             clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         else if (findInput(s->name) >= 0 || isInputArray(s->name)) clash = "an input";
-        else if (isCamera(s->name) || isColorspaceParam(s->name)) clash = "a param";
-        else if (parseTypeName(s->name) || s->name == "camera" || s->name == "colorspace") clash = "a type";
+        else if (isCamera(s->name) || isColorspaceParam(s->name) || pathParam(s->name) >= 0) clash = "a param";
+        else if (parseTypeName(s->name) || s->name == "camera" || s->name == "colorspace" || s->name == "path") clash = "a type";
         else if (parseRotOrder(s->name)) clash = "a rotation order";
         else if (isColorKeyword(s->name)) clash = "a colour keyword";
         else if (builtinFn(s->name) || isColorFunction(s->name)) clash = "a function";
@@ -574,7 +574,7 @@ private:
                         break;
                     }
             }
-            if (p.camera) continue;
+            if (p.camera || p.path) continue;
             if (p.colorspace) {
                 if (!p.display && p.init && p.init->kind == ExprKind::StringLit) colorspaceName(p.init, p.init->text, "the default of " + quoted(p.name));
                 continue;
@@ -735,6 +735,12 @@ private:
         }
         if (displayParam(e->name) >= 0) {
             fail(e, e->loc, quoted(e->name) + " is a display and view, not a value: use it in color_display(c, " + std::string(e->name) + ", forward)");
+            return;
+        }
+        if (pathParam(e->name) >= 0) {
+            const std::string n(e->name);
+            fail(e, e->loc, quoted(n) + " is a path, not a value: use it in draw(" + n + ", width), fill(" + n + "), path_distance(" + n +
+                                "), path_at(" + n + ", t), path_tangent(" + n + ", t) or path_length(" + n + ")");
             return;
         }
         if (isColorspaceParam(e->name)) {
@@ -983,6 +989,11 @@ private:
         if (isColorspaceParam(name) || displayParam(name) >= 0) {
             expr(e->operands[0]);
             fail(e, e->loc, quoted(name) + " is a colorspace or display: it has one value for every frame (not animatable), so it has no @(...)");
+            return;
+        }
+        if (pathParam(name) >= 0) {
+            expr(e->operands[0]);
+            fail(e, e->loc, quoted(name) + " is a path: draw it or read it at the current frame (path_at(" + name + ", t)); it has no @(...)");
             return;
         }
         const int u = findUniform(name);
@@ -1448,6 +1459,7 @@ private:
         if ((e->name == "project" || e->name == "unproject" || e->name == "rotation") && !functions_.count(e->name))
             return cameraCall(e);
         if (isColorFunction(e->name) && !functions_.count(e->name)) return colorCall(e);
+        if (isPathFunction(e->name) && !functions_.count(e->name)) return pathCall(e);
         const bool voidOk = voidCallOk_;  // only this call may be void, not one in its arguments
         voidCallOk_ = false;
         for (Expr*& a : e->operands) expr(a);
@@ -1473,6 +1485,123 @@ private:
                 return;
             }
         fail(e, e->loc, "unknown function " + quoted(e->name) + didYouMean(e->name, fns));
+    }
+
+    // ---- paths (path.h) ------------------------------------------------------------------------
+
+    static bool isPathFunction(std::string_view n) {
+        return n == "draw" || n == "fill" || n == "path_distance" || n == "path_at" || n == "path_tangent" || n == "path_length";
+    }
+    // A `param path` (its index in ast_.params, or -1), not hidden by a local.
+    int pathParam(std::string_view n) const {
+        if (findLocal(n) >= 0) return -1;
+        for (std::size_t k = 0; k < ast_.params.size(); ++k)
+            if (ast_.params[k].path && ast_.params[k].name == n) return static_cast<int>(k);
+        return -1;
+    }
+    Expr* realLit(double v, SourceLoc loc) {
+        Expr* r = ast_.newExpr(ExprKind::RealLit, loc);
+        r->realValue = v;
+        r->type = Type::floatType();
+        return r;
+    }
+    // vec2(float(x) + 0.5, float(y) + 0.5): the pixel's centre, typed like any expression.
+    Expr* pixelCentre(SourceLoc loc) {
+        Expr* v = ast_.newExpr(ExprKind::Call, loc);
+        v->name = "vec2";
+        for (const char* axis : {"x", "y"}) {
+            Expr* n = ast_.newExpr(ExprKind::Name, loc);
+            n->name = axis;
+            Expr* f = ast_.newExpr(ExprKind::Call, loc);
+            f->name = "float";
+            f->operands = {n};
+            Expr* half = ast_.newExpr(ExprKind::RealLit, loc);
+            half->realValue = 0.5;
+            Expr* sum = ast_.newExpr(ExprKind::Binary, loc);
+            sum->binaryOp = BinaryOp::Add;
+            sum->operands = {f, half};
+            v->operands.push_back(sum);
+        }
+        expr(v);
+        return v;
+    }
+
+    // draw(p, width[, softness[, t0, t1]]), fill(p[, softness]), path_distance(p[, pos]),
+    // path_at(p, t), path_tangent(p, t), path_length(p): the path param becomes its site (one per
+    // param), the rest floats, with defaults filled in (BuiltinFn's operand lists).
+    void pathCall(Expr* e) {
+        const std::string name(e->name);
+        const std::size_t n = e->operands.size();
+        auto usage = [&]() -> std::string {
+            if (name == "draw") return "draw(p, width), draw(p, width, softness) or draw(p, width, softness, t0, t1)";
+            if (name == "fill") return "fill(p) or fill(p, softness)";
+            if (name == "path_distance") return "path_distance(p) or path_distance(p, pos)";
+            if (name == "path_length") return "path_length(p)";
+            return name + "(p, t)";
+        };
+        Expr* first = n > 0 ? e->operands[0] : nullptr;
+        const int param = first && first->kind == ExprKind::Name ? pathParam(first->name) : -1;
+        for (std::size_t i = 1; i < n; ++i) expr(e->operands[i]);
+        if (param < 0) {
+            fail(e, first ? first->loc : e->loc, quoted(name) + " takes a path param first (`param path p;`): " + usage());
+            return;
+        }
+        const bool ok = name == "draw"            ? (n == 2 || n == 3 || n == 5)
+                        : name == "fill"          ? (n == 1 || n == 2)
+                        : name == "path_distance" ? (n == 1 || n == 2)
+                        : name == "path_length"   ? n == 1
+                                                  : n == 2;
+        if (!ok) {
+            fail(e, e->loc, quoted(name) + " is " + usage() + ", got " + std::to_string(n) + " arguments");
+            return;
+        }
+        for (std::size_t i = 1; i < n; ++i)
+            if (isError(e->operands[i]->type)) {
+                e->type = kError;
+                return;
+            }
+        // Arguments: numbers become float (pos a vec2).
+        std::vector<Expr*> args(e->operands.begin() + 1, e->operands.end());
+        const bool posArg = name == "path_distance" && n == 2;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const Type want = posArg && i == 0 ? Type::vec(Scalar::Float, 2) : Type::floatType();
+            if (!assignable(args[i], want, args[i]->loc, "this argument of " + quoted(name))) {
+                e->type = kError;
+                return;
+            }
+        }
+        int site = -1;
+        for (std::size_t k = 0; k < ast_.pathSites.size(); ++k)
+            if (ast_.pathSites[k] == param) site = static_cast<int>(k);
+        if (site < 0) {
+            site = static_cast<int>(ast_.pathSites.size());
+            ast_.pathSites.push_back(param);
+        }
+        std::vector<Expr*> ops{intLit(site, e->loc)};
+        BuiltinFn fn;
+        if (name == "draw") {
+            fn = BuiltinFn::PathDraw;
+            ops.push_back(pixelCentre(e->loc));
+            ops.push_back(args[0]);
+            ops.push_back(args.size() > 1 ? args[1] : realLit(1.0, e->loc));
+            ops.push_back(args.size() > 2 ? args[2] : realLit(0.0, e->loc));
+            ops.push_back(args.size() > 3 ? args[3] : realLit(1.0, e->loc));
+        } else if (name == "fill") {
+            fn = BuiltinFn::PathFill;
+            ops.push_back(pixelCentre(e->loc));
+            ops.push_back(args.empty() ? realLit(1.0, e->loc) : args[0]);
+        } else if (name == "path_distance") {
+            fn = BuiltinFn::PathDistance;
+            ops.push_back(args.empty() ? pixelCentre(e->loc) : args[0]);
+        } else if (name == "path_at" || name == "path_tangent") {
+            fn = name == "path_at" ? BuiltinFn::PathAt : BuiltinFn::PathTangent;
+            ops.push_back(args[0]);
+        } else {
+            fn = BuiltinFn::PathLength;
+        }
+        e->operands = std::move(ops);
+        e->builtin = static_cast<int>(fn);
+        e->type = fn == BuiltinFn::PathAt || fn == BuiltinFn::PathTangent ? Type::vec(Scalar::Float, 2) : Type::floatType();
     }
 
     // ---- colour (color_math.h, color/color.h) ------------------------------------------------
@@ -1837,8 +1966,8 @@ private:
         if (findInput(n) >= 0 || isInputArray(n)) return "an input";
         if (const int u = findUniform(n); u >= 0) return host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         if (isCamera(n)) return "a param";
-        if (isColorspaceParam(n)) return "a param";
-        if (parseTypeName(n) || n == "void" || n == "camera" || n == "colorspace") return "a type";
+        if (isColorspaceParam(n) || pathParam(n) >= 0) return "a param";
+        if (parseTypeName(n) || n == "void" || n == "camera" || n == "colorspace" || n == "path") return "a type";
         if (parseRotOrder(n)) return "a rotation order";
         if (isColorKeyword(n)) return "a colour keyword";
         if (builtinFn(n) || n == "write" || isColorFunction(n)) return "a built-in function";
@@ -2085,6 +2214,8 @@ private:
         case BuiltinFn::Project: case BuiltinFn::Unproject: case BuiltinFn::Rotation: return;  // cameraCall
         case BuiltinFn::Connected: return;                                                    // connectedCall
         case BuiltinFn::ColorCall: return;                                                    // colorCall
+        case BuiltinFn::PathDraw: case BuiltinFn::PathFill: case BuiltinFn::PathDistance:
+        case BuiltinFn::PathAt: case BuiltinFn::PathTangent: case BuiltinFn::PathLength: return;  // pathCall
         case BuiltinFn::Cdl: {
             // color_cdl(c, slope, offset, power, saturation): c a vec3/vec4 (float or double), the
             // next three vec3 or one number each, saturation one number; all in c's precision.

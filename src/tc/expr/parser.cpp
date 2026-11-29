@@ -268,10 +268,11 @@ private:
             p.typeLoc = cur().loc;
             if (!at(Tok::Ident)) error(cur().loc, "expected a type after 'param', found " + found());
             p.camera = cur().text == "camera";
+            p.path = cur().text == "path";
             p.display = cur().text == "display";
             p.colorspace = cur().text == "colorspace" || p.display;  // both are text knobs
             const auto t = parseTypeName(cur().text);
-            if (!t && !p.camera && !p.colorspace) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
+            if (!t && !p.camera && !p.colorspace && !p.path) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
             p.type = t ? *t : Type::doubleType();
             ++pos_;
             p.nameLoc = cur().loc;
@@ -292,6 +293,9 @@ private:
                 ++pos_;
                 expect(Tok::RBracket, "to close the array length");
             }
+            if (p.path && (array || p.hasRange || at(Tok::Assign)))
+                error(p.nameLoc, "a path param has no array length, range or default: `param path p;` starts empty (draw it in the "
+                                 "viewer) or `param path p \"Label\";`");
             if (p.camera && (array || p.hasRange))
                 error(p.nameLoc, "a camera param has no array length or range: `param camera cam;` or `param camera cam \"Label\";`");
             if (p.camera && at(Tok::Assign))
@@ -310,6 +314,7 @@ private:
             if (accept(Tok::Assign)) p.init = expression();
             if (at(Tok::LBracket)) {
                 if (p.camera) error(cur().loc, "a camera param has no range");
+                if (p.path) error(cur().loc, "a path param has no range");
                 if (p.colorspace) error(cur().loc, "a colorspace param has no range");
                 if (p.hasRange) error(cur().loc, "this param already has a range");
                 paramRange(p);
