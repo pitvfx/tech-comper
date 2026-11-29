@@ -80,6 +80,11 @@ public:
 
     static constexpr double kCoarseAfterMs = 50.0;
     static constexpr int kPrefetchIdleMs = 300;
+    // Light comps (the last full render under kPrefetchBatchMs) prefetch kPrefetchBatch frames
+    // per job, rendered in parallel: one memory-bound frame doesn't fill the threads (2026-11-29,
+    // 1080p fitted, 3x3 blur and grade: 9.5 -> 7.2 ms per frame).
+    static constexpr int kPrefetchBatch = 3;
+    static constexpr double kPrefetchBatchMs = 25.0;
     // "rendering..." shows when a render has run this long.
     static constexpr int kIndicatorMs = 150;
 
@@ -319,9 +324,10 @@ private:
     bool frameImage_ = false;         // the last request came from a frame change only
     QElapsedTimer editClock_;         // since the last edit (stopRendering) or view change
     int prefetchDelay() const;
-    bool prefetchInFlight_ = false;  // a prefetch job runs (or its result is on its way)
-    bool adoptPrefetch_ = false;     // the request on screen waits for that job
-    core::Hash prefetchKey_ = 0;
+    bool prefetchInFlight_ = false;  // a prefetch job runs (or its results are on their way)
+    bool adoptPrefetch_ = false;     // the request on screen waits for that job's image of it
+    std::vector<core::Hash> prefetchKeys_;  // the job's frames still to arrive
+    core::Hash adoptKey_ = 0;
     int prefetched_ = 0;
     std::unordered_set<core::Hash> prefetchFailed_;  // keys whose render failed: not retried
     QTimer prefetchTimer_;

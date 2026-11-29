@@ -280,7 +280,13 @@ TEST_CASE("Viewer prefetch: fills the range from the playhead, wraps, follows ed
     CHECK(order.empty());  // no range yet
     v.setPrefetchRange(1, 6);
     REQUIRE(until([&] { return v.cachedFrames(1, 6).size() == 6; }));
-    CHECK(order == std::vector<int>{4, 5, 6, 1, 2});  // after the playhead, wrapping
+    // After the playhead, wrapping; light frames come kPrefetchBatch per job (each job's in any order).
+    auto batches = [](std::vector<int> o) {
+        for (std::size_t k = 0; k < o.size(); k += ViewerWidget::kPrefetchBatch)
+            std::sort(o.begin() + std::ptrdiff_t(k), o.begin() + std::ptrdiff_t(std::min(o.size(), k + ViewerWidget::kPrefetchBatch)));
+        return o;
+    };
+    CHECK(batches(order) == std::vector<int>{4, 5, 6, 1, 2});
     CHECK_FALSE(v.isPrefetching());
     // Those frames show from the display cache, with the right pixels.
     v.setFrame(5);
@@ -295,7 +301,7 @@ TEST_CASE("Viewer prefetch: fills the range from the playhead, wraps, follows ed
     v.refresh();
     settle(v);
     REQUIRE(until([&] { return v.cachedFrames(1, 6).size() == 6; }));
-    CHECK(order == std::vector<int>{4, 3, 2, 1, 6});
+    CHECK(batches(order) == std::vector<int>{2, 3, 4, 1, 6});  // 4 3 2, then 1 6
     v.setFrame(2);
     CHECK(v.fromCache());
     CHECK(qRed(shown(v, 10, 10)) == srgb8(0.1));
@@ -356,10 +362,12 @@ TEST_CASE("Viewer prefetch: at once after frame changes (scrubbing, in their dir
     v.setFrame(9);
     settle(v);
     t.start();
-    REQUIRE(until([&] { return order.size() >= 2; }));
+    REQUIRE(until([&] { return order.size() >= 3; }));
     CHECK(t.elapsed() < ViewerWidget::kPrefetchIdleMs);
-    CHECK(order[0] == 8);
-    CHECK(order[1] == 7);
+    // 8, 7, 6 (light frames: one job of kPrefetchBatch, in any order).
+    std::vector<int> first(order.begin(), order.begin() + 3);
+    std::sort(first.begin(), first.end());
+    CHECK(first == std::vector<int>{6, 7, 8});
     // The frames ahead show from the cache.
     v.setFrame(8);
     CHECK(v.fromCache());
