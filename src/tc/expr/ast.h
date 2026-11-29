@@ -174,6 +174,9 @@ struct ParamDecl {
     // `param display dv;`: a text knob holding a display and a view ("display\nview"; empty: the
     // config's defaults), used as color_display(c, dv, forward). Also `colorspace` (a text knob).
     bool display = false;
+    // `param path p;` (path.h): a Bezier path knob, not a value; used in draw(p, w), fill(p),
+    // path_distance(p), path_at(p, t), path_tangent(p, t), path_length(p). `type` is unused.
+    bool path = false;
 };
 
 // `input plate;` at the top of a script: an image input the node gets a slot for, read as
@@ -223,6 +226,8 @@ struct Ast {
     // expression (an IntLit or a param's Name), or null.
     std::vector<const Expr*> inputRadius;
     std::vector<const Expr*> inputFrameRadius;  // the same for `frames r`
+    // Path sites (sema): per site, the index of its `param path` in `params` (one per path param used).
+    std::vector<int> pathSites;
     std::vector<ParamDecl> params;
     std::vector<FuncDecl> functions;
     std::deque<Expr> exprs;  // deque: stable addresses

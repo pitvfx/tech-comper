@@ -38,6 +38,7 @@ add_executable(tc_tests
   test_expr_inputs.cpp
   test_expr_random.cpp
   test_cancel.cpp
+  test_path.cpp
   test_history.cpp
   test_knob_expr.cpp
   test_color.cpp

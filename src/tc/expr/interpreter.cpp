@@ -13,6 +13,7 @@
 #include "tc/expr/color_math.h"
 #include "tc/expr/matrix.h"
 #include "tc/expr/noise.h"
+#include "tc/expr/path.h"
 
 namespace tc::expr {
 
@@ -585,6 +586,25 @@ private:
                     }
                 }
                 d->f = hashToUnit(h);
+                return;
+            }
+            if (fn >= BuiltinFn::PathDraw && fn <= BuiltinFn::PathLength) {
+                // Through path.h's entry points, as JIT code calls them.
+                const std::int32_t site = reg(op(in, 0))->i;
+                auto f = [&](std::uint32_t k, int c = 0) { return reg(op(in, k))[c].f; };
+                switch (fn) {
+                case BuiltinFn::PathDraw: d->f = pathDraw(&a_, site, f(1, 0), f(1, 1), f(2), f(3), f(4), f(5)); break;
+                case BuiltinFn::PathFill: d->f = pathFill(&a_, site, f(1, 0), f(1, 1), f(2)); break;
+                case BuiltinFn::PathDistance: d->f = pathDistance(&a_, site, f(1, 0), f(1, 1)); break;
+                case BuiltinFn::PathLength: d->f = pathLength(&a_, site); break;
+                default: {
+                    float v[2];
+                    (fn == BuiltinFn::PathAt ? pathAt : pathTangent)(&a_, site, f(1), v);
+                    d[0].f = v[0];
+                    d[1].f = v[1];
+                    break;
+                }
+                }
                 return;
             }
             if (fn == BuiltinFn::ColorCall) {

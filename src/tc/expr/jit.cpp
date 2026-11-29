@@ -43,6 +43,7 @@
 #include "tc/expr/color_math.h"
 #include "tc/expr/matrix.h"
 #include "tc/expr/noise.h"
+#include "tc/expr/path.h"
 
 namespace tc::expr {
 
@@ -851,6 +852,46 @@ private:
         return b.CreateSelect(b.CreateICmpSLE(octaves, b.getInt32(0)), first, b.CreateFDiv(sum, norm));
     }
 
+    // Paths (path.h): pathDraw & co by address, with float arguments; path_at / path_tangent
+    // write two floats into a stack array.
+    Comps pathCall(const ir::Inst& I, BuiltinFn fn) {
+        llvm::Value* argsPtr = b.CreateBitCast(args_, ptrTo(b.getInt8Ty()));
+        llvm::Value* site = operand(I, 0)[0];
+        auto callee = [&](auto* f, llvm::FunctionType* ty) {
+            return b.CreateIntToPtr(b.getInt64(static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(f))), ptrTo(ty));
+        };
+        std::vector<llvm::Type*> params{bytePtr, i32};
+        std::vector<llvm::Value*> args{argsPtr, site};
+        auto addPos = [&] {
+            params.push_back(f32), params.push_back(f32);
+            args.push_back(operand(I, 1)[0]), args.push_back(operand(I, 1)[1]);
+        };
+        auto addFloats = [&](std::size_t from) {
+            for (std::size_t k = from; k < I.operands.size(); ++k) {
+                params.push_back(f32);
+                args.push_back(operand(I, k)[0]);
+            }
+        };
+        if (fn == BuiltinFn::PathAt || fn == BuiltinFn::PathTangent) {
+            auto* arr = llvm::ArrayType::get(f32, 2);
+            llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+            llvm::Value* buf = entry.CreateAlloca(arr);
+            auto* ty = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, f32, ptrTo(f32)}, false);
+            llvm::Value* f = fn == BuiltinFn::PathAt ? callee(&pathAt, ty) : callee(&pathTangent, ty);
+            b.CreateCall(ty, f, {argsPtr, site, operand(I, 1)[0], b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)});
+            return {b.CreateLoad(f32, b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)), b.CreateLoad(f32, b.CreateConstInBoundsGEP2_32(arr, buf, 0, 1))};
+        }
+        void* target = nullptr;
+        switch (fn) {
+        case BuiltinFn::PathDraw: addPos(), addFloats(2), target = reinterpret_cast<void*>(&pathDraw); break;
+        case BuiltinFn::PathFill: addPos(), addFloats(2), target = reinterpret_cast<void*>(&pathFill); break;
+        case BuiltinFn::PathDistance: addPos(), target = reinterpret_cast<void*>(&pathDistance); break;
+        default: target = reinterpret_cast<void*>(&pathLength); break;
+        }
+        auto* ty = llvm::FunctionType::get(f32, params, false);
+        return {b.CreateCall(ty, callee(target, ty), args)};
+    }
+
     // ColorCall: color_math.h's colorCallF/D by address, the colour in a stack array.
     Comps colorCall(const ir::Inst& I) {
         const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
@@ -1017,6 +1058,8 @@ private:
         case BuiltinFn::Connected: case BuiltinFn::Cdl: break;  // expanded by lowering / rewritten by sema
         case BuiltinFn::Random: return {random(I)};
         case BuiltinFn::Noise: case BuiltinFn::Fbm: return {noise(I, fn == BuiltinFn::Fbm)};
+        case BuiltinFn::PathDraw: case BuiltinFn::PathFill: case BuiltinFn::PathDistance:
+        case BuiltinFn::PathAt: case BuiltinFn::PathTangent: case BuiltinFn::PathLength: return pathCall(I, fn);
         case BuiltinFn::ColorCall: return colorCall(I);
         }
         throw std::logic_error("JIT: unknown built-in");

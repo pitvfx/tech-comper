@@ -67,6 +67,10 @@ enum class BuiltinFn {
     // color_cdl(c, slope, offset, power, saturation): ASC CDL, expanded into arithmetic by
     // lowering (Op::Pow etc.), so the backends never see it.
     Cdl,
+    // Paths (path.h), operands after sema: [site (int), ...]. PathDraw: [site, pos vec2, width,
+    // softness, t0, t1] -> float; PathFill: [site, pos, softness] -> float; PathDistance: [site,
+    // pos] -> float; PathAt / PathTangent: [site, t] -> vec2; PathLength: [site] -> float.
+    PathDraw, PathFill, PathDistance, PathAt, PathTangent, PathLength,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
@@ -80,7 +84,8 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "@color",  // not a script name: rgb_to_hsv, color_transform, ... (sema)
     "inverse",
     "color_cdl",
+    "draw", "fill", "path_distance", "path_at", "path_tangent", "path_length",
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::Cdl) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::PathLength) + 1);
 
 }  // namespace tc::expr

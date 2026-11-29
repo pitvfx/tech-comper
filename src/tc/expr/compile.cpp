@@ -93,6 +93,12 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
             out.push_back(std::move(p));
             continue;
         }
+        if (d.path) {  // a path knob: no uniform, no points by default
+            p.path = true;
+            p.uniform = -1;
+            out.push_back(std::move(p));
+            continue;
+        }
         if (d.colorspace) {  // a text knob: no uniform
             p.colorspace = true;
             p.display = d.display;
@@ -164,7 +170,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         if (d.camera)  // what the node derives from the camera knob: cam.rotation, cam.position, ...
             for (std::size_t m = 0; m < std::size(kCameraMembers); ++m)
                 full.uniforms.push_back({cameraMemberName(d.name, m), cameraMemberType(m), 0, true});
-        else if (!d.colorspace)  // colorspace params are text: the node resolves them per call
+        else if (!d.colorspace && !d.path)  // colorspace params are text, paths points: the node resolves them per call
             full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
     }
     // `gain@(f)`: per-frame tables of those params, plus the first frame of the tables. The names
@@ -219,6 +225,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->inputArray = std::move(array);
     p->connected = std::move(connected);
     p->colorSites = ast.colorSites;
+    p->paths = ast.pathSites;
     p->usesColorMatrix = ast.usesColorMatrix;
     if (!atParams.empty()) {
         ParamFrames& pf = p->paramFrames;

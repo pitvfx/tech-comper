@@ -11,6 +11,7 @@
 
 #include "tc/color/color.h"
 #include "tc/expr/compile.h"
+#include "tc/expr/path.h"
 #include "tc/graph/knob.h"
 #include "tc/graph/node.h"
 
@@ -217,6 +218,9 @@ private:
         std::vector<color::Processor> colorProcessors;
         std::vector<const void*> colorProcs;
         std::array<double, 18> colorMatrix{};
+        // Paths: each site's data at the frame (kept alive for the call).
+        std::vector<std::shared_ptr<const expr::PathData>> pathData;
+        std::vector<const void*> pathPtrs;
         expr::ExecContext exec;
     };
     // A colorspace param's colorspace: its knob's text, else the script's default, else the

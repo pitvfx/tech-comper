@@ -10,7 +10,60 @@ namespace tc::graph {
 
 Knob::Knob(std::string name, KnobKind kind, std::vector<double> defaults)
     : name_(std::move(name)), kind_(kind), defaults_(std::move(defaults)), constants_(defaults_), curves_(defaults_.size()),
-      exprText_(defaults_.size()), expr_(defaults_.size()) {}
+      exprText_(defaults_.size()), expr_(defaults_.size()) {
+    if (kind_ == KnobKind::Path) {
+        if (defaults_.size() % kPathComponents != 0) throw std::invalid_argument("knob '" + name_ + "': a path has 6 numbers per point");
+        smooth_.assign(defaults_.size() / kPathComponents, true);
+    }
+}
+
+namespace {
+void requirePath(const Knob& k) {
+    if (k.kind() != KnobKind::Path) throw std::logic_error("knob '" + k.name() + "' isn't a path");
+}
+}  // namespace
+
+void Knob::insertPathPoint(int index, std::span<const double> point) {
+    requirePath(*this);
+    if (point.size() != static_cast<std::size_t>(kPathComponents)) throw std::invalid_argument("knob '" + name_ + "': a point has 6 numbers");
+    if (index < 0 || index > pathPoints()) throw std::out_of_range("knob '" + name_ + "' has no point " + std::to_string(index));
+    const auto at = static_cast<std::ptrdiff_t>(index) * kPathComponents;
+    constants_.insert(constants_.begin() + at, point.begin(), point.end());
+    curves_.insert(curves_.begin() + at, kPathComponents, Curve{});
+    exprText_.insert(exprText_.begin() + at, kPathComponents, std::string{});
+    expr_.insert(expr_.begin() + at, kPathComponents, nullptr);
+    smooth_.insert(smooth_.begin() + index, true);
+}
+
+void Knob::removePathPoint(int index) {
+    requirePath(*this);
+    if (index < 0 || index >= pathPoints()) throw std::out_of_range("knob '" + name_ + "' has no point " + std::to_string(index));
+    const auto at = static_cast<std::ptrdiff_t>(index) * kPathComponents;
+    constants_.erase(constants_.begin() + at, constants_.begin() + at + kPathComponents);
+    curves_.erase(curves_.begin() + at, curves_.begin() + at + kPathComponents);
+    exprText_.erase(exprText_.begin() + at, exprText_.begin() + at + kPathComponents);
+    expr_.erase(expr_.begin() + at, expr_.begin() + at + kPathComponents);
+    smooth_.erase(smooth_.begin() + index);
+}
+
+void Knob::setClosed(bool closed) {
+    requirePath(*this);
+    closed_ = closed;
+}
+
+void Knob::setSmooth(int point, bool smooth) {
+    requirePath(*this);
+    smooth_.at(static_cast<std::size_t>(point)) = smooth;
+}
+
+std::vector<double> Knob::keyFrames() const {
+    std::vector<double> frames;
+    for (const Curve& c : curves_)
+        for (const Key& k : c.keys()) frames.push_back(k.frame);
+    std::sort(frames.begin(), frames.end());
+    frames.erase(std::unique(frames.begin(), frames.end()), frames.end());
+    return frames;
+}
 
 std::string Knob::setExpression(int i, const std::string& text) {
     const std::size_t k = static_cast<std::size_t>(i);
@@ -109,16 +162,22 @@ bool Knob::removeKey(double frame, int i) { return curves_.at(static_cast<std::s
 void Knob::reset() {
     text_ = defaultText_;
     constants_ = defaults_;
-    for (Curve& c : curves_) c.clear();
-    for (auto& t : exprText_) t.clear();
-    for (auto& e : expr_) e.reset();
+    curves_.assign(defaults_.size(), Curve{});
+    exprText_.assign(defaults_.size(), std::string{});
+    expr_.assign(defaults_.size(), nullptr);
+    if (kind_ == KnobKind::Path) {
+        closed_ = false;
+        smooth_.assign(defaults_.size() / kPathComponents, true);
+    }
 }
 
 bool Knob::animated() const {
     return std::any_of(curves_.begin(), curves_.end(), [](const Curve& c) { return !c.empty(); });
 }
 
-bool Knob::isDefault() const { return !animated() && !hasExpression() && constants_ == defaults_ && text_ == defaultText_; }
+bool Knob::isDefault() const {
+    return !animated() && !hasExpression() && constants_ == defaults_ && text_ == defaultText_ && !closed_;
+}
 
 double Knob::read(double v) const {
     if (kind_ == KnobKind::Real) return v;
