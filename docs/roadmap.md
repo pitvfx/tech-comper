@@ -42,8 +42,12 @@ work started.
    sinc4 365 -> 233 / 74 -> 50 ms, lanczos4 144 -> 103 / 29 -> 23 ms.
    Later: the remaining cost is the taps (sinc4: 64 per channel); sites with a window keep the
    reference call outside it.
-4. Render priorities: interactive renders ahead of prefetch, beyond the cancellation that
-   exists today.
+4. Done 2026-11-29 (measured first): priorities had nothing to win (cancelling a prefetch costs
+   ~0.3 ms; heavy playback is render-bound either way), so no low-priority arena. Built instead:
+   prefetch at once after frame changes (scrubbing: 0 -> 92 frames prefetched in a 2 s scrub, its
+   frames from the cache), in the scrub's direction. Found on the way: huge-page advice on the
+   plane pool stalled in direct compaction (frames 26-280 ms instead of 12-17 until the cache was
+   full): removed.
 
 The sections below hold everything open, in no fixed order.
 
@@ -87,8 +91,8 @@ The sections below hold everything open, in no fixed order.
   reads: done 2026-11-27).
 - Neighbourhood reads, next: SIMD across x for windowed reads (tried 2026-11-27, see below:
   faster on 1 thread only); ranges for loops whose counter changes in the body.
-- Done 2026-11-26: background rendering with cancellation. Later: priorities (interactive over
-  prefetch), cancel checks inside long single-thread scatters.
+- Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
+  needed). Later: cancel checks inside long single-thread scatters.
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
   its own pixel render sampled too (4K fitted, a grade edited under a look: 121 -> 23 ms).
   Later: neighbourhood reads through a sampled input (a blur under a zoomed-out viewer still

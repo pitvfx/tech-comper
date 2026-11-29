@@ -11,8 +11,10 @@ namespace tc::core {
 //   - Planes up to kPlaneBlockBytes (a 256x256 float tile plane) come from 2 MB slabs that are
 //     never returned to the system. A freed block goes to a free list and the next plane reuses
 //     it, already faulted in. The memory kept is the peak in use (bounded by the tile cache's budget).
-//   - Slabs and larger planes (whole images) are 2 MB aligned and, on Linux, advised as
-//     transparent huge pages: one fault per 2 MB instead of 512 (41 MB: ~8 ms instead of ~23).
+//   - Slabs and larger planes (whole images) are 2 MB aligned. They were advised as transparent
+//     huge pages until 2026-11-29 (one fault per 2 MB: 41 MB ~8 ms instead of ~23 on unfragmented
+//     memory), but faults on advised memory stall in direct compaction once memory is fragmented
+//     (see plane_memory.cpp): reuse is what keeps renders fast.
 // Memory is 64-byte aligned at least and uninitialised. Thread-safe.
 inline constexpr std::size_t kPlaneBlockBytes = std::size_t{256} * 256 * sizeof(float);
 

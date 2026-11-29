@@ -5,10 +5,6 @@
 #include <new>
 #include <vector>
 
-#if defined(__linux__)
-#include <sys/mman.h>
-#endif
-
 namespace tc::core {
 
 namespace {
@@ -27,18 +23,16 @@ constexpr bool kPooled = true;
 constexpr bool kPooled = true;
 #endif
 
-constexpr std::size_t kSlabBytes = std::size_t{2} << 20;  // one transparent huge page
+constexpr std::size_t kSlabBytes = std::size_t{2} << 20;
 static_assert(kSlabBytes % kPlaneBlockBytes == 0);
 
-void* allocateHuge(std::size_t bytes) {
-    void* p = ::operator new(bytes, std::align_val_t{kSlabBytes});
-#if defined(__linux__) && defined(MADV_HUGEPAGE)
-    madvise(p, bytes, MADV_HUGEPAGE);  // advice only: works without THP, just slower
-#endif
-    return p;
-}
+// No MADV_HUGEPAGE (2026-11-29): with the usual THP setting (defrag=madvise) a fault on advised
+// memory may stall in direct compaction, and on a machine whose memory is fragmented nearly every
+// one did (and failed): ~8000 stalls in one app benchmark, frames 26-280 ms instead of 12-17 ms
+// until the tile cache was full. khugepaged may still collapse the slabs later.
+void* allocateSlab(std::size_t bytes) { return ::operator new(bytes, std::align_val_t{kSlabBytes}); }
 
-void freeHuge(void* p) noexcept { ::operator delete(p, std::align_val_t{kSlabBytes}); }
+void freeSlab(void* p) noexcept { ::operator delete(p, std::align_val_t{kSlabBytes}); }
 
 std::size_t roundUp(std::size_t bytes) { return (bytes + kSlabBytes - 1) / kSlabBytes * kSlabBytes; }
 
@@ -64,11 +58,11 @@ float* allocatePlane(std::size_t floats) {
     Pool& pl = pool();
     if (bytes > kPlaneBlockBytes) {
         pl.largeBytes += roundUp(bytes);
-        return static_cast<float*>(allocateHuge(roundUp(bytes)));
+        return static_cast<float*>(allocateSlab(roundUp(bytes)));
     }
     std::lock_guard lock(pl.mutex);
     if (pl.free.empty()) {
-        char* slab = static_cast<char*>(allocateHuge(kSlabBytes));
+        char* slab = static_cast<char*>(allocateSlab(kSlabBytes));
         pl.slabBytes += kSlabBytes;
         // Hand out the start first: pushed in reverse, popped from the back.
         for (std::size_t off = kSlabBytes; off > 0; off -= kPlaneBlockBytes) pl.free.push_back(slab + off - kPlaneBlockBytes);
@@ -85,7 +79,7 @@ void freePlane(float* plane, std::size_t floats) noexcept {
     Pool& pl = pool();
     if (bytes > kPlaneBlockBytes) {
         pl.largeBytes -= roundUp(bytes);
-        freeHuge(plane);
+        freeSlab(plane);
         return;
     }
     std::lock_guard lock(pl.mutex);

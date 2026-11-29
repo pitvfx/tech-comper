@@ -53,8 +53,11 @@ void ViewerWidget::setNode(graph::Node* node) {
 }
 
 void ViewerWidget::setFrame(double frame) {
+    if (frame != frame_) scrubDirection_ = frame < frame_ ? -1 : 1;
     frame_ = frame;
+    frameRequest_ = true;
     refresh();
+    frameRequest_ = false;
 }
 
 void ViewerWidget::setChannel(const QString& channel) {
@@ -409,6 +412,8 @@ void ViewerWidget::clearShown() {
 
 void ViewerWidget::renderVisible(bool force) {
     renderPending_ = false;
+    frameImage_ = frameRequest_;
+    if (!frameRequest_) editClock_.restart();  // an edit, a view change, a hover render
     // Whatever runs now is for an older request.
     ++generation_;
     const std::uint64_t generation = generation_;
@@ -419,7 +424,7 @@ void ViewerWidget::renderVisible(bool force) {
         rendering_ = false;
         update();
         Q_EMIT rendered();
-        schedulePrefetch(playing_ ? 0 : kPrefetchIdleMs);
+        schedulePrefetch(prefetchDelay());
     };
     if (!node_ || box_.empty()) {  // refresh()'s messages come with an empty box
         clearShown();
@@ -552,7 +557,7 @@ void ViewerWidget::accept(Result& r) {
         renderMs_ = r.ms;
         update();
         Q_EMIT rendered();
-        schedulePrefetch(playing_ ? 0 : kPrefetchIdleMs);
+        schedulePrefetch(prefetchDelay());
         return;
     }
     view_ = std::move(r.view);
@@ -592,7 +597,7 @@ void ViewerWidget::accept(Result& r) {
     storeInCache();
     update();
     Q_EMIT rendered();
-    schedulePrefetch(playing_ ? 0 : kPrefetchIdleMs);
+    schedulePrefetch(prefetchDelay());
 }
 
 void ViewerWidget::setPrefetchRange(int first, int last) {
@@ -618,6 +623,12 @@ void ViewerWidget::setPlaying(bool playing) {
     if (playing) schedulePrefetch(0);
 }
 
+int ViewerWidget::prefetchDelay() const {
+    if (playing_) return 0;
+    if (!frameImage_ || !editClock_.isValid()) return kPrefetchIdleMs;
+    return int(std::max<qint64>(0, kPrefetchIdleMs - editClock_.elapsed()));  // the idle wait after an edit still holds
+}
+
 void ViewerWidget::schedulePrefetch(int delayMs) {
     if (!prefetchEnabled_ || prefetchLast_ < prefetchFirst_) return;
     prefetchTimer_.start(delayMs);
@@ -629,7 +640,7 @@ void ViewerWidget::startPrefetch() {
     // The next frame without an image, from the playhead in the play direction (forward when
     // paused), wrapping around the range; the view as it is now (region, step, look).
     const int n = prefetchLast_ - prefetchFirst_ + 1;
-    const int dir = playDirection_ < 0 ? -1 : 1;
+    const int dir = playDirection_ < 0 ? -1 : playDirection_ > 0 ? 1 : scrubDirection_;
     const int start = std::clamp(int(std::lround(frame_)), prefetchFirst_, prefetchLast_) - prefetchFirst_;
     // Full: stop rather than push out frames near the playhead.
     const std::size_t bytes = std::size_t(sampleBox_.area()) * 4;
@@ -698,6 +709,7 @@ void ViewerWidget::acceptPrefetch(Result& r) {
 
 void ViewerWidget::stopRendering() {
     if (b_) b_->stopRendering();
+    editClock_.restart();
     renderer_.stop();
     const bool wasPrefetching = prefetchInFlight_;
     prefetchInFlight_ = false;

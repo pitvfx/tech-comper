@@ -42,12 +42,14 @@ namespace tc::app {
 // sampled (Expression gathers), a request renders at 4x the step first (exact samples, 1/16 of the
 // pixels) and shows it, then the full step. Not while playing.
 //
-// Prefetch: while it has nothing interactive to do (kPrefetchIdleMs after the last image when
-// paused, at once while playing), it renders the frames of the prefetch range that the display
-// cache doesn't have, as the view is now, into the display cache: from the playhead in the play
-// direction (forward when paused), wrapping around, one frame at a time, until every frame is in or
-// the cache is full (it never pushes frames out). Any interactive render cancels it; playback that
-// reaches the frame being prefetched waits for that render instead of starting another.
+// Prefetch: while it has nothing interactive to do, it renders the frames of the prefetch range
+// that the display cache doesn't have, as the view is now, into the display cache: from the
+// playhead in the play direction (paused: the direction of the last frame change), wrapping
+// around, one frame at a time, until every frame is in or the cache is full (it never pushes frames
+// out). It starts at once while playing and after an image a frame change asked for (scrubbing:
+// the frames ahead stay valid), else kPrefetchIdleMs after the last edit or view change (their
+// images would be dropped by the next drag step). Any interactive render cancels it (~0.3 ms
+// measured); a request for the frame being prefetched waits for that render instead.
 //
 // It renders what's visible (zoomed out, plus a margin of a quarter of the view on each side, so
 // small pans only redraw). Zoomed out it renders every step-th pixel only (step = the largest power of two,
@@ -141,7 +143,7 @@ public:
     bool fromCache() const { return fromCache_; }
     // While playing, hovering doesn't render cached frames again, and prefetch starts at once.
     void setPlaying(bool playing);
-    // The prefetch order: 1 forward, -1 backwards (0: paused, forward).
+    // The prefetch order: 1 forward, -1 backwards (0: paused, the last frame change's direction).
     void setPlayDirection(int direction) { playDirection_ = direction; }
     // Frames to prefetch (first > last: none; the default).
     void setPrefetchRange(int first, int last);
@@ -150,6 +152,8 @@ public:
     bool prefetchEnabled() const { return prefetchEnabled_; }
     // A prefetch render is running or about to start.
     bool isPrefetching() const { return prefetchInFlight_ || prefetchTimer_.isActive(); }
+    // A prefetch render runs (or its result is on its way); not just scheduled.
+    bool prefetchRunning() const { return prefetchInFlight_; }
     // Frames prefetched into the display cache since construction (tests, benchmarks).
     int prefetchedFrames() const { return prefetched_; }
     void clearCache();
@@ -310,6 +314,11 @@ private:
     bool prefetchEnabled_ = true;
     int prefetchFirst_ = 1, prefetchLast_ = 0;
     int playDirection_ = 0;
+    int scrubDirection_ = 1;          // paused: the direction of the last frame change
+    bool frameRequest_ = false;       // set during setFrame's refresh
+    bool frameImage_ = false;         // the last request came from a frame change only
+    QElapsedTimer editClock_;         // since the last edit (stopRendering) or view change
+    int prefetchDelay() const;
     bool prefetchInFlight_ = false;  // a prefetch job runs (or its result is on its way)
     bool adoptPrefetch_ = false;     // the request on screen waits for that job
     core::Hash prefetchKey_ = 0;
