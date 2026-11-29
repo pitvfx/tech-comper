@@ -353,6 +353,18 @@ void Expression::setParam(std::string_view name, const std::vector<double>& valu
     notifyChanged();
 }
 
+void Expression::setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed) {
+    graph::Knob& k = knobOrThrow(name);
+    if (k.kind() != graph::KnobKind::Path) throw std::invalid_argument("param '" + std::string(name) + "' isn't a path");
+    if (points.size() % graph::kPathComponents != 0) throw std::invalid_argument("a path has 6 numbers per point (x, y, inX, inY, outX, outY)");
+    aboutToChange();
+    while (k.pathPoints() > 0) k.removePathPoint(k.pathPoints() - 1);
+    for (std::size_t p = 0; p < points.size() / graph::kPathComponents; ++p)
+        k.insertPathPoint(int(p), points.subspan(p * graph::kPathComponents, graph::kPathComponents));
+    if (closed) k.setClosed(*closed);
+    notifyChanged();
+}
+
 void Expression::setParamText(std::string_view name, std::string text) {
     graph::Knob& k = knobOrThrow(name);
     if (k.kind() != graph::KnobKind::Text) throw std::invalid_argument("param '" + std::string(name) + "' isn't a colorspace (it holds numbers)");

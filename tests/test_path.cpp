@@ -327,3 +327,56 @@ TEST_CASE("Paths 1080p: stroke, fill, write-on and path_at of a 50-point path", 
         }
     }
 }
+
+#include "tc/scene/history.h"
+#include "tc/scene/scene_file.h"
+
+TEST_CASE("Path params: scenes save and load the points, keys, closed and smooth flags; undo restores edits", "[path][scene]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 400, 400});
+    REQUIRE(e.setSource("param path p;\nout = vec4(draw(p, 4.0), fill(p), 0.0, 1.0);").empty());
+    tc::graph::Knob* k = e.knob("p");
+    setShape(*k);
+    k->setClosed(true);
+    k->setSmooth(2, false);
+    k->setKey(1.0, 0, 200.0);
+    k->setKey(10.0, 0, 230.0);
+    e.notifyChanged();
+    const std::string text = tc::scene::save(g);
+    tc::graph::Graph g2;
+    const auto r = tc::scene::load(text, g2);
+    CHECK(r.warnings.empty());
+    auto* e2 = dynamic_cast<tc::nodes::Expression*>(g2.find(e.name()));
+    REQUIRE(e2);
+    const tc::graph::Knob* k2 = e2->knob("p");
+    CHECK(k2->pathPoints() == 4);
+    CHECK(k2->closed());
+    CHECK(!k2->smooth(2));
+    CHECK(k2->value(5.0, 0) == k->value(5.0, 0));
+    CHECK(tc::scene::save(g2) == text);
+    tc::render::TileCache c1(64ull << 20), c2(64ull << 20);
+    tc::render::Evaluator ev1(c1), ev2(c2);
+    CHECK(ev1.sample(e, RenderContext{4.0}, 260, 230, "rgba.green") == ev2.sample(*e2, RenderContext{4.0}, 260, 230, "rgba.green"));
+
+    // Undo: adding and removing points and closing are steps like any edit.
+    tc::scene::History h(g);
+    h.begin("Add point");
+    e.aboutToChange();
+    const double pt[6] = {300, 350, 0, 0, 0, 0};
+    k->insertPathPoint(4, pt);
+    e.notifyChanged();
+    h.end();
+    h.begin("Open");
+    e.aboutToChange();
+    k->setClosed(false);
+    e.notifyChanged();
+    h.end();
+    CHECK(e.knob("p")->pathPoints() == 5);
+    REQUIRE(h.undo());
+    CHECK(e.knob("p")->closed());
+    REQUIRE(h.undo());
+    CHECK(e.knob("p")->pathPoints() == 4);
+    REQUIRE(h.redo());
+    CHECK(e.knob("p")->pathPoints() == 5);
+}

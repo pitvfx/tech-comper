@@ -49,6 +49,12 @@ Json knobJson(const graph::Knob& k) {
         j.set("text", k.text());
         return j;
     }
+    if (k.kind() == graph::KnobKind::Path) {  // a path: closed, a smooth flag per point; then its numbers as any knob's
+        j.set("closed", k.closed());
+        Json smooth = Json::array();
+        for (int i = 0; i < k.pathPoints(); ++i) smooth.push(k.smooth(i));
+        j.set("smooth", std::move(smooth));
+    }
     Json value = Json::array();
     for (int i = 0; i < k.components(); ++i) value.push(k.animated(i) ? k.curve(i).keys().front().value : k.baseValue(0.0, i));
     // The constants: for animated components the stored constant isn't visible, so the first key's
@@ -206,6 +212,23 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
                 continue;
             }
             const Json::Array& value = pj["value"].asArray();
+            if (k->kind() == graph::KnobKind::Path) {
+                if (value.size() % graph::kPathComponents != 0) {
+                    warnings.push_back(label + ": param '" + name + "' has " + std::to_string(value.size()) +
+                                       " values, a path needs 6 per point; kept the default");
+                    continue;
+                }
+                if (knobJson(*k).dump(0) == pj.dump(0)) continue;
+                if (!changed) e->aboutToChange();
+                changed = true;
+                // As many points as the file has (their numbers, expressions and keys follow below).
+                while (k->pathPoints() > 0) k->removePathPoint(k->pathPoints() - 1);
+                const double zero[graph::kPathComponents] = {};
+                for (std::size_t p = 0; p < value.size() / graph::kPathComponents; ++p) k->insertPathPoint(int(p), zero);
+                k->setClosed(pj["closed"].asBool(false));
+                const Json::Array& smooth = pj["smooth"].asArray();
+                for (int i = 0; i < k->pathPoints(); ++i) k->setSmooth(i, i < int(smooth.size()) ? smooth[std::size_t(i)].asBool(true) : true);
+            }
             if (int(value.size()) != k->components()) {
                 warnings.push_back(label + ": param '" + name + "' has " + std::to_string(value.size()) + " values, the script wants " +
                                    std::to_string(k->components()) + "; kept the default");

@@ -136,6 +136,9 @@ public:
     // A colorspace param's value (`param colorspace src;`): a colorspace's name (empty: the
     // default, or the working space). Throws std::invalid_argument for other params.
     void setParamText(std::string_view name, std::string text);
+    // A path param's points (graph::kPathComponents numbers each, constant: no animation) and,
+    // if given, whether it is closed. Throws unless it is a path param and the count fits.
+    void setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed = std::nullopt);
     // A knob expression (graph/knob_expr.h) on component `component` of param `name` (-1: every
     // component), or none (empty text). Checked: the syntax, that every referenced node and param
     // exists (and the component), and that it makes no cycle through other expressions. Returns
