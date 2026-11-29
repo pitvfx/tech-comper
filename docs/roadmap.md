@@ -49,6 +49,28 @@ work started.
    plane pool stalled in direct compaction (frames 26-280 ms instead of 12-17 until the cache was
    full): removed.
 
+## Next, in this order (suggested and saved 2026-11-29: speed first)
+1. Colour calls batched per row: `color_display` / `color_transform` / `color_look` at the top
+   level of a script (outside loops and branches) split the kernel at the call: values live across
+   it stored per pixel, the row converted with OCIO's row apply, the rest resumed (JIT and
+   interpreter). ACES display at 1080p: 88 ms per pixel vs ~47 batched.
+2. Several prefetch frames in flight for light kernels: one memory-bound frame doesn't fill 12
+   threads, so playback and prefetch of light comps can render two or three frames at once.
+3. Scatter speed: overlap one chunk's replay with the next chunk's recording, and record from JIT
+   code without the call (2K bilinear translate, 12 threads: scatter ~110 ms vs gather ~14 ms).
+4. Vectorised math for float kernels: an own 8-wide sin/cos (0.86 ns vs libm's 3.0) for the sinc
+   weights and noise, noise inlined in the JIT; then revisit the SPMD JIT for math-heavy kernels.
+5. Range analysis: loops whose counter changes in the body; a frame radius (`max` for frames);
+   windows that pay off on 12 threads for few-tap reads (bilinear warps +8% there); NaN positions
+   of other proven filtered reads reading a fixed pixel.
+6. Responsiveness: cancel checks inside long single-thread scatters; cancelling renders from
+   Python (the Script Editor's bar, Ctrl+C mid-frame).
+7. Zoomed-out neighbourhood reads: a blur under a zoomed-out viewer still renders its input at full
+   resolution. Needs a decision first: a proxy changes the pixels (today every viewer pixel is
+   exact).
+8. Then the rest, in no fixed order (the sections below): undo marking the scene unmodified,
+   Python completion and callbacks, viewer tools, curve editor, language additions.
+
 The sections below hold everything open, in no fixed order.
 
 ## Language
@@ -120,7 +142,8 @@ The sections below hold everything open, in no fixed order.
   doubled: kept off (`kWindowsOnlyVersion`). Later: filter weights computed once per call when
   the fraction is uniform (translates), cheaper sin for the sincs (both done 2026-11-28: weights
   reused while the fraction repeats, three sines per axis: translate lanczos4 160 -> 68 ms on one
-  thread). Later: fewer divisions per sinc tap, a vectorised sin.
+  thread). Done 2026-11-28: one division per sinc tap and seams/edges read inline (sinc4 warp
+  365 -> 233 ms on 1 thread). Later: a vectorised sin (step 4 above).
 - Done 2026-11-28: channel requests and row reads. A request names its channels (viewer: the
   shown ones; Write: its channel list), nodes ask their inputs only for what they read, the cache
   keeps each tile of each channel on its own, and Read decodes only the rows of tiles and the
@@ -152,8 +175,8 @@ The sections below hold everything open, in no fixed order.
   smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error); a per-scene config; un-premultiplying before colour conversions of
   images with alpha.
 - Done 2026-11-27: multi-part EXR reads (every part, part names as layers). Later: writing
-  multi-part files (a part per layer), deep data, reading only the parts a request needs (requests
-  don't carry channels yet: a whole-image Read decodes every part).
+  multi-part files (a part per layer), deep data. (Reading only the parts a request needs: done
+  2026-11-28 with channel requests.)
 
 ## UI (started 2026-11-24)
 - Done: node graph editor, properties panel (script editor with diagnostics), viewer (UI-thread
@@ -166,8 +189,8 @@ The sections below hold everything open, in no fixed order.
   rendering: prefetch frames ahead of the playhead.
 - Done: properties bin (several panels, double-click opens, at most 10) and a viewer that
   changes only with key 1, so upstream knobs can be edited while viewing downstream.
-- Done: script editor with highlighting, live checks and completion. Next there: signature
-  help while typing a call's arguments, go to a param's knob, find/replace.
+- Done: script editor with highlighting, live checks and completion; 2026-11-28 signature help,
+  go to a param's knob or a definition, find/replace.
 - Done 2026-11-26: the viewer renders in the background (cancel on edit, coarse preview first);
   Write renders on a worker thread behind the modal dialog, Cancel mid-frame.
 - Done 2026-11-26: prefetch ahead of the playhead (timeline Prefetch checkbox).
