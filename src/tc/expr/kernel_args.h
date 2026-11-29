@@ -36,6 +36,9 @@ struct ExecContext {
     std::span<const void* const> colorProcs;
     void (*colorApply)(const void* proc, float* rgb) = nullptr;
     const double* colorMatrix = nullptr;
+    // Optional: n pixels of planar rows in place, the same bits as colorApply per pixel (the JIT
+    // converts a chunk of a row at once at top-level colour calls; without it, per pixel).
+    void (*colorApplyRows)(const void* proc, float* r, float* g, float* b, std::int64_t n) = nullptr;
 };
 
 // Frame -> view lookup for one input: view index frameToView[f - frameBase] for
@@ -128,6 +131,7 @@ struct KernelArgs {
     void (*colorApply)(const void* proc, float* rgb) = nullptr;
     const double* colorMatrix = nullptr;
     std::int32_t passX1 = 0, passY1 = 0;  // see passPlanes
+    void (*colorApplyRows)(const void* proc, float* r, float* g, float* b, std::int64_t n) = nullptr;  // see ExecContext
 };
 
 // At most this many channels per write (value and pass channels together).
@@ -262,7 +266,8 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) ==
               offsetof(KernelArgs, depthTolerance) == 240 && offsetof(KernelArgs, splatPass) == 248 &&
               offsetof(KernelArgs, windowPlanes) == 256 && offsetof(KernelArgs, windowStride) == 264 &&
               offsetof(KernelArgs, windowBox) == 272 && offsetof(KernelArgs, colorProcs) == 280 &&
-              offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && offsetof(KernelArgs, passX1) == 304 && sizeof(KernelArgs) == 312);
+              offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && offsetof(KernelArgs, passX1) == 304 &&
+              offsetof(KernelArgs, colorApplyRows) == 312 && sizeof(KernelArgs) == 320);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr

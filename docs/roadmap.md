@@ -50,10 +50,10 @@ work started.
    full): removed.
 
 ## Next, in this order (suggested and saved 2026-11-29: speed first)
-1. Colour calls batched per row: `color_display` / `color_transform` / `color_look` at the top
-   level of a script (outside loops and branches) split the kernel at the call: values live across
-   it stored per pixel, the row converted with OCIO's row apply, the rest resumed (JIT and
-   interpreter). ACES display at 1080p: 88 ms per pixel vs ~47 batched.
+1. Done 2026-11-29 (JIT only: OCIO's row apply gives its per-pixel bits). Colour calls batched
+   per row: top-level OCIO calls split the JIT kernel, chunks of 64 pixels converted at once.
+   1080p, 12 threads: color_display ACES 87-96 -> 60-63 ms, color_transform 17 -> 14 ms.
+   Later: calls inside branches (a mask per chunk) and loops; scatters.
 2. Several prefetch frames in flight for light kernels: one memory-bound frame doesn't fill 12
    threads, so playback and prefetch of light comps can render two or three frames at once.
 3. Scatter speed: overlap one chunk's replay with the next chunk's recording, and record from JIT
@@ -92,11 +92,8 @@ The sections below hold everything open, in no fixed order.
   default when unconnected.
 - Done 2026-11-26: colour functions (color_transform, color_display, `param colorspace`, the
   rgb_to_* / *_to_rgb shorthands for HSV, HSL, HSI, CMY, XYZ, Yxy, Lab, LCh, Luv, LChuv, Oklab,
-  OkLCh, YCbCr, YPbPr, YIQ, YUV); 2026-11-27 `param display`, `color_look`, `color_cdl`. Later:
-  ICtCp / u'v', batching OCIO calls per row (the ACES display costs 88 ms at 1080p per pixel vs
-  ~47 batched). It needs the kernel split at the call (values live across it stored per pixel,
-  the row converted at once, the rest resumed), only for calls at the top level outside loops
-  and branches: a JIT and interpreter transformation of its own.
+  OkLCh, YCbCr, YPbPr, YIQ, YUV); 2026-11-27 `param display`, `color_look`, `color_cdl`;
+  2026-11-29 top-level OCIO calls batched per row in the JIT. Later: ICtCp / u'v'.
 - User functions: `out` / `inout` parameters done 2026-11-27. Later: array parameters.
 - Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
   renames followed). Later: completion in the expression dialog, expressions on text knobs,

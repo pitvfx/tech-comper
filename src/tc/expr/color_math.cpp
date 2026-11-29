@@ -304,4 +304,15 @@ void colorCallF(const KernelArgs* a, std::int32_t op, std::int32_t arg, float* v
     v[0] = float(d[0]), v[1] = float(d[1]), v[2] = float(d[2]);
 }
 
+void colorRowsF(const KernelArgs* a, std::int32_t site, float* r, float* g, float* b, std::int64_t n) {
+    const void* proc = a->colorProcs ? a->colorProcs[site] : nullptr;
+    if (!proc || !a->colorApply || n <= 0) return;
+    if (a->colorApplyRows) return a->colorApplyRows(proc, r, g, b, n);
+    for (std::int64_t i = 0; i < n; ++i) {
+        float v[3] = {r[i], g[i], b[i]};
+        a->colorApply(proc, v);
+        r[i] = v[0], g[i] = v[1], b[i] = v[2];
+    }
+}
+
 }  // namespace tc::expr

@@ -170,6 +170,7 @@ constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t accum = 152, weightAcc = 160, passPlanes = 168, numPass = 180, passStride = 184, passX1 = 304, passY1 = 308;
 constexpr int64_t accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
 constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248, windowPlanes = 256, windowStride = 264, windowBox = 272;
+constexpr int64_t colorProcs = 280, colorApply = 288;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
 constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
@@ -204,11 +205,9 @@ public:
     void run() {
         auto* entry = llvm::BasicBlock::Create(C, "entry", fn_);
         auto* yHead = llvm::BasicBlock::Create(C, "y.head", fn_);
-        auto* xHead = llvm::BasicBlock::Create(C, "x.head", fn_);
         bb_.resize(f_.blocks.size());
         endBB_.resize(f_.blocks.size());
         for (std::size_t i = 0; i < f_.blocks.size(); ++i) bb_[i] = llvm::BasicBlock::Create(C, "b" + std::to_string(i), fn_);
-        xLatch_ = llvm::BasicBlock::Create(C, "x.latch", fn_);
         auto* yLatch = llvm::BasicBlock::Create(C, "y.latch", fn_);
         auto* exit = llvm::BasicBlock::Create(C, "exit", fn_);
 
@@ -231,6 +230,11 @@ public:
         llvm::BasicBlock* before = b.GetInsertBlock();
         b.CreateBr(yHead);
 
+        findSplits(inPrologue);
+        if (!splits_.empty()) return runSplit(yHead, yLatch, exit, before, col0, inPrologue);
+
+        auto* xHead = llvm::BasicBlock::Create(C, "x.head", fn_);
+        xLatch_ = llvm::BasicBlock::Create(C, "x.latch", fn_);
         // for (y = y1; y < y2; y += step) for (x = x1; x < x2; x += step)
         b.SetInsertPoint(yHead);
         y_ = b.CreatePHI(i32, 2, "y");
@@ -1530,6 +1534,316 @@ private:
         }
         default: throw std::logic_error("JIT: not a terminator");
         }
+    }
+
+    // ---- colour calls batched per chunk of a row (2026-11-29) ----------------------------------
+    // An OCIO conversion (ColorCall Transform) that every pixel passes exactly once (its block in
+    // no loop, on every path to the end: no early return around it) in a gather splits the kernel
+    // there. Each row runs in chunks of kChunk pixels: segment 0 runs for the chunk's pixels up to
+    // the call, storing the colour into planar rows and the values the rest needs (`lives`) into a
+    // stack buffer; one colorRowsF converts the chunk; segment 1 loads them and goes on, and so on.
+    // OCIO's row apply gives the bits of its per-pixel one, so this changes no pixel (the
+    // interpreter, the reference, stays per pixel; tests compare them).
+    static constexpr int kChunk = 64;          // pixels per batch (rows of 64: 340 vs 331 ms for 256)
+    static constexpr int kMaxLiveSlots = 64;   // components carried across one split (8-byte slots)
+    struct Split {
+        ir::ValueId call = 0;
+        ir::BlockId block = 0;
+        std::int32_t site = 0;           // KernelArgs::colorProcs index
+        std::vector<ir::ValueId> lives;  // carried into the next segment
+        int slots = 0;                   // their components
+    };
+    std::vector<Split> splits_;
+    std::vector<int> blockSeg_, instSeg_;  // the segment where a block starts / an instruction runs
+    llvm::Value* ccol_ = nullptr;          // the chunk's first output column
+
+    std::vector<ir::BlockId> successors(ir::BlockId bi) const {
+        const ir::Inst& t = f_[f_.blocks[bi].insts.back()];
+        if (t.op == Op::Br) return {t.target[0]};
+        if (t.op == Op::CondBr) return {t.target[0], t.target[1]};
+        return {};
+    }
+    // Blocks reachable from `from` through at least one edge, not passing through `avoid`.
+    std::vector<bool> reachable(ir::BlockId from, ir::BlockId avoid) const {
+        std::vector<bool> seen(f_.blocks.size(), false);
+        std::vector<ir::BlockId> todo = successors(from);
+        while (!todo.empty()) {
+            const ir::BlockId bi = todo.back();
+            todo.pop_back();
+            if (seen[bi]) continue;
+            seen[bi] = true;
+            if (bi == avoid) continue;
+            for (ir::BlockId n : successors(bi)) todo.push_back(n);
+        }
+        return seen;
+    }
+    bool constInt(ir::ValueId v, std::int64_t& out) const {
+        const ir::Inst& I = f_[v];
+        if (I.op != Op::Const) return false;
+        out = static_cast<std::int64_t>(f_.constants[static_cast<std::size_t>(I.imm)]);
+        return true;
+    }
+
+    void findSplits(const std::vector<bool>& inPrologue) {
+        splits_.clear();
+        for (const ir::Inst& I : f_.insts)
+            if (I.op == Op::Splat) return;  // scatters: per pixel
+        const auto nb = static_cast<ir::BlockId>(f_.blocks.size());
+        for (ir::BlockId bi = 0; bi < nb; ++bi) {
+            bool checked = false, ok = false;
+            for (ir::ValueId v : f_.blocks[bi].insts) {
+                const ir::Inst& I = f_[v];
+                std::int64_t op = -1, site = -1;
+                if (I.op != Op::Call || static_cast<BuiltinFn>(I.imm) != BuiltinFn::ColorCall || inPrologue[v]) continue;
+                if (!constInt(I.operands[1], op) || op != std::int64_t(ColorOp::Transform) || !constInt(I.operands[2], site)) continue;
+                if (!checked) {
+                    checked = true;
+                    // Not in a loop, and no path from the start to an end around it.
+                    ok = !reachable(bi, nb)[bi];
+                    if (ok && bi != 0) {
+                        std::vector<bool> around = reachable(0, bi);
+                        for (ir::BlockId k = 0; k < nb && ok; ++k)
+                            if (around[k] && k != bi && f_[f_.blocks[k].insts.back()].op == Op::Ret) ok = false;
+                        if (f_[f_.blocks[0].insts.back()].op == Op::Ret) ok = false;
+                    }
+                }
+                if (ok) splits_.push_back(Split{v, bi, static_cast<std::int32_t>(site), {}, 0});
+            }
+        }
+        // Blocks are in RPO and the split blocks lie on every path, so this is their order.
+        while (!splits_.empty()) {
+            segments(inPrologue);
+            std::size_t worst = splits_.size();
+            for (std::size_t k = 0; k < splits_.size(); ++k)
+                if (splits_[k].slots > kMaxLiveSlots) worst = k;
+            if (worst == splits_.size()) return;
+            splits_.erase(splits_.begin() + static_cast<std::ptrdiff_t>(worst));  // too much to carry: per pixel
+        }
+    }
+
+    void segments(const std::vector<bool>& inPrologue) {
+        const std::size_t nb = f_.blocks.size();
+        blockSeg_.assign(nb, 0);
+        instSeg_.assign(f_.insts.size(), 0);
+        for (const Split& sp : splits_) {
+            const std::vector<bool> after = reachable(sp.block, static_cast<ir::BlockId>(nb));
+            for (std::size_t bi = 0; bi < nb; ++bi)
+                if (after[bi] && bi != sp.block) ++blockSeg_[bi];
+        }
+        for (std::size_t bi = 0; bi < nb; ++bi) {
+            int seg = blockSeg_[bi];
+            for (ir::ValueId v : f_.blocks[bi].insts) {
+                if (seg < int(splits_.size()) && splits_[static_cast<std::size_t>(seg)].call == v) ++seg;  // runs in the next one
+                instSeg_[v] = seg;
+            }
+        }
+        for (std::size_t k = 0; k < splits_.size(); ++k) {
+            Split& sp = splits_[k];
+            if (instSeg_[sp.call] != int(k) + 1) throw std::logic_error("JIT: colour splits out of order");
+            std::vector<bool> live(f_.insts.size(), false);
+            sp.lives.clear();
+            sp.slots = 0;
+            for (std::size_t bi = 0; bi < nb; ++bi)
+                for (ir::ValueId u : f_.blocks[bi].insts) {
+                    if (instSeg_[u] <= int(k)) continue;
+                    for (ir::ValueId o : f_[u].operands) {
+                        if (live[o] || inPrologue[o] || instSeg_[o] > int(k)) continue;
+                        if (const auto h = hoistedAt_.find(o); h != hoistedAt_.end() && !h->second.root) continue;
+                        live[o] = true;
+                        sp.lives.push_back(o);
+                        sp.slots += f_[o].type.components();
+                    }
+                }
+        }
+    }
+
+    // Emits the IR instructions of segment `seg` (blocks starting in it, and the rest of the
+    // split block it resumes), then fills in the phis of the blocks starting in it.
+    void emitSegment(int seg, const std::vector<bool>& inPrologue, llvm::BasicBlock* resume, llvm::Value* liveBuf,
+                     llvm::Value* const* rgbBuf) {
+        const int S = static_cast<int>(splits_.size());
+        for (ir::BlockId bi = 0; bi < f_.blocks.size(); ++bi) {
+            const bool starts = blockSeg_[bi] == seg;
+            const bool resumes = seg > 0 && splits_[static_cast<std::size_t>(seg - 1)].block == bi;
+            if (!starts && !resumes) continue;
+            if (starts) {
+                b.SetInsertPoint(bb_[bi]);
+                for (ir::ValueId v : f_.blocks[bi].insts) {
+                    const ir::Inst& I = f_[v];
+                    if (I.op != Op::Phi) continue;
+                    std::vector<llvm::Value*> comps;
+                    for (int c = 0; c < I.type.components(); ++c)
+                        comps.push_back(b.CreatePHI(scalarType(I.type.scalar), static_cast<unsigned>(I.operands.size())));
+                    vals_[v] = std::move(comps);
+                }
+            } else {
+                b.SetInsertPoint(resume);
+            }
+            for (ir::ValueId v : f_.blocks[bi].insts) {
+                const ir::Inst& I = f_[v];
+                if (seg < S && splits_[static_cast<std::size_t>(seg)].call == v) {
+                    storeSplit(splits_[static_cast<std::size_t>(seg)], liveBuf, rgbBuf);
+                    break;
+                }
+                if (instSeg_[v] != seg || I.op == Op::Phi || inPrologue[v]) continue;
+                if (seg > 0 && splits_[static_cast<std::size_t>(seg - 1)].call == v) continue;  // loaded at the resume
+                if (const auto h = hoistedAt_.find(v); h != hoistedAt_.end()) {
+                    if (h->second.root) vals_[v] = loadHoisted(v, h->second);
+                    continue;
+                }
+                if (ir::isTerminator(I.op)) {
+                    endBB_[bi] = b.GetInsertBlock();
+                    terminator(I);
+                } else {
+                    vals_[v] = emit(I);
+                }
+            }
+        }
+        for (ir::BlockId bi = 0; bi < f_.blocks.size(); ++bi) {
+            if (blockSeg_[bi] != seg) continue;
+            for (ir::ValueId v : f_.blocks[bi].insts) {
+                const ir::Inst& I = f_[v];
+                if (I.op != Op::Phi) continue;
+                for (std::size_t p = 0; p < I.operands.size(); ++p)
+                    for (std::size_t c = 0; c < vals_[v].size(); ++c)
+                        llvm::cast<llvm::PHINode>(vals_[v][c])->addIncoming(vals_[I.operands[p]][c], endBB_[f_.blocks[bi].preds[p]]);
+            }
+        }
+    }
+
+    llvm::Value* liveSlot(llvm::Value* liveBuf, int slot, llvm::Value* index, llvm::Type* t) {
+        llvm::Value* i = b.CreateAdd(b.getInt64(std::int64_t(slot) * kChunk), index);
+        return b.CreateBitCast(b.CreateInBoundsGEP(i64, b.CreateBitCast(liveBuf, ptrTo(i64)), i), ptrTo(t));
+    }
+    llvm::Value* rgbSlot(llvm::Value* buf, llvm::Value* index) {
+        return b.CreateInBoundsGEP(f32, b.CreateBitCast(buf, ptrTo(f32)), index);
+    }
+
+    // At the call, in its segment: the colour and the lives to the buffers, then the next pixel.
+    void storeSplit(const Split& sp, llvm::Value* liveBuf, llvm::Value* const* rgbBuf) {
+        llvm::Value* index = b.CreateSub(col_, ccol_);  // the pixel within the chunk
+        int slot = 0;
+        for (ir::ValueId v : sp.lives)
+            for (llvm::Value* c : vals_[v]) b.CreateStore(c, liveSlot(liveBuf, slot++, index, c->getType()));
+        const Comps& c = operand(f_[sp.call], 0);
+        for (int k = 0; k < 3; ++k) {
+            llvm::Value* x = c[static_cast<std::size_t>(k)];
+            if (x->getType() == f64) x = b.CreateFPTrunc(x, f32);
+            b.CreateStore(x, rgbSlot(rgbBuf[k], index));
+        }
+        b.CreateBr(xLatch_);
+    }
+
+    // At the start of the next segment: the lives and the converted colour back. A double colour
+    // is converted only when colorCallD would (a processor and colorApply), else it stays as it was.
+    void loadSplit(const Split& sp, llvm::Value* liveBuf, llvm::Value* const* rgbBuf) {
+        llvm::Value* index = b.CreateSub(col_, ccol_);
+        int slot = 0;
+        for (ir::ValueId v : sp.lives) {
+            Comps loaded;
+            for (llvm::Value* c : vals_[v]) loaded.push_back(b.CreateLoad(c->getType(), liveSlot(liveBuf, slot++, index, c->getType())));
+            vals_[v] = std::move(loaded);
+        }
+        const ir::Inst& I = f_[sp.call];
+        const Comps& c = operand(I, 0);
+        Comps r = c;
+        llvm::Value* applies = nullptr;
+        if (c[0]->getType() == f64) {
+            llvm::Value* procs = field(bytePtr, args_, off::colorProcs);
+            llvm::Value* hasProcs = b.CreateICmpNE(b.CreatePtrToInt(procs, i64), b.getInt64(0));
+            // No table: read element 0 of the zero block (null) instead.
+            llvm::Value* table = b.CreateSelect(hasProcs, procs, zeros());
+            llvm::Value* proc = element(bytePtr, table, b.CreateSelect(hasProcs, b.getInt64(sp.site), b.getInt64(0)));
+            llvm::Value* apply = field(bytePtr, args_, off::colorApply);
+            applies = b.CreateAnd(b.CreateICmpNE(b.CreatePtrToInt(proc, i64), b.getInt64(0)),
+                                  b.CreateICmpNE(b.CreatePtrToInt(apply, i64), b.getInt64(0)));
+        }
+        for (int k = 0; k < 3; ++k) {
+            llvm::Value* x = b.CreateLoad(f32, rgbSlot(rgbBuf[k], index));
+            if (applies) x = b.CreateSelect(applies, b.CreateFPExt(x, f64), c[static_cast<std::size_t>(k)]);
+            r[static_cast<std::size_t>(k)] = x;
+        }
+        vals_[sp.call] = std::move(r);
+    }
+
+    // The pixel loops with splits: for y { for chunks of kChunk pixels { segment 0 for its pixels;
+    // colorRowsF; segment 1; ... } }.
+    void runSplit(llvm::BasicBlock* yHead, llvm::BasicBlock* yLatch, llvm::BasicBlock* exit, llvm::BasicBlock* before, llvm::Value* col0,
+                  const std::vector<bool>& inPrologue) {
+        const int S = static_cast<int>(splits_.size());
+        int slots = 1;
+        for (const Split& sp : splits_) slots = std::max(slots, sp.slots);
+        llvm::Value* liveBuf;
+        llvm::Value* rgbBuf[3];
+        {
+            llvm::IRBuilder<> eb(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+            liveBuf = eb.CreateAlloca(llvm::ArrayType::get(i64, static_cast<std::uint64_t>(slots) * kChunk));
+            for (llvm::Value*& r : rgbBuf) r = eb.CreateAlloca(llvm::ArrayType::get(f32, kChunk));
+        }
+        auto* rowsTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, ptrTo(f32), ptrTo(f32), ptrTo(f32), i64}, false);
+        llvm::Value* rows = b.CreateIntToPtr(b.getInt64(static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(&colorRowsF))), ptrTo(rowsTy));
+
+        b.SetInsertPoint(yHead);
+        y_ = b.CreatePHI(i32, 2, "y");
+        y_->addIncoming(y1_, before);
+        rowOff_ = b.CreateMul(b.CreateSExt(b.CreateSDiv(b.CreateSub(y_, outY1_), step_), i64), outStride_);
+        auto* chunkHead = llvm::BasicBlock::Create(C, "c.head", fn_);
+        auto* chunkBody = llvm::BasicBlock::Create(C, "c.body", fn_);
+        auto* chunkLatch = llvm::BasicBlock::Create(C, "c.latch", fn_);
+        b.CreateCondBr(b.CreateICmpSLT(y_, y2_), chunkHead, exit);
+        b.SetInsertPoint(chunkHead);
+        llvm::PHINode* cx = b.CreatePHI(i32, 2, "cx");
+        cx->addIncoming(x1_, yHead);
+        llvm::PHINode* ccol = b.CreatePHI(i64, 2, "ccol");
+        ccol->addIncoming(col0, yHead);
+        ccol_ = ccol;
+        b.CreateCondBr(b.CreateICmpSLT(cx, x2_), chunkBody, yLatch);
+        b.SetInsertPoint(chunkBody);
+        // The chunk's end: min(cx + kChunk * step, x2), without overflowing.
+        llvm::Value* span = b.CreateMul(step_, b.getInt32(kChunk));
+        llvm::Value* xe = b.CreateSelect(b.CreateICmpSGT(b.CreateSub(x2_, cx), span), b.CreateAdd(cx, span), x2_);
+        for (int seg = 0; seg <= S; ++seg) {
+            auto* head = llvm::BasicBlock::Create(C, "s" + std::to_string(seg) + ".head", fn_);
+            auto* latch = llvm::BasicBlock::Create(C, "s" + std::to_string(seg) + ".latch", fn_);
+            auto* done = llvm::BasicBlock::Create(C, "s" + std::to_string(seg) + ".done", fn_);
+            llvm::BasicBlock* resume = seg == 0 ? bb_[0] : llvm::BasicBlock::Create(C, "s" + std::to_string(seg) + ".resume", fn_);
+            llvm::BasicBlock* into = b.GetInsertBlock();
+            b.CreateBr(head);
+            b.SetInsertPoint(head);
+            x_ = b.CreatePHI(i32, 2, "x");
+            x_->addIncoming(cx, into);
+            col_ = b.CreatePHI(i64, 2, "col");
+            col_->addIncoming(ccol, into);
+            b.CreateCondBr(b.CreateICmpSLT(x_, xe), resume, done);
+            xLatch_ = latch;
+            if (seg > 0) {
+                b.SetInsertPoint(resume);
+                loadSplit(splits_[static_cast<std::size_t>(seg - 1)], liveBuf, rgbBuf);
+                resume = b.GetInsertBlock();
+            }
+            emitSegment(seg, inPrologue, resume, liveBuf, rgbBuf);
+            b.SetInsertPoint(latch);
+            x_->addIncoming(b.CreateNSWAdd(x_, step_), latch);
+            col_->addIncoming(b.CreateNSWAdd(col_, b.getInt64(1)), latch);
+            b.CreateBr(head);
+            b.SetInsertPoint(done);
+            if (seg < S) {
+                llvm::Value* n = b.CreateSub(col_, ccol);
+                auto ptr = [&](llvm::Value* buf) { return b.CreateBitCast(buf, ptrTo(f32)); };
+                b.CreateCall(rowsTy, rows, {b.CreateBitCast(args_, bytePtr), b.getInt32(splits_[static_cast<std::size_t>(seg)].site),
+                                            ptr(rgbBuf[0]), ptr(rgbBuf[1]), ptr(rgbBuf[2]), n});
+            }
+        }
+        b.CreateBr(chunkLatch);
+        b.SetInsertPoint(chunkLatch);
+        cx->addIncoming(xe, chunkLatch);
+        ccol->addIncoming(b.CreateAdd(ccol, b.getInt64(kChunk)), chunkLatch);
+        b.CreateBr(chunkHead);
+        b.SetInsertPoint(yLatch);
+        y_->addIncoming(b.CreateAdd(y_, step_), yLatch);
+        b.CreateBr(yHead);
+        b.SetInsertPoint(exit);
+        b.CreateRetVoid();
     }
 
     // ---- hoisting (ir::HoistedLoop) ---------------------------------------------------------
