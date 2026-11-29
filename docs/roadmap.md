@@ -76,9 +76,13 @@ work started.
    (the same bits, no measurable cost); renders from Python run on a worker while the caller
    checks for Ctrl+C and the app's Cancel every 20 ms, so they stop mid-frame, and the app stays
    live during them.
-7. Zoomed-out neighbourhood reads: a blur under a zoomed-out viewer still renders its input at full
-   resolution. Needs a decision first: a proxy changes the pixels (today every viewer pixel is
-   exact).
+7. Closed 2026-11-29 (the user's choice: keep exact). Zoomed-out neighbourhood reads: a blur under
+   a zoomed-out viewer still renders its input at full resolution (4K, 9x9 blur, fitted 1:4:
+   ~42 ms per edit). A proxy (inputs on the coarse grid, offsets in sample units) would be fast
+   but change the pixels and the look (a blur 4x wider without per-script scaling); exact sparse
+   inputs (only the footprints' pixels) gain only when a footprint is smaller than the step
+   (3x3 at 1:8: ~14% of the input; a 9x9 at 1:4 needs nearly all). Revisit if zoomed-out
+   neighbourhood work becomes the bottleneck.
 8. Then the rest, in no fixed order (the sections below): undo marking the scene unmodified,
    Python completion and callbacks, viewer tools, curve editor, language additions.
 
@@ -126,8 +130,7 @@ The sections below hold everything open, in no fixed order.
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
   its own pixel render sampled too (4K fitted, a grade edited under a look: 121 -> 23 ms).
-  Later: neighbourhood reads through a sampled input (a blur under a zoomed-out viewer still
-  renders its input at full resolution; a proxy would change the pixels). Done 2026-11-28: cached
+  Neighbourhood reads through a sampled input: kept exact (step 7, 2026-11-29). Done 2026-11-28: cached
   tiles of samples (a node edited under a pointwise chain: 4K 22 -> 13 ms).
 - Done 2026-11-27: per-frame hoisting (uniform work in loops over a uniform counter computed
   once per call into a table: `rotation(rot@(f))` in a 21-frame loop 381 -> 18.8 ms at 1080p).
