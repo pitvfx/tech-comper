@@ -208,28 +208,31 @@ TEST_CASE("Translate 2K: gather vs scatter, bilinear vs cubic", "[!benchmark][re
     tc::graph::Graph g;
     const tc::core::Box2i full{0, 0, 2048, 1080};
     auto& src = g.create<tc::fixtures::Constant>(full, std::array{0.5f, 0.25f, 0.125f, 1.0f});
-    tc::render::TileCache cache(4ull << 30);
-    tc::render::Evaluator ev(cache);
-    const tc::graph::RenderContext ctx{1.0};
-    (void)ev.readRegion(&src, ctx, full);
     int generation = 0;
-    for (const char* filter : {"bilinear", "cubic"}) {
-        auto& gather = g.create<tc::nodes::Expression>();
-        gather.setInput("A", &src);
-        gather.setSource(std::string("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
-                                     "out = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, ") + filter + ");");
-        auto& scatter = g.create<tc::nodes::Expression>();
-        scatter.setInput("A", &src);
-        scatter.setMode(tc::nodes::Expression::Mode::Additive);
-        scatter.setSource(std::string("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
-                                      "write(float(x) + 0.5 + pos.x, float(y) + 0.5 + pos.y, in, 1.0, ") + filter + ");");
-        BENCHMARK(std::string("gather, ") + filter + ", all threads") {
-            gather.setParam("generation", {double(++generation)});
-            return ev.readRegion(&gather, ctx, full).byteSize();
-        };
-        BENCHMARK(std::string("scatter, ") + filter + ", all threads") {
-            scatter.setParam("generation", {double(++generation)});
-            return ev.readRegion(&scatter, ctx, full).byteSize();
-        };
+    for (const int threads : {0, 1}) {
+        tc::render::TileCache cache(4ull << 30);
+        tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
+        const tc::graph::RenderContext ctx{1.0};
+        (void)ev.readRegion(&src, ctx, full);
+        const std::string label = threads == 0 ? ", all threads" : ", 1 thread";
+        for (const char* filter : {"bilinear", "cubic"}) {
+            auto& gather = g.create<tc::nodes::Expression>();
+            gather.setInput("A", &src);
+            gather.setSource(std::string("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
+                                         "out = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, ") + filter + ");");
+            auto& scatter = g.create<tc::nodes::Expression>();
+            scatter.setInput("A", &src);
+            scatter.setMode(tc::nodes::Expression::Mode::Additive);
+            scatter.setSource(std::string("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
+                                          "write(float(x) + 0.5 + pos.x, float(y) + 0.5 + pos.y, in, 1.0, ") + filter + ");");
+            BENCHMARK(std::string("gather, ") + filter + label) {
+                gather.setParam("generation", {double(++generation)});
+                return ev.readRegion(&gather, ctx, full).byteSize();
+            };
+            BENCHMARK(std::string("scatter, ") + filter + label) {
+                scatter.setParam("generation", {double(++generation)});
+                return ev.readRegion(&scatter, ctx, full).byteSize();
+            };
+        }
     }
 }

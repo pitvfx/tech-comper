@@ -890,11 +890,16 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     const std::size_t w = static_cast<std::size_t>(box.width());
     const std::size_t n = static_cast<std::size_t>(box.area());
     const bool depth = program_->splatUsesDepth;
-    std::unique_ptr<double[]> acc(new double[n * (nch + 1)]);
+    // Planes np apart, not n: image areas are often multiples of 512 pixels, so n doubles is a
+    // multiple of 4 KB and every pixel's read-modify-writes of the channels and the weight shared
+    // their low 12 address bits (4K aliasing: false store-to-load dependencies, cache-set
+    // conflicts). 2026-11-29, 2K translate scatter on 1 thread: 1170 -> 123 ms.
+    const std::size_t np = n + 72;
+    std::unique_ptr<double[]> acc(new double[np * (nch + 1)]);
     std::unique_ptr<double[]> zNear(depth ? new double[n] : nullptr);
     forRows([&](int y1, int y2) {
         const std::size_t a = static_cast<std::size_t>(y1 - box.y1) * w, e = static_cast<std::size_t>(y2 - box.y1) * w;
-        for (std::size_t c = 0; c <= nch; ++c) std::fill(acc.get() + c * n + a, acc.get() + c * n + e, 0.0);
+        for (std::size_t c = 0; c <= nch; ++c) std::fill(acc.get() + c * np + a, acc.get() + c * np + e, 0.0);
     });
     // The pass channels' copies, rows in parallel (0 where the source view has no such channel).
     if (!pass.empty() && sn > 0) {
@@ -914,8 +919,8 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     target.box = box;
     target.stride = box.width();
     target.numValues = static_cast<int>(values.size());
-    for (std::size_t c = 0; c < nch; ++c) target.planes.push_back(acc.get() + c * n);
-    target.weight = acc.get() + nch * n;
+    for (std::size_t c = 0; c < nch; ++c) target.planes.push_back(acc.get() + c * np);
+    target.weight = acc.get() + nch * np;
     for (std::size_t k = 0; k < pass.size(); ++k) target.passPlanes.push_back(passBuf.get() + k * sn);
     target.passBox = source;
     target.passStride = source.width();

@@ -358,73 +358,100 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
         none.passPlanes = target.passPlanes;
         none.passBox = target.passBox;
         none.passStride = target.passStride;
-        for (int pass = program.splatUsesDepth ? 0 : 1; pass <= 1; ++pass)
-            for (int cy = box.y1; cy < box.y2; cy += kSplatChunkRows) {
-                const int cy2 = std::min(cy + kSplatChunkRows, box.y2);
-                const int numBands = (cy2 - cy + kSplatBandRows - 1) / kSplatBandRows;
-                std::vector<Band> bands(static_cast<std::size_t>(numBands));
-                parallel(numBands, [&](int bi) {
-                    Band& band = bands[static_cast<std::size_t>(bi)];
-                    const int y1 = cy + bi * kSplatBandRows;
-                    KernelCall call(program.interp.samples, program.interp.uniforms, ctx,
-                                    core::Box2i{box.x1, y1, box.x2, std::min(y1 + kSplatBandRows, cy2)}, {}, nullptr, &none);
-                    call.setSplatPass(pass);
-                    band.rec.target = target.box;
-                    band.rec.binSize = kSplatBin;
-                    band.rec.gx1 = gx1;
-                    band.rec.gy1 = gy1;
-                    band.rec.binsX = tilesX;
-                    band.rec.binCounts.assign(static_cast<std::size_t>(numTiles), 0);
-                    band.rec.records.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows);
-                    if (target.planes.size() > 4)
-                        band.rec.values.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows * target.planes.size());
-                    call.setRecorder(&band.rec);
-                    runCall(call);
-                    // Counting sort of the records into bins (stable: record order kept per bin); the
-                    // recorder already counted each bin.
-                    const std::vector<SplatRecord>& recs = band.rec.records;
-                    band.binStart.assign(static_cast<std::size_t>(numTiles) + 1, 0);
-                    for (int t = 0; t < numTiles; ++t)
-                        band.binStart[static_cast<std::size_t>(t) + 1] = band.binStart[static_cast<std::size_t>(t)] + band.rec.binCounts[static_cast<std::size_t>(t)];
-                    band.index.resize(band.binStart.back());
-                    std::vector<std::uint32_t> fill(band.binStart.begin(), band.binStart.end() - 1);
-                    for (std::size_t i = 0; i < recs.size(); ++i) {
-                        const SplatRecord& r = recs[i];
-                        for (int by = r.by1; by <= r.by2; ++by)
-                            for (int bx = r.bx1; bx <= r.bx2; ++bx) band.index[fill[static_cast<std::size_t>(by * tilesX + bx)]++] = static_cast<std::uint32_t>(i);
-                    }
-                });
-                parallel(numTiles, [&](int t) {
-                    const int tx = gx1 + t % tilesX, ty = gy1 + t / tilesX;
-                    const core::Box2i tile =
-                        core::Box2i{tx * kSplatBin, ty * kSplatBin, (tx + 1) * kSplatBin, (ty + 1) * kSplatBin}.intersect(target.box);
-                    // The target as seen from this tile: taps outside it are dropped.
-                    KernelArgs a{};
-                    const std::int64_t origin =
-                        std::int64_t(tile.y1 - target.box.y1) * target.stride + (tile.x1 - target.box.x1);
-                    std::vector<double*> planes(target.planes.size());
-                    for (std::size_t c = 0; c < planes.size(); ++c) planes[c] = target.planes[c] + origin;
-                    a.accum = planes.data();
-                    a.weightAcc = target.weight + origin;
-                    a.numValues = target.numValues;
-                    a.numPass = static_cast<std::int32_t>(target.passPlanes.size());
-                    a.accStride = target.stride;
-                    a.accX1 = tile.x1;
-                    a.accY1 = tile.y1;
-                    a.accX2 = tile.x2;
-                    a.accY2 = tile.y2;
-                    a.zNear = target.zNear ? target.zNear + origin : nullptr;
-                    a.depthTolerance = target.depthTolerance;
-                    a.splatPass = pass;
-                    const std::size_t nch = target.planes.size();
-                    for (const Band& band : bands)
-                        for (std::uint32_t k = band.binStart[static_cast<std::size_t>(t)]; k < band.binStart[static_cast<std::size_t>(t) + 1]; ++k) {
-                            const std::uint32_t i = band.index[k];
-                            const SplatRecord& r = band.rec.records[i];
-                            replaySplat(&a, r, nch <= 4 ? r.value : band.rec.values.data() + std::size_t(i) * nch);
-                        }
+        // Two sets of bands, reused by every chunk (fresh buffers per chunk cost ~40 MB of page
+        // faults): chunk k + 1 records into one while chunk k replays from the other, in one
+        // parallel loop (2026-11-29: the barrier between the phases left threads idle). Replays
+        // still run chunk after chunk, so every accumulator sees its writes in source order.
+        const int maxBands = (kSplatChunkRows + kSplatBandRows - 1) / kSplatBandRows;
+        std::vector<Band> sets[2] = {std::vector<Band>(std::size_t(maxBands)), std::vector<Band>(std::size_t(maxBands))};
+        const int numChunks = (box.height() + kSplatChunkRows - 1) / kSplatChunkRows;
+        auto bandsOf = [&](int chunk) {
+            const int cy = box.y1 + chunk * kSplatChunkRows, cy2 = std::min(cy + kSplatChunkRows, box.y2);
+            return (cy2 - cy + kSplatBandRows - 1) / kSplatBandRows;
+        };
+        auto record = [&](int pass, int chunk, int bi) {
+            Band& band = sets[chunk & 1][static_cast<std::size_t>(bi)];
+            const int cy = box.y1 + chunk * kSplatChunkRows, cy2 = std::min(cy + kSplatChunkRows, box.y2);
+            const int y1 = cy + bi * kSplatBandRows;
+            KernelCall call(program.interp.samples, program.interp.uniforms, ctx,
+                            core::Box2i{box.x1, y1, box.x2, std::min(y1 + kSplatBandRows, cy2)}, {}, nullptr, &none);
+            call.setSplatPass(pass);
+            band.rec.target = target.box;
+            band.rec.binSize = kSplatBin;
+            band.rec.gx1 = gx1;
+            band.rec.gy1 = gy1;
+            band.rec.binsX = tilesX;
+            band.rec.binCounts.assign(static_cast<std::size_t>(numTiles), 0);
+            band.rec.records.clear();
+            band.rec.values.clear();
+            band.rec.records.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows);
+            if (target.planes.size() > 4)
+                band.rec.values.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows * target.planes.size());
+            call.setRecorder(&band.rec);
+            runCall(call);
+            // Counting sort of the records into bins (stable: record order kept per bin); the
+            // recorder already counted each bin.
+            const std::vector<SplatRecord>& recs = band.rec.records;
+            band.binStart.assign(static_cast<std::size_t>(numTiles) + 1, 0);
+            for (int t = 0; t < numTiles; ++t)
+                band.binStart[static_cast<std::size_t>(t) + 1] = band.binStart[static_cast<std::size_t>(t)] + band.rec.binCounts[static_cast<std::size_t>(t)];
+            band.index.resize(band.binStart.back());
+            std::vector<std::uint32_t> fill(band.binStart.begin(), band.binStart.end() - 1);
+            for (std::size_t i = 0; i < recs.size(); ++i) {
+                const SplatRecord& r = recs[i];
+                for (int by = r.by1; by <= r.by2; ++by)
+                    for (int bx = r.bx1; bx <= r.bx2; ++bx) band.index[fill[static_cast<std::size_t>(by * tilesX + bx)]++] = static_cast<std::uint32_t>(i);
+            }
+        };
+        auto replay = [&](int pass, int chunk, int t) {
+            const std::vector<Band>& bands = sets[chunk & 1];
+            const int numBands = bandsOf(chunk);
+            // Bins this chunk doesn't touch: nothing to do (no KernelArgs to set up).
+            bool any = false;
+            for (int bi = 0; bi < numBands && !any; ++bi) {
+                const Band& band = bands[static_cast<std::size_t>(bi)];
+                any = band.binStart[static_cast<std::size_t>(t)] != band.binStart[static_cast<std::size_t>(t) + 1];
+            }
+            if (!any) return;
+            const int tx = gx1 + t % tilesX, ty = gy1 + t / tilesX;
+            const core::Box2i tile = core::Box2i{tx * kSplatBin, ty * kSplatBin, (tx + 1) * kSplatBin, (ty + 1) * kSplatBin}.intersect(target.box);
+            // The target as seen from this tile: taps outside it are dropped.
+            KernelArgs a{};
+            const std::int64_t origin = std::int64_t(tile.y1 - target.box.y1) * target.stride + (tile.x1 - target.box.x1);
+            double* planes[kMaxSplatChannels];
+            for (std::size_t c = 0; c < target.planes.size(); ++c) planes[c] = target.planes[c] + origin;
+            a.accum = planes;
+            a.weightAcc = target.weight + origin;
+            a.numValues = target.numValues;
+            a.numPass = static_cast<std::int32_t>(target.passPlanes.size());
+            a.accStride = target.stride;
+            a.accX1 = tile.x1;
+            a.accY1 = tile.y1;
+            a.accX2 = tile.x2;
+            a.accY2 = tile.y2;
+            a.zNear = target.zNear ? target.zNear + origin : nullptr;
+            a.depthTolerance = target.depthTolerance;
+            a.splatPass = pass;
+            const std::size_t nch = target.planes.size();
+            for (int bi = 0; bi < numBands; ++bi) {
+                const Band& band = bands[static_cast<std::size_t>(bi)];
+                for (std::uint32_t k = band.binStart[static_cast<std::size_t>(t)]; k < band.binStart[static_cast<std::size_t>(t) + 1]; ++k) {
+                    const std::uint32_t i = band.index[k];
+                    const SplatRecord& r = band.rec.records[i];
+                    replaySplat(&a, r, nch <= 4 ? r.value : band.rec.values.data() + std::size_t(i) * nch);
+                }
+            }
+        };
+        for (int pass = program.splatUsesDepth ? 0 : 1; pass <= 1; ++pass) {
+            parallel(bandsOf(0), [&](int bi) { record(pass, 0, bi); });
+            for (int chunk = 0; chunk < numChunks; ++chunk) {
+                const int next = chunk + 1 < numChunks ? bandsOf(chunk + 1) : 0;
+                parallel(next + numTiles, [&](int i) {
+                    if (i < next) record(pass, chunk + 1, i);
+                    else replay(pass, chunk, i - next);
                 });
             }
+        }
         return;
     }
 

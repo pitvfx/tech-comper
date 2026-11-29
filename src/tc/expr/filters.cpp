@@ -128,7 +128,8 @@ void sampleFilteredT(const KernelArgs& a, std::int32_t site, std::int32_t input,
 
 // value: every channel's value (numValues + numPass). N > 0: exactly N channels (the common
 // counts, unrolled: a runtime count cost 7-13% on a 2K rgba scatter); N = 0: any count.
-template <int N, class T>
+// Taps > 0: the filter's tap count, known at compile time (unrolled loops); 0: any filter.
+template <int N, int Taps, class T>
 void splatIntoN(const KernelArgs& a, Filter filter, T px, T py, const double* value, double weight, bool hasDepth,
                 double z) {
     const int nch = N > 0 ? N : a.numValues + a.numPass;
@@ -142,7 +143,7 @@ void splatIntoN(const KernelArgs& a, Filter filter, T px, T py, const double* va
     T wx[kMaxFilterTaps], wy[kMaxFilterTaps];
     const std::int32_t ix0 = filterWeights(filter, px, wx);
     const std::int32_t iy0 = filterWeights(filter, py, wy);
-    const int taps = filterTaps(filter);
+    const int taps = Taps > 0 ? Taps : filterTaps(filter);
     for (int j = 0; j < taps; ++j) {
         const std::int32_t y = iy0 + j;
         if (y < a.accY1 || y >= a.accY2) continue;
@@ -166,14 +167,25 @@ void splatIntoN(const KernelArgs& a, Filter filter, T px, T py, const double* va
     }
 }
 
+template <int Taps, class T>
+void splatIntoTaps(const KernelArgs& a, Filter filter, T px, T py, const double* value, double weight, bool hasDepth,
+                   double z) {
+    switch (a.numValues + a.numPass) {
+    case 4: return splatIntoN<4, Taps>(a, filter, px, py, value, weight, hasDepth, z);
+    case 5: return splatIntoN<5, Taps>(a, filter, px, py, value, weight, hasDepth, z);
+    case 6: return splatIntoN<6, Taps>(a, filter, px, py, value, weight, hasDepth, z);
+    default: return splatIntoN<0, Taps>(a, filter, px, py, value, weight, hasDepth, z);
+    }
+}
+
 template <class T>
 void splatIntoT(const KernelArgs& a, Filter filter, T px, T py, const double* value, double weight, bool hasDepth,
                 double z) {
-    switch (a.numValues + a.numPass) {
-    case 4: return splatIntoN<4>(a, filter, px, py, value, weight, hasDepth, z);
-    case 5: return splatIntoN<5>(a, filter, px, py, value, weight, hasDepth, z);
-    case 6: return splatIntoN<6>(a, filter, px, py, value, weight, hasDepth, z);
-    default: return splatIntoN<0>(a, filter, px, py, value, weight, hasDepth, z);
+    switch (filterTaps(filter)) {
+    case 1: return splatIntoTaps<1>(a, filter, px, py, value, weight, hasDepth, z);
+    case 2: return splatIntoTaps<2>(a, filter, px, py, value, weight, hasDepth, z);
+    case 4: return splatIntoTaps<4>(a, filter, px, py, value, weight, hasDepth, z);
+    default: return splatIntoTaps<0>(a, filter, px, py, value, weight, hasDepth, z);
     }
 }
 
