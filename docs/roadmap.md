@@ -58,8 +58,11 @@ work started.
    3 frames in parallel while the last full render took under 25 ms; prefetch after an edit
    9.8 -> 8.1 ms per frame (1080p fitted, 3x3 blur and grade). Later: interactive playback of
    uncached frames rendering ahead in parallel too.
-3. Scatter speed: overlap one chunk's replay with the next chunk's recording, and record from JIT
-   code without the call (2K bilinear translate, 12 threads: scatter ~110 ms vs gather ~14 ms).
+3. Done 2026-11-29. Scatter speed: accumulator planes no longer 4K-aliased (padded apart),
+   record buffers reused, chunk k + 1 recording while chunk k replays, replay compiled per tap
+   count. 2K translate scatter: 1 thread bilinear 249 -> 138 ms, cubic 1213 -> 178 ms; 12 threads
+   118-129 -> 111 / 152 -> 133 ms. Later: record from JIT code without the call and compute the
+   weights while recording (threads gain little over the serial path now: 111 vs 138 ms).
 4. Vectorised math for float kernels: an own 8-wide sin/cos (0.86 ns vs libm's 3.0) for the sinc
    weights and noise, noise inlined in the JIT; then revisit the SPMD JIT for math-heavy kernels.
 5. Range analysis: loops whose counter changes in the body; a frame radius (`max` for frames);
@@ -129,8 +132,8 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-26: prefetch of the timeline range (display images as viewed); 2026-11-29 three
   frames per job for light comps. Later: prefetching tiles only so a pan or zoom after it is cheap too, a separate memory budget for
   prefetched frames.
-- Scatter: overlap one chunk's replay with the next chunk's recording; record from JIT code
-  without the call.
+- Scatter: overlap of record and replay done 2026-11-29 (with the 4K-aliasing fix). Later:
+  record from JIT code without the call.
 - SIMD (8-wide SPMD JIT): deferred; ~1.1x on read-heavy kernels. Revisit for math-heavy float
   kernels together with own vectorised math (own sin 8-wide 0.86 ns vs libm sinf 3.0 ns).
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
