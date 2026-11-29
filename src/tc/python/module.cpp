@@ -18,6 +18,8 @@
 #include <nanobind/stl/vector.h>
 
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <map>
 #include <cmath>
 #include <memory>
@@ -88,6 +90,47 @@ struct RenderScope {
     explicit RenderScope(GraphHandle& graph) : g(graph) { ++g.rendering; }
     ~RenderScope() { --g.rendering; }
 };
+
+// Runs job(cancel) on a worker thread while this one (holding the GIL between waits) checks
+// every 20 ms for Ctrl+C (PyErr_CheckSignals) and, inside the app, keeps it live and sees its
+// Cancel (App::poll). Either cancels the render mid-frame (it stops at its next checkpoint) and
+// raises KeyboardInterrupt (2026-11-29; before, renders ran to the end of the frame).
+template <class F>
+auto cancellable(F&& job) -> decltype(job(std::declval<const std::atomic<bool>&>())) {
+    using R = decltype(job(std::declval<const std::atomic<bool>&>()));
+    std::atomic<bool> cancel{false};
+    std::future<R> result = std::async(std::launch::async, [&] { return job(cancel); });
+    bool interrupted = false;
+    for (;;) {
+        std::future_status s;
+        {
+            nb::gil_scoped_release release;
+            s = result.wait_for(std::chrono::milliseconds(20));
+        }
+        if (s == std::future_status::ready) break;
+        if (interrupted) continue;
+        if (PyErr_CheckSignals() != 0) {  // KeyboardInterrupt (or another handler's error) is set
+            interrupted = true;
+        } else if (python::App* a = python::app(); a && a->poll()) {
+            PyErr_SetString(PyExc_KeyboardInterrupt, "cancelled");
+            interrupted = true;
+        }
+        if (interrupted) cancel = true;
+    }
+    if (interrupted) {
+        try {
+            (void)result.get();
+        } catch (const graph::RenderCancelled&) {
+        } catch (...) {
+        }
+        throw nb::python_error();
+    }
+    try {
+        return result.get();
+    } catch (const graph::RenderCancelled&) {
+        throw std::runtime_error("the render was cancelled");
+    }
+}
 
 class History {
 public:
@@ -747,8 +790,10 @@ NB_MODULE(tech_comper, m) {
                 if (channels)
                     for (const std::string& c : *channels) want.insert(c);
                 RenderScope scope(*node.g);
-                nb::gil_scoped_release release;
-                return Image{std::make_shared<image::ImageBuffer>(channels ? r.ev->readRegion(&n, ctx, roi, want) : r.ev->readRegion(&n, ctx, roi))};
+                return cancellable([&](const std::atomic<bool>& cancel) {
+                    const graph::RenderContext c{frame, &cancel};
+                    return Image{std::make_shared<image::ImageBuffer>(channels ? r.ev->readRegion(&n, c, roi, want) : r.ev->readRegion(&n, c, roi))};
+                });
             },
             "node"_a, "frame"_a = 1.0, "region"_a = nb::none(), "channels"_a = nb::none(),
             "The node's pixels at a frame (its bounds, or region (x1, y1, x2, y2)); channels: a list of names to render only those "
@@ -758,8 +803,7 @@ NB_MODULE(tech_comper, m) {
             [](Renderer& r, const NodeRef& node, double frame, int x, int y, const std::string& channel) {
                 graph::Node& n = node.node();
                 RenderScope scope(*node.g);
-                nb::gil_scoped_release release;
-                return r.ev->sample(n, graph::RenderContext{frame}, x, y, channel);
+                return cancellable([&](const std::atomic<bool>& cancel) { return r.ev->sample(n, graph::RenderContext{frame, &cancel}, x, y, channel); });
             },
             "node"_a, "frame"_a, "x"_a, "y"_a, "channel"_a = "rgba.red", "One pixel's value (0 outside the image)")
 #if defined(TC_HAVE_IO)
@@ -771,14 +815,9 @@ NB_MODULE(tech_comper, m) {
                 std::vector<std::string> written;
                 RenderScope scope(*w.g);
                 for (int f = first; f <= last; ++f) {
-                    std::string err;
-                    {
-                        nb::gil_scoped_release release;
-                        err = node.render(*r.ev, f);
-                    }
+                    const std::string err = cancellable([&](const std::atomic<bool>& cancel) { return node.render(*r.ev, f, &cancel); });
                     if (!err.empty()) throw std::runtime_error("frame " + std::to_string(f) + ": " + err);
                     written.push_back(io::resolveFramePath(node.path(), f));
-                    if (PyErr_CheckSignals() != 0) throw nb::python_error();  // Ctrl+C between frames
                 }
                 return written;
             },
@@ -795,11 +834,7 @@ NB_MODULE(tech_comper, m) {
                 o.compression = compression;
                 o.colorspace = colorspace ? *colorspace : io::autoWriteColorspace(path);
                 RenderScope scope(*node.g);
-                std::string err;
-                {
-                    nb::gil_scoped_release release;
-                    err = io::writeFrame(*r.ev, n, frame, path, o);
-                }
+                const std::string err = cancellable([&](const std::atomic<bool>& cancel) { return io::writeFrame(*r.ev, n, frame, path, o, &cancel); });
                 if (!err.empty()) throw std::runtime_error(err);
                 return io::resolveFramePath(path, frame);
             },

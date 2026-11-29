@@ -223,6 +223,25 @@ class RenderTest(unittest.TestCase):
         t.join()
         slow.set("k", 2.0)  # fine afterwards
 
+    def test_ctrl_c_stops_a_render_mid_frame(self):
+        # SIGINT while a heavy frame renders (on a worker; this thread checks every 20 ms): the
+        # render is cancelled and KeyboardInterrupt raised well before the frame would finish.
+        import signal
+        slow = self.g.expression("param float k = 1.0;\nfloat s = 0.0;\nfor (int i = 0; i < 20000; i++) s += sin(float(i + x));\nout = vec4(s * k);")
+        slow.format = (0, 0, 1920, 1080)  # ~15 s on 12 threads: only a mid-frame cancel returns in time
+        if not hasattr(signal, "SIGINT") or threading.current_thread() is not threading.main_thread():
+            self.skipTest("needs signals on the main thread")
+        timer = threading.Timer(0.1, lambda: os.kill(os.getpid(), signal.SIGINT))
+        t0 = time.time()
+        timer.start()
+        with self.assertRaises(KeyboardInterrupt):
+            self.r.render(slow, 1)
+        stopped = time.time() - t0
+        timer.join()
+        slow.set("k", 2.0)
+        self.r.render(slow, 1, region=(0, 0, 64, 64))  # usable afterwards
+        self.assertLess(stopped, 1.5)
+
 
 class SceneAndHistoryTest(unittest.TestCase):
     def test_scene_round_trip_keeps_ids_and_settings(self):

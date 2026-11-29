@@ -72,8 +72,10 @@ work started.
    frame window needed); filtered reads at NaN or infinite positions read NaN with every filter
    (impulse read a view-edge pixel); with many threads, few-tap reads outside loops skip windows
    that copy much more than they read (warps with `max 16`, 12 threads: bilinear 37.1 -> 33.6 ms).
-6. Responsiveness: cancel checks inside long single-thread scatters; cancelling renders from
-   Python (the Script Editor's bar, Ctrl+C mid-frame).
+6. Done 2026-11-29. Responsiveness: the one-thread scatter path stops between 256-row bands
+   (the same bits, no measurable cost); renders from Python run on a worker while the caller
+   checks for Ctrl+C and the app's Cancel every 20 ms, so they stop mid-frame, and the app stays
+   live during them.
 7. Zoomed-out neighbourhood reads: a blur under a zoomed-out viewer still renders its input at full
    resolution. Needs a decision first: a proxy changes the pixels (today every viewer pixel is
    exact).
@@ -121,7 +123,7 @@ The sections below hold everything open, in no fixed order.
   faster on 1 thread only); windows shared by a tile's strips (each 16-row strip copies its own
   margins: ~3.4x the pixels for a radius of 16; 64-row strips were slower, load balance).
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
-  needed). Later: cancel checks inside long single-thread scatters.
+  needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
   its own pixel render sampled too (4K fitted, a grade edited under a look: 121 -> 23 ms).
   Later: neighbourhood reads through a sampled input (a blur under a zoomed-out viewer still
@@ -171,9 +173,9 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-26: Python bindings (`tech_comper`, nanobind). Done 2026-11-27: Python inside
   the app (Script Editor dock, Script > Run file, startup script, tc.app); long scripts keep
   the app responsive with a Cancel bar, and tc.app.add_menu registers menu entries. Later
-  there: callbacks on graph events, completion in the Script Editor, cancelling C calls
-  (renders) from the bar. Later: type stubs
-  (`nanobind_add_stub`) for editors, cancelling a render from Python (Ctrl+C mid-frame),
+  there: callbacks on graph events, completion in the Script Editor (renders cancel from the bar
+  since 2026-11-29). Later: type stubs
+  (`nanobind_add_stub`) for editors,
   wheels/packaging, knob callbacks or custom nodes written in Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
   Done 2026-11-26: a baked 129^3 LUT for heavy display transforms (ACES 1.0 SDR at 960x540:

@@ -640,6 +640,13 @@ struct MainWindow::PythonBridge final : python::App {
         return w.addScriptMenu(path, shortcut, std::move(run));
     }
     bool removeMenu(const std::string& path) override { return w.removeScriptMenu(path); }
+    // During a render from a script: pump as the trace hook does, report Cancel.
+    bool poll() override {
+        const auto* control = static_cast<const PythonRuntime::Control*>(w.scriptControl_);
+        if (!control) return false;
+        if (control->pump) control->pump();
+        return w.scriptCancel_;
+    }
 };
 
 bool MainWindow::runPython(const QString& label, const std::function<bool(const void* control)>& body) {
@@ -662,7 +669,9 @@ bool MainWindow::runPython(const QString& label, const std::function<bool(const 
         QCoreApplication::processEvents();
     };
     history_->begin(label.toStdString());  // the whole run is one undo step
+    scriptControl_ = &control;
     const bool ok = body(&control);
+    scriptControl_ = nullptr;
     history_->end();
     scriptBar_->hide();
     scriptRunning_ = false;

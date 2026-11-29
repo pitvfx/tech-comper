@@ -27,6 +27,10 @@ public:
     virtual std::string addMenu(const std::string& path, const std::string& shortcut, std::function<bool()> run) = 0;
     // False if no script added that entry.
     virtual bool removeMenu(const std::string& path) = 0;
+    // Called about every 20 ms while a render from Python runs (with the GIL held): keeps the app
+    // live (processes its events) and returns true once the user cancelled the script, which
+    // cancels the render mid-frame.
+    virtual bool poll() { return false; }
 };
 
 // The app scripts run in (null: none: tc.app functions then raise). Call with the GIL held or

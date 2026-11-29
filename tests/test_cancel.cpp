@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <bit>
+#include <cstdint>
 #include <chrono>
 #include <filesystem>
 #include <random>
@@ -84,6 +86,43 @@ TEST_CASE("Cancelling stops gathers, sampled renders and scatters before they fi
     CHECK(cache.size() == 0);
     cancel = false;
     CHECK(ev.sample(scatter, ctx, 11, 3, "rgba.red") == 10.0f);
+}
+
+TEST_CASE("A one-thread scatter stops between bands of rows when cancelled, and gives the same bits after", "[render][cancel]") {
+    // The serial path runs the source in bands of kSplatChunkRows rows, checking the flag before each.
+    tc::graph::Graph g;
+    auto& src = g.create<tc::nodes::Expression>();
+    src.setFormat(Box2i{0, 0, 1024, 2048});  // 8 bands
+    REQUIRE(src.setSource("out = vec4(float(x % 7), float(y % 5), 0.5, 1.0);").empty());
+    auto& scatter = g.create<tc::nodes::Expression>();
+    REQUIRE(scatter.setSource("input A;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 200; ++i) a += vec4(sin(float(i + x)) * 1e-4);\n"
+                              "write(float(x) + 0.3, float(y) - 0.7, in + a);").empty());
+    REQUIRE(g.connect(scatter, 0, &src));
+    tc::render::TileCache cache(1ull << 30);
+    tc::render::Evaluator one(cache, {1}), all(cache);
+    (void)one.readRegion(&src, RenderContext{1.0}, Box2i{0, 0, 1024, 2048});
+    std::atomic<bool> cancel{false};
+    std::thread trip([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        cancel = true;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_THROWS_AS(one.readRegion(&scatter, RenderContext{1.0, &cancel}, Box2i{0, 0, 1024, 2048}), RenderCancelled);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    trip.join();
+    // A full render takes several bands' time; the cancel landed in the second band at the latest.
+    const auto t1 = std::chrono::steady_clock::now();
+    const auto serial = one.readRegion(&scatter, RenderContext{1.0}, Box2i{0, 0, 1024, 2048});
+    const double full = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    CHECK(ms < 30.0 + full / 2);
+    // Banded serial == threaded, bit for bit.
+    cache.clear();
+    const auto threaded = all.readRegion(&scatter, RenderContext{1.0}, Box2i{0, 0, 1024, 2048});
+    for (int c = 0; c < serial.channelCount(); ++c)
+        for (int y = 0; y < 2048; y += 7)
+            for (int x = 0; x < 1024; ++x)
+                if (std::bit_cast<std::uint32_t>(serial.at(c, x, y)) != std::bit_cast<std::uint32_t>(threaded.at(c, x, y)))
+                    FAIL("differs at " << x << "," << y);
 }
 
 TEST_CASE("RenderThread: the latest job wins, stop waits, errors don't stop the thread", "[render][cancel]") {
