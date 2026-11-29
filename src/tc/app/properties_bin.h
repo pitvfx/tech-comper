@@ -52,6 +52,8 @@ Q_SIGNALS:
     void renderRequested(tc::io::Write* write);
     // A panel opened, moved to the top or closed (the curve editor lists these nodes).
     void panelsChanged();
+    // A path row's Edit button in the node's panel (KnobsWidget::pathEditToggled).
+    void pathEditToggled(tc::graph::Node* node, const QString& knob, bool on);
 
 private:
     struct Entry {

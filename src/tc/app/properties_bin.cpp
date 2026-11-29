@@ -1,5 +1,7 @@
 #include "tc/app/properties_bin.h"
 
+#include "tc/app/knobs_widget.h"
+
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -85,6 +87,8 @@ PropertiesPanel* PropertiesBin::open(graph::Node* node) {
 #ifdef TC_HAVE_IO
     connect(panel, &PropertiesPanel::renderRequested, this, &PropertiesBin::renderRequested);
 #endif
+    connect(panel->knobs(), &KnobsWidget::pathEditToggled, this,
+            [this, node](const QString& knob, bool on) { Q_EMIT pathEditToggled(node, knob, on); });
     connect(arrow, &QToolButton::clicked, this, [this, node] { setCollapsed(node, !isCollapsed(node)); });
     connect(closeButton, &QToolButton::clicked, this, [this, node] { close(node); });
 

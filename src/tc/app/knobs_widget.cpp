@@ -120,7 +120,38 @@ void KnobsWidget::rebuild() {
         grid_->addWidget(row.key, r, 1, Qt::AlignVCenter);
 
         auto* editors = new QWidget;
-        if (h.arrayLength > 0) {
+        if (k.kind() == graph::KnobKind::Path) {
+            // A path: drawn and edited in the viewer (Edit), keyed as a whole with the key button.
+            auto* l = new QHBoxLayout(editors);
+            l->setContentsMargins(0, 0, 0, 0);
+            row.summary = new QLabel;
+            l->addWidget(row.summary);
+            auto* closed = new QCheckBox("Closed");
+            closed->setObjectName("pathClosed");
+            row.closed = closed;
+            l->addWidget(closed);
+            row.edit = new QToolButton;
+            row.edit->setObjectName("editPath");
+            row.edit->setText("Edit");
+            row.edit->setCheckable(true);
+            row.edit->setToolTip("Draw and edit this path in the viewer: click to add points (drag for handles), drag points and "
+                                 "handles, click the first point to close; Delete removes points, Esc stops");
+            l->addWidget(row.edit);
+            l->addStretch(1);
+            const std::string name = k.name();
+            QObject::connect(closed, &QCheckBox::toggled, this, [this, name](bool on) {
+                Row* rr = rowFor(QString::fromStdString(name));
+                if (!rr) return;
+                node_->aboutToChange();
+                rr->knob->setClosed(on);
+                node_->notifyChanged();
+            });
+            QObject::connect(row.edit, &QToolButton::toggled, this, [this, name](bool on) {
+                const QString n = QString::fromStdString(name);
+                if (on) setPathEditing(n);
+                else if (pathEditing_ == n) setPathEditing({});
+            });
+        } else if (h.arrayLength > 0) {
             auto* l = new QHBoxLayout(editors);
             l->setContentsMargins(0, 0, 0, 0);
             l->addWidget(new QLabel(QString("%1 x %2 (from key files or code)").arg(h.arrayLength).arg(QString::fromStdString(h.typeName))));
@@ -303,6 +334,19 @@ void KnobsWidget::rebuild() {
         rows_.push_back(row);
         ++r;
     }
+    // The path being edited: still checked if its row is there, else editing stops.
+    if (!pathEditing_.isEmpty()) {
+        const bool still = std::any_of(rows_.begin(), rows_.end(), [&](const Row& x) { return x.edit && QString::fromStdString(x.knob->name()) == pathEditing_; });
+        if (still) {
+            for (Row& x : rows_)
+                if (x.edit) {
+                    const QSignalBlocker block(x.edit);
+                    x.edit->setChecked(QString::fromStdString(x.knob->name()) == pathEditing_);
+                }
+        } else {
+            setPathEditing({});
+        }
+    }
     updateValues();
 }
 
@@ -313,9 +357,31 @@ bool KnobsWidget::onKey(const graph::Knob& k) const {
     return false;
 }
 
+void KnobsWidget::setPathEditing(const QString& knob) {
+    const QString before = pathEditing_;
+    pathEditing_ = knob;
+    for (Row& row : rows_)
+        if (row.edit) {
+            const QSignalBlocker block(row.edit);
+            row.edit->setChecked(QString::fromStdString(row.knob->name()) == knob);
+        }
+    if (!before.isEmpty() && before != knob) Q_EMIT pathEditToggled(before, false);
+    if (!knob.isEmpty() && before != knob) Q_EMIT pathEditToggled(knob, true);
+}
+
 void KnobsWidget::updateValues() {
     for (Row& row : rows_) {
         const graph::Knob& k = *row.knob;
+        if (row.summary) {
+            row.summary->setText(QString("%1 point%2").arg(k.pathPoints()).arg(k.pathPoints() == 1 ? "" : "s"));
+            if (auto* c = qobject_cast<QCheckBox*>(row.closed)) {
+                const QSignalBlocker block(c);
+                c->setChecked(k.closed());
+            }
+            const QString st = !k.animated() ? "constant" : onKey(k) ? "key" : "animated";
+            row.key->setStyleSheet(st == "key" ? "color: #6fd0e0;" : st == "animated" ? "color: #7f9be0;" : QString());
+            continue;
+        }
         if (row.display) {
             const QSignalBlocker b1(row.display), b2(row.view);
             const auto config = color::Config::current();
