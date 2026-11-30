@@ -150,5 +150,9 @@ void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, c
 // with its values (r.value, or its part of SplatRecorder::values).
 struct SplatRecord;
 void replaySplat(const KernelArgs* a, const SplatRecord& r, const double* value);
+// Records recs[idx[0 .. n)] replayed in that order, as replaySplat would one by one (their values:
+// r.value when nch <= 4, else values[i * nch ..] for record i). Runs of records with the same
+// filter, precision and depth flag go through one loop specialised for them.
+void replaySplats(const KernelArgs* a, const SplatRecord* recs, const std::uint32_t* idx, std::size_t n, const double* values, int nch);
 
 }  // namespace tc::expr
