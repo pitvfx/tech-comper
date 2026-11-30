@@ -135,10 +135,32 @@ void KnobsWidget::rebuild() {
             row.edit->setText("Edit");
             row.edit->setCheckable(true);
             row.edit->setToolTip("Draw and edit this path in the viewer: click to add points (drag for handles), drag points and "
-                                 "handles, click the first point to close; Delete removes points, Esc stops");
+                                 "handles, click the first point to close; Shift+drag selects in a box, Ctrl+A all, arrows nudge; two or more "
+                                 "selected points get a box to move, scale and rotate them; Delete removes points, Esc stops");
             l->addWidget(row.edit);
+            row.width = new QDoubleSpinBox;
+            row.width->setObjectName("pathWidth");
+            row.width->setRange(0.0, 1000.0);
+            row.width->setDecimals(3);
+            row.width->setSingleStep(0.1);
+            row.width->setToolTip("Width factor of the selected points (all without a selection): draw's width times this");
+            row.feather = new QDoubleSpinBox;
+            row.feather->setObjectName("pathFeather");
+            row.feather->setRange(-10000.0, 10000.0);
+            row.feather->setDecimals(2);
+            row.feather->setToolTip("Feather of the selected points (all without a selection), in pixels: fill fades out "
+                                    "over it (inward when negative)");
+            l->addWidget(new QLabel("W"));
+            l->addWidget(row.width);
+            l->addWidget(new QLabel("F"));
+            l->addWidget(row.feather);
             l->addStretch(1);
             const std::string name = k.name();
+            for (auto [box, comp] : {std::pair{row.width, 6}, std::pair{row.feather, 7}}) {
+                QObject::connect(box, &QDoubleSpinBox::editingFinished, this, [this, name, box = box, comp = comp] {
+                    if (Row* rr = rowFor(QString::fromStdString(name))) setPathPoints(*rr, comp, box->value());
+                });
+            }
             QObject::connect(closed, &QCheckBox::toggled, this, [this, name](bool on) {
                 Row* rr = rowFor(QString::fromStdString(name));
                 if (!rr) return;
@@ -369,6 +391,38 @@ void KnobsWidget::setPathEditing(const QString& knob) {
     if (!knob.isEmpty() && before != knob) Q_EMIT pathEditToggled(knob, true);
 }
 
+void KnobsWidget::setPathSelection(std::vector<int> points) {
+    pathSelection_ = std::move(points);
+    updateValues();
+}
+
+void KnobsWidget::setPathPoints(Row& row, int component, double v) {
+    graph::Knob& k = *row.knob;
+    const int n = k.pathPoints();
+    if (n == 0) return;
+    const bool editing = QString::fromStdString(k.name()) == pathEditing_;
+    std::vector<int> pts;
+    if (editing)
+        for (int i : pathSelection_)
+            if (i < n) pts.push_back(i);
+    if (pts.empty())
+        for (int i = 0; i < n; ++i) pts.push_back(i);
+    std::vector<double> values(std::size_t(k.components()));
+    k.values(frame_, values);
+    bool changed = false;
+    for (int i : pts) {
+        double& x = values[std::size_t(i) * graph::kPathComponents + std::size_t(component)];
+        changed |= x != v;
+        x = v;
+    }
+    if (!changed) return;
+    node_->aboutToChange();
+    if (k.animated()) k.setKeys(frame_, values);  // the whole shape keyed, as the viewer's edits
+    else k.setValues(values);
+    node_->notifyChanged();
+    updateValues();
+}
+
 void KnobsWidget::updateValues() {
     for (Row& row : rows_) {
         const graph::Knob& k = *row.knob;
@@ -380,6 +434,20 @@ void KnobsWidget::updateValues() {
             }
             const QString st = !k.animated() ? "constant" : onKey(k) ? "key" : "animated";
             row.key->setStyleSheet(st == "key" ? "color: #6fd0e0;" : st == "animated" ? "color: #7f9be0;" : QString());
+            // Width and feather: the first selected point's (the first point's without one).
+            int first = 0;
+            if (QString::fromStdString(k.name()) == pathEditing_)
+                for (int i : pathSelection_)
+                    if (i < k.pathPoints()) {
+                        first = i;
+                        break;
+                    }
+            const bool any = k.pathPoints() > 0;
+            for (auto [box, comp] : {std::pair{row.width, 6}, std::pair{row.feather, 7}}) {
+                const QSignalBlocker block(box);
+                box->setEnabled(any);
+                if (any && !box->hasFocus()) box->setValue(k.value(frame_, first * graph::kPathComponents + comp));
+            }
             continue;
         }
         if (row.display) {

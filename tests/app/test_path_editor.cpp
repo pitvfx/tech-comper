@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QApplication>
+#include <QDoubleSpinBox>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QToolButton>
@@ -44,8 +45,8 @@ void drag(QWidget* w, QPointF from, QPointF to, Qt::KeyboardModifiers mods = Qt:
     mouse(w, QEvent::MouseMove, to, mods);
     mouse(w, QEvent::MouseButtonRelease, to, mods);
 }
-void key(QWidget* w, int k) {
-    QKeyEvent e(QEvent::KeyPress, k, Qt::NoModifier);
+void key(QWidget* w, int k, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+    QKeyEvent e(QEvent::KeyPress, k, mods);
     QApplication::sendEvent(w, &e);
 }
 // Point i's component c at the frame.
@@ -200,4 +201,149 @@ TEST_CASE("Path editor in the window: the Edit button, one undo step per drag, E
     CHECK(v->pathEditor()->active());
     w.properties()->close(n);
     CHECK_FALSE(v->pathEditor()->active());
+}
+
+TEST_CASE("Path editor: box select, Ctrl+A, arrow nudges, the transform box moves, scales and rotates", "[app][path]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 300, 200});
+    REQUIRE(e.setSource("param path p;\nout = vec4(draw(p, 3.0));").empty());
+    // A square of four points, (100, 50) .. (200, 150), handles pointing out on point 0.
+    std::vector<double> pts = {100, 50, -10, 0, 10, 0, 1, 0, 200, 50, 0, 0, 0, 0, 1, 0,
+                               200, 150, 0, 0, 0, 0, 1, 0, 100, 150, 0, 0, 0, 0, 1, 0};
+    {
+        tc::graph::Knob& k = *e.knob("p");
+        for (int i = 0; i < 4; ++i) k.insertPathPoint(i, std::span<const double>(pts.data() + i * 8, 8));
+        k.setClosed(true);
+    }
+    ViewerWidget v(ev);
+    v.resize(600, 400);
+    v.setNode(&e);
+    settle(v);
+    v.setPathEdit(&e, "p");
+    tc::app::PathEditor& pe = *v.pathEditor();
+    int notified = 0;
+    pe.setOnSelection([&] { ++notified; });
+    const tc::graph::Knob& k = *e.knob("p");
+    auto at = [&](double x, double y) { return v.toWidget(QPointF(x, y)); };
+    // Shift+drag on empty space: a band around points 0 and 1.
+    drag(&v, at(80, 30), at(220, 80), Qt::ShiftModifier);
+    CHECK(pe.selection() == std::vector<int>{0, 1});
+    CHECK(notified > 0);
+    CHECK(k.pathPoints() == 4);  // no point added
+    // Ctrl+A selects all.
+    key(&v, Qt::Key_A, Qt::ControlModifier);
+    CHECK(pe.selection().size() == 4);
+    // Arrows nudge: Right 1, Shift+Up 10.
+    key(&v, Qt::Key_Right);
+    key(&v, Qt::Key_Up, Qt::ShiftModifier);
+    CHECK(comp(k, 0, 0) == Approx(101));
+    CHECK(comp(k, 2, 1) == Approx(160));
+    CHECK(comp(k, 0, 2) == Approx(-10));  // handles are offsets: unchanged
+    // The arrows reach the editor before window shortcuts (the timeline's Left / Right).
+    QKeyEvent over(QEvent::ShortcutOverride, Qt::Key_Left, Qt::NoModifier);
+    QApplication::sendEvent(&v, &over);
+    CHECK(over.isAccepted());
+    // Square now (101, 60) .. (201, 160), centre (151, 110). Drag inside the box (not on a point
+    // or the curve): moves all.
+    drag(&v, at(140, 100), at(150, 90));
+    CHECK(comp(k, 0, 0) == Approx(111).margin(0.6));
+    CHECK(comp(k, 0, 1) == Approx(50).margin(0.6));
+    // Square (111, 50) .. (211, 150), centre (161, 100). The right edge's middle handle (10 widget
+    // px out) dragged out doubles the width about the centre; y unchanged.
+    const double zoom = v.zoom();
+    const QPointF right = at(211, 100) + QPointF(10, 0);
+    const double dxImage = (right.x() - at(161, 100).x()) / zoom;  // the handle's distance from the centre
+    drag(&v, right, right + QPointF(dxImage * zoom, 0));
+    CHECK(comp(k, 0, 0) == Approx(61).margin(0.8));
+    CHECK(comp(k, 1, 0) == Approx(261).margin(0.8));
+    CHECK(comp(k, 0, 1) == Approx(50).margin(0.6));
+    CHECK(comp(k, 0, 2) == Approx(-20).margin(0.2));  // the handle scales too
+    CHECK(comp(k, 0, 3) == Approx(0).margin(1e-9));
+    // Undo the scale by hand, then rotate 90 degrees about the centre (161, 100) with the handle
+    // above the box: dragged to the right of the centre at the same distance.
+    pe.setSelection({});
+    {
+        tc::graph::Knob& kk = *e.knob("p");
+        std::vector<double> sq = {111, 50, -10, 0, 10, 0, 1, 0, 211, 50, 0, 0, 0, 0, 1, 0,
+                                  211, 150, 0, 0, 0, 0, 1, 0, 111, 150, 0, 0, 0, 0, 1, 0};
+        kk.setValues(sq);
+    }
+    key(&v, Qt::Key_A, Qt::ControlModifier);
+    const QPointF c = at(161, 100);
+    const QPointF rot = QPointF(c.x(), at(161, 150).y() - 10 - 24);
+    const double r = c.y() - rot.y();
+    drag(&v, rot, QPointF(c.x() + r, c.y()));
+    // Clockwise on screen = clockwise in the image (y up, a -90 degree turn): (111, 50) -> (111, 150).
+    CHECK(comp(k, 0, 0) == Approx(111).margin(0.8));
+    CHECK(comp(k, 0, 1) == Approx(150).margin(0.8));
+    CHECK(comp(k, 0, 2) == Approx(0).margin(0.3));   // the handle (-10, 0) turned to (0, 10)
+    CHECK(comp(k, 0, 3) == Approx(10).margin(0.3));
+    // The overlay: the transform box's corner handle (light grey) and a feather circle.
+    e.knob("p")->setValue(1 * tc::graph::kPathComponents + 7, 12.0);
+    v.update();
+    const QImage shot = v.grab().toImage();
+    std::vector<double> now(std::size_t(k.components()));
+    k.values(1.0, now);
+    double x2 = -1e9, y2 = -1e9;
+    for (int i = 0; i < 4; ++i) x2 = std::max(x2, now[std::size_t(i) * 8]), y2 = std::max(y2, now[std::size_t(i) * 8 + 1]);
+    const QPoint corner = (at(x2, y2) + QPointF(10, -10)).toPoint();  // the top-right handle
+    bool grey = false;
+    for (int dy = -3; dy <= 3; ++dy)
+        for (int dx = -3; dx <= 3; ++dx) {
+            const QColor c = shot.pixelColor(corner + QPoint(dx, dy));
+            grey = grey || (c.lightness() > 100 && std::abs(c.red() - c.green()) < 12 && c.blue() >= c.red());
+        }
+    CHECK(grey);
+    if (const char* file = std::getenv("TC_SCREENSHOT")) shot.save(file);
+}
+
+TEST_CASE("Path row: Width and Feather fields set the selected points (all without a selection)", "[app][path]") {
+    tc::app::MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
+    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    REQUIRE(e);
+    REQUIRE(e->setSource("param path p;\nout = vec4(fill(p));").empty());
+    e->setFormat(Box2i{0, 0, 300, 200});
+    tc::app::PropertiesPanel* panel = w.properties()->open(n);
+    QCoreApplication::processEvents();
+    auto* edit = panel->findChild<QToolButton*>("editPath");
+    auto* width = panel->findChild<QDoubleSpinBox*>("pathWidth");
+    auto* feather = panel->findChild<QDoubleSpinBox*>("pathFeather");
+    REQUIRE(edit);
+    REQUIRE(width);
+    REQUIRE(feather);
+    ViewerWidget* v = w.viewer()->viewer();
+    v->setNode(n);
+    settle(*v);
+    edit->click();
+    auto at = [&](double x, double y) { return v->toWidget(QPointF(x, y)); };
+    click(v, at(40, 40));
+    click(v, at(200, 60));
+    click(v, at(120, 160));
+    const tc::graph::Knob& k = *e->knob("p");
+    REQUIRE(k.pathPoints() == 3);
+    CHECK(width->value() == 1.0);
+    CHECK(feather->value() == 0.0);
+    // Point 2 is selected: its width only.
+    width->setValue(2.5);
+    Q_EMIT width->editingFinished();
+    QCoreApplication::processEvents();
+    CHECK(comp(k, 2, 6) == 2.5);
+    CHECK(comp(k, 0, 6) == 1.0);
+    // Selecting point 0 shows its values.
+    v->pathEditor()->setSelection({0});
+    CHECK(width->value() == 1.0);
+    // No selection: every point's feather.
+    v->pathEditor()->setSelection({});
+    feather->setValue(-4.0);
+    Q_EMIT feather->editingFinished();
+    QCoreApplication::processEvents();
+    for (int i = 0; i < 3; ++i) CHECK(comp(k, i, 7) == -4.0);
+    w.undo();
+    for (int i = 0; i < 3; ++i) CHECK(comp(k, i, 7) == 0.0);
 }

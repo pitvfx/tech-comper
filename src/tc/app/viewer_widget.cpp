@@ -1151,6 +1151,28 @@ void ViewerWidget::endPathEdit() {
 
 void ViewerWidget::forgetNode(const graph::Node* node) { paths_->forget(node); }
 
+bool ViewerWidget::event(QEvent* event) {
+    // While a path is edited, its keys (arrows, Delete, Ctrl+A) come before window shortcuts
+    // (the timeline's Left / Right).
+    if (event->type() == QEvent::ShortcutOverride && paths_ && paths_->active()) {
+        auto* k = static_cast<QKeyEvent*>(event);
+        switch (k->key()) {
+        case Qt::Key_Left: case Qt::Key_Right: case Qt::Key_Up: case Qt::Key_Down:
+        case Qt::Key_Delete: case Qt::Key_Backspace: case Qt::Key_Escape:
+            event->accept();
+            return true;
+        case Qt::Key_A:
+            if (k->modifiers() & Qt::ControlModifier) {
+                event->accept();
+                return true;
+            }
+            break;
+        default: break;
+        }
+    }
+    return QWidget::event(event);
+}
+
 void ViewerWidget::keyPressEvent(QKeyEvent* event) {
     if (paths_ && paths_->key(event)) return;
     const auto mods = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier);

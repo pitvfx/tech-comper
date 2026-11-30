@@ -30,10 +30,16 @@ std::vector<double> circle(double cx, double cy, double r) {
 
 }  // namespace
 
-TEST_CASE("Path knobs: points of six components inserted and removed with their keys and expressions", "[path][knob]") {
+TEST_CASE("Path knobs: points of eight components inserted and removed with their keys and expressions", "[path][knob]") {
     tc::graph::Knob k("p", tc::graph::KnobKind::Path, {});
     CHECK(k.pathPoints() == 0);
     CHECK(k.isDefault());
+    {  // values are real numbers (they rounded like int knobs' before 2026-11-30)
+        tc::graph::Knob f("f", tc::graph::KnobKind::Path, {});
+        const double p[8] = {10.25, 20.5, -1.5, 0.75, 1.5, -0.75, 2.5, -3.5};
+        f.insertPathPoint(0, p);
+        for (int i = 0; i < 8; ++i) CHECK(f.value(1.0, i) == p[i]);
+    }
     const double a[8] = {1, 2, 0, 0, 3, 4, 1, 0}, b[8] = {10, 20, -1, -1, 1, 1, 1, 0};
     k.insertPathPoint(0, a);
     k.insertPathPoint(1, b);

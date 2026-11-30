@@ -142,6 +142,12 @@ MainWindow::MainWindow(QWidget* parent)
             v->setPathEdit(nullptr, {});
         }
     });
+    // The viewer's selection of points: the edited path's Width and Feather fields follow it.
+    viewer_->viewer()->pathEditor()->setOnSelection([this] {
+        PathEditor* pe = viewer_->viewer()->pathEditor();
+        for (PropertiesPanel* panel : properties_->panels())
+            if (panel->node() == pe->node()) panel->knobs()->setPathSelection(pe->selection());
+    });
     connect(viewer_->viewer(), &ViewerWidget::pathEditEnded, this, [this] {
         for (PropertiesPanel* panel : properties_->panels()) panel->knobs()->setPathEditing({});
     });
