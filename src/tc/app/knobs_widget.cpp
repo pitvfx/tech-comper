@@ -164,8 +164,11 @@ void KnobsWidget::rebuild() {
             QObject::connect(closed, &QCheckBox::toggled, this, [this, name](bool on) {
                 Row* rr = rowFor(QString::fromStdString(name));
                 if (!rr) return;
+                // The selected point's shape (the first selected) when this path is edited, else every shape.
+                const int sh = pathShape(*rr);
                 node_->aboutToChange();
-                rr->knob->setClosed(on);
+                if (sh >= 0) rr->knob->setClosed(sh, on);
+                else rr->knob->setClosed(on);
                 node_->notifyChanged();
             });
             QObject::connect(row.edit, &QToolButton::toggled, this, [this, name](bool on) {
@@ -396,6 +399,14 @@ void KnobsWidget::setPathSelection(std::vector<int> points) {
     updateValues();
 }
 
+int KnobsWidget::pathShape(const Row& row) const {
+    const graph::Knob& k = *row.knob;
+    if (QString::fromStdString(k.name()) != pathEditing_) return -1;
+    for (int i : pathSelection_)
+        if (i < k.pathPoints()) return k.shapeOf(i);
+    return -1;
+}
+
 void KnobsWidget::setPathPoints(Row& row, int component, double v) {
     graph::Knob& k = *row.knob;
     const int n = k.pathPoints();
@@ -427,10 +438,16 @@ void KnobsWidget::updateValues() {
     for (Row& row : rows_) {
         const graph::Knob& k = *row.knob;
         if (row.summary) {
-            row.summary->setText(QString("%1 point%2").arg(k.pathPoints()).arg(k.pathPoints() == 1 ? "" : "s"));
+            const int shapes = int(k.shapes().size());
+            row.summary->setText(QString("%1 point%2").arg(k.pathPoints()).arg(k.pathPoints() == 1 ? "" : "s") +
+                                 (shapes > 1 ? QString(", %1 shapes").arg(shapes) : QString()));
             if (auto* c = qobject_cast<QCheckBox*>(row.closed)) {
                 const QSignalBlocker block(c);
-                c->setChecked(k.closed());
+                const int sh = pathShape(row);
+                c->setChecked(k.closed(sh >= 0 ? sh : 0));
+                c->setToolTip(shapes > 1 ? (sh >= 0 ? QString("Closes shape %1 (the selected point's)").arg(sh + 1)
+                                                    : QString("Closes every shape (select a point in the viewer for one)"))
+                                         : QString());
             }
             const QString st = !k.animated() ? "constant" : onKey(k) ? "key" : "animated";
             row.key->setStyleSheet(st == "key" ? "color: #6fd0e0;" : st == "animated" ? "color: #7f9be0;" : QString());

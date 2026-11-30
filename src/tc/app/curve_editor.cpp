@@ -31,10 +31,10 @@ QStringList componentNames(const graph::Knob& k) {
     const auto& h = k.hints();
     const int n = k.components();
     if (h.typeName == "camera") return {"tx", "ty", "tz", "rx", "ry", "rz", "focal", "haperture", "order"};
-    if (k.kind() == graph::KnobKind::Path) {  // per point: p3.x, p3.y, p3.inX, ...
+    if (k.kind() == graph::KnobKind::Path) {  // per point (the tree groups them under "point N"): x, y, inX, ...
         static const char* part[] = {"x", "y", "inX", "inY", "outX", "outY", "width", "feather"};
         QStringList out;
-        for (int i = 0; i < n; ++i) out << QString("p%1.%2").arg(i / graph::kPathComponents).arg(part[i % graph::kPathComponents]);
+        for (int i = 0; i < n; ++i) out << part[i % graph::kPathComponents];
         return out;
     }
     if (n == 1) return {"value"};
@@ -143,8 +143,26 @@ void CurveEditor::rebuildTree() {
             auto* ki = new QTreeWidgetItem(ni, {label});
             ki->setFlags(ki->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate);
             const QStringList comps = componentNames(*k);
+            // A path: its curves under one item per point ("point 3", or "shape 2, point 1" with
+            // several shapes), collapsed.
+            const bool path = k->kind() == graph::KnobKind::Path;
+            QTreeWidgetItem* pointItem = nullptr;
+            int pointOf = -1;
             for (int i = 0; i < k->components(); ++i) {
                 if (!k->animated(i)) continue;
+                QTreeWidgetItem* parent = ki;
+                if (path) {
+                    const int pt = i / graph::kPathComponents;
+                    if (pt != pointOf) {
+                        pointOf = pt;
+                        const int sh = k->shapeOf(pt);
+                        const QString name = k->shapes().size() > 1 ? QString("shape %1, point %2").arg(sh + 1).arg(pt - k->shapeStart(sh) + 1)
+                                                                    : QString("point %1").arg(pt + 1);
+                        pointItem = new QTreeWidgetItem(ki, {name});
+                        pointItem->setFlags(pointItem->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate);
+                    }
+                    parent = pointItem;
+                }
                 const std::string key = checkKey(node, k->name(), i);
                 const bool on = std::find(checked_.begin(), checked_.end(), key) != checked_.end();
                 if (k->components() == 1) {  // the param is the curve
@@ -156,7 +174,7 @@ void CurveEditor::rebuildTree() {
                     ki->setForeground(0, componentColour(*k, 0));
                     break;
                 }
-                auto* ci = new QTreeWidgetItem(ki, {comps.value(i)});
+                auto* ci = new QTreeWidgetItem(parent, {comps.value(i)});
                 ci->setFlags(ci->flags() | Qt::ItemIsUserCheckable);
                 ci->setData(0, kNodeRole, QVariant::fromValue(static_cast<void*>(node)));
                 ci->setData(0, kKnobRole, QString::fromStdString(k->name()));

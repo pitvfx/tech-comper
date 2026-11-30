@@ -588,18 +588,19 @@ private:
                 d->f = hashToUnit(h);
                 return;
             }
-            if (fn >= BuiltinFn::PathDraw && fn <= BuiltinFn::PathLength) {
+            if (fn >= BuiltinFn::PathDraw && fn <= BuiltinFn::PathShapes) {
                 // Through path.h's entry points, as JIT code calls them.
                 const std::int32_t site = reg(op(in, 0))->i;
                 auto f = [&](std::uint32_t k, int c = 0) { return reg(op(in, k))[c].f; };
                 switch (fn) {
                 case BuiltinFn::PathDraw: d->f = pathDraw(&a_, site, f(1, 0), f(1, 1), f(2), f(3), f(4), f(5), f(6), reg(op(in, 7))->i); break;
-                case BuiltinFn::PathFill: d->f = pathFill(&a_, site, f(1, 0), f(1, 1), f(2)); break;
+                case BuiltinFn::PathFill: d->f = pathFill(&a_, site, f(1, 0), f(1, 1), f(2), reg(op(in, 3))->i); break;
                 case BuiltinFn::PathDistance: d->f = pathDistance(&a_, site, f(1, 0), f(1, 1)); break;
-                case BuiltinFn::PathLength: d->f = pathLength(&a_, site); break;
+                case BuiltinFn::PathLength: d->f = pathLength(&a_, site, reg(op(in, 1))->i); break;
+                case BuiltinFn::PathShapes: d->i = pathShapes(&a_, site); break;
                 default: {
                     float v[2];
-                    (fn == BuiltinFn::PathAt ? pathAt : pathTangent)(&a_, site, f(1), v);
+                    (fn == BuiltinFn::PathAt ? pathAt : pathTangent)(&a_, site, f(1), reg(op(in, 2))->i, v);
                     d[0].f = v[0];
                     d[1].f = v[1];
                     break;

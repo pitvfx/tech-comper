@@ -353,16 +353,25 @@ void Expression::setParam(std::string_view name, const std::vector<double>& valu
     notifyChanged();
 }
 
-void Expression::setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed) {
+void Expression::setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed,
+                              const std::vector<graph::PathShape>* shapes) {
     graph::Knob& k = knobOrThrow(name);
     if (k.kind() != graph::KnobKind::Path) throw std::invalid_argument("param '" + std::string(name) + "' isn't a path");
     static_assert(graph::kPathComponents == expr::kPathStride);
     if (points.size() % graph::kPathComponents != 0)
         throw std::invalid_argument("a path has 8 numbers per point (x, y, inX, inY, outX, outY, width, feather)");
+    if (shapes) {
+        int total = 0;
+        for (const graph::PathShape& sh : *shapes) total += sh.points;
+        if (total != static_cast<int>(points.size() / graph::kPathComponents))
+            throw std::invalid_argument("the shapes hold " + std::to_string(total) + " points, the path has " +
+                                        std::to_string(points.size() / graph::kPathComponents));
+    }
     aboutToChange();
     while (k.pathPoints() > 0) k.removePathPoint(k.pathPoints() - 1);
     for (std::size_t p = 0; p < points.size() / graph::kPathComponents; ++p)
         k.insertPathPoint(int(p), points.subspan(p * graph::kPathComponents, graph::kPathComponents));
+    if (shapes) k.setShapes(*shapes);
     if (closed) k.setClosed(*closed);
     notifyChanged();
 }
@@ -591,7 +600,10 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
         h.add(std::string_view(k->name())).add(k->components());
         for (int i = 0; i < k->components(); ++i) h.add(k->value(ctx.frame, i));
         if (k->kind() == graph::KnobKind::Text) h.add(std::string_view(k->text()));
-        if (k->kind() == graph::KnobKind::Path) h.add(k->closed());  // the points are its components, hashed above
+        if (k->kind() == graph::KnobKind::Path) {  // the points are its components, hashed above; then the shapes
+            h.add(static_cast<std::uint64_t>(k->shapes().size()));
+            for (const graph::PathShape& sh : k->shapes()) h.add(sh.points).add(sh.closed);
+        }
     }
     // Colour functions convert through the config: another config, other pixels.
     if (program_ && program_->usesColor()) h.add(std::string_view(color::Config::current()->id()));
@@ -673,7 +685,9 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
             }
             std::vector<double> v(static_cast<std::size_t>(k->components()));
             k->values(ctx.frame, v);
-            pathData.push_back(expr::pathData(v, k->closed()));
+            std::vector<expr::ShapeSpec> shapes;
+            for (const graph::PathShape& sh : k->shapes()) shapes.push_back({sh.points, sh.closed});
+            pathData.push_back(expr::pathData(v, shapes));
             pathPtrs.push_back(pathData.back().get());
         }
         exec.paths = pathPtrs;

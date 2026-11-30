@@ -709,7 +709,7 @@ int hoistCost(const Function& f, const Inst& I) {
         case BuiltinFn::Sin: case BuiltinFn::Cos: case BuiltinFn::Tan: case BuiltinFn::Exp: case BuiltinFn::Log:
         case BuiltinFn::Pow: case BuiltinFn::Atan2: case BuiltinFn::Noise: case BuiltinFn::Fbm: case BuiltinFn::ColorCall:
         case BuiltinFn::PathDraw: case BuiltinFn::PathFill: case BuiltinFn::PathDistance: case BuiltinFn::PathAt:
-        case BuiltinFn::PathTangent: case BuiltinFn::PathLength:
+        case BuiltinFn::PathTangent: case BuiltinFn::PathLength: case BuiltinFn::PathShapes:
         case BuiltinFn::Inverse:
             return 25 * n;
         case BuiltinFn::Sqrt: case BuiltinFn::Normalize: case BuiltinFn::Length: return 8 * n;

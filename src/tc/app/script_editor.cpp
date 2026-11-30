@@ -52,6 +52,7 @@ QStringList rotOrderNames() {  // and the colour keywords: bare words, coloured 
     for (std::string_view n : expr::kRotOrderNames) o << QString::fromUtf8(n.data(), int(n.size()));
     for (std::string_view n : expr::kColorStandardNames) o << QString::fromUtf8(n.data(), int(n.size()));
     o << "forward" << "inverse";
+    o << "butt" << "square" << "miter" << "bevel" << "evenodd" << "nonzero";  // draw's caps and joins, fill's rules (round: a function)
     return o;
 }
 QStringList functionNames() {
@@ -215,12 +216,13 @@ QString ScriptEditor::signature(const QString& name) {
                           "or color_display(c, dv, forward|inverse[, colorspace]) with a `param display dv`"},
         {"color_look", "color_look(c, \"Look\", forward|inverse[, colorspace])  an OCIO look, in the working space (or the colorspace)"},
         {"color_cdl", "color_cdl(c, slope, offset, power, saturation)  ASC CDL (vec3 or numbers; Rec.709 luma)"},
-        {"draw", "draw(p, width[, softness[, t0, t1]])  a path param's stroke coverage at the pixel (t0..t1: part of its length)"},
-        {"fill", "fill(p[, softness])  a path param's fill coverage (nonzero; open paths closed by a line)"},
-        {"path_distance", "path_distance(p[, pos])  distance to the path (negative inside a closed one)"},
-        {"path_at", "path_at(p, t)  vec2 at fraction t of the path's length"},
-        {"path_tangent", "path_tangent(p, t)  unit vec2 direction at fraction t"},
-        {"path_length", "path_length(p)  the path's length in pixels"},
+        {"draw", "draw(p, width[, softness[, t0, t1]][, butt|square|round][, miter|bevel|round])  a path param's stroke coverage at "
+                 "the pixel (t0..t1: part of its length, through its shapes; width may be taper(start, end))"},
+        {"fill", "fill(p[, softness][, nonzero|evenodd])  a path param's fill coverage (open shapes closed by a line)"},
+        {"path_distance", "path_distance(p[, pos])  distance to the path (negative inside when every shape is closed)"},
+        {"path_at", "path_at(p, t[, shape])  vec2 at fraction t of the length (of all shapes end to end, or one)"},
+        {"path_tangent", "path_tangent(p, t[, shape])  unit vec2 direction at fraction t"},
+        {"path_length", "path_length(p[, shape])  the length in pixels (all shapes, or one); p.shapes: how many"},
         {"rgb_to_hsv", "rgb_to_hsv(c)  (h 0..1, s, v)"}, {"hsv_to_rgb", "hsv_to_rgb(hsv)"},
         {"rgb_to_hsl", "rgb_to_hsl(c)  (h 0..1, s, l)"}, {"hsl_to_rgb", "hsl_to_rgb(hsl)"},
         {"rgb_to_hsi", "rgb_to_hsi(c)  (h 0..1, s, i)"}, {"hsi_to_rgb", "hsi_to_rgb(hsi)"},

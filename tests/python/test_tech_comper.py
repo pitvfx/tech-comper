@@ -226,7 +226,7 @@ class RenderTest(unittest.TestCase):
     def test_path_params(self):
         e = self.g.expression("param path p;\nout = vec4(draw(p, 4.0), fill(p), 0.0, 1.0);")
         e.format = (0, 0, 100, 100)
-        self.assertEqual(e.get("p"), {"closed": False, "points": []})
+        self.assertEqual(e.get("p"), {"closed": False, "points": [], "shapes": []})
         e.set("p", {"points": [(10, 10), (90, 10), (50, 90, -20, 0, 20, 0)], "closed": True})
         got = e.get("p")
         self.assertTrue(got["closed"])
@@ -239,6 +239,63 @@ class RenderTest(unittest.TestCase):
         self.assertAlmostEqual(e.get("p", 6)["points"][0][1], 20.0, places=4)
         with self.assertRaises(ValueError):
             e.set("p", [(1, 2, 3)])
+
+    def test_path_shapes(self):
+        P = tc.path
+        e = self.g.expression("param path p;\nout = vec4(fill(p, 0.0), fill(p, 0.0, evenodd), float(p.shapes), 1.0);")
+        e.format = (0, 0, 100, 100)
+        # A square with a reversed circle inside: a hole for nonzero fill too.
+        e.set("p", P.shapes(P.rect(10, 10, 80, 80), P.reverse(P.circle(50, 50, 20))))
+        got = e.get("p")
+        self.assertEqual(got["shapes"], [(4, True), (4, True)])
+        self.assertEqual(len(got["points"]), 8)
+        self.assertEqual(self.r.sample(e, 1, 50, 50, "rgba.red"), 0.0)
+        self.assertEqual(self.r.sample(e, 1, 15, 50, "rgba.red"), 1.0)
+        self.assertEqual(self.r.sample(e, 1, 15, 50, "rgba.blue"), 2.0)
+        # The same direction: nonzero fills the circle, even-odd doesn't.
+        e.set("p", P.shapes(P.rect(10, 10, 80, 80), P.circle(50, 50, 20)))
+        self.assertEqual(self.r.sample(e, 1, 50, 50, "rgba.red"), 1.0)
+        self.assertEqual(self.r.sample(e, 1, 50, 50, "rgba.green"), 0.0)
+        # Points with (count, closed) pairs.
+        e.set("p", {"points": [(0, 0), (10, 0), (0, 5), (10, 5), (5, 9)], "shapes": [(2, False), (3, True)]})
+        self.assertEqual(e.get("p")["shapes"], [(2, False), (3, True)])
+        with self.assertRaises(ValueError):
+            e.set("p", {"points": [(0, 0), (10, 0)], "shapes": [(3, False)]})
+        # One shape dict works as a value; keys take shapes too (the same point count).
+        e.set("p", P.star(50, 50, 40, 15))
+        self.assertEqual(len(e.get("p")["points"]), 10)
+        self.assertEqual(e.get("p")["points"][0][:2], (50.0, 90.0))
+        e.set_key("p", 1, P.star(50, 50, 40, 15))
+        e.set_key("p", 11, P.star(50, 50, 40, 15, rotation=36))
+        self.assertGreater(abs(e.get("p", 6)["points"][0][0] - 50.0), 1.0)
+        # Rounded rectangles, ellipses, polygons, transforms.
+        self.assertEqual(len(P.rect(0, 0, 10, 10, radius=2)["points"]), 8)
+        r = P.rect(0, 0, 10, 20)
+        self.assertEqual([p[:2] for p in r["points"]], [(0, 0), (10, 0), (10, 20), (0, 20)])
+        t = P.transform(r, translate=(5, 0), scale=2, center=(0, 0))
+        self.assertEqual(t["points"][2][:2], (25.0, 40.0))
+        q = P.transform(P.ellipse(0, 0, 10, 5), rotate=90)
+        self.assertAlmostEqual(q["points"][0][0], 0.0, places=9)
+        self.assertAlmostEqual(q["points"][0][1], 10.0, places=9)
+        self.assertAlmostEqual(q["points"][0][4], -5 * 0.5522847498307936, places=9)  # the handle turned too
+        self.assertFalse(P.polygon([(0, 0), (1, 1)], closed=False)["closed"])
+        # SVG path data: subpaths become shapes, curves keep their controls, y flips with height.
+        s = P.svg("M10 10 L 90 10 C 90 50 50 90 10 90 Z m 20 20 h 10 v 10 h-10 z", height=100)
+        self.assertEqual([len(x["points"]) for x in s["shapes"]], [3, 4])
+        self.assertTrue(all(x["closed"] for x in s["shapes"]))
+        first = s["shapes"][0]["points"]
+        self.assertEqual(first[0][:2], (10.0, 90.0))
+        self.assertEqual(first[1][4:6], (0.0, -40.0))  # (90, 10) -> control (90, 50): up in SVG, down here
+        self.assertEqual(s["shapes"][1]["points"][0][:2], (30.0, 70.0))
+        q = P.svg("M0 0 Q 10 10 20 0")["shapes"][0]["points"]
+        self.assertAlmostEqual(q[0][4], 20 / 3)
+        self.assertAlmostEqual(q[1][2], -20 / 3)
+        with self.assertRaises(ValueError):
+            P.svg("M0 0 A 5 5 0 0 1 10 0")
+        with self.assertRaises(ValueError):
+            P.svg("10 10")
+        e.set("p", s)
+        self.assertEqual(len(e.get("p")["shapes"]), 2)
 
     def test_ctrl_c_stops_a_render_mid_frame(self):
         # SIGINT while a heavy frame renders (on a worker; this thread checks every 20 ms): the

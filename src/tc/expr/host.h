@@ -69,8 +69,10 @@ enum class BuiltinFn {
     Cdl,
     // Paths (path.h), operands after sema: [site (int), ...]. PathDraw: [site, pos vec2, width at
     // the start, width at the end (with kStrokeTaper), softness, t0, t1, style (int)] -> float; PathFill: [site, pos, softness] -> float; PathDistance: [site,
-    // pos] -> float; PathAt / PathTangent: [site, t] -> vec2; PathLength: [site] -> float.
-    PathDraw, PathFill, PathDistance, PathAt, PathTangent, PathLength,
+    // pos] -> float; PathAt / PathTangent: [site, t, shape (int, -1: all)] -> vec2; PathLength:
+    // [site, shape] -> float; PathShapes: [site] -> int (p.shapes). PathFill's operands end with
+    // its rule (int: 0 nonzero, 1 even-odd).
+    PathDraw, PathFill, PathDistance, PathAt, PathTangent, PathLength, PathShapes,
 };
 inline constexpr std::string_view kBuiltinFnNames[] = {
     "sin", "cos", "tan", "sqrt", "exp", "log", "floor", "ceil", "abs", "fract", "sign",
@@ -84,8 +86,8 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "@color",  // not a script name: rgb_to_hsv, color_transform, ... (sema)
     "inverse",
     "color_cdl",
-    "draw", "fill", "path_distance", "path_at", "path_tangent", "path_length",
+    "draw", "fill", "path_distance", "path_at", "path_tangent", "path_length", "@shapes",
 };
-static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::PathLength) + 1);
+static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::PathShapes) + 1);
 
 }  // namespace tc::expr

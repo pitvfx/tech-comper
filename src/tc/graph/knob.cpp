@@ -14,6 +14,7 @@ Knob::Knob(std::string name, KnobKind kind, std::vector<double> defaults)
     if (kind_ == KnobKind::Path) {
         if (defaults_.size() % kPathComponents != 0) throw std::invalid_argument("knob '" + name_ + "': a path has " + std::to_string(kPathComponents) + " numbers per point");
         smooth_.assign(defaults_.size() / kPathComponents, true);
+        if (!defaults_.empty()) shapes_ = {{static_cast<int>(defaults_.size() / kPathComponents), false}};
     }
 }
 
@@ -23,7 +24,7 @@ void requirePath(const Knob& k) {
 }
 }  // namespace
 
-void Knob::insertPathPoint(int index, std::span<const double> point) {
+void Knob::insertPathPoint(int index, std::span<const double> point, bool newShape) {
     requirePath(*this);
     if (point.size() != static_cast<std::size_t>(kPathComponents)) throw std::invalid_argument("knob '" + name_ + "': a point has " + std::to_string(kPathComponents) + " numbers");
     if (index < 0 || index > pathPoints()) throw std::out_of_range("knob '" + name_ + "' has no point " + std::to_string(index));
@@ -33,6 +34,55 @@ void Knob::insertPathPoint(int index, std::span<const double> point) {
     exprText_.insert(exprText_.begin() + at, kPathComponents, std::string{});
     expr_.insert(expr_.begin() + at, kPathComponents, nullptr);
     smooth_.insert(smooth_.begin() + index, true);
+    const int total = pathPoints() - 1;  // before this point
+    if (shapes_.empty()) {
+        shapes_.push_back({1, false});
+    } else if (newShape) {
+        if (index == total) {
+            shapes_.push_back({1, false});
+        } else {
+            const int s = shapeOf(index), start = shapeStart(s);
+            if (index == start) {
+                shapes_.insert(shapes_.begin() + s, PathShape{1, false});
+            } else {  // split: the points from index on move to the new shape
+                const int after = shapes_[std::size_t(s)].points - (index - start);
+                shapes_[std::size_t(s)].points = index - start;
+                shapes_.insert(shapes_.begin() + s + 1, PathShape{after + 1, false});
+            }
+        }
+    } else {
+        ++shapes_[std::size_t(index == 0 ? 0 : shapeOf(index - 1))].points;
+    }
+}
+
+int Knob::shapeOf(int point) const {
+    int start = 0;
+    for (std::size_t s = 0; s < shapes_.size(); ++s) {
+        start += shapes_[s].points;
+        if (point < start) return static_cast<int>(s);
+    }
+    throw std::out_of_range("knob '" + name_ + "' has no point " + std::to_string(point));
+}
+
+int Knob::shapeStart(int shape) const {
+    int start = 0;
+    for (int s = 0; s < shape; ++s) start += shapes_.at(std::size_t(s)).points;
+    return start;
+}
+
+void Knob::setShapes(std::vector<PathShape> shapes) {
+    requirePath(*this);
+    shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [](const PathShape& s) { return s.points <= 0; }), shapes.end());
+    int total = 0;
+    for (const PathShape& s : shapes) total += s.points;
+    if (total != pathPoints())
+        throw std::invalid_argument("knob '" + name_ + "': the shapes hold " + std::to_string(total) + " points, the path has " +
+                                    std::to_string(pathPoints()));
+    shapes_ = std::move(shapes);
+}
+
+bool Knob::closed(int shape) const {
+    return shape >= 0 && static_cast<std::size_t>(shape) < shapes_.size() && shapes_[std::size_t(shape)].closed;
 }
 
 void Knob::removePathPoint(int index) {
@@ -44,11 +94,18 @@ void Knob::removePathPoint(int index) {
     exprText_.erase(exprText_.begin() + at, exprText_.begin() + at + kPathComponents);
     expr_.erase(expr_.begin() + at, expr_.begin() + at + kPathComponents);
     smooth_.erase(smooth_.begin() + index);
+    const int s = shapeOf(index);
+    if (--shapes_[std::size_t(s)].points == 0) shapes_.erase(shapes_.begin() + s);
 }
 
 void Knob::setClosed(bool closed) {
     requirePath(*this);
-    closed_ = closed;
+    for (PathShape& s : shapes_) s.closed = closed;
+}
+
+void Knob::setClosed(int shape, bool closed) {
+    requirePath(*this);
+    shapes_.at(static_cast<std::size_t>(shape)).closed = closed;
 }
 
 void Knob::setSmooth(int point, bool smooth) {
@@ -166,7 +223,8 @@ void Knob::reset() {
     exprText_.assign(defaults_.size(), std::string{});
     expr_.assign(defaults_.size(), nullptr);
     if (kind_ == KnobKind::Path) {
-        closed_ = false;
+        shapes_.clear();
+        if (!defaults_.empty()) shapes_ = {{static_cast<int>(defaults_.size() / kPathComponents), false}};
         smooth_.assign(defaults_.size() / kPathComponents, true);
     }
 }
@@ -176,7 +234,8 @@ bool Knob::animated() const {
 }
 
 bool Knob::isDefault() const {
-    return !animated() && !hasExpression() && constants_ == defaults_ && text_ == defaultText_ && !closed_;
+    return !animated() && !hasExpression() && constants_ == defaults_ && text_ == defaultText_ &&
+           (shapes_.size() <= 1 && !closed(0));
 }
 
 double Knob::read(double v) const {

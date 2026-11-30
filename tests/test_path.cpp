@@ -536,3 +536,179 @@ TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes l
     CHECK(k2->value(6.0, 1) == 30.0);  // the key on point 0's y kept
     CHECK(k2->value(1.0, 8) == 90.0);  // point 1's x
 }
+
+TEST_CASE("Path knobs: shapes (runs of points) follow inserts and removes; closed per shape", "[path][knob]") {
+    tc::graph::Knob k("p", tc::graph::KnobKind::Path, {});
+    CHECK(k.shapes().empty());
+    CHECK(!k.closed());
+    for (int i = 0; i < 3; ++i) k.insertPathPoint(i, corner(i, 0));
+    REQUIRE(k.shapes().size() == 1);
+    CHECK(k.shapes()[0].points == 3);
+    k.insertPathPoint(3, corner(0, 10), true);  // a new shape at the end
+    k.insertPathPoint(4, corner(1, 10));        // joins it
+    REQUIRE(k.shapes().size() == 2);
+    CHECK(k.shapes()[1].points == 2);
+    CHECK(k.shapeOf(2) == 0);
+    CHECK(k.shapeOf(3) == 1);
+    CHECK(k.shapeStart(1) == 3);
+    k.insertPathPoint(3, corner(3, 0));  // after point 2: joins shape 0 (the point before it)
+    CHECK(k.shapes()[0].points == 4);
+    CHECK(k.shapeStart(1) == 4);
+    k.insertPathPoint(2, corner(9, 9), true);  // in the middle: splits shape 0 into 2 + 3
+    REQUIRE(k.shapes().size() == 3);
+    CHECK(k.shapes()[0].points == 2);
+    CHECK(k.shapes()[1].points == 3);
+    CHECK(k.shapes()[2].points == 2);
+    k.setClosed(1, true);
+    CHECK(!k.closed(0));
+    CHECK(k.closed(1));
+    CHECK(!k.closed(5));
+    // Removing a shape's points removes it.
+    k.removePathPoint(5);
+    k.removePathPoint(5);
+    CHECK(k.shapes().size() == 2);
+    CHECK(k.pathPoints() == 5);
+    CHECK_THROWS(k.setShapes({{2, false}, {2, true}}));
+    k.setShapes({{1, true}, {0, false}, {4, false}});  // empty shapes dropped
+    REQUIRE(k.shapes().size() == 2);
+    CHECK(k.closed(0));
+    k.setClosed(false);
+    CHECK(!k.closed(0));
+}
+
+namespace {
+std::vector<double> square(double x1, double y1, double x2, double y2, bool reversed = false) {
+    return reversed ? points({corner(x1, y1), corner(x1, y2), corner(x2, y2), corner(x2, y1)})
+                    : points({corner(x1, y1), corner(x2, y1), corner(x2, y2), corner(x1, y2)});
+}
+std::vector<double> concat(std::vector<double> a, const std::vector<double>& b) {
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+}
+}  // namespace
+
+TEST_CASE("Paths with several shapes: fill rules and holes, strokes per shape, lengths end to end, shape indices", "[path]") {
+    using tc::expr::ShapeSpec;
+    const std::vector<ShapeSpec> twoClosed{{4, true}, {4, true}};
+    // An outer square and an inner one the same way round: nonzero fills the inner one too,
+    // even-odd makes it a hole; reversed, nonzero makes it a hole as well.
+    const auto same = tc::expr::buildPath(concat(square(0, 0, 100, 100), square(25, 25, 75, 75)), twoClosed);
+    const auto rev = tc::expr::buildPath(concat(square(0, 0, 100, 100), square(25, 25, 75, 75, true)), twoClosed);
+    CHECK(same.shapes.size() == 2);
+    CHECK(same.closed);
+    CHECK(tc::expr::fillCoverage(&same, 50.5, 50.5, 0.0) == 1.0f);
+    CHECK(tc::expr::fillCoverage(&same, 50.5, 50.5, 0.0, true) == 0.0f);
+    CHECK(tc::expr::fillCoverage(&same, 10.5, 50.5, 0.0, true) == 1.0f);
+    CHECK(tc::expr::fillCoverage(&rev, 50.5, 50.5, 0.0) == 0.0f);
+    CHECK(tc::expr::fillCoverage(&rev, 10.5, 50.5, 0.0) == 1.0f);
+    CHECK(tc::expr::signedDistance(&rev, 10.5, 50.5) < 0.0f);  // every shape closed: signed
+    CHECK(tc::expr::signedDistance(&rev, 50.5, 50.5) > 0.0f);  // in the hole: outside
+    // Two open lines (0, 0)-(100, 0) and (0, 50)-(100, 50).
+    const std::vector<ShapeSpec> twoOpen{{2, false}, {2, false}};
+    const auto lines = tc::expr::buildPath(points({corner(0, 0), corner(100, 0), corner(0, 50), corner(100, 50)}), twoOpen);
+    CHECK(!lines.closed);
+    CHECK(lines.length == Approx(200.0));
+    CHECK(lines.closings.size() == 2);
+    // No stroke joins the shapes ((100, 0) -> (0, 50) passes (50, 25)).
+    CHECK(tc::expr::drawCoverage(&lines, 50.0, 25.0, hard(8.0)) == 0.0f);
+    CHECK(tc::expr::drawCoverage(&lines, 50.0, 50.0, hard(8.0)) == 1.0f);
+    // Each shape's ends get the cap.
+    CHECK(tc::expr::drawCoverage(&lines, -2.0, 50.0, hard(8.0)) == 1.0f);
+    CHECK(tc::expr::drawCoverage(&lines, -2.0, 50.0, hard(8.0, tc::expr::StrokeCap::Butt)) == 0.0f);
+    CHECK(tc::expr::drawCoverage(&lines, 102.0, 0.0, hard(8.0, tc::expr::StrokeCap::Butt)) == 0.0f);
+    CHECK(tc::expr::drawCoverage(&lines, 102.0, 0.0, hard(8.0, tc::expr::StrokeCap::Square)) == 1.0f);
+    // Write-on runs through the shapes end to end: the first half is the first line.
+    tc::expr::StrokeStyle half = hard(8.0);
+    half.t1 = 0.5;
+    CHECK(tc::expr::drawCoverage(&lines, 50.0, 0.0, half) == 1.0f);
+    CHECK(tc::expr::drawCoverage(&lines, 50.0, 50.0, half) == 0.0f);
+    // Positions: end to end, or along one shape (indices clamp).
+    float pos[2];
+    tc::expr::pointAt(&lines, 0.75, pos);
+    CHECK(pos[0] == Approx(50.0f));
+    CHECK(pos[1] == Approx(50.0f));
+    tc::expr::pointAt(&lines, 0.5, pos, 0);
+    CHECK(pos[0] == Approx(50.0f));
+    CHECK(pos[1] == Approx(0.0f));
+    tc::expr::pointAt(&lines, 0.25, pos, 7);
+    CHECK(pos[0] == Approx(25.0f));
+    CHECK(pos[1] == Approx(50.0f));
+    tc::expr::pointAt(&lines, 1.25, pos, 1);  // an open shape clamps
+    CHECK(pos[0] == Approx(100.0f));
+    // A closed shape wraps.
+    tc::expr::pointAt(&same, 1.125, pos, 1);
+    CHECK(pos[0] == Approx(50.0f));
+    CHECK(pos[1] == Approx(25.0f));
+    // One shape in the list = the old single path, the same segments.
+    const auto one = tc::expr::buildPath(circle(50, 50, 30), std::vector<ShapeSpec>{{4, true}});
+    const auto old = tc::expr::buildPath(circle(50, 50, 30), true);
+    CHECK(one.segs.size() == old.segs.size());
+    CHECK(one.length == old.length);
+}
+
+TEST_CASE("Path params with several shapes in scripts: p.shapes, shape indices, evenodd, both backends; scenes and undo", "[path][expr][scene]") {
+    const Box2i box{0, 0, 120, 120};
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(box);
+    e.setClampAlpha(false);
+    REQUIRE_FALSE(e.setSource("param path p;\n"
+                              "out.r = fill(p, 0.0);\nout.g = fill(p, 0.0, evenodd);\n"
+                              "out.b = float(p.shapes) + path_length(p, 1) * 0.001 + path_length(p) * 1e-6;\n"
+                              "vec2 m = path_at(p, 0.5, 1);\nvec2 tg = path_tangent(p, 0.1, 0);\n"
+                              "out.a = m.x + m.y * 1000.0 + tg.x * 0.25;\n").hasErrors());
+    const std::vector<double> pts = concat(square(10, 10, 110, 110), square(35, 35, 85, 85));
+    const std::vector<tc::graph::PathShape> shapes{{4, true}, {4, true}};
+    e.setParamPath("p", pts, std::nullopt, &shapes);
+    REQUIRE(e.knob("p")->shapes().size() == 2);
+    std::vector<tc::image::ImageBuffer> out;
+    for (const auto b : tc::expr::kJitAvailable ? std::vector{tc::expr::Backend::Interpreter, tc::expr::Backend::Jit}
+                                                : std::vector{tc::expr::Backend::Interpreter}) {
+        e.setBackend(b);
+        tc::render::TileCache cache(64ull << 20);
+        tc::render::Evaluator ev(cache);
+        out.push_back(ev.readRegion(&e, RenderContext{1.0}, box));
+    }
+    for (std::size_t i = 1; i < out.size(); ++i)
+        for (int c = 0; c < 4; ++c)
+            for (int y = box.y1; y < box.y2; ++y)
+                for (int x = box.x1; x < box.x2; ++x)
+                    if (std::bit_cast<std::uint32_t>(out[0].at(c, x, y)) != std::bit_cast<std::uint32_t>(out[i].at(c, x, y)))
+                        FAIL("JIT differs at " << x << "," << y << " channel " << c);
+    const auto& img = out[0];
+    CHECK(img.at(0, 60, 60) == 1.0f);  // nonzero: the inner square is filled
+    CHECK(img.at(1, 60, 60) == 0.0f);  // even-odd: a hole
+    CHECK(img.at(1, 20, 60) == 1.0f);
+    CHECK(img.at(2, 5, 5) == Approx(2.0f + 0.2f + 600e-6f));
+    CHECK(img.at(3, 5, 5) == Approx(85.0f + 85.0f * 1000.0f + 0.25f));  // half of the inner square: its far corner
+    CHECK(firstMessage("param path p;\nout = vec4(float(p.count));").find("it has .shapes") != std::string::npos);
+    CHECK(firstMessage("param path p;\nout = vec4(path_at(p, 0.5, 1.5).x);").find("argument") != std::string::npos);
+
+    // Scenes keep the shapes; undo restores them.
+    const std::string text = tc::scene::save(g);
+    CHECK(text.find("\"shapes\"") != std::string::npos);
+    tc::graph::Graph g2;
+    const auto r = tc::scene::load(text, g2);
+    CHECK(r.warnings.empty());
+    auto* e2 = dynamic_cast<tc::nodes::Expression*>(g2.find(e.name()));
+    REQUIRE(e2);
+    CHECK(e2->knob("p")->shapes() == shapes);
+    CHECK(tc::scene::save(g2) == text);
+    tc::scene::History h(g);
+    h.begin("Open shape 2");
+    e.aboutToChange();
+    e.knob("p")->setClosed(1, false);
+    e.notifyChanged();
+    h.end();
+    h.begin("Remove shape 2");
+    e.aboutToChange();
+    for (int i = 0; i < 4; ++i) e.knob("p")->removePathPoint(4);
+    e.notifyChanged();
+    h.end();
+    CHECK(e.knob("p")->shapes().size() == 1);
+    REQUIRE(h.undo());
+    REQUIRE(e.knob("p")->shapes().size() == 2);
+    CHECK(!e.knob("p")->closed(1));
+    REQUIRE(h.undo());
+    CHECK(e.knob("p")->closed(1));
+}
