@@ -67,8 +67,8 @@ enum class BuiltinFn {
     // color_cdl(c, slope, offset, power, saturation): ASC CDL, expanded into arithmetic by
     // lowering (Op::Pow etc.), so the backends never see it.
     Cdl,
-    // Paths (path.h), operands after sema: [site (int), ...]. PathDraw: [site, pos vec2, width,
-    // softness, t0, t1] -> float; PathFill: [site, pos, softness] -> float; PathDistance: [site,
+    // Paths (path.h), operands after sema: [site (int), ...]. PathDraw: [site, pos vec2, width at
+    // the start, width at the end (with kStrokeTaper), softness, t0, t1, style (int)] -> float; PathFill: [site, pos, softness] -> float; PathDistance: [site,
     // pos] -> float; PathAt / PathTangent: [site, t] -> vec2; PathLength: [site] -> float.
     PathDraw, PathFill, PathDistance, PathAt, PathTangent, PathLength,
 };

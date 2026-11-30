@@ -43,6 +43,31 @@ graph::Interp interpFrom(const std::string& s, bool& ok) {
 
 Json box(const core::Box2i& b) { return Json(Json::Array{b.x1, b.y1, b.x2, b.y2}); }
 
+// A path param saved before width and feather (6 numbers per point, no "pointSize"): the same
+// with width 1 and feather 0 inserted per point, in the values, keys and expressions.
+Json upgradePath(const Json& pj) {
+    if (pj["pointSize"].isNumber() || !pj["value"].isArray() || pj["value"].asArray().size() % 6 != 0) return pj;
+    Json out = Json::object();
+    for (const auto& [key, val] : pj.asObject()) {
+        if (key == "value" || key == "keys" || key == "expr") {
+            const Json::Array& a = val.asArray();
+            Json b = Json::array();
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                b.push(a[i]);
+                if (i % 6 == 5) {
+                    b.push(key == "value" ? Json(1.0) : key == "keys" ? Json::array() : Json(std::string()));
+                    b.push(key == "value" ? Json(0.0) : key == "keys" ? Json::array() : Json(std::string()));
+                }
+            }
+            out.set(key, std::move(b));
+        } else {
+            out.set(key, val);
+        }
+    }
+    out.set("pointSize", graph::kPathComponents);
+    return out;
+}
+
 Json knobJson(const graph::Knob& k) {
     Json j = Json::object();
     if (k.kind() == graph::KnobKind::Text) {  // a colorspace param
@@ -50,6 +75,7 @@ Json knobJson(const graph::Knob& k) {
         return j;
     }
     if (k.kind() == graph::KnobKind::Path) {  // a path: closed, a smooth flag per point; then its numbers as any knob's
+        j.set("pointSize", graph::kPathComponents);
         j.set("closed", k.closed());
         Json smooth = Json::array();
         for (int i = 0; i < k.pathPoints(); ++i) smooth.push(k.smooth(i));
@@ -211,22 +237,24 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
                 }
                 continue;
             }
-            const Json::Array& value = pj["value"].asArray();
+            const Json upgraded = k->kind() == graph::KnobKind::Path ? upgradePath(pj) : Json();
+            const Json& pjp = k->kind() == graph::KnobKind::Path ? upgraded : pj;
+            const Json::Array& value = pjp["value"].asArray();
             if (k->kind() == graph::KnobKind::Path) {
                 if (value.size() % graph::kPathComponents != 0) {
                     warnings.push_back(label + ": param '" + name + "' has " + std::to_string(value.size()) +
-                                       " values, a path needs 6 per point; kept the default");
+                                       " values, a path needs " + std::to_string(graph::kPathComponents) + " per point; kept the default");
                     continue;
                 }
-                if (knobJson(*k).dump(0) == pj.dump(0)) continue;
+                if (knobJson(*k).dump(0) == pjp.dump(0)) continue;
                 if (!changed) e->aboutToChange();
                 changed = true;
                 // As many points as the file has (their numbers, expressions and keys follow below).
                 while (k->pathPoints() > 0) k->removePathPoint(k->pathPoints() - 1);
                 const double zero[graph::kPathComponents] = {};
                 for (std::size_t p = 0; p < value.size() / graph::kPathComponents; ++p) k->insertPathPoint(int(p), zero);
-                k->setClosed(pj["closed"].asBool(false));
-                const Json::Array& smooth = pj["smooth"].asArray();
+                k->setClosed(pjp["closed"].asBool(false));
+                const Json::Array& smooth = pjp["smooth"].asArray();
                 for (int i = 0; i < k->pathPoints(); ++i) k->setSmooth(i, i < int(smooth.size()) ? smooth[std::size_t(i)].asBool(true) : true);
             }
             if (int(value.size()) != k->components()) {
@@ -234,19 +262,19 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
                                    std::to_string(k->components()) + "; kept the default");
                 continue;
             }
-            if (knobJson(*k).dump(0) == pj.dump(0)) continue;  // already so (undo of another knob)
+            if (knobJson(*k).dump(0) == pjp.dump(0)) continue;  // already so (undo of another knob)
             if (!changed) e->aboutToChange();
             changed = true;
             for (int i = 0; i < k->components(); ++i) k->setValue(i, value[std::size_t(i)].asNumber(k->baseValue(0.0, i)));
             {
-                const Json::Array& ex = pj["expr"].asArray();
+                const Json::Array& ex = pjp["expr"].asArray();
                 for (int i = 0; i < k->components(); ++i) {
                     const std::string t = i < int(ex.size()) ? ex[std::size_t(i)].asString() : std::string();
                     if (const std::string err = k->setExpression(i, t); !err.empty())
                         warnings.push_back(label + ": param '" + name + "': the expression '" + t + "': " + err);
                 }
             }
-            const Json::Array& keys = pj["keys"].asArray();
+            const Json::Array& keys = pjp["keys"].asArray();
             for (int i = 0; i < k->components() && i < int(keys.size()); ++i)
                 for (const Json& key : keys[std::size_t(i)].asArray()) {
                     const Json::Array& kv = key.asArray();

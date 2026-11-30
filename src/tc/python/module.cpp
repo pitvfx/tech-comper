@@ -198,14 +198,17 @@ const char* interpName(graph::Interp i) {
 }
 
 // A number, or a sequence of numbers.
-// A path's points from Python: a sequence of (x, y) or (x, y, in_x, in_y, out_x, out_y).
+// A path's points from Python: a sequence of (x, y), (x, y, in_x, in_y, out_x, out_y) or those
+// plus (width, feather); width defaults to 1, feather to 0.
 std::vector<double> pathPoints(nb::handle seq) {
     std::vector<double> out;
     for (nb::handle pt : seq) {
         std::vector<double> v;
         for (nb::handle x : pt) v.push_back(nb::cast<double>(x));
         if (v.size() == 2) v.insert(v.end(), 4, 0.0);
-        if (v.size() != 6) throw nb::value_error("a path point is (x, y) or (x, y, in_x, in_y, out_x, out_y)");
+        if (v.size() == 6) v.insert(v.end(), {1.0, 0.0});
+        if (v.size() != 8)
+            throw nb::value_error("a path point is (x, y), (x, y, in_x, in_y, out_x, out_y) or that plus (width, feather)");
         out.insert(out.end(), v.begin(), v.end());
     }
     return out;
@@ -439,7 +442,8 @@ NB_MODULE(tech_comper, m) {
                 k->values(frame, v);
                 if (k->kind() == graph::KnobKind::Path) {
                     nb::list pts;
-                    for (std::size_t p = 0; p + 5 < v.size(); p += 6) pts.append(nb::make_tuple(v[p], v[p + 1], v[p + 2], v[p + 3], v[p + 4], v[p + 5]));
+                    for (std::size_t p = 0; p + 7 < v.size(); p += 8)
+                        pts.append(nb::make_tuple(v[p], v[p + 1], v[p + 2], v[p + 3], v[p + 4], v[p + 5], v[p + 6], v[p + 7]));
                     nb::dict d;
                     d["closed"] = k->closed();
                     d["points"] = pts;
@@ -449,7 +453,7 @@ NB_MODULE(tech_comper, m) {
             },
             "name"_a, "frame"_a = 1.0,
             "A param's value at a frame: a float, a list for vectors, matrices, arrays, cameras, a colorspace's name (str; '' = the "
-            "default), or for a path {'closed': bool, 'points': [(x, y, in_x, in_y, out_x, out_y), ...]}")
+            "default), or for a path {'closed': bool, 'points': [(x, y, in_x, in_y, out_x, out_y, width, feather), ...]}")
         .def(
             "set",
             [](ExpressionRef& r, const std::string& name, nb::handle value) {

@@ -1,5 +1,7 @@
 #include "tc/expr/sema.h"
 
+#include "tc/expr/path.h"
+
 #include "tc/color/color.h"
 #include "tc/expr/camera.h"
 #include "tc/expr/color_math.h"
@@ -1531,9 +1533,55 @@ private:
     // param), the rest floats, with defaults filled in (BuiltinFn's operand lists).
     void pathCall(Expr* e) {
         const std::string name(e->name);
+        // draw: cap and join keywords last (round, butt, square / round, miter, bevel), and the
+        // width may be taper(start, end) (along the length).
+        StrokeCap cap = StrokeCap::Round;
+        StrokeJoin join = StrokeJoin::Round;
+        Expr* taperEnd = nullptr;
+        if (name == "draw") {
+            auto keyword = [&](const Expr* a) {
+                return a->kind == ExprKind::Name && findLocal(a->name) < 0 && findUniform(a->name) < 0 &&
+                       (a->name == "round" || a->name == "butt" || a->name == "square" || a->name == "miter" || a->name == "bevel");
+            };
+            bool capSet = false, joinSet = false;
+            while (e->operands.size() > 1 && keyword(e->operands.back())) {
+                const Expr* k = e->operands.back();
+                const bool isCap = k->name == "butt" || k->name == "square", isJoin = k->name == "miter" || k->name == "bevel";
+                if ((isCap && capSet) || (isJoin && joinSet)) {
+                    fail(e, k->loc, std::string("draw takes one ") + (isCap ? "cap (round, butt or square)" : "join (round, miter or bevel)"));
+                    return;
+                }
+                if (isCap) cap = k->name == "butt" ? StrokeCap::Butt : StrokeCap::Square, capSet = true;
+                if (isJoin) join = k->name == "miter" ? StrokeJoin::Miter : StrokeJoin::Bevel, joinSet = true;
+                e->operands.pop_back();
+            }
+            for (std::size_t i = 1; i < e->operands.size(); ++i)
+                if (keyword(e->operands[i])) {
+                    fail(e, e->operands[i]->loc, "draw's cap and join keywords come after its numbers: draw(p, width, softness, butt, miter)");
+                    return;
+                }
+            if (e->operands.size() > 1) {
+                Expr* w = e->operands[1];
+                if (w->kind == ExprKind::Call && w->name == "taper" && !functions_.count("taper")) {
+                    if (w->operands.size() != 2) {
+                        fail(e, w->loc, "taper(start, end) takes the widths at the path's start and end");
+                        return;
+                    }
+                    e->operands[1] = w->operands[0];
+                    taperEnd = w->operands[1];
+                    expr(taperEnd);
+                    if (isError(taperEnd->type) || !assignable(taperEnd, Type::floatType(), taperEnd->loc, "the end width of taper")) {
+                        e->type = kError;
+                        return;
+                    }
+                }
+            }
+        }
         const std::size_t n = e->operands.size();
         auto usage = [&]() -> std::string {
-            if (name == "draw") return "draw(p, width), draw(p, width, softness) or draw(p, width, softness, t0, t1)";
+            if (name == "draw")
+                return "draw(p, width), draw(p, width, softness) or draw(p, width, softness, t0, t1), then optionally a cap "
+                       "(round, butt, square) and a join (round, miter, bevel); width may be taper(start, end)";
             if (name == "fill") return "fill(p) or fill(p, softness)";
             if (name == "path_distance") return "path_distance(p) or path_distance(p, pos)";
             if (name == "path_length") return "path_length(p)";
@@ -1582,10 +1630,12 @@ private:
         if (name == "draw") {
             fn = BuiltinFn::PathDraw;
             ops.push_back(pixelCentre(e->loc));
-            ops.push_back(args[0]);
+            ops.push_back(args[0]);                                      // width at the start
+            ops.push_back(taperEnd ? taperEnd : realLit(0.0, e->loc));  // and at the end (taper; else unused)
             ops.push_back(args.size() > 1 ? args[1] : realLit(1.0, e->loc));
             ops.push_back(args.size() > 2 ? args[2] : realLit(0.0, e->loc));
             ops.push_back(args.size() > 3 ? args[3] : realLit(1.0, e->loc));
+            ops.push_back(intLit(strokeStyle(cap, join) | (taperEnd ? kStrokeTaper : 0), e->loc));
         } else if (name == "fill") {
             fn = BuiltinFn::PathFill;
             ops.push_back(pixelCentre(e->loc));

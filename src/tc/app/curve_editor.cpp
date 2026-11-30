@@ -32,7 +32,7 @@ QStringList componentNames(const graph::Knob& k) {
     const int n = k.components();
     if (h.typeName == "camera") return {"tx", "ty", "tz", "rx", "ry", "rz", "focal", "haperture", "order"};
     if (k.kind() == graph::KnobKind::Path) {  // per point: p3.x, p3.y, p3.inX, ...
-        static const char* part[] = {"x", "y", "inX", "inY", "outX", "outY"};
+        static const char* part[] = {"x", "y", "inX", "inY", "outX", "outY", "width", "feather"};
         QStringList out;
         for (int i = 0; i < n; ++i) out << QString("p%1.%2").arg(i / graph::kPathComponents).arg(part[i % graph::kPathComponents]);
         return out;

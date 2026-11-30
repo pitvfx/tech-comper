@@ -12,7 +12,7 @@ Knob::Knob(std::string name, KnobKind kind, std::vector<double> defaults)
     : name_(std::move(name)), kind_(kind), defaults_(std::move(defaults)), constants_(defaults_), curves_(defaults_.size()),
       exprText_(defaults_.size()), expr_(defaults_.size()) {
     if (kind_ == KnobKind::Path) {
-        if (defaults_.size() % kPathComponents != 0) throw std::invalid_argument("knob '" + name_ + "': a path has 6 numbers per point");
+        if (defaults_.size() % kPathComponents != 0) throw std::invalid_argument("knob '" + name_ + "': a path has " + std::to_string(kPathComponents) + " numbers per point");
         smooth_.assign(defaults_.size() / kPathComponents, true);
     }
 }
@@ -25,7 +25,7 @@ void requirePath(const Knob& k) {
 
 void Knob::insertPathPoint(int index, std::span<const double> point) {
     requirePath(*this);
-    if (point.size() != static_cast<std::size_t>(kPathComponents)) throw std::invalid_argument("knob '" + name_ + "': a point has 6 numbers");
+    if (point.size() != static_cast<std::size_t>(kPathComponents)) throw std::invalid_argument("knob '" + name_ + "': a point has " + std::to_string(kPathComponents) + " numbers");
     if (index < 0 || index > pathPoints()) throw std::out_of_range("knob '" + name_ + "' has no point " + std::to_string(index));
     const auto at = static_cast<std::ptrdiff_t>(index) * kPathComponents;
     constants_.insert(constants_.begin() + at, point.begin(), point.end());
