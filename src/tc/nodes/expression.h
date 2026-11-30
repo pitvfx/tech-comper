@@ -138,7 +138,9 @@ public:
     void setParamText(std::string_view name, std::string text);
     // A path param's points (graph::kPathComponents numbers each, constant: no animation) and,
     // if given, whether it is closed. Throws unless it is a path param and the count fits.
-    void setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed = std::nullopt);
+    // shapes: how the points form shapes (their counts must add up); without, one shape.
+    void setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed = std::nullopt,
+                      const std::vector<graph::PathShape>* shapes = nullptr);
     // A knob expression (graph/knob_expr.h) on component `component` of param `name` (-1: every
     // component), or none (empty text). Checked: the syntax, that every referenced node and param
     // exists (and the component), and that it makes no cycle through other expressions. Returns

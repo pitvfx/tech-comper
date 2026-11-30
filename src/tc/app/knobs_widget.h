@@ -92,6 +92,7 @@ private:
     QString pathEditing_;
     std::vector<int> pathSelection_;
     void setPathPoints(Row& row, int component, double v);  // width (6) or feather (7)
+    int pathShape(const Row& row) const;  // the shape of the first selected point of the edited path, else -1
 
     void rebuild();
     void updateValues();

@@ -877,9 +877,9 @@ private:
             auto* arr = llvm::ArrayType::get(f32, 2);
             llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
             llvm::Value* buf = entry.CreateAlloca(arr);
-            auto* ty = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, f32, ptrTo(f32)}, false);
+            auto* ty = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, f32, i32, ptrTo(f32)}, false);
             llvm::Value* f = fn == BuiltinFn::PathAt ? callee(&pathAt, ty) : callee(&pathTangent, ty);
-            b.CreateCall(ty, f, {argsPtr, site, operand(I, 1)[0], b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)});
+            b.CreateCall(ty, f, {argsPtr, site, operand(I, 1)[0], operand(I, 2)[0], b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)});
             return {b.CreateLoad(f32, b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)), b.CreateLoad(f32, b.CreateConstInBoundsGEP2_32(arr, buf, 0, 1))};
         }
         void* target = nullptr;
@@ -887,9 +887,10 @@ private:
         case BuiltinFn::PathDraw: addPos(), addFloats(2), target = reinterpret_cast<void*>(&pathDraw); break;
         case BuiltinFn::PathFill: addPos(), addFloats(2), target = reinterpret_cast<void*>(&pathFill); break;
         case BuiltinFn::PathDistance: addPos(), target = reinterpret_cast<void*>(&pathDistance); break;
-        default: target = reinterpret_cast<void*>(&pathLength); break;
+        case BuiltinFn::PathShapes: target = reinterpret_cast<void*>(&pathShapes); break;
+        default: addFloats(1), target = reinterpret_cast<void*>(&pathLength); break;
         }
-        auto* ty = llvm::FunctionType::get(f32, params, false);
+        auto* ty = llvm::FunctionType::get(fn == BuiltinFn::PathShapes ? i32 : f32, params, false);
         return {b.CreateCall(ty, callee(target, ty), args)};
     }
 
@@ -1060,7 +1061,8 @@ private:
         case BuiltinFn::Random: return {random(I)};
         case BuiltinFn::Noise: case BuiltinFn::Fbm: return {noise(I, fn == BuiltinFn::Fbm)};
         case BuiltinFn::PathDraw: case BuiltinFn::PathFill: case BuiltinFn::PathDistance:
-        case BuiltinFn::PathAt: case BuiltinFn::PathTangent: case BuiltinFn::PathLength: return pathCall(I, fn);
+        case BuiltinFn::PathAt: case BuiltinFn::PathTangent: case BuiltinFn::PathLength: case BuiltinFn::PathShapes:
+            return pathCall(I, fn);
         case BuiltinFn::ColorCall: return colorCall(I);
         }
         throw std::logic_error("JIT: unknown built-in");

@@ -1131,6 +1131,21 @@ private:
             e->type = Type::intType();
             return;
         }
+        if (obj->kind == ExprKind::Name) {
+            if (const int param = pathParam(obj->name); param >= 0) {
+                if (e->name != "shapes") {
+                    fail(e, e->loc, "a path has no '." + std::string(e->name) + "'; it has .shapes (how many shapes it holds)");
+                    return;
+                }
+                const SourceLoc loc = e->loc;
+                e->kind = ExprKind::Call;
+                e->name = "@shapes";
+                e->operands = {intLit(pathSite(param), loc)};
+                e->builtin = static_cast<int>(BuiltinFn::PathShapes);
+                e->type = Type::intType();
+                return;
+            }
+        }
         if (isCameraExpr(obj)) {
             const auto m = std::find(std::begin(kCameraMembers), std::end(kCameraMembers), e->name);
             if (m == std::end(kCameraMembers)) {
@@ -1528,6 +1543,14 @@ private:
         return v;
     }
 
+    // The site of a path param (one per param used).
+    int pathSite(int param) {
+        for (std::size_t k = 0; k < ast_.pathSites.size(); ++k)
+            if (ast_.pathSites[k] == param) return static_cast<int>(k);
+        ast_.pathSites.push_back(param);
+        return static_cast<int>(ast_.pathSites.size() - 1);
+    }
+
     // draw(p, width[, softness[, t0, t1]]), fill(p[, softness]), path_distance(p[, pos]),
     // path_at(p, t), path_tangent(p, t), path_length(p): the path param becomes its site (one per
     // param), the rest floats, with defaults filled in (BuiltinFn's operand lists).
@@ -1538,6 +1561,14 @@ private:
         StrokeCap cap = StrokeCap::Round;
         StrokeJoin join = StrokeJoin::Round;
         Expr* taperEnd = nullptr;
+        int fillRule = 0;  // fill: nonzero (0) or evenodd (1), a keyword last
+        if (name == "fill" && e->operands.size() > 1) {
+            const Expr* k = e->operands.back();
+            if (k->kind == ExprKind::Name && findLocal(k->name) < 0 && findUniform(k->name) < 0 && (k->name == "evenodd" || k->name == "nonzero")) {
+                fillRule = k->name == "evenodd" ? 1 : 0;
+                e->operands.pop_back();
+            }
+        }
         if (name == "draw") {
             auto keyword = [&](const Expr* a) {
                 return a->kind == ExprKind::Name && findLocal(a->name) < 0 && findUniform(a->name) < 0 &&
@@ -1582,10 +1613,10 @@ private:
             if (name == "draw")
                 return "draw(p, width), draw(p, width, softness) or draw(p, width, softness, t0, t1), then optionally a cap "
                        "(round, butt, square) and a join (round, miter, bevel); width may be taper(start, end)";
-            if (name == "fill") return "fill(p) or fill(p, softness)";
+            if (name == "fill") return "fill(p) or fill(p, softness), then optionally nonzero or evenodd";
             if (name == "path_distance") return "path_distance(p) or path_distance(p, pos)";
-            if (name == "path_length") return "path_length(p)";
-            return name + "(p, t)";
+            if (name == "path_length") return "path_length(p) or path_length(p, shape)";
+            return name + "(p, t) or " + name + "(p, t, shape)";
         };
         Expr* first = n > 0 ? e->operands[0] : nullptr;
         const int param = first && first->kind == ExprKind::Name ? pathParam(first->name) : -1;
@@ -1597,8 +1628,8 @@ private:
         const bool ok = name == "draw"            ? (n == 2 || n == 3 || n == 5)
                         : name == "fill"          ? (n == 1 || n == 2)
                         : name == "path_distance" ? (n == 1 || n == 2)
-                        : name == "path_length"   ? n == 1
-                                                  : n == 2;
+                        : name == "path_length"   ? (n == 1 || n == 2)
+                                                  : (n == 2 || n == 3);
         if (!ok) {
             fail(e, e->loc, quoted(name) + " is " + usage() + ", got " + std::to_string(n) + " arguments");
             return;
@@ -1608,24 +1639,18 @@ private:
                 e->type = kError;
                 return;
             }
-        // Arguments: numbers become float (pos a vec2).
+        // Arguments: numbers become float (pos a vec2, a shape index an int).
         std::vector<Expr*> args(e->operands.begin() + 1, e->operands.end());
         const bool posArg = name == "path_distance" && n == 2;
+        const std::size_t shapeArg = name == "path_length" ? 0 : (name == "path_at" || name == "path_tangent") ? 1 : 99;
         for (std::size_t i = 0; i < args.size(); ++i) {
-            const Type want = posArg && i == 0 ? Type::vec(Scalar::Float, 2) : Type::floatType();
+            const Type want = posArg && i == 0 ? Type::vec(Scalar::Float, 2) : i == shapeArg ? Type::intType() : Type::floatType();
             if (!assignable(args[i], want, args[i]->loc, "this argument of " + quoted(name))) {
                 e->type = kError;
                 return;
             }
         }
-        int site = -1;
-        for (std::size_t k = 0; k < ast_.pathSites.size(); ++k)
-            if (ast_.pathSites[k] == param) site = static_cast<int>(k);
-        if (site < 0) {
-            site = static_cast<int>(ast_.pathSites.size());
-            ast_.pathSites.push_back(param);
-        }
-        std::vector<Expr*> ops{intLit(site, e->loc)};
+        std::vector<Expr*> ops{intLit(pathSite(param), e->loc)};
         BuiltinFn fn;
         if (name == "draw") {
             fn = BuiltinFn::PathDraw;
@@ -1640,14 +1665,17 @@ private:
             fn = BuiltinFn::PathFill;
             ops.push_back(pixelCentre(e->loc));
             ops.push_back(args.empty() ? realLit(1.0, e->loc) : args[0]);
+            ops.push_back(intLit(fillRule, e->loc));
         } else if (name == "path_distance") {
             fn = BuiltinFn::PathDistance;
             ops.push_back(args.empty() ? pixelCentre(e->loc) : args[0]);
         } else if (name == "path_at" || name == "path_tangent") {
             fn = name == "path_at" ? BuiltinFn::PathAt : BuiltinFn::PathTangent;
             ops.push_back(args[0]);
+            ops.push_back(args.size() > 1 ? args[1] : intLit(-1, e->loc));
         } else {
             fn = BuiltinFn::PathLength;
+            ops.push_back(args.empty() ? intLit(-1, e->loc) : args[0]);
         }
         e->operands = std::move(ops);
         e->builtin = static_cast<int>(fn);
@@ -2265,7 +2293,8 @@ private:
         case BuiltinFn::Connected: return;                                                    // connectedCall
         case BuiltinFn::ColorCall: return;                                                    // colorCall
         case BuiltinFn::PathDraw: case BuiltinFn::PathFill: case BuiltinFn::PathDistance:
-        case BuiltinFn::PathAt: case BuiltinFn::PathTangent: case BuiltinFn::PathLength: return;  // pathCall
+        case BuiltinFn::PathAt: case BuiltinFn::PathTangent: case BuiltinFn::PathLength:
+        case BuiltinFn::PathShapes: return;  // pathCall, member
         case BuiltinFn::Cdl: {
             // color_cdl(c, slope, offset, power, saturation): c a vec3/vec4 (float or double), the
             // next three vec3 or one number each, saturation one number; all in c's precision.

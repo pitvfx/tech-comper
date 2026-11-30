@@ -34,6 +34,7 @@
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
+#include "tc/graph/path_shapes.h"
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
 #include "tc/render/tile_cache.h"
@@ -210,6 +211,46 @@ std::vector<double> pathPoints(nb::handle seq) {
         if (v.size() != 8)
             throw nb::value_error("a path point is (x, y), (x, y, in_x, in_y, out_x, out_y) or that plus (width, feather)");
         out.insert(out.end(), v.begin(), v.end());
+    }
+    return out;
+}
+
+// A path value from Python: a list of points; {'points': [...], 'closed': bool, 'shapes':
+// [(count, closed), ...]}; or {'shapes': [{'points': [...], 'closed': bool}, ...]} (what the
+// tc.path helpers make; a single shape dict works too).
+struct PathValue {
+    std::vector<double> points;
+    std::optional<bool> closed;
+    std::optional<std::vector<graph::PathShape>> shapes;
+};
+PathValue pathValue(nb::handle value) {
+    PathValue out;
+    if (!nb::isinstance<nb::dict>(value)) {
+        out.points = pathPoints(value);
+        return out;
+    }
+    nb::dict d = nb::borrow<nb::dict>(value);
+    if (d.contains("closed")) out.closed = nb::cast<bool>(d["closed"]);
+    if (d.contains("points")) out.points = pathPoints(d["points"]);
+    if (d.contains("shapes")) {
+        std::vector<graph::PathShape> shapes;
+        bool dicts = false;
+        for (nb::handle sh : d["shapes"]) {
+            if (nb::isinstance<nb::dict>(sh)) {
+                dicts = true;
+                nb::dict sd = nb::borrow<nb::dict>(sh);
+                const std::vector<double> pts = sd.contains("points") ? pathPoints(sd["points"]) : std::vector<double>{};
+                out.points.insert(out.points.end(), pts.begin(), pts.end());
+                shapes.push_back({int(pts.size() / graph::kPathComponents), sd.contains("closed") && nb::cast<bool>(sd["closed"])});
+            } else {
+                nb::sequence seq = nb::borrow<nb::sequence>(sh);
+                if (nb::len(seq) != 2) throw nb::value_error("a path's shapes are (count, closed) pairs or {'points': [...], 'closed': bool}");
+                shapes.push_back({nb::cast<int>(seq[0]), nb::cast<bool>(seq[1])});
+            }
+        }
+        if (dicts && d.contains("points")) throw nb::value_error("give a path's points either in 'points' or in its shapes, not both");
+        out.shapes = std::move(shapes);
+        if (dicts) out.closed.reset();
     }
     return out;
 }
@@ -447,27 +488,29 @@ NB_MODULE(tech_comper, m) {
                     nb::dict d;
                     d["closed"] = k->closed();
                     d["points"] = pts;
+                    nb::list shapes;
+                    for (const graph::PathShape& sh : k->shapes()) shapes.append(nb::make_tuple(sh.points, sh.closed));
+                    d["shapes"] = shapes;
                     return nb::object(d);
                 }
                 return numbersOut(v);
             },
             "name"_a, "frame"_a = 1.0,
             "A param's value at a frame: a float, a list for vectors, matrices, arrays, cameras, a colorspace's name (str; '' = the "
-            "default), or for a path {'closed': bool, 'points': [(x, y, in_x, in_y, out_x, out_y, width, feather), ...]}")
+            "default), or for a path {'closed': bool (the first shape's), 'points': [(x, y, in_x, in_y, out_x, out_y, width, "
+            "feather), ...], 'shapes': [(count, closed), ...]}")
         .def(
             "set",
             [](ExpressionRef& r, const std::string& name, nb::handle value) {
                 nodes::Expression& e = r.as<nodes::Expression>();
                 const graph::Knob* k = e.knob(name);
                 if (k && k->kind() == graph::KnobKind::Path) {
-                    std::optional<bool> closed;
-                    nb::handle pts = value;
-                    if (nb::isinstance<nb::dict>(value)) {
-                        nb::dict d = nb::borrow<nb::dict>(value);
-                        if (d.contains("closed")) closed = nb::cast<bool>(d["closed"]);
-                        pts = d.contains("points") ? d["points"] : nb::handle(nb::list());
+                    const PathValue pv = pathValue(value);
+                    try {
+                        e.setParamPath(name, pv.points, pv.closed, pv.shapes ? &*pv.shapes : nullptr);
+                    } catch (const std::invalid_argument& ex) {
+                        throw nb::value_error(ex.what());
                     }
-                    e.setParamPath(name, pathPoints(pts), closed);
                 } else if (nb::isinstance<nb::str>(value)) {
                     e.setParamText(name, nb::cast<std::string>(value));
                 } else {
@@ -477,14 +520,14 @@ NB_MODULE(tech_comper, m) {
             },
             "name"_a, "value"_a,
             "Sets a param to a constant (removes its animation); a colorspace param takes a name (str); a path a list of points "
-            "((x, y) or (x, y, in_x, in_y, out_x, out_y)) or {'points': [...], 'closed': bool}")
+            "((x, y), (x, y, in_x, in_y, out_x, out_y) or that plus (width, feather)), {'points': [...], 'closed': bool, 'shapes': "
+            "[(count, closed), ...]} or {'shapes': [{'points': [...], 'closed': bool}, ...]} (tc.path's shapes)")
         .def(
             "set_key",
             [](ExpressionRef& r, const std::string& name, double frame, nb::handle value, const std::string& interp) {
                 const graph::Knob* k = r.as<nodes::Expression>().knob(name);
                 const bool path = k && k->kind() == graph::KnobKind::Path;
-                nb::handle v = path && nb::isinstance<nb::dict>(value) ? nb::handle(nb::borrow<nb::dict>(value)["points"]) : value;
-                r.as<nodes::Expression>().setParamKey(name, frame, path ? pathPoints(v) : numbers(value), interpFrom(interp));
+                r.as<nodes::Expression>().setParamKey(name, frame, path ? pathValue(value).points : numbers(value), interpFrom(interp));
                 r.g->edited();
             },
             "name"_a, "frame"_a, "value"_a, "interp"_a = "smooth", "Keys a param at a frame (smooth, linear or constant)")
@@ -908,6 +951,108 @@ NB_MODULE(tech_comper, m) {
         .def("clear", [](History& h) { h.get().clear(); })
         .def("step", [](History& h, const std::string& label) { return Step{&h.get(), label}; }, "label"_a = "", nb::keep_alive<0, 1>(),
              "A context manager: everything inside is one undo step");
+
+    // --- Path shapes (graph/path_shapes.h): dicts Expression.set / set_key take ---
+    nb::module_ path = m.def_submodule(
+        "path", "Shapes for path params: each a dict {'points': [(x, y, in_x, in_y, out_x, out_y, width, feather), ...], 'closed': "
+                "bool}; shapes(a, b, ...) puts several in one param. Image coordinates (y up), counter-clockwise");
+    auto shapeDict = [](const graph::ShapePoints& s) {
+        nb::list pts;
+        for (std::size_t p = 0; p + 7 < s.points.size(); p += 8)
+            pts.append(nb::make_tuple(s.points[p], s.points[p + 1], s.points[p + 2], s.points[p + 3], s.points[p + 4], s.points[p + 5],
+                                      s.points[p + 6], s.points[p + 7]));
+        nb::dict d;
+        d["points"] = pts;
+        d["closed"] = s.closed;
+        return d;
+    };
+    auto shapeFrom = [](nb::handle h) {
+        graph::ShapePoints s;
+        if (!nb::isinstance<nb::dict>(h)) {
+            s.points = pathPoints(h);
+            return s;
+        }
+        nb::dict d = nb::borrow<nb::dict>(h);
+        if (d.contains("shapes")) throw nb::value_error("expected one shape ({'points': [...], 'closed': bool}), got several");
+        if (d.contains("points")) s.points = pathPoints(d["points"]);
+        s.closed = !d.contains("closed") || nb::cast<bool>(d["closed"]);
+        return s;
+    };
+    path.def("rect", [shapeDict](double x, double y, double w, double h, double radius) { return shapeDict(graph::rectShape(x, y, w, h, radius)); },
+             "x"_a, "y"_a, "width"_a, "height"_a, "radius"_a = 0.0, "A rectangle from its lower-left corner; radius rounds its corners");
+    path.def(
+        "ellipse",
+        [shapeDict](double cx, double cy, double rx, std::optional<double> ry, double rotation) {
+            return shapeDict(graph::ellipseShape(cx, cy, rx, ry ? *ry : rx, rotation));
+        },
+        "cx"_a, "cy"_a, "rx"_a, "ry"_a = nb::none(), "rotation"_a = 0.0, "An ellipse (four smooth points), rotated in degrees");
+    path.def("circle", [shapeDict](double cx, double cy, double r) { return shapeDict(graph::ellipseShape(cx, cy, r, r)); }, "cx"_a, "cy"_a, "r"_a);
+    path.def(
+        "polygon",
+        [shapeDict](nb::handle pts, bool closed) {
+            std::vector<double> xy;
+            for (nb::handle p : pts) {
+                nb::sequence q = nb::borrow<nb::sequence>(p);
+                if (nb::len(q) != 2) throw nb::value_error("polygon takes (x, y) pairs");
+                xy.push_back(nb::cast<double>(q[0]));
+                xy.push_back(nb::cast<double>(q[1]));
+            }
+            return shapeDict(graph::polygonShape(xy, closed));
+        },
+        "points"_a, "closed"_a = true, "Corner points through (x, y) pairs (closed=False: a polyline)");
+    path.def(
+        "star",
+        [shapeDict](double cx, double cy, double outer, double inner, int tips, double rotation) {
+            return shapeDict(graph::starShape(cx, cy, outer, inner, tips, rotation));
+        },
+        "cx"_a, "cy"_a, "outer"_a, "inner"_a, "points"_a = 5, "rotation"_a = 0.0, "A star, its first tip up, turned in degrees");
+    path.def("reverse", [shapeDict, shapeFrom](nb::handle s) { return shapeDict(graph::reversedShape(shapeFrom(s))); }, "shape"_a,
+             "The shape the other way round (inside another: a hole for nonzero fill)");
+    path.def(
+        "transform",
+        [shapeDict, shapeFrom](nb::handle s, std::pair<double, double> translate, nb::handle scale, double rotate, std::pair<double, double> center) {
+            double sx = 1, sy = 1;
+            if (nb::isinstance<nb::float_>(scale) || nb::isinstance<nb::int_>(scale)) {
+                sx = sy = nb::cast<double>(scale);
+            } else {
+                nb::sequence q = nb::borrow<nb::sequence>(scale);
+                if (nb::len(q) != 2) throw nb::value_error("scale is a number or (sx, sy)");
+                sx = nb::cast<double>(q[0]), sy = nb::cast<double>(q[1]);
+            }
+            return shapeDict(graph::transformedShape(shapeFrom(s), translate.first, translate.second, sx, sy, rotate, center.first, center.second));
+        },
+        "shape"_a, "translate"_a = std::make_pair(0.0, 0.0), "scale"_a = 1.0, "rotate"_a = 0.0, "center"_a = std::make_pair(0.0, 0.0),
+        "Scaled and rotated (degrees) about center, then moved");
+    path.def(
+        "shapes",
+        [](nb::args shapes) {
+            nb::list l;
+            for (nb::handle s : shapes) {
+                if (nb::isinstance<nb::dict>(s) && nb::borrow<nb::dict>(s).contains("shapes")) {
+                    for (nb::handle t : nb::borrow<nb::dict>(s)["shapes"]) l.append(t);
+                } else {
+                    l.append(s);
+                }
+            }
+            nb::dict d;
+            d["shapes"] = l;
+            return d;
+        },
+        "Several shapes in one path param: {'shapes': [...]} (Expression.set takes it)");
+    path.def(
+        "svg",
+        [shapeDict](const std::string& d, std::optional<double> height) {
+            std::string error;
+            const auto shapes = graph::svgShapes(d, height ? *height : 0.0, error);
+            if (!error.empty()) throw nb::value_error(error.c_str());
+            nb::list l;
+            for (const auto& s : shapes) l.append(shapeDict(s));
+            nb::dict out;
+            out["shapes"] = l;
+            return out;
+        },
+        "d"_a, "height"_a = nb::none(),
+        "SVG path data (M L H V C S Q T Z, no arcs) as shapes, one per subpath; height flips y (SVG is y-down): y -> height - y");
 
     // --- Colour (OCIO) ---
     nb::module_ color = m.def_submodule("color", "OCIO configs: the colorspaces Reads, Writes and viewers convert between");

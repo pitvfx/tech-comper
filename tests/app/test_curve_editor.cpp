@@ -243,3 +243,37 @@ TEST_CASE("Curve editor picture", "[curves][screenshot]") {
     QCoreApplication::processEvents();
     REQUIRE(w.grab().save(QString::fromLocal8Bit(path)));
 }
+
+TEST_CASE("Curve editor: a path's curves grouped by point (and shape)", "[app][curves][path]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(tc::core::Box2i{0, 0, 8, 8});
+    REQUIRE(e.setSource("param path p;\nout = vec4(fill(p));").empty());
+    tc::graph::Knob& k = *e.knob("p");
+    const double a[8] = {0, 0, 0, 0, 0, 0, 1, 0};
+    for (int i = 0; i < 3; ++i) k.insertPathPoint(i, a);
+    k.insertPathPoint(3, a, true);  // shape 2
+    k.setKey(1.0, 1, 0.0);          // point 1's y
+    k.setKey(9.0, 1, 5.0);
+    k.setKey(1.0, 3 * 8 + 7, 0.0);  // shape 2's first point's feather
+    k.setKey(9.0, 3 * 8 + 7, 4.0);
+    k.setKey(1.0, 3 * 8 + 0, 0.0);  // and its x
+    k.setKey(9.0, 3 * 8 + 0, 2.0);
+    CurveEditor editor;
+    editor.setNodes({&e});
+    QTreeWidget* tree = editor.tree();
+    QTreeWidgetItem* path = tree->topLevelItem(0)->child(0);
+    CHECK(path->text(0) == "p");
+    REQUIRE(path->childCount() == 2);
+    CHECK(path->child(0)->text(0) == "shape 1, point 1");
+    REQUIRE(path->child(0)->childCount() == 1);
+    CHECK(path->child(0)->child(0)->text(0) == "y");
+    CHECK(path->child(1)->text(0) == "shape 2, point 1");
+    REQUIRE(path->child(1)->childCount() == 2);
+    CHECK(path->child(1)->child(0)->text(0) == "x");
+    CHECK(path->child(1)->child(1)->text(0) == "feather");
+    CHECK(editor.shown().size() == 3);
+    // Unchecking a point hides its curves.
+    path->child(1)->setCheckState(0, Qt::Unchecked);
+    CHECK(editor.shown().size() == 1);
+}

@@ -76,7 +76,17 @@ Json knobJson(const graph::Knob& k) {
     }
     if (k.kind() == graph::KnobKind::Path) {  // a path: closed, a smooth flag per point; then its numbers as any knob's
         j.set("pointSize", graph::kPathComponents);
-        j.set("closed", k.closed());
+        j.set("closed", k.closed());  // the first shape's (the only one's)
+        if (k.shapes().size() > 1) {  // several shapes: [points, closed] each
+            Json shapes = Json::array();
+            for (const graph::PathShape& sh : k.shapes()) {
+                Json one = Json::array();
+                one.push(sh.points);
+                one.push(sh.closed);
+                shapes.push(std::move(one));
+            }
+            j.set("shapes", std::move(shapes));
+        }
         Json smooth = Json::array();
         for (int i = 0; i < k.pathPoints(); ++i) smooth.push(k.smooth(i));
         j.set("smooth", std::move(smooth));
@@ -254,6 +264,19 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
                 const double zero[graph::kPathComponents] = {};
                 for (std::size_t p = 0; p < value.size() / graph::kPathComponents; ++p) k->insertPathPoint(int(p), zero);
                 k->setClosed(pjp["closed"].asBool(false));
+                if (pjp["shapes"].isArray()) {
+                    std::vector<graph::PathShape> shapes;
+                    int total = 0;
+                    for (const Json& one : pjp["shapes"].asArray()) {
+                        const Json::Array& a = one.asArray();
+                        const int n = a.size() > 0 ? static_cast<int>(a[0].asNumber(0.0)) : 0;
+                        shapes.push_back({n, a.size() > 1 && a[1].asBool(false)});
+                        total += n;
+                    }
+                    if (total == k->pathPoints()) k->setShapes(std::move(shapes));
+                    else warnings.push_back(label + ": param '" + name + "': its shapes hold " + std::to_string(total) + " points, it has " +
+                                            std::to_string(k->pathPoints()) + "; kept one shape");
+                }
                 const Json::Array& smooth = pjp["smooth"].asArray();
                 for (int i = 0; i < k->pathPoints(); ++i) k->setSmooth(i, i < int(smooth.size()) ? smooth[std::size_t(i)].asBool(true) : true);
             }

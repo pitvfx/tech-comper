@@ -30,9 +30,14 @@ class ViewerWidget;
 // - a click on the curve inserts a point there (the cubic split, so the shape stays);
 // - dragging a point moves it (Shift adds to the selection; the selection moves together);
 // - dragging a handle moves it, mirrored on smooth points (Shift on the press: a corner; Alt pans);
-// - clicking the first point while the last one is selected closes an open path;
+// - selected points show a feather handle (a diamond on the outward normal): dragging it sets
+//   the feather (outward positive, inward negative; near the point 0), every selected point by
+//   as much; feathers are drawn as the curve offset by them (orange out, blue in);
+// - clicking a shape's first point while its last one is selected closes it; the next click
+//   starts a new shape (as N or right-click > New shape do: a path param holds several shapes);
 // - Delete / Backspace removes the selected points, Escape stops editing;
-// - right-click: delete the point, smooth / corner, close / open;
+// - right-click: delete the point, smooth / corner, close / open the shape, delete the shape,
+//   new shape;
 // - Shift+drag on empty space selects the points in a box (adding to the selection); Ctrl+A
 //   selects all; the arrow keys nudge the selection by a pixel (Shift: 10);
 // - with two or more points selected, a transform box: drag inside it to move them, a corner to
@@ -55,6 +60,9 @@ public:
     void forget(const graph::Node* node);  // it is going away
     const std::vector<int>& selection() const { return selected_; }
     void setSelection(std::vector<int> points);
+    // The next click on empty space starts a new shape (N).
+    void startShape();
+    bool startingShape() const { return newShape_; }
     // Called when the selection changes (the panel's width and feather fields follow it).
     void setOnSelection(std::function<void()> f) { onSelection_ = std::move(f); }
 
@@ -67,18 +75,24 @@ public:
     bool contextMenu(QContextMenuEvent* e);
 
 private:
-    enum class Drag { None, Points, HandleIn, HandleOut, Pull, Box, Scale, Rotate };
+    enum class Drag { None, Points, HandleIn, HandleOut, Pull, Box, Scale, Rotate, Feather };
     // The transform box of the selection (two points or more), in image coordinates; false without.
     bool selectionBox(const std::vector<double>& v, QRectF& box) const;
     // Which transform handle is under w: 0-3 corners, 4-7 edge middles, 8 rotate; -1 none.
     int hitTransform(QPointF w, const QRectF& box) const;
     void selectionChanged();
+    // The point after i along its shape (wrapping on a closed one), -1 at an open shape's end.
+    static int nextInShape(const graph::Knob& k, int i);
     graph::Knob* knob() const;
     std::vector<double> shape(double frame) const;  // the knob's numbers at a frame
     void write(graph::Knob& k, const std::vector<double>& values);  // a key on an animated path, else constants
     template <class F>
     void edit(F&& f);
     int hitPoint(QPointF w) const;
+    // A selected point's feather handle (widget): along its outward normal at the feather's
+    // distance (at least a few pixels out); which one is under w (-1: none).
+    QPointF featherHandle(const std::vector<double>& v, int i) const;
+    int hitFeather(QPointF w) const;
     int hitHandle(QPointF w, bool& out) const;
     bool hitCurve(QPointF w, int& segment, double& t) const;
     void insertAt(int segment, double t);
@@ -99,6 +113,7 @@ private:
     int transformHandle_ = -1;
     QPointF bandEnd_;     // box select: the moving corner (widget)
     std::function<void()> onSelection_;
+    bool newShape_ = false;  // the next appended point starts a shape
 };
 
 }  // namespace tc::app

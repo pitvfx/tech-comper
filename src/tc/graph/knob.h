@@ -21,6 +21,12 @@ class Node;
 // number of points.
 enum class KnobKind : std::uint8_t { Real, Int, Bool, Text, Path };
 inline constexpr int kPathComponents = 8;  // x y inX inY outX outY width feather (expr::kPathStride)
+// A path knob's points form shapes (2026-11-30): consecutive runs of points, each open or closed.
+struct PathShape {
+    int points = 0;
+    bool closed = false;
+    bool operator==(const PathShape&) const = default;
+};
 
 // A named parameter with N numeric components, each a constant or an animation curve: gain (1),
 // a position (2), a colour (4), a camera matrix per frame (189). Free of any UI toolkit, so it can
@@ -90,13 +96,22 @@ public:
     bool renameNode(const std::string& from, const std::string& to);
 
     // Path knobs: points of kPathComponents components each, inserted and removed with their
-    // constants, curves and expressions; a closed flag and per point a smooth flag (the UI moves
-    // a smooth point's handles mirrored). Throw std::logic_error on other kinds.
+    // constants, curves and expressions; the points form shapes (runs of points, each open or
+    // closed), and per point a smooth flag (the UI moves a smooth point's handles mirrored).
+    // Throw std::logic_error on other kinds.
     int pathPoints() const { return components() / kPathComponents; }
-    void insertPathPoint(int index, std::span<const double> point);  // kPathComponents numbers, constant
-    void removePathPoint(int index);
-    bool closed() const { return closed_; }
-    void setClosed(bool closed);
+    // A point inserted at `index` joins the shape of the point before it (the first shape at 0),
+    // or with newShape starts a shape there (open; the points after it in its old shape follow it).
+    void insertPathPoint(int index, std::span<const double> point, bool newShape = false);  // kPathComponents numbers, constant
+    void removePathPoint(int index);  // a shape left empty goes
+    const std::vector<PathShape>& shapes() const { return shapes_; }
+    // Replaces the shapes (their points must add up to pathPoints(); empty shapes are dropped).
+    void setShapes(std::vector<PathShape> shapes);
+    int shapeOf(int point) const;     // the shape holding a point
+    int shapeStart(int shape) const;  // its first point
+    bool closed(int shape = 0) const;  // false for a shape that doesn't exist
+    void setClosed(bool closed);       // every shape
+    void setClosed(int shape, bool closed);
     bool smooth(int point) const { return smooth_.at(static_cast<std::size_t>(point)); }
     void setSmooth(int point, bool smooth);
     // Every key frame of every component, sorted (a path's key frames).
@@ -119,7 +134,7 @@ private:
     std::vector<double> constants_;
     std::vector<Curve> curves_;  // per component; empty = the constant
     std::string text_, defaultText_;  // Text knobs
-    bool closed_ = false;              // Path knobs
+    std::vector<PathShape> shapes_;    // Path knobs
     std::vector<bool> smooth_;         // Path knobs: per point
     std::vector<std::string> exprText_;               // per component; empty: none
     std::vector<std::shared_ptr<const KnobExpr>> expr_;

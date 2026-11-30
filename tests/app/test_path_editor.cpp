@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -251,10 +252,10 @@ TEST_CASE("Path editor: box select, Ctrl+A, arrow nudges, the transform box move
     drag(&v, at(140, 100), at(150, 90));
     CHECK(comp(k, 0, 0) == Approx(111).margin(0.6));
     CHECK(comp(k, 0, 1) == Approx(50).margin(0.6));
-    // Square (111, 50) .. (211, 150), centre (161, 100). The right edge's middle handle (10 widget
+    // Square (111, 50) .. (211, 150), centre (161, 100). The right edge's middle handle (16 widget
     // px out) dragged out doubles the width about the centre; y unchanged.
     const double zoom = v.zoom();
-    const QPointF right = at(211, 100) + QPointF(10, 0);
+    const QPointF right = at(211, 100) + QPointF(16, 0);
     const double dxImage = (right.x() - at(161, 100).x()) / zoom;  // the handle's distance from the centre
     drag(&v, right, right + QPointF(dxImage * zoom, 0));
     CHECK(comp(k, 0, 0) == Approx(61).margin(0.8));
@@ -273,7 +274,7 @@ TEST_CASE("Path editor: box select, Ctrl+A, arrow nudges, the transform box move
     }
     key(&v, Qt::Key_A, Qt::ControlModifier);
     const QPointF c = at(161, 100);
-    const QPointF rot = QPointF(c.x(), at(161, 150).y() - 10 - 24);
+    const QPointF rot = QPointF(c.x(), at(161, 150).y() - 16 - 24);
     const double r = c.y() - rot.y();
     drag(&v, rot, QPointF(c.x() + r, c.y()));
     // Clockwise on screen = clockwise in the image (y up, a -90 degree turn): (111, 50) -> (111, 150).
@@ -289,7 +290,7 @@ TEST_CASE("Path editor: box select, Ctrl+A, arrow nudges, the transform box move
     k.values(1.0, now);
     double x2 = -1e9, y2 = -1e9;
     for (int i = 0; i < 4; ++i) x2 = std::max(x2, now[std::size_t(i) * 8]), y2 = std::max(y2, now[std::size_t(i) * 8 + 1]);
-    const QPoint corner = (at(x2, y2) + QPointF(10, -10)).toPoint();  // the top-right handle
+    const QPoint corner = (at(x2, y2) + QPointF(16, -16)).toPoint();  // the top-right handle
     bool grey = false;
     for (int dy = -3; dy <= 3; ++dy)
         for (int dx = -3; dx <= 3; ++dx) {
@@ -346,4 +347,115 @@ TEST_CASE("Path row: Width and Feather fields set the selected points (all witho
     for (int i = 0; i < 3; ++i) CHECK(comp(k, i, 7) == -4.0);
     w.undo();
     for (int i = 0; i < 3; ++i) CHECK(comp(k, i, 7) == 0.0);
+}
+
+TEST_CASE("Path editor: several shapes (N, closing starts a new one), the Closed checkbox per selected shape", "[app][path]") {
+    tc::app::MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
+    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    REQUIRE(e);
+    REQUIRE(e->setSource("param path p;\nout = vec4(fill(p, 1.0, evenodd));").empty());
+    e->setFormat(Box2i{0, 0, 300, 200});
+    tc::app::PropertiesPanel* panel = w.properties()->open(n);
+    QCoreApplication::processEvents();
+    auto* edit = panel->findChild<QToolButton*>("editPath");
+    REQUIRE(edit);
+    ViewerWidget* v = w.viewer()->viewer();
+    v->setNode(n);
+    settle(*v);
+    edit->click();
+    auto at = [&](double x, double y) { return v->toWidget(QPointF(x, y)); };
+    const tc::graph::Knob& k = *e->knob("p");
+    // A triangle, closed by clicking its first point: the next click starts a second shape.
+    click(v, at(20, 20));
+    click(v, at(120, 20));
+    click(v, at(70, 120));
+    click(v, at(20, 20));
+    REQUIRE(k.shapes().size() == 1);
+    CHECK(k.closed(0));
+    CHECK(v->pathEditor()->startingShape());
+    click(v, at(200, 30));
+    click(v, at(280, 30));
+    REQUIRE(k.shapes().size() == 2);
+    CHECK(k.shapes()[1].points == 2);
+    CHECK(!k.closed(1));
+    // N (through the window's shortcut handling) starts a third shape.
+    QKeyEvent over(QEvent::ShortcutOverride, Qt::Key_N, Qt::NoModifier);
+    QApplication::sendEvent(v, &over);
+    CHECK(over.isAccepted());
+    key(v, Qt::Key_N);
+    CHECK(v->pathEditor()->startingShape());
+    CHECK(v->pathEditor()->selection().empty());
+    click(v, at(200, 150));
+    REQUIRE(k.shapes().size() == 3);
+    CHECK(k.shapes()[2].points == 1);
+    // Selecting a point of shape 2 (index 1) scopes the Closed checkbox to that shape.
+    auto* closed = panel->findChild<QCheckBox*>("pathClosed");
+    REQUIRE(closed);
+    v->pathEditor()->setSelection({4});
+    CHECK_FALSE(closed->isChecked());
+    closed->click();
+    CHECK(k.closed(1));
+    CHECK(!k.closed(2));
+    v->pathEditor()->setSelection({0});
+    CHECK(closed->isChecked());
+    // Clicking on the second shape's closing segment inserts into that shape.
+    click(v, at(240, 30));
+    CHECK(k.shapes()[1].points == 3);
+    CHECK(k.shapeOf(4) == 1);
+}
+
+TEST_CASE("Path editor: feather handles on the outward normal set the feathers of the selected points", "[app][path]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 300, 200});
+    REQUIRE(e.setSource("param path p;\nout = vec4(fill(p));").empty());
+    // A counter-clockwise square (100, 50) .. (200, 150).
+    const std::vector<double> pts = {100, 50, 0, 0, 0, 0, 1, 0, 200, 50, 0, 0, 0, 0, 1, 0,
+                                     200, 150, 0, 0, 0, 0, 1, 0, 100, 150, 0, 0, 0, 0, 1, 0};
+    e.setParamPath("p", pts, true);
+    ViewerWidget v(ev);
+    v.resize(600, 400);
+    v.setNode(&e);
+    settle(v);
+    v.setPathEdit(&e, "p");
+    tc::app::PathEditor& pe = *v.pathEditor();
+    pe.setSelection({1, 2});
+    const tc::graph::Knob& k = *e.knob("p");
+    const double zoom = v.zoom();
+    const QPointF n(std::sqrt(0.5), -std::sqrt(0.5));  // point 1's outward normal (bottom right)
+    const QPointF p1(200, 50);
+    const QPointF rest = v.toWidget(p1 + n * (10.0 / zoom));
+    // Outward 30 px: feather 30 on point 1, and +30 on point 2 (it was 0).
+    drag(&v, rest, v.toWidget(p1 + n * 30.0));
+    CHECK(comp(k, 1, 7) == Approx(30).margin(0.5));
+    CHECK(comp(k, 2, 7) == Approx(30).margin(0.5));
+    CHECK(comp(k, 0, 7) == 0.0);
+    CHECK(comp(k, 1, 0) == 200.0);  // the point stays
+    // The handle now sits at the feather: drag it inward past the point: negative.
+    drag(&v, v.toWidget(p1 + n * 30.0), v.toWidget(p1 - n * 20.0));
+    CHECK(comp(k, 1, 7) == Approx(-20).margin(0.5));
+    // Back near the point: 0.
+    drag(&v, v.toWidget(p1 - n * 20.0), v.toWidget(p1 + n * (3.0 / zoom)));
+    CHECK(comp(k, 1, 7) == 0.0);
+    // The offset curve is drawn: feathers of 20 put an orange dashed line 20 px below the bottom edge.
+    std::vector<double> f = pts;
+    for (int i = 0; i < 4; ++i) f[std::size_t(i) * 8 + 7] = 20.0;
+    e.setParamPath("p", f, true);
+    pe.setSelection({});
+    v.update();
+    const QImage shot = v.grab().toImage();
+    bool orange = false;
+    const QPoint below = v.toWidget(QPointF(150, 30)).toPoint();
+    for (int dy = -3; dy <= 3; ++dy)
+        for (int dx = -8; dx <= 8; ++dx) {
+            const QColor c = shot.pixelColor(below + QPoint(dx, dy));
+            orange = orange || (c.red() > 50 && c.red() > c.blue() + 25);
+        }
+    CHECK(orange);
+    if (const char* file = std::getenv("TC_SCREENSHOT")) shot.save(file);
 }
