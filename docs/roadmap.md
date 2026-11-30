@@ -133,8 +133,14 @@ The sections below hold everything open, in no fixed order.
   (`input plate max 20;`) and ranges through `%` and `/`: done 2026-11-28 (windows for filtered
   reads: done 2026-11-27).
 - Neighbourhood reads, next: SIMD across x for windowed reads (tried 2026-11-27, see below:
-  faster on 1 thread only); windows shared by a tile's strips (each 16-row strip copies its own
-  margins: ~3.4x the pixels for a radius of 16; 64-row strips were slower, load balance).
+  faster on 1 thread only). Tried 2026-11-30, not kept: windows shared by a tile's strips
+  (planned once per tile, filled in parallel bands, read by every strip): slower, as the tile's
+  window (~1.3 MB for 4 channels at radius 16) doesn't stay in L2 while a strip's own (16 + 2r
+  rows) does, right after its copy. 1080p, A/B: 12 threads capped blur 31-34 -> 35 ms, r4 blur
+  27 -> 29, cubic translate 17 -> 19.5; 1 thread exact picks with `max 16` 48 -> 56 ms; only 1-thread
+  blurs gained (r4 152 -> 140, within the baseline's spread). If copies matter again: a sliding
+  window per tile (each strip copies only its new rows, strips of a tile in order), which trades
+  load balance within tiles.
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
