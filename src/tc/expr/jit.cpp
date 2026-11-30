@@ -866,9 +866,10 @@ private:
             params.push_back(f32), params.push_back(f32);
             args.push_back(operand(I, 1)[0]), args.push_back(operand(I, 1)[1]);
         };
-        auto addFloats = [&](std::size_t from) {
+        auto addFloats = [&](std::size_t from) {  // floats, and ints as they are (draw's style)
             for (std::size_t k = from; k < I.operands.size(); ++k) {
-                params.push_back(f32);
+                const bool isInt = kindOf(I.operands[k]) == Scalar::Int;
+                params.push_back(isInt ? i32 : f32);
                 args.push_back(operand(I, k)[0]);
             }
         };

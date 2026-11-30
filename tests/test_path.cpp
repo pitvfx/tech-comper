@@ -13,8 +13,8 @@ using tc::expr::PathData;
 
 namespace {
 
-// A point without handles (a corner).
-std::vector<double> corner(double x, double y) { return {x, y, 0, 0, 0, 0}; }
+// A point without handles (a corner), width 1, no feather.
+std::vector<double> corner(double x, double y) { return {x, y, 0, 0, 0, 0, 1, 0}; }
 
 std::vector<double> points(std::initializer_list<std::vector<double>> ps) {
     std::vector<double> v;
@@ -25,7 +25,7 @@ std::vector<double> points(std::initializer_list<std::vector<double>> ps) {
 // A circle of radius r around (cx, cy) from four points with the usual handle length.
 std::vector<double> circle(double cx, double cy, double r) {
     const double k = 0.5522847498 * r;
-    return points({{cx + r, cy, 0, -k, 0, k}, {cx, cy + r, k, 0, -k, 0}, {cx - r, cy, 0, k, 0, -k}, {cx, cy - r, -k, 0, k, 0}});
+    return points({{cx + r, cy, 0, -k, 0, k, 1, 0}, {cx, cy + r, k, 0, -k, 0, 1, 0}, {cx - r, cy, 0, k, 0, -k, 1, 0}, {cx, cy - r, -k, 0, k, 0, 1, 0}});
 }
 
 }  // namespace
@@ -34,20 +34,20 @@ TEST_CASE("Path knobs: points of six components inserted and removed with their 
     tc::graph::Knob k("p", tc::graph::KnobKind::Path, {});
     CHECK(k.pathPoints() == 0);
     CHECK(k.isDefault());
-    const double a[6] = {1, 2, 0, 0, 3, 4}, b[6] = {10, 20, -1, -1, 1, 1};
+    const double a[8] = {1, 2, 0, 0, 3, 4, 1, 0}, b[8] = {10, 20, -1, -1, 1, 1, 1, 0};
     k.insertPathPoint(0, a);
     k.insertPathPoint(1, b);
     CHECK(k.pathPoints() == 2);
-    CHECK(k.components() == 12);
-    k.setKey(5.0, 6, 11.0);  // point 1's x animated
-    REQUIRE(k.setExpression(7, "frame * 2").empty());
-    const double mid[6] = {5, 5, 0, 0, 0, 0};
+    CHECK(k.components() == 16);
+    k.setKey(5.0, 8, 11.0);  // point 1's x animated
+    REQUIRE(k.setExpression(9, "frame * 2").empty());
+    const double mid[8] = {5, 5, 0, 0, 0, 0, 1, 0};
     k.insertPathPoint(1, mid);  // point 1 becomes point 2, with its key and expression
     CHECK(k.pathPoints() == 3);
-    CHECK(k.value(1.0, 6) == 5.0);
-    CHECK(k.animated(12));
-    CHECK(k.expression(13) == "frame * 2");
-    CHECK(!k.animated(6));
+    CHECK(k.value(1.0, 8) == 5.0);
+    CHECK(k.animated(16));
+    CHECK(k.expression(17) == "frame * 2");
+    CHECK(!k.animated(8));
     CHECK(k.keyFrames() == std::vector<double>{5.0});
     k.setClosed(true);
     k.setSmooth(0, false);
@@ -180,8 +180,9 @@ using tc::graph::RenderContext;
 
 // A curvy closed path across tile seams (x 200..320, y 150..300).
 void setShape(tc::graph::Knob& k) {
-    const std::vector<double> pts = points({{200, 150, 0, 0, 40, 30}, {330, 200, -20, -30, 10, 40}, {260, 300, 30, 0, -30, 0}, {205, 240, 0, 20, 0, -20}});
-    for (int i = 0; i < 4; ++i) k.insertPathPoint(i, std::span<const double>(pts).subspan(std::size_t(i) * 6, 6));
+    const std::vector<double> pts = points({{200, 150, 0, 0, 40, 30, 1, 0}, {330, 200, -20, -30, 10, 40, 1, 0}, {260, 300, 30, 0, -30, 0, 1, 0},
+                                             {205, 240, 0, 20, 0, -20, 1, 0}});
+    for (int i = 0; i < 4; ++i) k.insertPathPoint(i, std::span<const double>(pts).subspan(std::size_t(i) * 8, 8));
 }
 
 std::string firstMessage(const std::string& src) {
@@ -253,8 +254,8 @@ TEST_CASE("Path params: animated points change the pixels and the hash per frame
     k->insertPathPoint(1, corner(190, 50));
     k->setKey(1.0, 1, 20.0);   // point 0's y: 20 at frame 1, 80 at frame 11
     k->setKey(11.0, 1, 80.0);
-    k->setKey(1.0, 7, 20.0);
-    k->setKey(11.0, 7, 80.0);
+    k->setKey(1.0, 9, 20.0);   // point 1's y
+    k->setKey(11.0, 9, 80.0);
     e.notifyChanged();
     tc::render::TileCache cache(64ull << 20);
     tc::render::Evaluator ev(cache);
@@ -292,7 +293,7 @@ TEST_CASE("Paths 1080p: stroke, fill, write-on and path_at of a 50-point path", 
         const double a = 2 * 3.14159265358979 * i / 50, r = 400 + 60 * std::sin(a * 7);
         const double x = 960 + r * std::cos(a), y = 540 + 0.9 * r * std::sin(a);
         const double tx = -std::sin(a) * 25, ty = std::cos(a) * 25;
-        for (double v : {x, y, -tx, -ty, tx, ty}) pts.push_back(v);
+        for (double v : {x, y, -tx, -ty, tx, ty, 1.0, 0.0}) pts.push_back(v);
     }
     BENCHMARK("build the path data (flatten + grid, uncached)") { return tc::expr::buildPath(pts, true).segs.size(); };
     const Box2i hd{0, 0, 1920, 1080};
@@ -318,7 +319,7 @@ TEST_CASE("Paths 1080p: stroke, fill, write-on and path_at of a 50-point path", 
             e.setFormat(hd);
             REQUIRE(e.setSource(c.src).empty());
             tc::graph::Knob* k = e.knob("p");
-            for (int i = 0; i < 50; ++i) k->insertPathPoint(i, std::span<const double>(pts).subspan(std::size_t(i) * 6, 6));
+            for (int i = 0; i < 50; ++i) k->insertPathPoint(i, std::span<const double>(pts).subspan(std::size_t(i) * 8, 8));
             k->setClosed(true);
             BENCHMARK(std::string(c.name) + (threads == 1 ? ", 1 thread" : ", all threads")) {
                 e.setParam("gen", {double(++gen)});
@@ -363,7 +364,7 @@ TEST_CASE("Path params: scenes save and load the points, keys, closed and smooth
     tc::scene::History h(g);
     h.begin("Add point");
     e.aboutToChange();
-    const double pt[6] = {300, 350, 0, 0, 0, 0};
+    const double pt[8] = {300, 350, 0, 0, 0, 0, 1, 0};
     k->insertPathPoint(4, pt);
     e.notifyChanged();
     h.end();
@@ -379,4 +380,153 @@ TEST_CASE("Path params: scenes save and load the points, keys, closed and smooth
     CHECK(e.knob("p")->pathPoints() == 4);
     REQUIRE(h.redo());
     CHECK(e.knob("p")->pathPoints() == 5);
+}
+
+#include "tc/core/json.h"
+
+namespace {
+// A point with a width factor and a feather.
+std::vector<double> styled(double x, double y, double width, double feather) { return {x, y, 0, 0, 0, 0, width, feather}; }
+tc::expr::StrokeStyle hard(double width, tc::expr::StrokeCap cap = tc::expr::StrokeCap::Round, tc::expr::StrokeJoin join = tc::expr::StrokeJoin::Round) {
+    tc::expr::StrokeStyle s;
+    s.w0 = s.w1 = width;
+    s.softness = 0.0;
+    s.cap = cap;
+    s.join = join;
+    return s;
+}
+}  // namespace
+
+TEST_CASE("Paths: caps, joins, per-point width and taper", "[path]") {
+    using tc::expr::StrokeCap;
+    using tc::expr::StrokeJoin;
+    const PathData line = tc::expr::buildPath(points({corner(0, 10), corner(100, 10)}), false);
+    auto cov = [](const PathData& p, double x, double y, const tc::expr::StrokeStyle& s) { return tc::expr::drawCoverage(&p, x, y, s); };
+    // Caps (width 4: radius 2). Round: a disc at the end; butt: cut at the end; square: 2 beyond.
+    CHECK(cov(line, -1.5, 10, hard(4)) == 1.0f);
+    CHECK(cov(line, -1.5, 11.5, hard(4)) == 0.0f);
+    CHECK(cov(line, -1.0, 10, hard(4, StrokeCap::Butt)) == 0.0f);
+    CHECK(cov(line, 1.0, 11.5, hard(4, StrokeCap::Butt)) == 1.0f);
+    CHECK(cov(line, -1.5, 11.5, hard(4, StrokeCap::Square)) == 1.0f);
+    CHECK(cov(line, -2.5, 10, hard(4, StrokeCap::Square)) == 0.0f);
+    CHECK(cov(line, 101.5, 8.5, hard(4, StrokeCap::Square)) == 1.0f);
+    // Write-on ends are capped too.
+    tc::expr::StrokeStyle part = hard(4, StrokeCap::Butt);
+    part.t0 = 0.5;
+    CHECK(cov(line, 49.0, 10, part) == 0.0f);
+    CHECK(cov(line, 51.0, 10, part) == 1.0f);
+    // Joins at a right-angle corner (width 10): round misses the outer corner, miter fills it,
+    // bevel cuts it flat.
+    const PathData bend = tc::expr::buildPath(points({corner(0, 0), corner(50, 0), corner(50, 50)}), false);
+    REQUIRE(bend.corners.size() == 1);
+    CHECK(cov(bend, 54, -4, hard(10)) == 0.0f);
+    CHECK(cov(bend, 54, -4, hard(10, StrokeCap::Round, StrokeJoin::Miter)) == 1.0f);
+    CHECK(cov(bend, 54, -4, hard(10, StrokeCap::Round, StrokeJoin::Bevel)) == 0.0f);
+    CHECK(cov(bend, 51.5, -1.5, hard(10, StrokeCap::Round, StrokeJoin::Bevel)) == 1.0f);
+    CHECK(cov(bend, 45, 3, hard(10, StrokeCap::Round, StrokeJoin::Bevel)) == 1.0f);  // the inner side as before
+    // A sharp corner past the miter limit falls back to a bevel.
+    const PathData spike = tc::expr::buildPath(points({corner(0, 0), corner(50, 0), corner(0, 2)}), false);
+    CHECK(cov(spike, 58, 0.2, hard(10, StrokeCap::Round, StrokeJoin::Miter)) == 0.0f);
+    // Smooth curves have no corners (their joins stay round).
+    CHECK(tc::expr::buildPath(circle(100, 100, 50), true).corners.empty());
+    // Per-point width factors (1 at the start, 3 at the end): at the middle twice the width.
+    const PathData wide = tc::expr::buildPath(points({styled(0, 10, 1, 0), styled(100, 10, 3, 0)}), false);
+    CHECK(cov(wide, 50, 13.9, hard(4)) == 1.0f);
+    CHECK(cov(wide, 50, 14.1, hard(4)) == 0.0f);
+    // Taper: 2 at the start to 6 at the end (4 in the middle), times the factors.
+    tc::expr::StrokeStyle taper = hard(2);
+    taper.w1 = 6;
+    CHECK(cov(line, 50, 11.9, taper) == 1.0f);
+    CHECK(cov(line, 50, 12.1, taper) == 0.0f);
+    CHECK(cov(line, 95, 12.7, taper) == 1.0f);
+}
+
+TEST_CASE("Paths: feather fades fill outward (or inward when negative), interpolated between points", "[path]") {
+    auto sq = [](double f0, double f1) {
+        return tc::expr::buildPath(points({styled(10, 10, 1, f0), styled(50, 10, 1, f0), styled(50, 50, 1, f1), styled(10, 50, 1, f1)}), true);
+    };
+    const PathData out = sq(10, 10), in = sq(-10, -10), mixed = sq(0, 20);
+    CHECK(tc::expr::fillCoverage(&out, 30, 30, 1) == 1.0f);
+    CHECK(tc::expr::fillCoverage(&out, 55, 30, 1) == 0.5f);  // 5 of 10 outside: smoothstep(0.5)
+    CHECK(tc::expr::fillCoverage(&out, 61, 30, 1) == 0.0f);
+    CHECK(tc::expr::fillCoverage(&in, 55, 30, 1) == 0.0f);
+    CHECK(tc::expr::fillCoverage(&in, 45, 30, 1) == 0.5f);  // 5 of 10 inside
+    CHECK(tc::expr::fillCoverage(&in, 30, 30, 1) == 1.0f);
+    // Feather 0 at the bottom, 20 at the top: the bottom edge stays sharp (softness only), the
+    // top fades over ~20.
+    CHECK(tc::expr::fillCoverage(&mixed, 30, 5, 1) == 0.0f);
+    CHECK(tc::expr::fillCoverage(&mixed, 30, 60, 1) > 0.2f);
+}
+
+TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes load", "[path][expr]") {
+    CHECK(firstMessage("param path p;\nout = vec4(draw(p, 4.0, 1.0, butt, miter) + draw(p, taper(1.0, 8.0), 0.5, 0.0, 1.0, square));").empty());
+    CHECK(firstMessage("param path p;\nout = vec4(draw(p, 4.0, butt, square));").find("draw takes one cap") != std::string::npos);
+    CHECK(firstMessage("param path p;\nout = vec4(draw(p, 4.0, butt, 1.0));").find("come after its numbers") != std::string::npos);
+    CHECK(firstMessage("param path p;\nout = vec4(draw(p, taper(1.0)));").find("taper(start, end)") != std::string::npos);
+    // Both backends, bit for bit.
+    const Box2i box{0, 0, 300, 300};
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(box);
+    e.setClampAlpha(false);
+    REQUIRE(e.setSource("param path p;\nout.r = draw(p, taper(2.0, 12.0), 1.0, butt, miter);\nout.g = draw(p, 6.0, 1.0, 0.1, 0.8, square, bevel);\n"
+                        "out.b = fill(p, 1.5);\nout.a = 1.0;").empty());
+    tc::graph::Knob* k = e.knob("p");
+    const auto pts = points({styled(40, 40, 1, 8), styled(260, 60, 2, -6), styled(150, 250, 0.5, 0), styled(60, 200, 1, 12)});
+    for (int i = 0; i < 4; ++i) k->insertPathPoint(i, std::span<const double>(pts).subspan(std::size_t(i) * 8, 8));
+    k->setClosed(true);
+    e.notifyChanged();
+    std::vector<tc::image::ImageBuffer> out;
+    for (const auto b : tc::expr::kJitAvailable ? std::vector{tc::expr::Backend::Interpreter, tc::expr::Backend::Jit}
+                                                : std::vector{tc::expr::Backend::Interpreter}) {
+        e.setBackend(b);
+        tc::render::TileCache cache(64ull << 20);
+        tc::render::Evaluator ev(cache);
+        out.push_back(ev.readRegion(&e, RenderContext{1.0}, box));
+    }
+    for (std::size_t i = 1; i < out.size(); ++i)
+        for (int c = 0; c < 3; ++c)
+            for (int y = 0; y < 300; ++y)
+                for (int x = 0; x < 300; ++x)
+                    if (std::bit_cast<std::uint32_t>(out[0].at(c, x, y)) != std::bit_cast<std::uint32_t>(out[i].at(c, x, y)))
+                        FAIL("JIT differs at " << x << "," << y);
+    CHECK(out[0].at(0, 40, 40) == 1.0f);
+    // A scene saved before width and feather (6 numbers per point): width 1, feather 0, keys kept.
+    tc::graph::Graph old;
+    auto& o = old.create<tc::nodes::Expression>();
+    old.rename(o, "o");
+    REQUIRE(o.setSource("param path p;\nout = vec4(draw(p, 4.0));").empty());
+    std::string error;
+    tc::core::Json scene = tc::core::Json::parse(tc::scene::save(old), error);
+    REQUIRE(error.empty());
+    tc::core::Json param = tc::core::Json::object();
+    param.set("closed", false);
+    tc::core::Json value = tc::core::Json::array(), keys = tc::core::Json::array();
+    for (double v : {10.0, 20.0, 0.0, 0.0, 5.0, 0.0, 90.0, 20.0, -5.0, 0.0, 0.0, 0.0}) value.push(tc::core::Json(v));
+    for (int c = 0; c < 12; ++c) {
+        tc::core::Json list = tc::core::Json::array();
+        if (c == 1) {  // point 0's y keyed
+            list.push(tc::core::Json(tc::core::Json::Array{1.0, 20.0, std::string("linear")}));
+            list.push(tc::core::Json(tc::core::Json::Array{11.0, 40.0, std::string("linear")}));
+        }
+        keys.push(std::move(list));
+    }
+    param.set("value", std::move(value));
+    param.set("keys", std::move(keys));
+    tc::core::Json params = tc::core::Json::object();
+    params.set("p", std::move(param));
+    scene.asObject();
+    for (auto& [key, val] : scene.asObject())
+        if (key == "nodes") val.asArray()[0].set("params", params);
+    tc::graph::Graph g2;
+    const auto r = tc::scene::load(scene.dump(), g2);
+    CHECK(r.warnings.empty());
+    auto* o2 = dynamic_cast<tc::nodes::Expression*>(g2.find("o"));
+    REQUIRE(o2);
+    const tc::graph::Knob* k2 = o2->knob("p");
+    REQUIRE(k2->pathPoints() == 2);
+    CHECK(k2->value(1.0, 6) == 1.0);   // width
+    CHECK(k2->value(1.0, 7) == 0.0);   // feather
+    CHECK(k2->value(6.0, 1) == 30.0);  // the key on point 0's y kept
+    CHECK(k2->value(1.0, 8) == 90.0);  // point 1's x
 }

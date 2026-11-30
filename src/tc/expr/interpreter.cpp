@@ -593,7 +593,7 @@ private:
                 const std::int32_t site = reg(op(in, 0))->i;
                 auto f = [&](std::uint32_t k, int c = 0) { return reg(op(in, k))[c].f; };
                 switch (fn) {
-                case BuiltinFn::PathDraw: d->f = pathDraw(&a_, site, f(1, 0), f(1, 1), f(2), f(3), f(4), f(5)); break;
+                case BuiltinFn::PathDraw: d->f = pathDraw(&a_, site, f(1, 0), f(1, 1), f(2), f(3), f(4), f(5), f(6), reg(op(in, 7))->i); break;
                 case BuiltinFn::PathFill: d->f = pathFill(&a_, site, f(1, 0), f(1, 1), f(2)); break;
                 case BuiltinFn::PathDistance: d->f = pathDistance(&a_, site, f(1, 0), f(1, 1)); break;
                 case BuiltinFn::PathLength: d->f = pathLength(&a_, site); break;

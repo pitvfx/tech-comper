@@ -356,7 +356,9 @@ void Expression::setParam(std::string_view name, const std::vector<double>& valu
 void Expression::setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed) {
     graph::Knob& k = knobOrThrow(name);
     if (k.kind() != graph::KnobKind::Path) throw std::invalid_argument("param '" + std::string(name) + "' isn't a path");
-    if (points.size() % graph::kPathComponents != 0) throw std::invalid_argument("a path has 6 numbers per point (x, y, inX, inY, outX, outY)");
+    static_assert(graph::kPathComponents == expr::kPathStride);
+    if (points.size() % graph::kPathComponents != 0)
+        throw std::invalid_argument("a path has 8 numbers per point (x, y, inX, inY, outX, outY, width, feather)");
     aboutToChange();
     while (k.pathPoints() > 0) k.removePathPoint(k.pathPoints() - 1);
     for (std::size_t p = 0; p < points.size() / graph::kPathComponents; ++p)

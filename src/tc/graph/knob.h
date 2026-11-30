@@ -16,10 +16,11 @@ class Node;
 // How a knob's numbers are read. Values are stored and animated as doubles; Int and Bool knobs
 // round when read (an animated int steps at the halfway point between keys). Text knobs hold one
 // string instead (a colorspace's name): no components, not animatable. Path knobs hold a Bezier
-// path: kPathComponents components per point (x, y, then the in and out handles as offsets from
-// the point), each animatable like any component, and a variable number of points.
+// path: kPathComponents components per point (x, y, the in and out handles as offsets from the
+// point, a width factor and a feather), each animatable like any component, and a variable
+// number of points.
 enum class KnobKind : std::uint8_t { Real, Int, Bool, Text, Path };
-inline constexpr int kPathComponents = 6;  // x y inX inY outX outY
+inline constexpr int kPathComponents = 8;  // x y inX inY outX outY width feather (expr::kPathStride)
 
 // A named parameter with N numeric components, each a constant or an animation curve: gain (1),
 // a position (2), a colour (4), a camera matrix per frame (189). Free of any UI toolkit, so it can

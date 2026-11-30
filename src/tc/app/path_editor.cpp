@@ -199,7 +199,9 @@ void PathEditor::insertAt(int segment, double t) {
         v[std::size_t(i) * K + 5] = q0.y() - p0.y();
         v[std::size_t(j) * K + 2] = q2.x() - p3.x();
         v[std::size_t(j) * K + 3] = q2.y() - p3.y();
-        const double pt[K] = {s.x(), s.y(), r0.x() - s.x(), r0.y() - s.y(), r1.x() - s.x(), r1.y() - s.y()};
+        const double wi = v[std::size_t(i) * K + 6], wj = v[std::size_t(j) * K + 6];
+        const double fi = v[std::size_t(i) * K + 7], fj = v[std::size_t(j) * K + 7];
+        const double pt[K] = {s.x(), s.y(), r0.x() - s.x(), r0.y() - s.y(), r1.x() - s.x(), r1.y() - s.y(), wi + (wj - wi) * t, fi + (fj - fi) * t};
         v.insert(v.begin() + std::ptrdiff_t(i + 1) * K, pt, pt + K);
         return v;
     };
@@ -219,7 +221,7 @@ void PathEditor::append(QPointF image) {
     graph::Knob* k = knob();
     if (!k) return;
     const int n = k->pathPoints();
-    const double pt[K] = {image.x(), image.y(), 0, 0, 0, 0};
+    const double pt[K] = {image.x(), image.y(), 0, 0, 0, 0, 1, 0};  // width factor 1, no feather
     edit([&](graph::Knob& kk) {
         kk.insertPathPoint(n, pt);
         if (kk.animated())  // keyed with the rest of the shape at every key frame

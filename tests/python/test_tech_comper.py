@@ -230,7 +230,7 @@ class RenderTest(unittest.TestCase):
         e.set("p", {"points": [(10, 10), (90, 10), (50, 90, -20, 0, 20, 0)], "closed": True})
         got = e.get("p")
         self.assertTrue(got["closed"])
-        self.assertEqual(got["points"][2], (50.0, 90.0, -20.0, 0.0, 20.0, 0.0))
+        self.assertEqual(got["points"][2], (50.0, 90.0, -20.0, 0.0, 20.0, 0.0, 1.0, 0.0))
         self.assertEqual(self.r.sample(e, 1, 50, 40, "rgba.green"), 1.0)  # inside the triangle
         self.assertEqual(self.r.sample(e, 1, 50, 10, "rgba.red"), 1.0)  # on its bottom edge
         # Keys: every component at a frame (the same number of points).

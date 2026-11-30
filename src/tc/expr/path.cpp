@@ -30,19 +30,21 @@ double lineDistance(Pt p, Pt a, Pt b) {  // from p to the infinite line through 
     return std::fabs((p.x - a.x) * dy - (p.y - a.y) * dx) / len;
 }
 
-// Appends the cubic's points after p0 (p3 last), subdividing at t = 1/2 until both inner control
-// points lie within kFlatness of the chord.
-void flatten(Pt p0, Pt p1, Pt p2, Pt p3, int depth, std::vector<Pt>& out) {
+// Appends the cubic's points after p0 (p3 last) and their parameters (ta .. tb), subdividing at
+// t = 1/2 until both inner control points lie within kFlatness of the chord.
+void flatten(Pt p0, Pt p1, Pt p2, Pt p3, double ta, double tb, int depth, std::vector<Pt>& out, std::vector<double>& ts) {
     if (depth >= kMaxDepth || (lineDistance(p1, p0, p3) <= kFlatness && lineDistance(p2, p0, p3) <= kFlatness)) {
         out.push_back(p3);
+        ts.push_back(tb);
         return;
     }
     auto mid = [](Pt a, Pt b) { return Pt{(a.x + b.x) * 0.5, (a.y + b.y) * 0.5}; };
     const Pt a = mid(p0, p1), b = mid(p1, p2), c = mid(p2, p3);
     const Pt d = mid(a, b), e = mid(b, c);
     const Pt m = mid(d, e);
-    flatten(p0, a, d, m, depth + 1, out);
-    flatten(m, e, c, p3, depth + 1, out);
+    const double tm = (ta + tb) * 0.5;
+    flatten(p0, a, d, m, ta, tm, depth + 1, out, ts);
+    flatten(m, e, c, p3, tm, tb, depth + 1, out, ts);
 }
 
 // The squared distance (searches compare these; sqrt is monotonic, so sqrt of the smallest is the
@@ -86,33 +88,108 @@ bool clipSeg(const PathData::Seg& s, double a, double b, PathData::Seg& out) {
 PathData buildPath(std::span<const double> v, bool closed) {
     PathData p;
     p.closed = closed;
-    const int n = static_cast<int>(v.size() / 6);
+    constexpr std::size_t S = kPathStride;
+    const int n = static_cast<int>(v.size() / S);
     if (n == 0) return p;
-    auto at = [&](int i) { return Pt{v[std::size_t(i) * 6], v[std::size_t(i) * 6 + 1]}; };
+    auto at = [&](int i) { return Pt{v[std::size_t(i) * S], v[std::size_t(i) * S + 1]}; };
+    auto widthOf = [&](int i) { return std::max(0.0, v[std::size_t(i) * S + 6]); };
+    auto featherOf = [&](int i) { return v[std::size_t(i) * S + 7]; };
+    // Flattened vertices with the width and feather there (linear in the cubic's parameter
+    // between its points), and which Bezier point each piece starts at.
     std::vector<Pt> pts{at(0)};
+    std::vector<double> ws{widthOf(0)}, fs{featherOf(0)};
+    std::vector<std::size_t> pointStart;  // pointStart[i]: the index in pts of Bezier point i
+    pointStart.push_back(0);
     if (n == 1) {
         pts.push_back(at(0));  // a dot: one zero-length segment
+        ws.push_back(widthOf(0));
+        fs.push_back(featherOf(0));
     } else {
         const int pieces = closed ? n : n - 1;
         for (int i = 0; i < pieces; ++i) {
             const int j = (i + 1) % n;
             const Pt a = at(i), b = at(j);
-            const Pt c1{a.x + v[std::size_t(i) * 6 + 4], a.y + v[std::size_t(i) * 6 + 5]};
-            const Pt c2{b.x + v[std::size_t(j) * 6 + 2], b.y + v[std::size_t(j) * 6 + 3]};
-            flatten(a, c1, c2, b, 0, pts);
+            const Pt c1{a.x + v[std::size_t(i) * S + 4], a.y + v[std::size_t(i) * S + 5]};
+            const Pt c2{b.x + v[std::size_t(j) * S + 2], b.y + v[std::size_t(j) * S + 3]};
+            std::vector<double> ts;
+            const std::size_t before = pts.size();
+            flatten(a, c1, c2, b, 0.0, 1.0, 0, pts, ts);
+            for (std::size_t k = 0; k < ts.size(); ++k) {
+                ws.push_back(widthOf(i) + (widthOf(j) - widthOf(i)) * ts[k]);
+                fs.push_back(featherOf(i) + (featherOf(j) - featherOf(i)) * ts[k]);
+            }
+            if (i + 1 < n) pointStart.push_back(pts.size() - 1);  // point j's vertex (the last pushed)
+            (void)before;
         }
     }
     double s = 0.0;
     for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
         const double dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y;
         const double len = std::sqrt(dx * dx + dy * dy);
-        p.segs.push_back({pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, s, len});
+        PathData::Seg g{pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, s, len, ws[i], ws[i + 1], fs[i], fs[i + 1]};
+        p.segs.push_back(g);
         s += len;
     }
     p.length = s;
+    p.ends.reserve(p.segs.size() * 4);
+    for (const auto& g : p.segs) p.ends.insert(p.ends.end(), {g.x0, g.y0, g.x1, g.y1});
+    p.minWidth = widthOf(0);
+    for (int i = 0; i < n; ++i) {
+        p.minWidth = std::min(p.minWidth, widthOf(i));
+        p.maxWidth = std::max(p.maxWidth, widthOf(i));
+        p.maxFeather = std::max(p.maxFeather, std::fabs(featherOf(i)));
+    }
     if (!closed && n >= 2) {
-        p.closing = {pts.back().x, pts.back().y, pts.front().x, pts.front().y, 0.0, 0.0};
+        p.closing = {pts.back().x, pts.back().y, pts.front().x, pts.front().y, 0.0, 0.0,
+                     widthOf(n - 1), widthOf(0), featherOf(n - 1), featherOf(0)};
         p.hasClosing = true;
+    }
+    // Corners: Bezier points where the curve's tangents in and out differ by more than ~1 degree
+    // (interior ones; on a closed path every point). Their segment ends are cut flat for miter
+    // and bevel joins, which add the corner's wedge.
+    if (n >= 2 && !p.segs.empty()) {
+        auto unit = [](double x, double y, double& ux, double& uy) {
+            const double l = std::sqrt(x * x + y * y);
+            if (!(l > 0.0)) return false;
+            ux = x / l, uy = y / l;
+            return true;
+        };
+        for (int i = closed ? 0 : 1; i < (closed ? n : n - 1); ++i) {
+            const std::size_t vtx = pointStart[std::size_t(i)];
+            // Incoming: the segment ending at vtx (for point 0 of a closed path, the last one).
+            const std::size_t in = vtx == 0 ? p.segs.size() - 1 : vtx - 1, out = vtx;
+            if (out >= p.segs.size()) continue;
+            // Skip zero-length neighbours: walk to the nearest segments with a length.
+            std::size_t a = in, b = out;
+            for (std::size_t k = 0; k < p.segs.size() && !(p.segs[a].len > 0.0); ++k) a = a == 0 ? p.segs.size() - 1 : a - 1;
+            for (std::size_t k = 0; k < p.segs.size() && !(p.segs[b].len > 0.0); ++k) b = (b + 1) % p.segs.size();
+            PathData::Corner c{};
+            // The curve's tangents at point i (from the Bezier, not the flattened pieces, which
+            // turn a little everywhere): -in handle and out handle, or towards the neighbouring
+            // control point / point when a handle is zero.
+            const int prev = (i - 1 + n) % n, next = (i + 1) % n;
+            const Pt P = at(i);
+            const double inx = v[std::size_t(i) * S + 2], iny = v[std::size_t(i) * S + 3];
+            const double outx = v[std::size_t(i) * S + 4], outy = v[std::size_t(i) * S + 5];
+            bool okIn = unit(-inx, -iny, c.ux, c.uy);
+            if (!okIn) okIn = unit(P.x - (at(prev).x + v[std::size_t(prev) * S + 4]), P.y - (at(prev).y + v[std::size_t(prev) * S + 5]), c.ux, c.uy);
+            if (!okIn) okIn = unit(P.x - at(prev).x, P.y - at(prev).y, c.ux, c.uy);
+            bool okOut = unit(outx, outy, c.vx, c.vy);
+            if (!okOut) okOut = unit(at(next).x + v[std::size_t(next) * S + 2] - P.x, at(next).y + v[std::size_t(next) * S + 3] - P.y, c.vx, c.vy);
+            if (!okOut) okOut = unit(at(next).x - P.x, at(next).y - P.y, c.vx, c.vy);
+            if (!okIn || !okOut) continue;
+            if (c.ux * c.vx + c.uy * c.vy > 0.99985) continue;  // within ~1 degree: smooth
+            // The wedge follows the flattened pieces either side (so it meets their flat ends).
+            if (!unit(p.segs[a].x1 - p.segs[a].x0, p.segs[a].y1 - p.segs[a].y0, c.ux, c.uy)) continue;
+            if (!unit(p.segs[b].x1 - p.segs[b].x0, p.segs[b].y1 - p.segs[b].y0, c.vx, c.vy)) continue;
+            c.x = p.segs[out].x0;
+            c.y = p.segs[out].y0;
+            c.w = widthOf(i);
+            c.s = p.segs[out].s0;
+            p.corners.push_back(c);
+            p.segs[in].cornerEnd = true;
+            p.segs[out].cornerStart = true;
+        }
     }
     // The box and the grid.
     p.bx1 = p.by1 = kInf;
@@ -218,16 +295,20 @@ double PathData::distance(double px, double py, double reach, double s0, double 
         for (int cx = ax; cx <= bx; ++cx) {
             const std::size_t c = std::size_t(cy) * std::size_t(nx) + std::size_t(cx);
             for (std::uint32_t k = cellStart[c]; k < cellStart[c + 1]; ++k) {
-                const Seg& g = segs[cellSegs[k]];
                 if (!clip) {
-                    best = std::min(best, segDistance(px, py, g));
+                    const double* e = ends.data() + std::size_t(cellSegs[k]) * 4;
+                    const double vx = e[2] - e[0], vy = e[3] - e[1], wx = px - e[0], wy = py - e[1];
+                    const double l2 = vx * vx + vy * vy;
+                    const double t = l2 > 0.0 ? std::clamp((wx * vx + wy * vy) / l2, 0.0, 1.0) : 0.0;
+                    const double dx = wx - t * vx, dy = wy - t * vy;
+                    best = std::min(best, dx * dx + dy * dy);  // squared: one sqrt at the end
                     continue;
                 }
                 Seg part;
-                if (clipSeg(g, s0, s1, part)) best = std::min(best, segDistance(px, py, part));
+                if (clipSeg(segs[cellSegs[k]], s0, s1, part)) best = std::min(best, segDistance2(px, py, part));
             }
         }
-    return best;
+    return std::sqrt(best);
 }
 
 double PathData::distanceUnbounded(double px, double py) const {
@@ -271,26 +352,225 @@ int PathData::winding(double px, double py) const {
     return w;
 }
 
-float drawCoverage(const PathData* p, double px, double py, double width, double softness, double t0, double t1) {
-    if (!p || p->segs.empty() || !(t0 <= t1) || !(width >= 0.0)) return 0.0f;
-    const double soft = softness > 0.0 ? softness : 0.0, half = width * 0.5;
-    const double s0 = std::clamp(t0, 0.0, 1.0) * p->length, s1 = std::clamp(t1, 0.0, 1.0) * p->length;
+namespace {
+
+// The stroke's "margin" at (px, py) for one piece of a segment (x0, y0) -> (x1, y1): positive
+// inside the stroke (how far inside), negative outside. Radii r0 / r1 at its ends (linear
+// between). Each end is round (a disc: the union of discs gives round joins and caps), butt
+// (cut flat at the end) or square (cut flat half a width beyond it).
+enum class End : std::uint8_t { Round, Butt, Square };
+double pieceMargin(double px, double py, double x0, double y0, double x1, double y1, double r0, double r1, End e0, End e1) {
+    const double vx = x1 - x0, vy = y1 - y0;
+    const double len = std::sqrt(vx * vx + vy * vy);
+    const double wx = px - x0, wy = py - y0;
+    if (!(len > 0.0)) {  // a dot
+        if (e0 == End::Round) return r0 - std::sqrt(wx * wx + wy * wy);
+        if (e0 == End::Square) return std::min(r0 - std::fabs(wx), r0 - std::fabs(wy));
+        return -kInf;
+    }
+    const double ux = vx / len, uy = vy / len;
+    const double along = wx * ux + wy * uy, perp = std::fabs(wx * uy - wy * ux);
+    if (along < 0.0) {
+        if (e0 == End::Round) return r0 - std::sqrt(wx * wx + wy * wy);
+        return std::min(r0 - perp, e0 == End::Butt ? along : along + r0);
+    }
+    if (along > len) {
+        if (e1 == End::Round) {
+            const double ex = px - x1, ey = py - y1;
+            return r1 - std::sqrt(ex * ex + ey * ey);
+        }
+        return std::min(r1 - perp, e1 == End::Butt ? len - along : len - along + r1);
+    }
+    const double r = r0 + (r1 - r0) * (along / len);
+    return r - perp;
+}
+
+// A convex polygon's margin (positive inside: the distance to its nearest edge line).
+double polygonMargin(double px, double py, const double* xs, const double* ys, int n) {
+    double area = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        area += xs[i] * ys[j] - xs[j] * ys[i];
+    }
+    if (area == 0.0) return -kInf;
+    const double orient = area > 0.0 ? 1.0 : -1.0;
+    double m = kInf;
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        const double ex = xs[j] - xs[i], ey = ys[j] - ys[i];
+        const double l = std::sqrt(ex * ex + ey * ey);
+        if (!(l > 0.0)) continue;
+        m = std::min(m, orient * (ex * (py - ys[i]) - ey * (px - xs[i])) / l);
+    }
+    return m;
+}
+
+}  // namespace
+
+namespace {
+// The usual stroke (round caps and joins, one width all along, every point's width factor the
+// same): the margin is the radius minus the distance to the path (or its drawn part).
+float strokeSimple(const PathData* p, double px, double py, double width, double softness, double t0, double t1) {
+    const double soft = softness > 0.0 ? softness : 0.0, half = width * 0.5 * p->maxWidth;
+    const double L = p->length;
+    const double s0 = std::clamp(t0, 0.0, 1.0) * L, s1 = std::clamp(t1, 0.0, 1.0) * L;
+    if (L > 0.0 && !(s0 < s1)) return 0.0f;
     const double d = p->distance(px, py, half + soft * 0.5, s0, s1);
     if (!(d < kInf)) return 0.0f;
     if (soft == 0.0) return d <= half ? 1.0f : 0.0f;
     return static_cast<float>(std::clamp(0.5 + (half - d) / soft, 0.0, 1.0));
 }
+// The general stroke (caps, joins, widths along the path): every piece's margin, then the joins.
+float strokeGeneral(const PathData* p, double px, double py, const StrokeStyle& st, double S0, double S1, double soft, double reach);
+}  // namespace
+
+float drawCoverage(const PathData* p, double px, double py, const StrokeStyle& st) {
+    if (!p || p->segs.empty() || !(st.t0 <= st.t1) || !(st.w0 >= 0.0) || !(st.w1 >= 0.0)) return 0.0f;
+    const double soft = st.softness > 0.0 ? st.softness : 0.0;
+    const double L = p->length;
+    const double S0 = std::clamp(st.t0, 0.0, 1.0) * L, S1 = std::clamp(st.t1, 0.0, 1.0) * L;
+    if (L > 0.0 && !(S0 < S1)) return 0.0f;  // an empty part of a path: nothing (a dot path has L = 0)
+    if (st.cap == StrokeCap::Round && st.join == StrokeJoin::Round && st.w0 == st.w1 && p->minWidth == p->maxWidth)
+        return strokeSimple(p, px, py, st.w0, st.softness, st.t0, st.t1);
+    const double rmax = 0.5 * std::max(st.w0, st.w1) * p->maxWidth;
+    const double reach = rmax * std::max(st.join == StrokeJoin::Miter ? kMiterLimit : 1.0, st.cap == StrokeCap::Square ? 1.5 : 1.0) + soft * 0.5;
+    if (px < p->bx1 - reach || px > p->bx2 + reach || py < p->by1 - reach || py > p->by2 + reach) return 0.0f;
+    return strokeGeneral(p, px, py, st, S0, S1, soft, reach);
+}
+
+namespace {
+float strokeGeneral(const PathData* p, double px, double py, const StrokeStyle& st, double S0, double S1, double soft, double reach) {
+    const double L = p->length;
+    const bool whole = p->closed && S0 <= 0.0 && S1 >= L;
+    const End cap = st.cap == StrokeCap::Butt ? End::Butt : st.cap == StrokeCap::Square ? End::Square : End::Round;
+    const bool joinCut = st.join != StrokeJoin::Round;
+    auto halfWidth = [&](double s, double factor) { return 0.5 * (st.w0 + (st.w1 - st.w0) * (L > 0.0 ? s / L : 0.0)) * factor; };
+    double m = -kInf;
+    // Segments in the cells within reach.
+    const int ax = std::clamp(static_cast<int>(std::floor((px - reach - p->gx) / p->cell)), 0, p->nx - 1);
+    const int bx = std::clamp(static_cast<int>(std::floor((px + reach - p->gx) / p->cell)), 0, p->nx - 1);
+    const int ay = std::clamp(static_cast<int>(std::floor((py - reach - p->gy) / p->cell)), 0, p->ny - 1);
+    const int by = std::clamp(static_cast<int>(std::floor((py + reach - p->gy) / p->cell)), 0, p->ny - 1);
+    for (int cy = ay; cy <= by; ++cy)
+        for (int cx = ax; cx <= bx; ++cx) {
+            const std::size_t c = std::size_t(cy) * std::size_t(p->nx) + std::size_t(cx);
+            for (std::uint32_t k = p->cellStart[c]; k < p->cellStart[c + 1]; ++k) {
+                const PathData::Seg& g = p->segs[p->cellSegs[k]];
+                const double e = g.s0 + g.len;
+                if (e < S0 || g.s0 > S1) continue;
+                // The part in [S0, S1]: its ends, their arc lengths and width factors.
+                double fa = 0.0, fb = 1.0;
+                if (g.len > 0.0) {
+                    fa = std::max(0.0, (S0 - g.s0) / g.len);
+                    fb = std::min(1.0, (S1 - g.s0) / g.len);
+                    if (!(fa < fb)) continue;  // touches the range at one point: its neighbour draws it
+                }
+                const double xa = g.x0 + (g.x1 - g.x0) * fa, ya = g.y0 + (g.y1 - g.y0) * fa;
+                const double xb = g.x0 + (g.x1 - g.x0) * fb, yb = g.y0 + (g.y1 - g.y0) * fb;
+                const double sa = g.s0 + g.len * fa, sb = g.s0 + g.len * fb;
+                const double ra = halfWidth(sa, g.w0 + (g.w1 - g.w0) * fa), rb = halfWidth(sb, g.w0 + (g.w1 - g.w0) * fb);
+                // Ends: the range's ends are caps; corners cut flat for miter / bevel; else round.
+                const bool startIsEnd = !whole && sa <= S0 && (S0 > 0.0 || !p->closed || g.s0 <= 0.0);
+                const bool endIsEnd = !whole && sb >= S1 && (S1 < L || !p->closed || e >= L);
+                const End e0 = startIsEnd ? cap : (joinCut && g.cornerStart && fa == 0.0) ? End::Butt : End::Round;
+                const End e1 = endIsEnd ? cap : (joinCut && g.cornerEnd && fb == 1.0) ? End::Butt : End::Round;
+                m = std::max(m, pieceMargin(px, py, xa, ya, xb, yb, ra, rb, e0, e1));
+            }
+        }
+    // Miter and bevel joins: the wedge on each corner's outer side (inside the drawn range).
+    if (joinCut)
+        for (const PathData::Corner& c : p->corners) {
+            if (!(c.s > S0 && c.s < S1) && !(whole)) continue;
+            const double r = halfWidth(c.s, c.w);
+            if (!(r > 0.0) || std::fabs(px - c.x) > reach || std::fabs(py - c.y) > reach) continue;
+            // The outer side: right of the directions for a left turn, left for a right turn.
+            const double turn = c.ux * c.vy - c.uy * c.vx;
+            const double sgn = turn > 0.0 ? 1.0 : -1.0;
+            const double nix = c.uy * sgn, niy = -c.ux * sgn, nox = c.vy * sgn, noy = -c.vx * sgn;
+            const double ax2 = c.x + r * nix, ay2 = c.y + r * niy, bx2 = c.x + r * nox, by2 = c.y + r * noy;
+            const double dot = nix * nox + niy * noy;
+            if (st.join == StrokeJoin::Miter && dot > -1.0 && std::sqrt(2.0 / (1.0 + dot)) <= kMiterLimit) {
+                const double k = r / (1.0 + dot);
+                const double xs[4] = {c.x, ax2, c.x + k * (nix + nox), bx2}, ys[4] = {c.y, ay2, c.y + k * (niy + noy), by2};
+                m = std::max(m, polygonMargin(px, py, xs, ys, 4));
+            } else {
+                const double xs[3] = {c.x, ax2, bx2}, ys[3] = {c.y, ay2, by2};
+                m = std::max(m, polygonMargin(px, py, xs, ys, 3));
+            }
+        }
+    if (!(m > -kInf)) return 0.0f;
+    if (soft == 0.0) return m >= 0.0 ? 1.0f : 0.0f;
+    return static_cast<float>(std::clamp(0.5 + m / soft, 0.0, 1.0));
+}
+
+}  // namespace
+
+float drawCoverage(const PathData* p, double px, double py, double width, double softness, double t0, double t1) {
+    StrokeStyle st;
+    st.w0 = st.w1 = width;
+    st.softness = softness;
+    st.t0 = t0;
+    st.t1 = t1;
+    return drawCoverage(p, px, py, st);
+}
+
+bool PathData::nearestOutline(double px, double py, double reach, double& d, double& feather) const {
+    if (segs.empty() || !(reach >= 0.0)) return false;
+    double best = kInf, bf = 0.0;
+    auto consider = [&](const Seg& g) {
+        const double vx = g.x1 - g.x0, vy = g.y1 - g.y0;
+        const double wx = px - g.x0, wy = py - g.y0;
+        const double l2 = vx * vx + vy * vy;
+        const double t = l2 > 0.0 ? std::clamp((wx * vx + wy * vy) / l2, 0.0, 1.0) : 0.0;
+        const double dx = wx - t * vx, dy = wy - t * vy;
+        const double dd = std::sqrt(dx * dx + dy * dy);
+        if (dd < best) {
+            best = dd;
+            bf = g.f0 + (g.f1 - g.f0) * t;
+        }
+    };
+    if (!(px < bx1 - reach || px > bx2 + reach || py < by1 - reach || py > by2 + reach)) {
+        const int ax = std::clamp(static_cast<int>(std::floor((px - reach - gx) / cell)), 0, nx - 1);
+        const int bx = std::clamp(static_cast<int>(std::floor((px + reach - gx) / cell)), 0, nx - 1);
+        const int ay = std::clamp(static_cast<int>(std::floor((py - reach - gy) / cell)), 0, ny - 1);
+        const int by = std::clamp(static_cast<int>(std::floor((py + reach - gy) / cell)), 0, ny - 1);
+        for (int cy = ay; cy <= by; ++cy)
+            for (int cx = ax; cx <= bx; ++cx) {
+                const std::size_t c = std::size_t(cy) * std::size_t(nx) + std::size_t(cx);
+                for (std::uint32_t k = cellStart[c]; k < cellStart[c + 1]; ++k) consider(segs[cellSegs[k]]);
+            }
+    }
+    if (hasClosing) consider(closing);
+    if (!(best <= reach)) return false;
+    d = best;
+    feather = bf;
+    return true;
+}
+
+namespace {
+double smooth01(double x) { return x * x * (3.0 - 2.0 * x); }
+}  // namespace
 
 float fillCoverage(const PathData* p, double px, double py, double softness) {
     if (!p || p->segs.empty()) return 0.0f;
     const bool inside = p->winding(px, py) != 0;
-    if (!(softness > 0.0)) return inside ? 1.0f : 0.0f;
-    const double reach = softness * 0.5;
-    double d = p->distance(px, py, reach, 0.0, p->length);
-    if (p->hasClosing) d = std::min(d, segDistance(px, py, p->closing));
-    if (!(d <= reach)) return inside ? 1.0f : 0.0f;
+    const double soft = softness > 0.0 ? softness : 0.0;
+    double d = 0.0, f = 0.0;
+    if (!p->nearestOutline(px, py, std::max(p->maxFeather, soft * 0.5), d, f)) return inside ? 1.0f : 0.0f;
+    // Feather wider than the softness: outward (f > 0) from 1 at the edge to 0 at f outside,
+    // inward (f < 0) from 0 at the edge to 1 at |f| inside, smoothly (Nuke's Roto-like falloff).
+    if (f > soft) {
+        if (inside) return 1.0f;
+        return d >= f ? 0.0f : static_cast<float>(smooth01(1.0 - d / f));
+    }
+    if (f < -soft) {
+        if (!inside) return 0.0f;
+        return d >= -f ? 1.0f : static_cast<float>(smooth01(d / -f));
+    }
+    if (soft == 0.0) return inside ? 1.0f : 0.0f;
+    if (!(d <= soft * 0.5)) return inside ? 1.0f : 0.0f;
     const double sd = inside ? d : -d;
-    return static_cast<float>(std::clamp(0.5 + sd / softness, 0.0, 1.0));
+    return static_cast<float>(std::clamp(0.5 + sd / soft, 0.0, 1.0));
 }
 
 float signedDistance(const PathData* p, double px, double py) {
@@ -386,8 +666,22 @@ const PathData* site(const KernelArgs* a, std::int32_t s) {
 }
 }  // namespace
 
-float pathDraw(const KernelArgs* a, std::int32_t s, float px, float py, float width, float softness, float t0, float t1) {
-    return drawCoverage(site(a, s), px, py, width, softness, t0, t1);
+float pathDraw(const KernelArgs* a, std::int32_t s, float px, float py, float w0, float w1, float softness, float t0, float t1,
+               std::int32_t style) {
+    const PathData* p = site(a, s);
+    if (style == 0 && p && !p->segs.empty() && p->minWidth == p->maxWidth) {  // the usual stroke
+        if (!(t0 <= t1) || !(w0 >= 0.0f)) return 0.0f;
+        return strokeSimple(p, px, py, w0, softness, t0, t1);
+    }
+    StrokeStyle st;
+    st.w0 = w0;
+    st.w1 = (style & kStrokeTaper) ? w1 : w0;
+    st.softness = softness;
+    st.t0 = t0;
+    st.t1 = t1;
+    st.cap = static_cast<StrokeCap>(std::clamp(style & 0xF, 0, 2));
+    st.join = static_cast<StrokeJoin>(std::clamp((style >> 4) & 0xF, 0, 2));
+    return drawCoverage(site(a, s), px, py, st);
 }
 float pathFill(const KernelArgs* a, std::int32_t s, float px, float py, float softness) { return fillCoverage(site(a, s), px, py, softness); }
 float pathDistance(const KernelArgs* a, std::int32_t s, float px, float py) { return signedDistance(site(a, s), px, py); }

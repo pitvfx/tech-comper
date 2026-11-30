@@ -133,10 +133,10 @@ TEST_CASE("Path editor: on an animated path an edit keys the shape at the frame;
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("param path p;\nout = vec4(draw(p, 3.0));").empty());
     tc::graph::Knob& k = *e.knob("p");
-    const double a[6] = {50, 100, 0, 0, 0, 0}, b[6] = {250, 100, 0, 0, 0, 0};
+    const double a[8] = {50, 100, 0, 0, 0, 0, 1, 0}, b[8] = {250, 100, 0, 0, 0, 0, 1, 0};
     k.insertPathPoint(0, a);
     k.insertPathPoint(1, b);
-    std::vector<double> s1{50, 100, 0, 0, 0, 0, 250, 100, 0, 0, 0, 0}, s9{50, 140, 0, 0, 0, 0, 250, 140, 0, 0, 0, 0};
+    std::vector<double> s1{50, 100, 0, 0, 0, 0, 1, 0, 250, 100, 0, 0, 0, 0, 1, 0}, s9{50, 140, 0, 0, 0, 0, 1, 0, 250, 140, 0, 0, 0, 0, 1, 0};
     k.setKeys(1.0, s1);
     k.setKeys(9.0, s9);
     ViewerWidget v(ev);
@@ -156,7 +156,7 @@ TEST_CASE("Path editor: on an animated path an edit keys the shape at the frame;
     REQUIRE(k.pathPoints() == 3);
     CHECK(comp(k, 1, 1, 1.0) == Approx(100).margin(1.0));
     CHECK(comp(k, 1, 1, 9.0) == Approx(140).margin(1.0));
-    CHECK(k.animated(6));
+    CHECK(k.animated(8));
 }
 
 TEST_CASE("Path editor in the window: the Edit button, one undo step per drag, Escape unchecks Edit", "[app][path]") {
@@ -188,7 +188,7 @@ TEST_CASE("Path editor in the window: the Edit button, one undo step per drag, E
     QCoreApplication::processEvents();
     CHECK(w.history().undoCount() == steps + 3);  // two clicks and a drag
     w.undo();
-    CHECK(e->knob("p")->value(1.0, 6) == Approx(200).margin(0.6));
+    CHECK(e->knob("p")->value(1.0, 8) == Approx(200).margin(0.6));
     w.undo();
     CHECK(e->knob("p")->pathPoints() == 1);
     // Escape in the viewer unchecks the panel's Edit.
