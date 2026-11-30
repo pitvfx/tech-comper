@@ -165,6 +165,11 @@ struct ParamDecl {
     double rangeLo = 0.0, rangeHi = 0.0;
     SourceLoc rangeLoc;
     std::string label;
+    // More hints (2026-11-30), keywords after the default, range and label in any order:
+    // `color` (vec3 / vec4: a colour swatch and picker), `hidden` (no row in the knobs panel),
+    // `tooltip "text"`.
+    bool color = false, hidden = false;
+    std::string tooltip;
     // `param camera cam;`: a camera knob (camera.h), not a value; `type` is unused.
     bool camera = false;
     // `param colorspace src = "ACEScg";`: a text knob naming a colorspace, not a value (used in

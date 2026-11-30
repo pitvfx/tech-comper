@@ -7,6 +7,7 @@
 #include "tc/color/color.h"
 
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDoubleSpinBox>
@@ -59,7 +60,92 @@ KnobsWidget::KnobsWidget(QWidget* parent) : QWidget(parent) {
     empty_->setWordWrap(true);
     empty_->setStyleSheet("color: #8a8a90;");
     outer->addWidget(empty_);
+    hiddenButton_ = new QToolButton;
+    hiddenButton_->setObjectName("showHidden");
+    hiddenButton_->setCheckable(true);
+    hiddenButton_->setAutoRaise(true);
+    hiddenButton_->setToolTip("Params the script marks `hidden`: Python, scenes and expressions use them; show them here too");
+    hiddenButton_->hide();
+    connect(hiddenButton_, &QToolButton::toggled, this, [this](bool on) { setShowHidden(on); });
+    outer->addWidget(hiddenButton_, 0, Qt::AlignLeft);
     outer->addStretch(1);  // rows packed at the top
+}
+
+namespace {
+QString& lookDisplay() {
+    static QString d;
+    return d;
+}
+QString& lookView() {
+    static QString v;
+    return v;
+}
+// Linear (working space) rgb <-> display values, through the look's display transform (the
+// built-in config: the sRGB curve, as the viewer folds it into its LUT).
+bool displayTransform(float* rgb, bool inverse) {
+    const auto config = color::Config::current();
+    if (config->isBuiltin()) {
+        for (int c = 0; c < 3; ++c) rgb[c] = float(inverse ? color::srgbToLinear(rgb[c]) : color::linearToSrgb(rgb[c]));
+        return true;
+    }
+    try {
+        const std::string d = lookDisplay().isEmpty() ? config->defaultDisplay() : lookDisplay().toStdString();
+        const std::string v = lookView().isEmpty() ? config->defaultView(d) : lookView().toStdString();
+        const color::Processor p = config->displayProcessor(d, v, inverse);
+        p.apply(&rgb[0], &rgb[1], &rgb[2], 1);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+}  // namespace
+
+void KnobsWidget::setColorLook(const QString& display, const QString& view) {
+    lookDisplay() = display;
+    lookView() = view;
+}
+
+void KnobsWidget::updateSwatch(Row& row) {
+    if (!row.swatch) return;
+    float rgb[3];
+    for (int c = 0; c < 3; ++c) rgb[c] = float(row.knob->value(frame_, c));
+    displayTransform(rgb, false);
+    QColor q = QColor::fromRgbF(std::clamp(rgb[0], 0.0f, 1.0f), std::clamp(rgb[1], 0.0f, 1.0f), std::clamp(rgb[2], 0.0f, 1.0f));
+    row.swatch->setProperty("swatch", q);
+    row.swatch->setStyleSheet(QString("QToolButton { background: %1; border: 1px solid #555; border-radius: 3px; }").arg(q.name()));
+}
+
+QColor KnobsWidget::swatchColor(const QString& knob) const {
+    for (const Row& r : rows_)
+        if (r.swatch && QString::fromStdString(r.knob->name()) == knob) return r.swatch->property("swatch").value<QColor>();
+    return {};
+}
+
+bool KnobsWidget::setColorFromDisplay(const QString& knob, const QColor& display) {
+    Row* row = rowFor(knob);
+    if (!row || !row->swatch) return false;
+    float rgb[3] = {float(display.redF()), float(display.greenF()), float(display.blueF())};
+    if (!displayTransform(rgb, true)) return false;
+    graph::Knob& k = *row->knob;
+    node_->aboutToChange();  // one edit for the three components (one undo step)
+    for (int c = 0; c < 3; ++c) {
+        if (k.animated()) k.setKey(frame_, c, rgb[c]);
+        else k.setValue(c, rgb[c]);
+    }
+    node_->notifyChanged();
+    updateValues();
+    return true;
+}
+
+void KnobsWidget::setShowHidden(bool on) {
+    if (showHidden_ == on) return;
+    showHidden_ = on;
+    {
+        const QSignalBlocker block(hiddenButton_);
+        hiddenButton_->setChecked(on);
+    }
+    signature_.clear();
+    rebuild();
 }
 
 void KnobsWidget::setNode(nodes::Expression* node) {
@@ -80,7 +166,8 @@ std::string KnobsWidget::signature() const {
         const auto& h = k->hints();
         // The knob's address too: a recompile may replace a knob by an equal one.
         s += std::to_string(reinterpret_cast<std::uintptr_t>(k.get())) + "@" + k->name() + ":" + h.typeName + ":" + std::to_string(h.arrayLength) + ":" + std::to_string(h.hasRange) +
-             std::to_string(h.rangeLo) + "," + std::to_string(h.rangeHi) + ":" + h.label + ";";
+             std::to_string(h.rangeLo) + "," + std::to_string(h.rangeHi) + ":" + h.label + ":" + h.tooltip + ":" + std::to_string(h.color) +
+             std::to_string(h.hidden) + ";";
     }
     return s;
 }
@@ -103,13 +190,19 @@ void KnobsWidget::rebuild() {
     if (!node_) return;
 
     int r = 0;
+    int hidden = 0;
     for (const auto& kp : node_->knobs()) {
         graph::Knob& k = *kp;
         const auto& h = k.hints();
+        if (h.hidden) {
+            ++hidden;
+            if (!showHidden_) continue;
+        }
         Row row;
         row.knob = &k;
-        row.label = new QLabel(QString::fromStdString(h.label.empty() ? k.name() : h.label));
-        row.label->setToolTip(QString("%1 %2").arg(QString::fromStdString(h.typeName), QString::fromStdString(k.name())));
+        row.label = new QLabel(QString::fromStdString(h.label.empty() ? k.name() : h.label) + (h.hidden ? " (hidden)" : ""));
+        const QString what = QString("%1 %2").arg(QString::fromStdString(h.typeName), QString::fromStdString(k.name()));
+        row.label->setToolTip(h.tooltip.empty() ? what : QString::fromStdString(h.tooltip) + "\n" + what);
         row.label->setContextMenuPolicy(Qt::CustomContextMenu);
         grid_->addWidget(row.label, r, 0, Qt::AlignVCenter | Qt::AlignRight);
         row.key = new QToolButton;
@@ -344,6 +437,24 @@ void KnobsWidget::rebuild() {
                 });
             }
         }
+        // A colour param: a swatch after its fields (the colour as the viewer shows it), click to pick.
+        if (h.color && k.components() >= 3 && h.arrayLength == 0 && k.kind() == graph::KnobKind::Real) {
+            row.swatch = new QToolButton;
+            row.swatch->setObjectName("swatch");
+            row.swatch->setFixedSize(28, 20);
+            row.swatch->setToolTip("The colour as the viewer's display shows it; click to pick (in display values)");
+            if (auto* g = qobject_cast<QGridLayout*>(editors->layout())) g->addWidget(row.swatch, 0, g->columnCount());
+            connect(row.swatch, &QToolButton::clicked, this, [this, name = QString::fromStdString(k.name())] {
+                Row* rr = rowFor(name);
+                if (!rr) return;
+                const QColor picked = QColorDialog::getColor(rr->swatch->property("swatch").value<QColor>(), this,
+                                                             "Colour of " + QString::fromStdString(rr->knob->hints().label.empty() ? rr->knob->name() : rr->knob->hints().label));
+                if (picked.isValid()) setColorFromDisplay(name, picked);
+            });
+        }
+        if (!h.tooltip.empty())
+            for (QWidget* f : row.fields)
+                if (f) f->setToolTip(QString::fromStdString(h.tooltip));
         grid_->addWidget(editors, r, 2);
         const QString name = QString::fromStdString(k.name());
         connect(row.key, &QToolButton::clicked, this, [this, name] {
@@ -359,6 +470,8 @@ void KnobsWidget::rebuild() {
         rows_.push_back(row);
         ++r;
     }
+    hiddenButton_->setVisible(hidden > 0);
+    hiddenButton_->setText(showHidden_ ? QString("Hide %1 hidden").arg(hidden) : QString("Show %1 hidden").arg(hidden));
     // The path being edited: still checked if its row is there, else editing stops.
     if (!pathEditing_.isEmpty()) {
         const bool still = std::any_of(rows_.begin(), rows_.end(), [&](const Row& x) { return x.edit && QString::fromStdString(x.knob->name()) == pathEditing_; });
@@ -436,6 +549,7 @@ void KnobsWidget::setPathPoints(Row& row, int component, double v) {
 
 void KnobsWidget::updateValues() {
     for (Row& row : rows_) {
+        updateSwatch(row);
         const graph::Knob& k = *row.knob;
         if (row.summary) {
             const int shapes = int(k.shapes().size());

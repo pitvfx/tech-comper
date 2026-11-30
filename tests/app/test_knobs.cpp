@@ -3,6 +3,8 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QCoreApplication>
+#include <QLabel>
+#include <QToolButton>
 #include <QImage>
 
 #include <cmath>
@@ -16,6 +18,7 @@
 #include "tc/app/properties_panel.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
+#include "tc/color/color.h"
 #include "tc/expr/camera.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
@@ -246,4 +249,47 @@ TEST_CASE("Knobs: knob expressions from a field's menu, tinted purple, showing t
     CHECK(a.knob("gain")->expression(0) == "other.gain * 2 + frame");
     CHECK(k.setExpression("gain", 0, "") == "");
     CHECK(k.shown("gain", 0) == 1.0);
+}
+
+TEST_CASE("Knobs: hidden params, tooltips, and colour swatches with a display-referred picker", "[app][knobs][color]") {
+    // The app tests run with the built-in config: display values are the sRGB curve.
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param vec3 tint = vec3(0.18, 1.0, 0.0) \"Tint\" color tooltip \"Multiplies the plate\";\n"
+                        "param vec4 bg = vec4(0.5, 0.5, 0.5, 0.25) color;\nparam int seed = 3 hidden;\nparam float gain = 1.0;\n"
+                        "out = vec4(tint * gain, float(seed)) + bg;")
+                .empty());
+    KnobsWidget k;
+    k.setNode(&e);
+    CHECK(k.rowCount() == 3);  // seed is hidden
+    auto* show = k.findChild<QToolButton*>("showHidden");
+    REQUIRE(show);
+    CHECK(show->isVisibleTo(&k));
+    CHECK(show->text() == "Show 1 hidden");
+    show->click();
+    CHECK(k.rowCount() == 4);
+    CHECK(k.showHidden());
+    CHECK(k.shown("seed", 0) == 3.0);
+    k.setShowHidden(false);
+    CHECK(k.rowCount() == 3);
+    // The tooltip on the label.
+    bool found = false;
+    for (QLabel* l : k.findChildren<QLabel*>())
+        if (l->text() == "Tint") found = l->toolTip().startsWith("Multiplies the plate");
+    CHECK(found);
+    // Swatches: the value through the display transform (sRGB here).
+    const QColor sw = k.swatchColor("tint");
+    REQUIRE(sw.isValid());
+    CHECK(std::abs(sw.redF() - tc::color::linearToSrgb(0.18)) < 1.0 / 255.0);
+    CHECK(sw.green() == 255);
+    CHECK(sw.blue() == 0);
+    CHECK(k.findChildren<QToolButton*>("swatch").size() == 2);
+    CHECK_FALSE(k.swatchColor("gain").isValid());
+    // Picking in display values sets linear values; alpha stays.
+    REQUIRE(k.setColorFromDisplay("bg", QColor::fromRgbF(0.5, 1.0, 0.0)));
+    CHECK(std::abs(e.knob("bg")->value(1.0, 0) - tc::color::srgbToLinear(0.5)) < 1e-5);  // in float
+    CHECK(std::abs(e.knob("bg")->value(1.0, 1) - 1.0) < 1e-6);
+    CHECK(e.knob("bg")->value(1.0, 3) == 0.25);
+    CHECK(std::abs(k.swatchColor("bg").redF() - 0.5) < 1.0 / 255.0);
+    CHECK_FALSE(k.setColorFromDisplay("gain", QColor(Qt::red)));
 }

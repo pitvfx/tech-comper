@@ -407,6 +407,40 @@ TEST_CASE("Params at other frames render per frame; computed frames use the fram
     CHECK(ev.sample(e, RenderContext{5.0}, 3, 3, "rgba.red") == 9.0f + 16.0f + 25.0f);
 }
 
+TEST_CASE("Params: color, hidden and tooltip hints, in any order after the label", "[expr][params]") {
+    const auto r = compileGather(
+        "param vec3 tint = vec3(1.0) [0, 2] \"Tint\" color tooltip \"Multiplies the plate\";\n"
+        "param vec4 bg = vec4(0.0) colour \"Background\";\n"
+        "param int seed = 7 hidden tooltip \"The \\\"noise\\\" seed\";\n"
+        "param dvec3 d color;\n"
+        "out = vec4(tint, 1.0) + bg + vec4(float(seed) + float(d.x));");
+    INFO(firstError(r));
+    REQUIRE(r.ok());
+    const auto& p = r.program->params;
+    CHECK(p[0].color);
+    CHECK(p[0].label == "Tint");
+    CHECK(p[0].tooltip == "Multiplies the plate");
+    CHECK_FALSE(p[0].hidden);
+    CHECK(p[1].color);
+    CHECK(p[1].label == "Background");
+    CHECK(p[2].hidden);
+    CHECK(p[2].tooltip == "The \"noise\" seed");
+    CHECK(p[3].color);
+    auto err = [&](const std::string& src) { return firstError(compileGather(src)); };
+    CHECK(err("param float g = 1.0 color;\nout = vec4(g);").find("`color` is for vec3 / vec4 params") != std::string::npos);
+    CHECK(err("param vec3 t[2] color;\nout = vec4(0.0);").find("`color` is for vec3 / vec4") != std::string::npos);
+    CHECK(err("param float g = 1.0 tooltip;\nout = vec4(g);").find("`tooltip` takes its text in quotes") != std::string::npos);
+    CHECK(err("param float g = 1.0 \"A\" \"B\";\nout = vec4(g);").find("already has a label") != std::string::npos);
+    CHECK(err("param float g = 1.0 wobbly;\nout = vec4(g);").find("one of its hints") != std::string::npos);
+    // The knobs carry them.
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param vec3 tint = vec3(1.0) color tooltip \"T\";\nparam int s hidden;\nout = vec4(tint, float(s));").empty());
+    CHECK(e.knob("tint")->hints().color);
+    CHECK(e.knob("tint")->hints().tooltip == "T");
+    CHECK(e.knob("s")->hints().hidden);
+}
+
 TEST_CASE("Params: UI hints (range, label) reach the knobs", "[expr][params]") {
     const auto r = compileGather(
         "param float gain = 1.0 [0, 4] \"Gain\";\n"

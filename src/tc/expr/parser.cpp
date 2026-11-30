@@ -319,10 +319,37 @@ private:
                 if (p.hasRange) error(cur().loc, "this param already has a range");
                 paramRange(p);
             }
-            if (at(Tok::StringLit)) {
+            // The label and the keyword hints, in any order: "Label", color, hidden, tooltip "text".
+            auto text = [&] {
+                std::string out;
                 const std::string_view q = cur().text.substr(1, cur().text.size() - 2);
-                for (std::size_t i = 0; i < q.size(); ++i) p.label += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
+                for (std::size_t i = 0; i < q.size(); ++i) out += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
                 ++pos_;
+                return out;
+            };
+            bool labelled = false;
+            while (!at(Tok::Semi) && !at(Tok::End)) {
+                if (at(Tok::StringLit)) {
+                    if (labelled) error(cur().loc, "this param already has a label; a tooltip goes after `tooltip`: tooltip \"...\"");
+                    p.label = text();
+                    labelled = true;
+                } else if (at(Tok::Ident) && (cur().text == "color" || cur().text == "colour")) {
+                    if (p.camera || p.path || p.colorspace || p.arrayLength > 0 || !(p.type.isVector() && (p.type.rows == 3 || p.type.rows == 4)) ||
+                        !p.type.isReal())
+                        error(cur().loc, "`color` is for vec3 / vec4 params (a swatch and a colour picker in the panel)");
+                    p.color = true;
+                    ++pos_;
+                } else if (at(Tok::Ident) && cur().text == "hidden") {
+                    p.hidden = true;
+                    ++pos_;
+                } else if (at(Tok::Ident) && cur().text == "tooltip") {
+                    ++pos_;
+                    if (!at(Tok::StringLit)) error(cur().loc, "`tooltip` takes its text in quotes: tooltip \"Multiplies the plate\", found " + found());
+                    p.tooltip = text();
+                } else {
+                    error(cur().loc, "expected ';' after the param, or one of its hints: a \"Label\", color, hidden or tooltip \"text\"; found " +
+                                         found());
+                }
             }
             expect(Tok::Semi);
             ast_.params.push_back(p);

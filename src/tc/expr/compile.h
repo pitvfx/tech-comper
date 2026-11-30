@@ -31,6 +31,8 @@ struct ParamInfo {
     bool hasRange = false;
     double rangeLo = 0.0, rangeHi = 1.0;
     std::string label;
+    bool color = false, hidden = false;  // `color` (vec3 / vec4), `hidden` (no row in the panel)
+    std::string tooltip;
     // `param camera cam;` (camera.h): defaults are the knob's kCameraComponents numbers, and
     // `uniform` is the first of the four uniforms the node derives from them per frame
     // (cameraUniforms: rotation, position, focal, haperture, as "cam.rotation", ...). `type` is unused.

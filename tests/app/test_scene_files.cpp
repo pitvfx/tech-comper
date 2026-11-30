@@ -78,3 +78,50 @@ TEST_CASE("App: modified state, save, open into a new window, bad files", "[app]
     CHECK(b.viewer()->viewer()->node() == nullptr);
     fs::remove_all(dir);
 }
+
+TEST_CASE("App: undo back to the saved state clears the modified mark; timeline settings keep it", "[app][scene]") {
+    tc::app::MainWindow a;
+    CHECK_FALSE(a.isModified());
+    tc::graph::Node* n = a.scene()->createNode("Expression", QPointF(300, 50));
+    const std::uint64_t id = n->id();
+    QCoreApplication::processEvents();
+    CHECK(a.isModified());
+    a.undo();
+    QCoreApplication::processEvents();
+    CHECK_FALSE(a.isModified());  // the start graph again
+    a.redo();
+    QCoreApplication::processEvents();
+    CHECK(a.isModified());
+    n = a.graph().findById(id);  // redo made the node again (a new object, the same id)
+    REQUIRE(n);
+    // Saved here: edits and their undo come back to it; redo leaves it again.
+    const fs::path dir = fs::temp_directory_path() / ("tc_app_saved_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    REQUIRE(a.saveFile(QString::fromStdString((dir / "s.tcs").string()), true));
+    CHECK_FALSE(a.isModified());
+    a.graph().rename(*n, "renamed");
+    QCoreApplication::processEvents();
+    CHECK(a.isModified());
+    a.undo();
+    QCoreApplication::processEvents();
+    CHECK_FALSE(a.isModified());
+    a.undo();  // before the save
+    QCoreApplication::processEvents();
+    CHECK(a.isModified());
+    a.redo();
+    QCoreApplication::processEvents();
+    CHECK_FALSE(a.isModified());
+    n = a.graph().findById(id);
+    REQUIRE(n);
+    // An edit that changes nothing doesn't count once its step closes.
+    n->aboutToChange();
+    n->notifyChanged();
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+    CHECK_FALSE(a.isModified());
+    // Timeline settings aren't undo steps: modified until saved.
+    a.findChild<QSpinBox*>("last")->setValue(77);
+    QCoreApplication::processEvents();
+    CHECK(a.isModified());
+    fs::remove_all(dir);
+}
