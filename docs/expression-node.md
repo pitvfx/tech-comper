@@ -218,12 +218,15 @@ out = vec4(c * k, 1.0);
 
 - `1`, `-3`, `42` are ints. `1.0`, `.5`, `2e-3` are real numbers.
 - A real literal takes the type of whatever it meets: in `d > 0.0` with `d` a double it is a
-  double; alone, or next to an int, it is a float. Suffixes force it: `1.0f` (float), `1.0d`
-  (double).
+  double; alone, or next to an int, it is a float. Suffixes force it: `1.0f` or `1.f` (float),
+  `1.0d` (double).
 - Conversions happen automatically only when they can't lose anything: int to float to double,
   and vecN to dvecN. Narrowing needs a constructor: `int(px)`, `float(d)`, `vec3(dv)`.
 - `int(v)` truncates towards zero and saturates (huge values give the int range's ends, NaN
   gives 0).
+- Text in quotes exists only where a colorspace, display, view or look is named
+  ([section 12](#12-colour)) and in param labels and tooltips. Inside a label or tooltip, `\"`
+  is a quote and `\\` a backslash.
 
 ### 5.4 Vectors and matrices
 
@@ -240,8 +243,12 @@ vec3 t = m * c;            // matrix times vector
 out = vec4(t + transpose(m) * c, q.a);
 ```
 
-`M * v`, `v * M` and `M * M` work for matching sizes. `inverse(M)` inverts a 3 x 3 or 4 x 4
-matrix (a singular one gives infinities or NaN).
+- Constructors take exactly enough: `vec3(1.0)` fills every component, `vec4(c, 1.0)` combines
+  pieces, but a matrix needs all its numbers (9 or 16) or all its rows: `mat4(1.0)` is an error.
+- `M * v`, `v * M` and `M * M` work for matching sizes. `transpose(M)`; `inverse(M)` inverts a
+  3 x 3 or 4 x 4 matrix (a singular one gives infinities or NaN).
+- Matrix elements can't be read one by one yet: multiply by a unit vector
+  (`(m * vec3(1.0, 0.0, 0.0)).y`) to get a column.
 
 ### 5.5 Operators
 
@@ -250,15 +257,15 @@ From the tightest to the loosest:
 | Operators | Notes |
 |---|---|
 | `a.b`, `f(...)`, `a[i]` | members, calls, array elements |
-| `**` | power, right to left: `2 ** 3 ** 2` is `2 ** 9`; `-x ** 2` is `-(x ** 2)` |
+| `**` | power, right to left: `2 ** 3 ** 2` is `2 ** 9`; `-x ** 2` is `-(x ** 2)`; `2 ** -1` works; the result is a float even for ints |
 | `-a`, `!a`, `++a`, `--a` | |
-| `*`, `/`, `%` | `%` on ints truncates (C's rule); `mod()` floors |
+| `*`, `/`, `%` | `%` takes two ints and truncates (C's rule); for reals, or a floored remainder, use `mod()` |
 | `+`, `-` | |
 | `<`, `<=`, `>`, `>=` | |
-| `==`, `!=` | |
+| `==`, `!=` | single numbers only; compare vectors component by component (`a.x == b.x`) |
 | `&&` | stops early |
 | `\|\|` | stops early |
-| `c ? a : b` | |
+| `c ? a : b` | `a` and `b` may be vectors |
 
 Arithmetic runs exactly in the order you write it: `a + b + c` is `(a + b) + c`, and nothing is
 reordered or fused. That is why a script gives the same bits on every machine and in every mode.
@@ -312,12 +319,19 @@ polar(vec2(float(x) - 960.0, float(y) - 540.0), r, a);
 out = vec4(vec3(luma(tap(1, 0).rgb)), 1.0) * (0.5 + 0.5 * sin(a * 6.0 + r * 0.05));
 ```
 
-- Define a function before calling it (so there's no recursion).
-- Arguments are copies. `out` parameters start at 0 and are copied back to the variable you
-  passed after the call; `inout` ones carry a value in and out.
+- Define a function before calling it (so there's no recursion). Declarations (`input`,
+  `param`) may still come after functions.
+- Arguments are copies, converted like assignments (widening only).
+- `out` parameters start at 0, `inout` ones at the argument's value; both are copied back
+  after the call, left to right. Their argument must be a variable, one component of a vector
+  variable, or output channels (`setColour(out.rgb);`), of exactly the parameter's type.
 - A function sees its own parameters and locals, the built-ins, params, inputs and `in`; not the
-  script's variables or `out`.
-- A function that returns a value must return on every path.
+  script's variables or `out` (except through an `out` argument).
+- A function that returns a value must return on every path, and its result must be used: a
+  call on its own line is an error, unless the function also has `out` parameters. `void`
+  functions are called only on their own line.
+- A function may call `write(...)` (it then needs a vec4 value), and the script becomes a
+  scatter.
 - Calls cost nothing: they are inlined, and reads inside them are analysed like reads anywhere
   else.
 
@@ -349,10 +363,17 @@ out = mix(bg(x, y), fg(x, y), m) + sum;
   like Nuke's Merge: the node always shows one free port. `layers.length` is how many there are
   (a constant), `layers[i](x, y)` reads element i (an index out of range reads 0), and
   `connected(layers[i])` tells you whether one is connected.
+- Elements of an array are optional: a hole between connected ones reads 0. A required array
+  with no connection at all makes the node wait for one. Connecting the free port, or
+  disconnecting the last element, recompiles the script with the new length (a fraction of a
+  second).
 - A script without inputs is a generator: it renders over the node's format.
+- Input names follow the same rules as variable names, and can't clash with params, built-ins
+  or functions.
 
 `in` is the first input at the current pixel: `in` is `plate(x, y)` when `plate` is declared
-first.
+first. It can also be read elsewhere like an input (`in(px, py)`), and `connected(in)` asks
+about the first input.
 
 ### 6.2 Exact reads
 
@@ -436,7 +457,9 @@ being computed (the node clamps reads to that box if your math goes further). Th
 node prove where you read, which makes data-dependent reads, such as a warp along motion
 vectors, much faster: it loads only what's needed and reads it from a fast local copy. The
 radius can be a constant (0 to 65536) or an `int` param. Combine it with a frame radius in
-either order: `input plate max 16 frames 2;`.
+either order: `input plate max 16 frames 2;`. It works on optional inputs and input arrays too
+(`input layers[] max 2;` applies to every element). Exact positions clamp to x - r .. x + r;
+filtered ones to the pixel centre plus or minus r (a NaN position reads at the low edge).
 
 ```tcx
 input plate max 16;
@@ -475,7 +498,9 @@ float g = out.g;            // reading out gives its current value
 ### 7.3 Clamps
 
 The panel's Clamp checkboxes ([section 2](#2-the-node-in-the-app)) apply to what the script
-writes, after it runs. NaN stays NaN.
+writes, after it runs: black and white to red, green and blue; alpha to alpha. Other layers
+(depth, motion, AOVs) and passed-through channels are never clamped. NaN stays NaN. Toggling a
+clamp re-renders without recompiling.
 
 ---
 
@@ -495,12 +520,16 @@ vec3 c = tint * gain * float(steps);
 out = vec4(invert ? 1.0 - c : c, weights[0] + (m * vec3(1.0)).x);
 ```
 
-- Any language type works, and fixed arrays of them (1 to 65536 elements; arrays start at 0).
+- Any language type works, and fixed arrays of them (1 to 65536 elements). An array has no
+  default: it starts at 0, and its values come from Python or key files; the panel shows only a
+  summary. `weights[i]` with an index out of range reads the nearest element.
 - The default must be a constant: numbers, `true`/`false`, `-` and constructors of them.
   Without a default it is 0.
 - Params are read-only in the script.
 - Recompiling keeps a knob you set or animated as long as a param with that name and shape is
-  still declared. An untouched knob follows a changed default.
+  still declared. An untouched knob follows a changed default. A script that fails to compile
+  keeps every knob as it was.
+- Names follow the variable rules and can't clash with inputs, built-ins or functions.
 
 ### 8.2 Hints: range, label, colour, hidden, tooltip
 
@@ -517,7 +546,7 @@ out = vec4(tint * gain, float(samples + seed));
 
 | Hint | Effect |
 |---|---|
-| `[lo, hi]` | the slider's range (typing a value outside it is fine) |
+| `[lo, hi]` | the slider's range (typing a value outside it is fine); not for bools; low below high |
 | `"Label"` | the knob's label instead of its name |
 | `color` (or `colour`) | vec3/vec4 only: a colour swatch beside the fields |
 | `hidden` | no row in the panel ("Show N hidden" brings it back); Python, scenes and expressions still use it |
@@ -556,11 +585,21 @@ out = plate(x, y) * smoothGain;
 
 ### 8.5 Knob expressions
 
-Right-click a field > Set expression... links a knob to other knobs:
-`grade.gain * 2 + frame`, `blur.size.x`, `sin(frame * 0.1)`. They use the same syntax as
-scripts (numbers, `frame`, `pi`, `+ - * / % **`, the usual math functions, `Node.param` and
-`Node.param.x` references), are evaluated per frame, follow renames and refuse cycles. A field
-with an expression is purple.
+Right-click a field > Set expression... links a knob component to other knobs:
+`grade.gain * 2 + frame`, `blur.size.x`, `sin(frame * 0.1)`. Remove expression takes it off.
+
+- **Syntax:** numbers, `frame`, `pi`, parentheses, `+ - * /`, `%` (floored, like `mod`) and `**`
+  (as in scripts), and the functions `sin cos tan asin acos atan atan2 sqrt exp log pow abs
+  floor ceil round fract sign min max clamp lerp mix mod`. Evaluated in double precision.
+- **References:** `Node.param` (the same component as the one being computed) or
+  `Node.param.x` (a component: `x y z w`, `r g b a`, or a number). Only numeric params.
+- Evaluated at each frame, so renders and the cache see the result; an edit of a referenced
+  knob re-renders the nodes that use it.
+- Renaming a node rewrites the expressions that name it. A reference to a removed node falls
+  back to the knob's own value. Expressions that would form a cycle are refused when you set
+  them.
+- A field with an expression is purple, with the expression as its tooltip. Scenes and undo
+  keep them.
 
 ### 8.6 Special param types
 
@@ -571,7 +610,10 @@ with an expression is purple.
 | `param display dv;` | a display menu and a view menu | `color_display` ([12](#12-colour)) |
 | `param path p;` | shapes drawn in the viewer | `draw`, `fill`, `path_at`, ... ([14](#14-paths-drawing-shapes)) |
 
-These take an optional `"Label"` but no range or default (except a colorspace's default name).
+These take an optional `"Label"` but no range, array length or default (except a colorspace's
+default name), and they aren't values: `cam`, `src`, `dv` or `p` alone is an error, and they
+can't be passed to your own functions. Colorspace and display knobs can't be animated; cameras
+and paths can (`cam@(f)` reads a camera at another frame; paths have no `@`).
 
 ---
 
@@ -591,24 +633,40 @@ These take an optional `"Label"` but no range or default (except a colorspace's 
 ### 9.2 Maths
 
 Functions work on scalars and, component by component, on vectors. Where an argument is a single
-number and the others are vectors, it applies to every component (`mix(a3, b3, 0.5)`). Ints are
-converted to float, except in `sign`, `mod`, `min`, `max` and `abs`.
+number and the others are vectors, it applies to every component (`mix(a3, b3, 0.5)`). Int
+arguments are converted to float, except in `abs`, `min`, `max`, `clamp`, `sign` and `mod`,
+which keep ints as ints. `float` arguments give a float result and `double` ones a double.
 
 | Function | Result |
 |---|---|
-| `sin cos tan sqrt exp log floor ceil abs` | as in C |
-| `atan2(y, x)`, `pow(a, b)` (also `a ** b`) | as in C |
-| `min(a, b)`, `max(a, b)`, `clamp(v, lo, hi)` | GLSL rules (NaN in `v` gives `lo` for clamp) |
+| `sin(v)`, `cos(v)`, `tan(v)` | radians |
+| `atan2(y, x)` | the angle of (x, y), -pi..pi |
+| `sqrt(v)`, `exp(v)`, `log(v)` | as in C (`log` is the natural logarithm) |
+| `pow(a, b)`, `a ** b` | a to the power b (always real) |
+| `floor(v)`, `ceil(v)` | round down, round up (results stay real) |
 | `fract(v)` | `v - floor(v)` |
+| `abs(v)` | absolute value |
 | `sign(v)` | -1, 0 or 1 (NaN gives 0) |
-| `mod(a, b)` | the remainder with `b`'s sign (`a - b * floor(a / b)`); int `mod` by 0 gives 0 |
-| `step(edge, v)` | 0 below the edge, else 1 |
-| `smoothstep(e0, e1, v)` | GLSL's smooth 0..1 ramp between e0 and e1 |
-| `mix(a, b, t)`, `lerp(a, b, t)` | `a + (b - a) * t` |
-| `lerp(a, b, c, d, t)` | the line through (a, b) and (c, d) at t: `b + (t - a) * (d - b) / (c - a)` (Nuke's) |
-| `fit(v, lo, hi, nlo, nhi)` | v clamped into lo..hi, then mapped to nlo..nhi (Houdini's) |
-| `dot cross length normalize` | vector math |
-| `transpose(M)`, `inverse(M)` | matrices |
+| `min(a, b)` | GLSL's `b < a ? b : a`: with a NaN, the result depends on the order (`min(NaN, 1)` is NaN, `min(1, NaN)` is 1) |
+| `max(a, b)` | GLSL's `a < b ? b : a`, the same NaN rule |
+| `clamp(v, lo, hi)` | `min(max(v, lo), hi)`; a NaN `v` stays NaN |
+| `mod(a, b)` | the remainder with `b`'s sign, `a - b * floor(a / b)`: `mod(-7, 3)` is 2; ints by 0 give 0 |
+| `step(edge, v)` | 0 when `v < edge`, else 1 |
+| `smoothstep(e0, e1, v)` | 0 at e0, 1 at e1, smooth (`t * t * (3 - 2 * t)`) between; with `e0 == e1` it is `step(e0, v)` |
+| `mix(a, b, t)` | `a + (b - a) * t` (not clamped) |
+| `lerp(a, b, t)` | the same as `mix` |
+| `lerp(a, b, c, d, t)` | Nuke's five-argument form: the line through (a, b) and (c, d) at t, `b + (t - a) * (d - b) / (c - a)`; not clamped; `a == c` gives b |
+| `fit(v, lo, hi, nlo, nhi)` | Houdini's: `v` clamped between lo and hi (either order), mapped so lo goes to nlo and hi to nhi; `lo == hi` gives nlo |
+| `dot(a, b)` | dot product |
+| `cross(a, b)` | cross product (vec3) |
+| `length(v)` | length of a vector |
+| `normalize(v)` | `v / length(v)` |
+| `transpose(M)` | transposed matrix |
+| `inverse(M)` | inverse of a 3 x 3 or 4 x 4 matrix (singular: infinities or NaN) |
+
+Camera, colour, path and noise functions have their own sections:
+[11](#11-random-numbers-and-noise), [12](#12-colour), [13](#13-cameras),
+[14](#14-paths-drawing-shapes). `connected(input)` is in [6.1](#61-declaring-inputs).
 
 Division and remainder of ints by 0 give 0. Int overflow wraps around.
 
@@ -651,9 +709,11 @@ All of these give the same values on every machine, in every mode, at every zoom
 
 | Function | Result |
 |---|---|
-| `random(a[, b, c, d])` | a number in 0..1 from a hash of the arguments (ints, floats or doubles; `random(1)` and `random(1.0)` differ) |
-| `noise(p[, seed])` | gradient (Perlin-style) noise for a float, vec2 or vec3 position, about -1..1, 0 at whole numbers |
-| `fbm(p, octaves[, seed])` | layered noise: each octave twice the frequency at half the amplitude (1 to 16 octaves), normalised to about -1..1 |
+| `random(a[, b, c, d])` | a number from 0 up to (not including) 1, a hash of one to four arguments (ints, floats or doubles, by their bits: `random(1)` and `random(1.0)` differ) |
+| `noise(p[, seed])` | gradient (Perlin-style) noise for a float, vec2 or vec3 position (double versions computed in double), about -1..1, 0 at whole numbers |
+| `fbm(p, octaves[, seed])` | layered noise: each octave twice the frequency at half the amplitude (octaves clamped to 1..16), each with its own seed, normalised to about -1..1 |
+
+The seed is an int, 0 when left out. Int positions are converted to float.
 
 ```tcx
 input plate;
@@ -694,10 +754,15 @@ out.rgb = mix(d, f, 0.5);
 | `color_display(c, display, view, forward \| inverse[, space])` | to a display's view (or back); `space` is the scene side, default the working space |
 | `color_display(c, dv, forward \| inverse[, space])` | the same with a `param display` |
 | `color_look(c, "Look", forward \| inverse[, space])` | an OCIO look |
-| `color_cdl(c, slope, offset, power, saturation)` | an ASC CDL (slope, offset, power as vec3 or one number) |
+| `color_cdl(c, slope, offset, power, saturation)` | an ASC CDL: per channel `c * slope + offset`, then to the power (negative values pass unchanged), then saturation around Rec.709 luma; slope, offset and power are a vec3 or one number |
 
-`c` is a vec3 or vec4 (alpha passes through). Colorspace names are checked when the script
-compiles, with suggestions for typos.
+- `c` is a vec3 or vec4 (alpha passes through), float or double.
+- Colorspaces, displays, views and looks are names in quotes or the matching params. They are
+  checked against the current config while you type, with suggestions for typos. A
+  `param colorspace` left empty means its default, or the working space without one; a
+  `param display` left empty means the config's default display and view.
+- The config is the same everywhere in the session; scripts that use colour re-render when it
+  changes.
 
 ### 12.2 Colour models
 
@@ -705,14 +770,19 @@ compiles, with suggestions for typos.
 
 | X | Notes |
 |---|---|
-| `hsv`, `hsl`, `hsi` | hue 0..1 |
+| `hsv`, `hsl`, `hsi` | hue, saturation, value / lightness / intensity; hue 0..1 |
 | `cmy` | 1 - rgb |
-| `xyz`, `yxy` | CIE, D65, from the working space's primaries |
-| `lab`, `lch` | CIE Lab / LCh, L 0..100, hue in degrees |
-| `luv`, `lchuv` | CIE Luv / LCh(uv) |
-| `oklab`, `oklch` | Oklab |
-| `ycbcr`, `ypbpr` | video; a second argument picks `rec601`, `rec709` (default) or `rec2020` |
-| `yiq`, `yuv` | |
+| `xyz`, `yxy` | CIE XYZ and xyY, D65, from the working space's primaries (ACEScg white is D65 white) |
+| `lab`, `lch` | CIE Lab / LCh relative to D65, L 0..100, LCh hue in degrees |
+| `luv`, `lchuv` | CIE Luv / LCh(uv), the same conventions |
+| `oklab`, `oklch` | Oklab and its LCh (hue in degrees) |
+| `ypbpr` | Y 0..1, Pb and Pr -0.5..0.5; a second argument picks the standard: `rec601`, `rec709` (default) or `rec2020` |
+| `ycbcr` | video range as 0..1 numbers (Y 16..235 / 255, Cb and Cr 16..240 / 255); the same choice of standard |
+| `yiq`, `yuv` | NTSC YIQ, PAL YUV |
+
+The CIE models (`xyz`, `yxy`, `lab`, `lch`, `luv`, `lchuv`, and Oklab, which starts from XYZ)
+use the working space's primaries; the others work on the numbers as they are. Alpha passes
+through.
 
 ```tcx
 input plate;
@@ -727,8 +797,10 @@ out.rgb = hsv_to_rgb(hsv);
 ## 13. Cameras
 
 `param camera cam;` is a camera knob with Nuke's conventions: translate, rotate (degrees),
-rotation order (default ZXY), focal length and horizontal aperture (mm). It is keyed like any
-knob, or from a Nuke `.chan` export with `tc-render --keys-file cam=shot.chan`.
+rotation order (default ZXY), focal length (default 50 mm) and horizontal aperture (default
+24.576 mm). It is keyed like any knob, or from a Nuke `.chan` export with
+`tc-render --keys-file cam=shot.chan` (columns: frame, tx ty tz rx ry rz, and focal when there's
+one more).
 
 | Expression | Result |
 |---|---|
@@ -740,8 +812,17 @@ knob, or from a Nuke `.chan` export with `tc-render --keys-file cam=shot.chan`.
 | `unproject(cam, px, py, depth)` | the world point at that pixel and depth |
 | `rotation(angles[, order])` | a rotation matrix from Euler angles (degrees), order `xyz` ... `zyx` |
 
-The camera looks down -Z with y up. The aperture spans the image width (square pixels). Depth
-is the distance along the view axis.
+- The camera looks down -Z with y up. Rotation order `zxy` rotates about z first, then x,
+  then y.
+- The aperture spans the image width (`width`: the first input's, or the format's), with
+  square pixels; there's no vertical aperture or film-fit choice yet. For overscan plates, that
+  width is the overscan's.
+- Depth is the distance along the view axis (not Nuke's 1/z).
+- `project` returns pixel positions with centres at i + 0.5, so `plate(p.x, p.y)` reads exactly
+  where the point lands.
+- The derived values (`cam.rotation` and the others) are computed once per frame, not per
+  pixel. `rotation(angles, order)` on doubles gives exactly `cam.rotation`'s numbers.
+- The order names `xyz xzy yxz yzx zxy zyx` are reserved; `.xyz` swizzles still work.
 
 ```tcx
 // Reprojection cleanup: average this pixel's world point as seen in nearby frames.
@@ -809,10 +890,21 @@ points. An animated path is keyed as a whole shape at the current frame.
 | `path_length(p[, shape])` | the length in pixels |
 | `p.shapes` | how many shapes the path holds (int) |
 
-Softness is the width of the anti-aliased edge in pixels (default 1; 0 is hard). Each point also
-carries a **width** factor (multiplies the stroke width there) and a **feather** (fill fades out
-over that many pixels outside the shape, or inside when negative). Without a shape index the
-shapes count end to end; `t` wraps on closed shapes and clamps on open ones.
+- **Softness** is the width of the anti-aliased edge in pixels (default 1; 0 is hard). Coverage
+  is measured at the pixel's centre.
+- **Per point:** a **width** factor (multiplies the stroke width there; it changes smoothly
+  along the curve) and a **feather**: `fill` fades out over that many pixels outside the shape,
+  or inside it when negative. A feather smaller than the softness has no effect beyond it.
+- **Caps** end every open shape, and the ends of a write-on: `round` (default), `butt` (cut at
+  the end) or `square` (cut half a width beyond it). **Joins** at corners: `round` (default),
+  `miter` (pointed, falling back to bevel beyond 4 half widths) or `bevel` (cut flat). Give
+  them after the numbers, cap before join, either alone.
+- **Fill** closes open shapes with a straight line. `nonzero` (default) fills inner shapes that
+  run the same way round; `evenodd` makes every inner shape a hole.
+- **Several shapes:** without a shape index, lengths and `t` run through the shapes end to end
+  (the gaps don't count), and `t` wraps only when every shape is closed. With an index (an int;
+  out of range clamps), `t` is along that shape: wrapped when it is closed, clamped when open.
+- An empty path draws and fills nothing, and `path_at` gives (0, 0).
 
 ```tcx
 input plate;
@@ -854,19 +946,32 @@ The forms:
 |---|---|
 | `write(px, py)` | `out` (starts as the source pixel, every channel) |
 | `write(px, py, z)` | the same, depth-tested (smaller z is nearer) |
-| `write(px, py, value[, weight])` | `value` (a vec4) replaces rgba in what this write adds |
-| `write(..., filter)` | spread over the filter's footprint (default bilinear) |
-| `write(x + 3, y - 1, ...)` | int positions: exactly that pixel |
+| `write(px, py, out, weight)` | `out`, with a weight (default 1) |
+| `write(px, py, value[, weight])` | `value` (a vec4) replaces rgba in what this write adds (`out` is unchanged) |
+| `write(px, py, z, value[, weight])` | the same, depth-tested |
+| `write(..., filter)` | spread over the filter's footprint (default bilinear; any filter, including the ones with negative lobes) |
+| `write(x + 3, y - 1, ...)` | int positions: exactly that pixel (a filter is an error there) |
 
 - Real positions are pixel coordinates with centres at i + 0.5, like reads.
 - `out` in a scatter starts as the source pixel and can be changed before writing
-  (`out.motion.u = ...;`).
-- **Normalized** mode (the default) divides each output pixel by the summed weights;
-  **Additive** keeps the sums. The output adds `write.weight` (the summed weight: 0 is a hole)
-  and `write.depth`.
+  (`out.motion.u = ...;`). Each `write` adds `out` as it is at that moment, so one source pixel
+  can write several times with different values.
+- **Which channels move.** When the script uses `out`, every channel of the source moves.
+  When every `write` passes a vec4 value instead and `out` is never used, only rgba moves
+  (cheaper: the script doesn't pay for channels it doesn't carry).
+- **Output channels:** the first input's channels (apart from its own `write.*`), any new ones
+  the script writes to `out`, then `write.weight` (the summed weight per pixel; 0 is a hole
+  nothing landed in) and `write.depth` (the nearest depth; infinite where none).
+- **Normalized** mode (the default) divides each output pixel by the summed weights (pixels
+  whose weights sum to almost nothing, below 1e-6, are 0: negative filter lobes can cancel);
+  **Additive** keeps the sums, which matches a gather translate with the same filter.
 - **Depth test.** Writes with a depth run in two passes: the first finds the nearest depth per
-  pixel, the second keeps only writes within the depth tolerance (2% by default) of it, so near
-  surfaces hide far ones.
+  pixel (over each write's whole footprint), the second keeps only writes within the depth
+  tolerance (2% by default, relative to that depth) of it, so near surfaces hide far ones.
+  Writes without a depth always count. A NaN or infinite depth drops the write.
+- `return;` stops a source pixel early; a scatter can't `return` a value.
+- Writes happen in the order of source pixels (row by row) and, within a pixel, in program
+  order; sums are in double precision.
 
 Results are identical for any number of threads. Scatters are slower than gathers (they can't
 render one tile at a time): use a gather whenever you can invert the mapping.
@@ -875,8 +980,10 @@ render one tile at a time): use a gather whenever you can invert the mapping.
 
 ## 16. Writing fast scripts
 
-Scripts compile to machine code (LLVM), typically 20-80 ms per apply, cached by source. Most of
-the speed comes for free; these habits help:
+Scripts compile to machine code (LLVM), typically 20-80 ms per apply, cached by source (applying
+a script you applied before is instant). If machine code can't be made, the node says so in a
+warning and runs the script on its interpreter, which gives exactly the same pixels, only far
+slower. Most of the speed comes for free; these habits help:
 
 - **Read at offsets the node can see.** Reads at `x + i`, `y + j` with `i`, `j` from loops over
   constants or knobs are *proven*: the node requests exactly the pixels needed and reads them
@@ -888,6 +995,9 @@ the speed comes for free; these habits help:
   runs once per tile, and per-frame work in a loop over frames is computed once per render.
 - **Built-in reads beat hand-written ones.** `plate(px, py, cubic)` is faster than four
   hand-written taps.
+- **Colour transforms at the top level are batched.** A `color_transform`, `color_display` or
+  `color_look` that every pixel runs once (not inside an `if` or a loop) converts rows of 64
+  pixels at a time, about a third faster than inside a branch.
 - **Zoomed out, the viewer renders only the pixels it shows** (1 in 4 at 1:2), all the way up
   the chain for scripts that read only their own pixel.
 
@@ -908,7 +1018,12 @@ Every case has a defined result, the same in compiled code and in the reference 
 | Int division or remainder by 0 | 0 |
 | Int overflow | wraps |
 | `int()` of a huge value or NaN | the int range's end, or 0 |
-| A `write` at NaN or infinity | dropped |
+| A `write` at NaN or infinity, or with a NaN or infinite depth | dropped |
+| A `write` landing outside the output | the taps outside are dropped |
+| A path shape index out of range | clamped to the shapes there are |
+| `min`, `max` with a NaN | GLSL's order rule ([9.2](#92-maths)) |
+| `clamp` of NaN, output clamps of NaN | NaN |
+| `sign(NaN)` | 0 |
 
 ---
 
