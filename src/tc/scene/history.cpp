@@ -102,6 +102,7 @@ void History::close() {
                        step.changes.end());
     if (step.changes.empty()) return;
     if (step.label.empty()) step.label = autoLabel(step);
+    step.serial = nextSerial_++;
     undo_.push_back(std::move(step));
     while (undo_.size() > depth_) undo_.pop_front();
     redo_.clear();
@@ -172,7 +173,15 @@ bool History::redo() {
     return true;
 }
 
+void History::markSaved() {
+    savedSerial_ = currentSerial();
+    savedValid_ = true;
+}
+
 void History::clear() {
+    // The saved state stays the current one only if that was it (else nothing reaches it again).
+    savedValid_ = atSaved();
+    savedSerial_ = 0;
     undo_.clear();
     redo_.clear();
     stepOpen_ = false;

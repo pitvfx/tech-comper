@@ -142,6 +142,13 @@ MainWindow::MainWindow(QWidget* parent)
             v->setPathEdit(nullptr, {});
         }
     });
+    // Colour params' swatches show values as the viewer does (its display and view).
+    connect(viewer_->viewer(), &ViewerWidget::displayChanged, this, [this] {
+        ViewerWidget* v = viewer_->viewer();
+        KnobsWidget::setColorLook(v->display(), v->displayView());
+        for (PropertiesPanel* panel : properties_->panels()) panel->knobs()->refresh();
+    });
+    KnobsWidget::setColorLook(viewer_->viewer()->display(), viewer_->viewer()->displayView());
     // The viewer's selection of points: the edited path's Width and Feather fields follow it.
     viewer_->viewer()->pathEditor()->setOnSelection([this] {
         PathEditor* pe = viewer_->viewer()->pathEditor();
@@ -176,6 +183,7 @@ MainWindow::MainWindow(QWidget* parent)
     viewer_->viewer()->setPrefetchRange(timeline_->first(), timeline_->last());
     connect(timeline_, &Timeline::settingsChanged, this, [this] {
         viewer_->viewer()->setPrefetchRange(timeline_->first(), timeline_->last());
+        uiModified_ = true;  // not an undo step: modified until saved
         setModified(true);
     });
     connect(timeline_, &Timeline::prefetchToggled, viewer_->viewer(), &ViewerWidget::setPrefetchEnabled);
@@ -215,7 +223,12 @@ MainWindow::MainWindow(QWidget* parent)
     redoAction_ = edit->addAction("&Redo", this, &MainWindow::redo);
     redoAction_->setShortcuts({QKeySequence::Redo, QKeySequence(Qt::CTRL | Qt::Key_Y)});
     edit->addSeparator();
-    history_->setImplicitCloser([this] { QTimer::singleShot(0, this, [this] { history_->commit(); }); });
+    history_->setImplicitCloser([this] {
+        QTimer::singleShot(0, this, [this] {
+            history_->commit();
+            updateModified();  // an edit that changed nothing, or undo's way back to the saved state
+        });
+    });
     // The Undo History dock (tabbed with the properties): click a step to go back or forward to it.
     historyPanel_ = new HistoryPanel(*history_);
     historyPanel_->setCanMove([this] { return !gesture_; });
@@ -231,6 +244,7 @@ MainWindow::MainWindow(QWidget* parent)
         redoAction_->setEnabled(history_->canRedo());
         undoAction_->setText(history_->canUndo() ? QString("&Undo %1").arg(QString::fromStdString(history_->undoLabel())) : QString("&Undo"));
         redoAction_->setText(history_->canRedo() ? QString("&Redo %1").arg(QString::fromStdString(history_->redoLabel())) : QString("&Redo"));
+        updateModified();
     });
     qApp->installEventFilter(this);
     // No shortcut here: Delete in the graph view deletes nodes; elsewhere (text fields) it must not.
@@ -311,8 +325,21 @@ MainWindow::MainWindow(QWidget* parent)
     history_->clear();
     loading_ = false;
     modified_ = false;
+    history_->markSaved();
     updateTitle();
     QTimer::singleShot(0, this, [this] { view_->frameNodes(false); });
+}
+
+void MainWindow::updateModified() {
+    if (loading_ || !history_) return;
+    setModified(uiModified_ || !history_->atSaved());
+}
+
+void MainWindow::markSaved() {
+    history_->commit();
+    history_->markSaved();
+    uiModified_ = false;
+    setModified(false);
 }
 
 void MainWindow::setModified(bool modified) {
@@ -416,7 +443,7 @@ void MainWindow::newScene() {
     history_->clear();
     loading_ = false;
     file_.clear();
-    setModified(false);
+    markSaved();
     updateTitle();
 }
 
@@ -449,7 +476,7 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
     timeline_->setFrame(static_cast<int>(std::lround(r.ui.frame)));
     loading_ = false;
     file_ = path;
-    setModified(false);
+    markSaved();
     updateTitle();
     scene_->clearSelection();
     viewer_->showNode(nullptr);
@@ -483,7 +510,7 @@ bool MainWindow::saveFile(const QString& path, bool quiet) {
         return false;
     }
     file_ = path;
-    setModified(false);
+    markSaved();
     updateTitle();
     return true;
 }

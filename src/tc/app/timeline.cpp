@@ -108,6 +108,8 @@ Timeline::Timeline(QWidget* parent) : QWidget(parent) {
     last_ = new QSpinBox;
     frame_ = new QSpinBox;
     frame_->setObjectName("frame");
+    first_->setObjectName("first");
+    last_->setObjectName("last");
     for (QSpinBox* s : {first_, last_, frame_}) {
         s->setRange(-100000, 100000);
         s->setKeyboardTracking(false);  // typing "120" goes to 120, not 1, 12, 120

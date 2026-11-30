@@ -119,6 +119,10 @@ protected:
 private:
     void buildStartGraph();
     void setModified(bool modified);
+    // Modified: the history isn't at the saved step, or settings outside it (the timeline's) changed.
+    void updateModified();
+    void markSaved();  // after saving or opening: this state is the saved one
+    bool uiModified_ = false;
     void updateTitle();
     bool maybeSave();  // false: the user cancelled
     void newScene();

@@ -218,6 +218,7 @@ Q_SIGNALS:
     void prefetched(int frame);         // a frame's image went into the display cache in the background
     void viewMoved();                   // zoom or pan changed (the zoom readout)
     void pathEditEnded();               // Escape while editing a path
+    void displayChanged();              // the OCIO display or view changed (setDisplayView)
 
 protected:
     void paintEvent(QPaintEvent* event) override;

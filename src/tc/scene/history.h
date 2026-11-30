@@ -62,6 +62,10 @@ public:
     std::vector<std::string> redoLabels() const;
     std::size_t undoCount() const { return undo_.size(); }
     std::size_t redoCount() const { return redo_.size(); }
+    // The saved state (2026-11-30): markSaved() when the scene is saved (or opened); atSaved()
+    // while undo and redo stand at that step again with no step open (a UI's "modified" mark).
+    void markSaved();
+    bool atSaved() const { return !stepOpen_ && savedValid_ && currentSerial() == savedSerial_; }
     // While undo/redo restores nodes (listeners can tell the restore's changes from edits).
     bool restoring() const { return restoring_; }
 
@@ -80,7 +84,9 @@ private:
     struct Step {
         std::string label;
         std::vector<Change> changes;
+        std::uint64_t serial = 0;  // unique per recorded step (the saved state is "after this step")
     };
+    std::uint64_t currentSerial() const { return undo_.empty() ? 0 : undo_.back().serial; }
 
     void nodeAboutToChange(graph::Node& node) override;
     void nodeAdded(graph::Node& node) override;
@@ -101,6 +107,8 @@ private:
     int depthOpen_ = 0;  // begin() nesting; 0 with stepOpen_: an implicit step
     bool enabled_ = true;
     bool restoring_ = false;
+    std::uint64_t nextSerial_ = 1, savedSerial_ = 0;
+    bool savedValid_ = true;  // the saved state is still reachable (cleared history: the empty one)
     std::function<void()> closer_, onChanged_;
 };
 

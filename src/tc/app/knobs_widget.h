@@ -10,6 +10,7 @@ class QGridLayout;
 class QLabel;
 class QComboBox;
 class QDoubleSpinBox;
+class QColor;
 class QSlider;
 class QToolButton;
 
@@ -68,6 +69,18 @@ public:
     // show the first one's and set them all (every point when none is selected).
     void setPathSelection(std::vector<int> points);
 
+    // Colour params (`color`): the swatch shows the value through this display and view of the
+    // current OCIO config (empty: its defaults; the app follows the viewer's), and the picker
+    // edits in display values, converted back to the working space.
+    static void setColorLook(const QString& display, const QString& view);
+    // A colour param's swatch colour (display-referred), and setting it as the picker does (the
+    // rgb from display values; alpha stays). False without such a colour row.
+    QColor swatchColor(const QString& knob) const;
+    bool setColorFromDisplay(const QString& knob, const QColor& display);
+    // Hidden params (`hidden`) get rows only while this is on (the "Show N hidden" button).
+    void setShowHidden(bool on);
+    bool showHidden() const { return showHidden_; }
+
 Q_SIGNALS:
     // A path row's Edit button: edit that path in the viewer (on), or stop (off).
     void pathEditToggled(const QString& knob, bool on);
@@ -85,11 +98,15 @@ private:
         QLabel* summary = nullptr;       // a path: "N points"
         QWidget* closed = nullptr;       // a path: its Closed checkbox
         QToolButton* edit = nullptr;     // a path: edit it in the viewer
+        QToolButton* swatch = nullptr;      // a colour param: its colour, click to pick
         QDoubleSpinBox* width = nullptr;    // a path: the width factor of the selected points
         QDoubleSpinBox* feather = nullptr;  // a path: their feather
         double sliderLo = 0.0, sliderHi = 1.0;
     };
     QString pathEditing_;
+    bool showHidden_ = false;
+    QToolButton* hiddenButton_ = nullptr;
+    void updateSwatch(Row& row);
     std::vector<int> pathSelection_;
     void setPathPoints(Row& row, int component, double v);  // width (6) or feather (7)
     int pathShape(const Row& row) const;  // the shape of the first selected point of the edited path, else -1

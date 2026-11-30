@@ -419,6 +419,9 @@ void Expression::rebuildKnobs() {
         hints.rangeLo = p.rangeLo;
         hints.rangeHi = p.rangeHi;
         hints.label = p.label;
+        hints.tooltip = p.tooltip;
+        hints.color = p.color;
+        hints.hidden = p.hidden;
         hints.typeName = p.camera ? "camera" : p.path ? "path" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
         hints.rows = p.camera || p.path ? 1 : p.type.rows;
         hints.cols = p.camera || p.path ? 1 : p.type.cols;

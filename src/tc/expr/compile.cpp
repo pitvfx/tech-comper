@@ -86,6 +86,9 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
         const ParamDecl& d = ast.params[k];
         ParamInfo p{std::string(d.name), d.type, d.arrayLength, {}, uniform, d.nameLoc,
                     d.hasRange, d.hasRange ? d.rangeLo : 0.0, d.hasRange ? d.rangeHi : 1.0, d.label, false, false, {}};
+        p.color = d.color;
+        p.hidden = d.hidden;
+        p.tooltip = d.tooltip;
         if (d.camera) {
             p.camera = true;
             p.defaults.assign(kCameraDefaults.begin(), kCameraDefaults.end());

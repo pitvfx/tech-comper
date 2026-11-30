@@ -88,8 +88,10 @@ bool ViewerWidget::setDisplayView(const QString& display, const QString& view) {
     } catch (const std::exception&) {
         return false;
     }
+    const bool changed = display_ != display || displayView_ != view;
     display_ = display;
     displayView_ = view;
+    if (changed) Q_EMIT displayChanged();
     transform_ = t;
     ocio_ = !config->isBuiltin();
     // Baked once per display/view (129^3: ~2M exact evaluations on the evaluator's threads),

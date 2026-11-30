@@ -83,7 +83,8 @@ work started.
    inputs (only the footprints' pixels) gain only when a footprint is smaller than the step
    (3x3 at 1:8: ~14% of the input; a 9x9 at 1:4 needs nearly all). Revisit if zoomed-out
    neighbourhood work becomes the bottleneck.
-8. Then the rest, in no fixed order (the sections below): undo marking the scene unmodified,
+8. Then the rest, in no fixed order (the sections below): undo marking the scene unmodified
+   (done 2026-11-30, with param hints),
    Python completion and callbacks, viewer tools, curve editor, language additions.
 
 Done 2026-11-29 (the user's request): path params (`param path p;`, Bezier, animatable points,
@@ -107,7 +108,9 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-27: `write()` of every channel (`out` is the pixel a write adds, starting as the
   source pixel; `out.motion.u = ...; write(px, py);`). Later: a weight per layer (today one
   write.weight normalises every channel).
-- Param UI hints beyond range and label (done): tooltip, hidden, colour pickers for vec3/vec4.
+- Done 2026-11-30: param hints `color` (a swatch and a display-referred picker), `hidden` and
+  `tooltip "..."`. Later: an eyedropper from the viewer, colour wheels for grades, hints on
+  input declarations.
 - Done 2026-11-25: `random(...)`, `noise(p[, seed])`, `fbm(p, octaves[, seed])` (deterministic
   everywhere); 2026-11-29 noise and fbm inline in the JIT. Later: cellular/Worley noise, curl noise.
 - Done 2026-11-25: optional inputs (`optional input matte;`, `connected(matte)`; plain inputs are
@@ -187,8 +190,8 @@ The sections below hold everything open, in no fixed order.
 
 ## Pipeline
 - Done 2026-11-26: undo/redo (`scene::History`, node snapshots, one step per gesture) and
-  stable node IDs; 2026-11-27 the undo history panel and copy/paste of nodes. Later:
-  marking the scene unmodified when undo returns to the saved state. The plan as decided:
+  stable node IDs; 2026-11-27 the undo history panel and copy/paste of nodes; 2026-11-30 undo
+  back to the saved state clears the modified mark. The plan as decided:
 - Undo (scene save/load done: `.tcs` JSON). Comes with stable node IDs (decided 2026-11-24):
   a random 64-bit ID per node, written as hex, made once and kept through renames and
   save/load. Undo steps, later knob links and node references use the ID; the name stays a free
