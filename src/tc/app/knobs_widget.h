@@ -9,6 +9,7 @@
 class QGridLayout;
 class QLabel;
 class QComboBox;
+class QDoubleSpinBox;
 class QSlider;
 class QToolButton;
 
@@ -63,6 +64,9 @@ public:
     // Edit does: pathEditToggled follows).
     QString pathEditing() const { return pathEditing_; }
     void setPathEditing(const QString& knob);
+    // The points selected in the viewer on the path being edited: the Width and Feather fields
+    // show the first one's and set them all (every point when none is selected).
+    void setPathSelection(std::vector<int> points);
 
 Q_SIGNALS:
     // A path row's Edit button: edit that path in the viewer (on), or stop (off).
@@ -81,9 +85,13 @@ private:
         QLabel* summary = nullptr;       // a path: "N points"
         QWidget* closed = nullptr;       // a path: its Closed checkbox
         QToolButton* edit = nullptr;     // a path: edit it in the viewer
+        QDoubleSpinBox* width = nullptr;    // a path: the width factor of the selected points
+        QDoubleSpinBox* feather = nullptr;  // a path: their feather
         double sliderLo = 0.0, sliderHi = 1.0;
     };
     QString pathEditing_;
+    std::vector<int> pathSelection_;
+    void setPathPoints(Row& row, int component, double v);  // width (6) or feather (7)
 
     void rebuild();
     void updateValues();

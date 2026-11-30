@@ -180,7 +180,7 @@ bool Knob::isDefault() const {
 }
 
 double Knob::read(double v) const {
-    if (kind_ == KnobKind::Real) return v;
+    if (kind_ == KnobKind::Real || kind_ == KnobKind::Path) return v;
     if (std::isnan(v)) return 0.0;
     const double r = std::round(std::clamp(v, -2147483648.0, 2147483647.0));
     return kind_ == KnobKind::Bool ? (r != 0.0 ? 1.0 : 0.0) : r;

@@ -88,9 +88,11 @@ work started.
 
 Done 2026-11-29 (the user's request): path params (`param path p;`, Bezier, animatable points,
 draw / fill / path_distance / path_at / path_tangent / path_length, write-on, drawn and edited
-in the viewer). Later there: feathered fills with per-point feather, stroke caps and joins,
-box selection of points, moving a whole shape with a transform handle, paths in the curve
-editor's tree by point, several shapes per param, Python helpers to build shapes.
+in the viewer). Done 2026-11-30: per-point width and feather (8 numbers per point), caps and
+joins, taper, feathered fills, box selection, Ctrl+A, arrow nudges, a transform box (move,
+scale, rotate), Width / Feather fields. Later there: paths in the curve editor's tree by point,
+several shapes per param, Python helpers to build shapes, a feather drawn as an offset curve
+(today a circle per point), dragging feathers in the viewer.
 
 The sections below hold everything open, in no fixed order.
 
