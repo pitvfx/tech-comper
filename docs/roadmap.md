@@ -157,8 +157,15 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-26: prefetch of the timeline range (display images as viewed); 2026-11-29 three
   frames per job for light comps. Later: prefetching tiles only so a pan or zoom after it is cheap too, a separate memory budget for
   prefetched frames.
-- Scatter: overlap of record and replay done 2026-11-29 (with the 4K-aliasing fix). Later:
-  record from JIT code without the call.
+- Scatter: overlap of record and replay done 2026-11-29 (with the 4K-aliasing fix). Measured 2026-11-30 (thread time per 2K render, 12 threads, summed): record 186 ms, the
+  sort into bins 76, replay 366, against ~141 ms for the whole serial render. Recording with an
+  empty recorder takes 61 of the 186 (the kernel and the call): the rest is writing 88-byte
+  records (~194 MB per render), so JIT-inlined recording isn't worth it. Done instead: the sort
+  reads a compact bins array (8 bytes per record: 951 -> 218 ms of thread time) and replay runs
+  records of one filter, precision and depth flag through one specialised loop (-8%); 12 threads
+  bilinear 114-118 -> 110-115 ms, cubic 130-137 -> 126-130, the depth-tested forward warp
+  70-72 -> 66-69 (A/B). Next if it matters: smaller records (positions as float for float
+  kernels, values as float when exact, z only with depth).
 - SIMD (8-wide SPMD JIT): deferred; ~1.1x on read-heavy kernels. Revisit for math-heavy float
   kernels together with own vectorised math (own sin 8-wide 0.86 ns vs libm sinf 3.0 ns).
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)

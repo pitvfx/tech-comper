@@ -396,6 +396,8 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
             band.rec.binsX = tilesX;
             band.rec.binCounts.assign(static_cast<std::size_t>(numTiles), 0);
             band.rec.records.clear();
+            band.rec.bins.clear();
+            band.rec.bins.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows);
             band.rec.values.clear();
             band.rec.records.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows);
             if (target.planes.size() > 4)
@@ -410,8 +412,9 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
                 band.binStart[static_cast<std::size_t>(t) + 1] = band.binStart[static_cast<std::size_t>(t)] + band.rec.binCounts[static_cast<std::size_t>(t)];
             band.index.resize(band.binStart.back());
             std::vector<std::uint32_t> fill(band.binStart.begin(), band.binStart.end() - 1);
+            const std::vector<SplatRecorder::Bins>& bins = band.rec.bins;
             for (std::size_t i = 0; i < recs.size(); ++i) {
-                const SplatRecord& r = recs[i];
+                const SplatRecorder::Bins& r = bins[i];
                 for (int by = r.by1; by <= r.by2; ++by)
                     for (int bx = r.bx1; bx <= r.bx2; ++bx) band.index[fill[static_cast<std::size_t>(by * tilesX + bx)]++] = static_cast<std::uint32_t>(i);
             }
@@ -448,11 +451,9 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
             const std::size_t nch = target.planes.size();
             for (int bi = 0; bi < numBands; ++bi) {
                 const Band& band = bands[static_cast<std::size_t>(bi)];
-                for (std::uint32_t k = band.binStart[static_cast<std::size_t>(t)]; k < band.binStart[static_cast<std::size_t>(t) + 1]; ++k) {
-                    const std::uint32_t i = band.index[k];
-                    const SplatRecord& r = band.rec.records[i];
-                    replaySplat(&a, r, nch <= 4 ? r.value : band.rec.values.data() + std::size_t(i) * nch);
-                }
+                const std::uint32_t k0 = band.binStart[static_cast<std::size_t>(t)], k1 = band.binStart[static_cast<std::size_t>(t) + 1];
+                if (k0 < k1)
+                    replaySplats(&a, band.rec.records.data(), band.index.data() + k0, k1 - k0, band.rec.values.data(), static_cast<int>(nch));
             }
         };
         for (int pass = program.splatUsesDepth ? 0 : 1; pass <= 1; ++pass) {

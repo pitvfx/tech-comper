@@ -51,6 +51,7 @@ void recordSplat(const KernelArgs* a, std::int32_t filter, T px, T py, const dou
         }
     }
     rec.records.push_back(r);
+    rec.bins.push_back({r.bx1, r.by1, r.bx2, r.by2});
 }
 
 const float kZeroPlane[image::kTileSize * image::kTileSize] = {};

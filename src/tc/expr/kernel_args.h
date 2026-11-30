@@ -166,6 +166,11 @@ struct SplatRecorder {
     std::vector<SplatRecord> records;
     std::vector<double> values;
     std::vector<std::uint32_t> binCounts;
+    // Each record's bins (bx1, by1, bx2, by2) again, compact: the sort into bins reads only these.
+    struct Bins {
+        std::int16_t bx1, by1, bx2, by2;
+    };
+    std::vector<Bins> bins;
 };
 
 // Where a splat kernel accumulates: a double plane per channel (the program's outputs, then the
