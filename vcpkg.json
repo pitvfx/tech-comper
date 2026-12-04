@@ -8,23 +8,55 @@
   "features": {
     "io": {
       "description": "Image file I/O (OpenImageIO, OpenEXR)",
-      "dependencies": ["openimageio"]
+      "dependencies": [
+        "openimageio"
+      ]
     },
     "color": {
       "description": "Color management (OpenColorIO)",
-      "dependencies": ["opencolorio"]
+      "dependencies": [
+        "opencolorio"
+      ]
     },
     "threads": {
       "description": "oneTBB tile scheduler",
-      "dependencies": ["tbb"]
+      "dependencies": [
+        "tbb"
+      ]
     },
     "jit": {
       "description": "LLVM ORC JIT for the expression DSL",
-      "dependencies": ["llvm"]
+      "dependencies": [
+        {
+          "name": "llvm",
+          "default-features": false,
+          "features": [
+            "target-x86"
+          ],
+          "platform": "x64 & !osx"
+        },
+        {
+          "name": "llvm",
+          "default-features": false,
+          "features": [
+            "target-aarch64"
+          ],
+          "platform": "arm64 | osx"
+        }
+      ]
     },
     "app": {
       "description": "Qt 6 user interface",
-      "dependencies": ["qtbase"]
+      "dependencies": [
+        "qtbase"
+      ]
     }
-  }
+  },
+  "builtin-baseline": "e847a87ca2cf996c461f2c9d58f7ed0c53872649",
+  "overrides": [
+    {
+      "name": "opencolorio",
+      "version": "2.4.2"
+    }
+  ]
 }

@@ -1,0 +1,27 @@
+# Python wheel for the tech_comper module (src/tc/python). Built with scikit-build-core:
+#   pip wheel . --no-deps -w dist        (needs VCPKG_ROOT for the dependencies; see docs/packaging.md)
+# The module is built with the stable ABI (abi3) on CPython >= 3.12: one wheel per platform for
+# those versions. Older CPython builds get their own wheels (nanobind builds without abi3 there).
+[build-system]
+requires = ["scikit-build-core>=0.10", "cmake>=3.26"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "tech-comper"
+version = "0.1.0"
+description = "Node-based VFX compositor: expression nodes, scene files, rendering, OCIO colour"
+requires-python = ">=3.9"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Programming Language :: C++",
+  "Topic :: Multimedia :: Graphics",
+]
+
+[tool.scikit-build]
+minimum-version = "0.10"
+cmake.version = ">=3.22"
+cmake.build-type = "Release"
+cmake.define = { TC_BUILD_PYTHON = "ON", TC_BUILD_APP = "OFF", TC_BUILD_TESTS = "OFF", TC_NATIVE_ARCH = "OFF" }
+wheel.packages = []
+sdist.include = ["CMakeLists.txt", "CMakePresets.json", "cmake/", "src/", "vcpkg.json", "pyproject.toml"]
