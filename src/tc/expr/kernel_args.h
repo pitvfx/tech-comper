@@ -143,19 +143,24 @@ struct KernelArgs {
 // At most this many channels per write (value and pass channels together).
 inline constexpr int kMaxSplatChannels = 256;
 
-// One write() as recorded by a threaded scatter, replayed later per output tile with splatInto.
-// Positions are stored as double; isFloat says the kernel computed them (and their weights) in float.
+// One write() as recorded by a threaded scatter, replayed later per output bin with splatInto's
+// arithmetic. Compact (2026-12-04, 36 bytes instead of 80): float positions, values and weight,
+// used when they hold exactly what the write passed (a float kernel, no depth, at most 4 values,
+// each value and the weight exactly a float; NaN never is); otherwise `full` indexes
+// SplatRecorder::full, which keeps doubles. Either way the replay sees the same numbers.
 struct SplatRecord {
-    double px = 0.0, py = 0.0;
+    float px = 0.0f, py = 0.0f;
+    float value[4] = {};
+    float weight = 0.0f;
+    std::int32_t full = -1;  // >= 0: the write is SplatRecorder::full[full]
+    std::int32_t filter = 0;
+};
+struct SplatRecordFull {
+    double px = 0.0, py = 0.0;  // the kernel's positions (isFloat: computed in float)
     double weight = 0.0, z = 0.0;
-    // Its values (numValues + numPass = n): here when n <= 4 (rgba: the common case; a separate
-    // array cost ~5% on a 2K scatter), else record i's are SplatRecorder::values[i * n ..].
-    double value[4] = {};
+    std::uint32_t values = 0;  // its n values (numValues + numPass) at SplatRecorder::values[values ..]
     std::int32_t filter = 0;
     std::int8_t hasDepth = 0, isFloat = 0;
-    // Output bins (SplatRecorder's grid) the footprint may touch, relative to the grid; bx2 < bx1
-    // when it touches none (off the target, or a NaN/infinite position).
-    std::int16_t bx1 = 0, by1 = 0, bx2 = -1, by2 = -1;
 };
 
 // Where a threaded scatter records: the records, and per output bin (a binSize-square grid over
@@ -164,9 +169,12 @@ struct SplatRecorder {
     core::Box2i target;
     int binSize = 64, gx1 = 0, gy1 = 0, binsX = 0;
     std::vector<SplatRecord> records;
-    std::vector<double> values;
+    std::vector<SplatRecordFull> full;  // the writes compact records can't hold
+    std::vector<double> values;         // full records' values
     std::vector<std::uint32_t> binCounts;
-    // Each record's bins (bx1, by1, bx2, by2) again, compact: the sort into bins reads only these.
+    // Each record's output bins (SplatRecorder's grid, relative to it) its footprint may touch;
+    // bx2 < bx1 when it touches none (off the target, or a NaN/infinite position). The sort into
+    // bins reads only these.
     struct Bins {
         std::int16_t bx1, by1, bx2, by2;
     };

@@ -84,8 +84,16 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
     int uniform = firstUniform;
     for (std::size_t k = 0; k < ast.params.size(); ++k) {
         const ParamDecl& d = ast.params[k];
-        ParamInfo p{std::string(d.name), d.type, d.arrayLength, {}, uniform, d.nameLoc,
-                    d.hasRange, d.hasRange ? d.rangeLo : 0.0, d.hasRange ? d.rangeHi : 1.0, d.label, false, false, {}};
+        ParamInfo p;  // by name, not position: the struct grows
+        p.name = std::string(d.name);
+        p.type = d.type;
+        p.arrayLength = d.arrayLength;
+        p.uniform = uniform;
+        p.loc = d.nameLoc;
+        p.hasRange = d.hasRange;
+        p.rangeLo = d.hasRange ? d.rangeLo : 0.0;
+        p.rangeHi = d.hasRange ? d.rangeHi : 1.0;
+        p.label = d.label;
         p.color = d.color;
         p.hidden = d.hidden;
         p.tooltip = d.tooltip;
@@ -259,9 +267,9 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->access = analyzeAccess(p->function, full.numInputs());
     p->frameRadius.resize(static_cast<std::size_t>(full.numInputs()));
     for (std::size_t i = 0; i < ast.inputFrameRadius.size() && i < p->frameRadius.size(); ++i)
-        if (const Expr* r = ast.inputFrameRadius[i]) {
-            if (r->kind == ExprKind::IntLit) p->frameRadius[i].constant = static_cast<int>(r->intValue);
-            else p->frameRadius[i].param = r->name;
+        if (const Expr* fr = ast.inputFrameRadius[i]) {
+            if (fr->kind == ExprKind::IntLit) p->frameRadius[i].constant = static_cast<int>(fr->intValue);
+            else p->frameRadius[i].param = fr->name;
         }
     p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)
@@ -399,6 +407,7 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
             band.rec.binsX = tilesX;
             band.rec.binCounts.assign(static_cast<std::size_t>(numTiles), 0);
             band.rec.records.clear();
+            band.rec.full.clear();
             band.rec.bins.clear();
             band.rec.bins.reserve(static_cast<std::size_t>(box.width()) * kSplatBandRows);
             band.rec.values.clear();
@@ -451,12 +460,11 @@ void executeSplat(const Program& program, const ExecContext& ctx, const core::Bo
             a.zNear = target.zNear ? target.zNear + origin : nullptr;
             a.depthTolerance = target.depthTolerance;
             a.splatPass = pass;
-            const std::size_t nch = target.planes.size();
             for (int bi = 0; bi < numBands; ++bi) {
                 const Band& band = bands[static_cast<std::size_t>(bi)];
                 const std::uint32_t k0 = band.binStart[static_cast<std::size_t>(t)], k1 = band.binStart[static_cast<std::size_t>(t) + 1];
                 if (k0 < k1)
-                    replaySplats(&a, band.rec.records.data(), band.index.data() + k0, k1 - k0, band.rec.values.data(), static_cast<int>(nch));
+                    replaySplats(&a, band.rec.records.data(), band.rec.full.data(), band.index.data() + k0, k1 - k0, band.rec.values.data());
             }
         };
         for (int pass = program.splatUsesDepth ? 0 : 1; pass <= 1; ++pass) {

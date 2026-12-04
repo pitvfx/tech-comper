@@ -19,39 +19,53 @@ template <class T>
 void recordSplat(const KernelArgs* a, std::int32_t filter, T px, T py, const double* value, double weight, std::int32_t hasDepth,
                  double z, std::int32_t srcX, std::int32_t srcY) {
     SplatRecorder& rec = *static_cast<SplatRecorder*>(a->splatRecorder);
-    SplatRecord r;
-    r.px = static_cast<double>(px);
-    r.py = static_cast<double>(py);
+    const int n = a->numValues + a->numPass;
     const std::int64_t o = std::int64_t(srcY - a->passY1) * a->passStride + (srcX - a->passX1);
-    if (a->numValues + a->numPass <= 4) {
-        for (int c = 0; c < a->numValues; ++c) r.value[c] = value[c];
-        for (int k = 0; k < a->numPass; ++k) r.value[a->numValues + k] = double(a->passPlanes[k][o]);
+    SplatRecord r;
+    r.filter = filter;
+    // Compact when floats hold every number exactly (NaN compares unequal, so it never is).
+    bool compact = std::is_same_v<T, float> && hasDepth == 0 && n <= 4 && double(float(weight)) == weight;
+    for (int c = 0; c < a->numValues && compact; ++c) compact = double(float(value[c])) == value[c];
+    if (compact) {
+        r.px = float(px);
+        r.py = float(py);
+        r.weight = float(weight);
+        for (int c = 0; c < a->numValues; ++c) r.value[c] = float(value[c]);
+        for (int k = 0; k < a->numPass; ++k) r.value[a->numValues + k] = a->passPlanes[k][o];  // floats already
     } else {
+        SplatRecordFull f;
+        f.px = static_cast<double>(px);
+        f.py = static_cast<double>(py);
+        f.weight = weight;
+        f.z = z;
+        f.filter = filter;
+        f.hasDepth = static_cast<std::int8_t>(hasDepth != 0);
+        f.isFloat = std::is_same_v<T, float> ? 1 : 0;
+        f.values = static_cast<std::uint32_t>(rec.values.size());
         rec.values.insert(rec.values.end(), value, value + a->numValues);
         for (int k = 0; k < a->numPass; ++k) rec.values.push_back(double(a->passPlanes[k][o]));
+        r.full = static_cast<std::int32_t>(rec.full.size());
+        rec.full.push_back(f);
     }
-    r.weight = weight;
-    r.z = z;
-    r.filter = filter;
-    r.hasDepth = static_cast<std::int8_t>(hasDepth != 0);
-    r.isFloat = std::is_same_v<T, float> ? 1 : 0;
     // Bins the footprint may touch, conservatively (the replay clips taps exactly).
-    if (std::fabs(r.px) < 1e9 && std::fabs(r.py) < 1e9) {
+    SplatRecorder::Bins b{0, 0, -1, -1};
+    const double dx = static_cast<double>(px), dy = static_cast<double>(py);
+    if (std::fabs(dx) < 1e9 && std::fabs(dy) < 1e9) {
         const int reach = filterRadius(static_cast<Filter>(filter)) + 1;
-        const int fx = static_cast<int>(std::floor(r.px)), fy = static_cast<int>(std::floor(r.py));
+        const int fx = static_cast<int>(std::floor(dx)), fy = static_cast<int>(std::floor(dy));
         const int x1 = std::max(fx - reach, rec.target.x1), y1 = std::max(fy - reach, rec.target.y1);
         const int x2 = std::min(fx + reach, rec.target.x2 - 1), y2 = std::min(fy + reach, rec.target.y2 - 1);
         if (x1 <= x2 && y1 <= y2) {
-            r.bx1 = static_cast<std::int16_t>(image::floorDiv(x1, rec.binSize) - rec.gx1);
-            r.by1 = static_cast<std::int16_t>(image::floorDiv(y1, rec.binSize) - rec.gy1);
-            r.bx2 = static_cast<std::int16_t>(image::floorDiv(x2, rec.binSize) - rec.gx1);
-            r.by2 = static_cast<std::int16_t>(image::floorDiv(y2, rec.binSize) - rec.gy1);
-            for (int by = r.by1; by <= r.by2; ++by)
-                for (int bx = r.bx1; bx <= r.bx2; ++bx) ++rec.binCounts[static_cast<std::size_t>(by * rec.binsX + bx)];
+            b.bx1 = static_cast<std::int16_t>(image::floorDiv(x1, rec.binSize) - rec.gx1);
+            b.by1 = static_cast<std::int16_t>(image::floorDiv(y1, rec.binSize) - rec.gy1);
+            b.bx2 = static_cast<std::int16_t>(image::floorDiv(x2, rec.binSize) - rec.gx1);
+            b.by2 = static_cast<std::int16_t>(image::floorDiv(y2, rec.binSize) - rec.gy1);
+            for (int by = b.by1; by <= b.by2; ++by)
+                for (int bx = b.bx1; bx <= b.bx2; ++bx) ++rec.binCounts[static_cast<std::size_t>(by * rec.binsX + bx)];
         }
     }
     rec.records.push_back(r);
-    rec.bins.push_back({r.bx1, r.by1, r.bx2, r.by2});
+    rec.bins.push_back(b);
 }
 
 const float kZeroPlane[image::kTileSize * image::kTileSize] = {};

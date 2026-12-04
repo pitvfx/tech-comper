@@ -146,13 +146,13 @@ void splatInto(const KernelArgs* a, std::int32_t filter, float px, float py, con
                std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY);
 void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, const double* value, double weight,
                std::int32_t hasDepth, double z, std::int32_t srcX, std::int32_t srcY);
-// A recorded write() (SplatRecord, kernel_args.h) replayed exactly as splatInto would have run it,
-// with its values (r.value, or its part of SplatRecorder::values).
+// Recorded write()s (SplatRecord, kernel_args.h) recs[idx[0 .. n)] replayed in that order, exactly
+// as splatInto would have run them (full records: full[r.full], their values in `values`). Runs
+// of records of one kind (compact, or full with the same precision and depth flag) and filter go
+// through one loop specialised for them.
 struct SplatRecord;
-void replaySplat(const KernelArgs* a, const SplatRecord& r, const double* value);
-// Records recs[idx[0 .. n)] replayed in that order, as replaySplat would one by one (their values:
-// r.value when nch <= 4, else values[i * nch ..] for record i). Runs of records with the same
-// filter, precision and depth flag go through one loop specialised for them.
-void replaySplats(const KernelArgs* a, const SplatRecord* recs, const std::uint32_t* idx, std::size_t n, const double* values, int nch);
+struct SplatRecordFull;
+void replaySplats(const KernelArgs* a, const SplatRecord* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t n,
+                  const double* values);
 
 }  // namespace tc::expr

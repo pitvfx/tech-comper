@@ -59,16 +59,6 @@ double segDistance2(double px, double py, const PathData::Seg& s) {
     return dx * dx + dy * dy;
 }
 
-double segDistance(double px, double py, const PathData::Seg& s) {
-    const double vx = s.x1 - s.x0, vy = s.y1 - s.y0;
-    const double wx = px - s.x0, wy = py - s.y0;
-    const double l2 = vx * vx + vy * vy;
-    double t = l2 > 0.0 ? (wx * vx + wy * vy) / l2 : 0.0;
-    t = std::clamp(t, 0.0, 1.0);
-    const double dx = wx - t * vx, dy = wy - t * vy;
-    return std::sqrt(dx * dx + dy * dy);
-}
-
 // The part of segment s within arc lengths [a, b] (false if none).
 bool clipSeg(const PathData::Seg& s, double a, double b, PathData::Seg& out) {
     const double e = s.s0 + s.len;
