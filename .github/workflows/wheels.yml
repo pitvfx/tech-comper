@@ -75,7 +75,7 @@ jobs:
           # Linux builds run in the manylinux container, where vcpkg is cloned to /opt/vcpkg. OpenSSL
           # is built first on its own: if that fails, vcpkg's configure logs are printed here.
           CIBW_BEFORE_ALL_LINUX: >-
-            yum install -y zip unzip perl-IPC-Cmd autoconf automake libtool bison flex &&
+            yum install -y zip unzip perl-IPC-Cmd perl-Time-Piece autoconf automake libtool bison flex &&
             git clone https://github.com/microsoft/vcpkg /opt/vcpkg &&
             cd /opt/vcpkg && git checkout ${{ steps.baseline.outputs.value }} &&
             cp /project/vcpkg-triplets/*.cmake triplets/ &&
