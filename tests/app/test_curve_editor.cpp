@@ -302,3 +302,27 @@ TEST_CASE("Curve editor: arrow keys nudge the selected keys (Shift: ten times)",
     press(Qt::Key_Right);  // nothing selected: no change
     CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{1, 0}, {2, 10.0 + span / 100.0 - span / 10.0}});
 }
+
+TEST_CASE("Curve editor: copy and paste keys (Ctrl+C, Ctrl+V) onto the same curve at the playhead", "[app][curves]") {
+    Fixture f;
+    f.editor.showOnly(&f.e, "gain");
+    CurveView* v = f.editor.view();
+    const auto press = [&](Qt::Key key) {
+        QKeyEvent ev(QEvent::KeyPress, key, Qt::ControlModifier);
+        QApplication::sendEvent(v, &ev);
+    };
+    CHECK_FALSE(v->hasClip());
+    v->select({{0, 1.0}, {0, 11.0}});
+    press(Qt::Key_C);
+    CHECK(v->hasClip());
+    v->setFrame(30.0);
+    press(Qt::Key_V);
+    // The first copied key (frame 1) lands on the playhead; the one at 11 keeps its 10-frame gap.
+    CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{1, 0}, {11, 10}, {30, 0}, {40, 10}});
+    CHECK(v->selection().size() == 2);
+    // Pasting onto curves the keys didn't come from changes nothing.
+    f.editor.showOnly(&f.e, "flat");
+    CHECK_FALSE(v->pasteAt(50.0));
+    f.editor.showOnly(&f.e, "gain");
+    CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{1, 0}, {11, 10}, {30, 0}, {40, 10}});
+}
