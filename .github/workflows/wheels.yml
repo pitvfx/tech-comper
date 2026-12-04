@@ -46,15 +46,17 @@ jobs:
         VCPKG_ROOT=$HOME/vcpkg
         CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
       CIBW_ENVIRONMENT_WINDOWS: >-
-        VCPKG_ROOT=C:/vcpkg
+        VCPKG_ROOT=C:/tc-vcpkg
         CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
       # Linux: the manylinux container mounts the project at /project.
+      # OpenSSL is built first on its own: if it fails, its configure logs are printed here.
       CIBW_BEFORE_ALL_LINUX: >-
-        yum install -y zip unzip perl-IPC-Cmd autoconf automake libtool bison flex &&
+        yum install -y zip unzip perl-IPC-Cmd perl-FindBin perl-File-Compare perl-IO-Socket-IP autoconf automake libtool bison flex &&
         git clone https://github.com/microsoft/vcpkg /opt/vcpkg &&
         cd /opt/vcpkg && git checkout $(python3 -c "import json;print(json.load(open('/project/vcpkg.json'))['builtin-baseline'])") &&
         cp /project/vcpkg-triplets/*.cmake triplets/ &&
-        ./bootstrap-vcpkg.sh -disableMetrics
+        ./bootstrap-vcpkg.sh -disableMetrics &&
+        (./vcpkg install openssl:${{ matrix.triplet }} || (cat buildtrees/openssl/*-err.log buildtrees/openssl/config-*-err.log 2>/dev/null; exit 1))
       CIBW_BEFORE_ALL_MACOS: >-
         git clone https://github.com/microsoft/vcpkg $HOME/vcpkg &&
         cd $HOME/vcpkg && git checkout $(python3 -c "import json;print(json.load(open('$GITHUB_WORKSPACE/vcpkg.json'))['builtin-baseline'])") &&
@@ -62,8 +64,8 @@ jobs:
         ./bootstrap-vcpkg.sh -disableMetrics
       # cibuildwheel runs these under bash on Windows too: forward slashes, bash syntax.
       CIBW_BEFORE_ALL_WINDOWS: >-
-        git clone https://github.com/microsoft/vcpkg C:/vcpkg &&
-        cd C:/vcpkg && git checkout $(python -c "import json;print(json.load(open('$GITHUB_WORKSPACE/vcpkg.json'))['builtin-baseline'])") &&
+        git clone https://github.com/microsoft/vcpkg C:/tc-vcpkg &&
+        cd C:/tc-vcpkg && git checkout $(python -c "import json;print(json.load(open('$GITHUB_WORKSPACE/vcpkg.json'))['builtin-baseline'])") &&
         cp $GITHUB_WORKSPACE/vcpkg-triplets/*.cmake triplets/ &&
         ./bootstrap-vcpkg.bat -disableMetrics
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.os == 'macos-15-intel' && '10.15' || '11.0' }}
