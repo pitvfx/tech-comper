@@ -13,7 +13,9 @@
 // OkLCh; L in 0..100 for Lab and Luv (Oklab: 0..1). XYZ is D65 with Y = 1 for RGB white; Lab and
 // Luv are relative to D65. The CIE-based ones (XYZ, Yxy, Lab, LCh, Luv, LChuv, Oklab, OkLCh) take
 // the working space's linear RGB through KernelArgs::colorMatrix (from the OCIO config); the
-// others (HSV, HSL, HSI, CMY, YCbCr, YPbPr, YIQ, YUV) work on the values as given. YPbPr: Y 0..1,
+// others (HSV, HSL, HSI, CMY, YCbCr, YPbPr, YIQ, YUV) work on the values as given. ICtCp (BT.2100)
+// takes the same linear RGB: 1.0 is 100 nits, through BT.2020 primaries and the PQ curve, so its
+// I, Ct, Cp are PQ-encoded values (I is 0.508 for white). uvprime is (Y, u', v') as Yxy is (Y, x, y). YPbPr: Y 0..1,
 // Pb/Pr -0.5..0.5; YCbCr: the same in video range, normalised (Y 16..235 / 255, Cb/Cr centred on
 // 128 / 255); both take a standard (Rec.601, 709, 2020; default 709). YIQ: NTSC (FCC 1953); YUV:
 // analogue PAL (BT.470: U = 0.492 (B - Y), V = 0.877 (R - Y)).
@@ -27,6 +29,7 @@ enum class ColorOp : std::int32_t {
     RgbToXyz, XyzToRgb, RgbToYxy, YxyToRgb, RgbToLab, LabToRgb, RgbToLch, LchToRgb,
     RgbToLuv, LuvToRgb, RgbToLchuv, LchuvToRgb, RgbToOklab, OklabToRgb, RgbToOklch, OklchToRgb,
     RgbToYcbcr, YcbcrToRgb, RgbToYpbpr, YpbprToRgb, RgbToYiq, YiqToRgb, RgbToYuv, YuvToRgb,
+    RgbToIctcp, IctcpToRgb, RgbToUvprime, UvprimeToRgb,
 };
 // The script names, in ColorOp order from RgbToHsv.
 inline constexpr std::string_view kColorOpNames[] = {
@@ -34,6 +37,7 @@ inline constexpr std::string_view kColorOpNames[] = {
     "rgb_to_xyz", "xyz_to_rgb", "rgb_to_yxy", "yxy_to_rgb", "rgb_to_lab", "lab_to_rgb", "rgb_to_lch", "lch_to_rgb",
     "rgb_to_luv", "luv_to_rgb", "rgb_to_lchuv", "lchuv_to_rgb", "rgb_to_oklab", "oklab_to_rgb", "rgb_to_oklch", "oklch_to_rgb",
     "rgb_to_ycbcr", "ycbcr_to_rgb", "rgb_to_ypbpr", "ypbpr_to_rgb", "rgb_to_yiq", "yiq_to_rgb", "rgb_to_yuv", "yuv_to_rgb",
+    "rgb_to_ictcp", "ictcp_to_rgb", "rgb_to_uvprime", "uvprime_to_rgb",
 };
 std::optional<ColorOp> parseColorOp(std::string_view name);
 // The ops that go through the working space's XYZ matrix.

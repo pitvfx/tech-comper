@@ -14,7 +14,9 @@ std::optional<ColorOp> parseColorOp(std::string_view name) {
     return std::nullopt;
 }
 
-bool colorOpUsesXyz(ColorOp op) { return op >= ColorOp::RgbToXyz && op <= ColorOp::OklchToRgb; }
+bool colorOpUsesXyz(ColorOp op) {
+    return (op >= ColorOp::RgbToXyz && op <= ColorOp::OklchToRgb) || (op >= ColorOp::RgbToIctcp && op <= ColorOp::UvprimeToRgb);
+}
 bool colorOpTakesStandard(ColorOp op) { return op >= ColorOp::RgbToYcbcr && op <= ColorOp::YpbprToRgb; }
 
 std::optional<int> parseColorStandard(std::string_view name) {
@@ -26,6 +28,36 @@ std::optional<int> parseColorStandard(std::string_view name) {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+
+// 3x3 inverse by cofactors (fixed order: the same bits on every call).
+std::array<double, 9> invert3(const std::array<double, 9>& m) {
+    const double c00 = m[4] * m[8] - m[5] * m[7], c01 = m[5] * m[6] - m[3] * m[8], c02 = m[3] * m[7] - m[4] * m[6];
+    const double det = m[0] * c00 + m[1] * c01 + m[2] * c02;
+    const double inv = 1.0 / det;
+    return {c00 * inv, (m[2] * m[7] - m[1] * m[8]) * inv, (m[1] * m[5] - m[2] * m[4]) * inv,
+            c01 * inv, (m[0] * m[8] - m[2] * m[6]) * inv, (m[2] * m[3] - m[0] * m[5]) * inv,
+            c02 * inv, (m[1] * m[6] - m[0] * m[7]) * inv, (m[0] * m[4] - m[1] * m[3]) * inv};
+}
+
+// BT.2020 linear RGB to XYZ (D65), its inverse, and BT.2100's linear RGB to LMS.
+const std::array<double, 9> kBt2020ToXyz = {0.636958, 0.144617, 0.168881, 0.262700, 0.677998, 0.059302, 0.0, 0.028073, 1.060985};
+const std::array<double, 9> kXyzToBt2020 = invert3(kBt2020ToXyz);
+const std::array<double, 9> kRgb2020ToLms = {0.412109375, 0.523925781, 0.063964844, 0.166748047, 0.720458984,
+                                             0.112792969, 0.024170898, 0.075400391, 0.900429688};
+const std::array<double, 9> kLmsToRgb2020 = invert3(kRgb2020ToLms);
+
+// SMPTE ST 2084 (PQ): nits to the encoded value and back.
+constexpr double kPqM1 = 2610.0 / 16384.0, kPqM2 = 2523.0 / 4096.0 * 128.0, kPqC1 = 3424.0 / 4096.0,
+                 kPqC2 = 2413.0 / 4096.0 * 32.0, kPqC3 = 2392.0 / 4096.0 * 32.0;
+double pqEncode(double nits) {
+    const double p = std::pow(std::max(0.0, nits) / 10000.0, kPqM1);
+    return std::pow((kPqC1 + kPqC2 * p) / (1.0 + kPqC3 * p), kPqM2);
+}
+double pqDecode(double e) {
+    const double p = std::pow(std::max(0.0, e), 1.0 / kPqM2);
+    return 10000.0 * std::pow(std::max(0.0, p - kPqC1) / (kPqC2 - kPqC3 * p), 1.0 / kPqM1);
+}
+
 // D65 white, XYZ with Y = 1 (from x = 0.3127, y = 0.3290).
 constexpr double kWx = 0.3127 / 0.3290, kWy = 1.0, kWz = (1.0 - 0.3127 - 0.3290) / 0.3290;
 
@@ -203,6 +235,57 @@ void ypbprToRgb(int s, double v[3]) {
     v[0] = r, v[1] = g, v[2] = b;
 }
 
+// XYZ to ICtCp (BT.2100): 1.0 of linear RGB is 100 nits, through BT.2020 and PQ.
+void xyzToIctcp(double v[3]) {
+    const auto& a = kXyzToBt2020;
+    double r = a[0] * v[0] + a[1] * v[1] + a[2] * v[2];
+    double g = a[3] * v[0] + a[4] * v[1] + a[5] * v[2];
+    double b = a[6] * v[0] + a[7] * v[1] + a[8] * v[2];
+    const auto& q = kRgb2020ToLms;
+    const double L = pqEncode(100.0 * (q[0] * r + q[1] * g + q[2] * b));
+    const double M = pqEncode(100.0 * (q[3] * r + q[4] * g + q[5] * b));
+    const double S = pqEncode(100.0 * (q[6] * r + q[7] * g + q[8] * b));
+    v[0] = 0.5 * (L + M);
+    v[1] = (6610.0 * L - 13613.0 * M + 7003.0 * S) / 4096.0;
+    v[2] = (17933.0 * L - 17390.0 * M - 543.0 * S) / 4096.0;
+}
+
+// ICtCp to XYZ (the inverse of xyzToIctcp, with BT.2100's inverse coefficients).
+void ictcpToXyz(double v[3]) {
+    const double L = v[0] + 0.008609037 * v[1] + 0.111029625 * v[2];
+    const double M = v[0] - 0.008609037 * v[1] - 0.111029625 * v[2];
+    const double S = v[0] + 0.560031335 * v[1] - 0.320627175 * v[2];
+    const double l = pqDecode(L) / 100.0, m = pqDecode(M) / 100.0, s = pqDecode(S) / 100.0;
+    const auto& q = kLmsToRgb2020;
+    const double r = q[0] * l + q[1] * m + q[2] * s;
+    const double g = q[3] * l + q[4] * m + q[5] * s;
+    const double b = q[6] * l + q[7] * m + q[8] * s;
+    const auto& x = kBt2020ToXyz;
+    v[0] = x[0] * r + x[1] * g + x[2] * b;
+    v[1] = x[3] * r + x[4] * g + x[5] * b;
+    v[2] = x[6] * r + x[7] * g + x[8] * b;
+}
+
+// XYZ to (Y, u', v') (CIE 1976); D65 for black.
+void xyzToUvprime(double v[3]) {
+    const double X = v[0], Y = v[1], Z = v[2];
+    const double den = X + 15.0 * Y + 3.0 * Z;
+    const double u = den != 0.0 ? 4.0 * X / den : 0.1978, w = den != 0.0 ? 9.0 * Y / den : 0.4683;
+    v[0] = Y, v[1] = u, v[2] = w;
+}
+
+// (Y, u', v') to XYZ; zeros where v' is 0.
+void uvprimeToXyz(double v[3]) {
+    const double Y = v[0], u = v[1], w = v[2];
+    if (w == 0.0) {
+        v[0] = v[1] = v[2] = 0.0;
+        return;
+    }
+    const double X = 9.0 * u * Y / (4.0 * w);
+    const double Z = (9.0 * Y / w - X - 15.0 * Y) / 3.0;
+    v[0] = X, v[1] = Y, v[2] = Z;
+}
+
 }  // namespace
 
 void colorMath(ColorOp op, int standard, const double* m, double v[3]) {
@@ -260,6 +343,10 @@ void colorMath(ColorOp op, int standard, const double* m, double v[3]) {
         return ypbprToRgb(s, v);
     case ColorOp::RgbToYiq: return apply(kYiq.data(), v);
     case ColorOp::YiqToRgb: return apply(kYiqi.data(), v);
+    case ColorOp::RgbToIctcp: apply(m, v); return xyzToIctcp(v);
+    case ColorOp::IctcpToRgb: ictcpToXyz(v); return apply(m + 9, v);
+    case ColorOp::RgbToUvprime: apply(m, v); return xyzToUvprime(v);
+    case ColorOp::UvprimeToRgb: uvprimeToXyz(v); return apply(m + 9, v);
     case ColorOp::RgbToYuv: {
         const double y = 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2];
         const double u = 0.492 * (v[2] - y), w = 0.877 * (v[0] - y);
