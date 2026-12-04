@@ -301,13 +301,19 @@ std::string Expression::setParamExpression(std::string_view name, int component,
         const auto e = graph::KnobExpr::parse(text, error);
         if (!e) return error;
         const graph::Graph* g = graph();
+        // A bare param (empty node name) is this node's.
+        const auto nodeOf = [&](const graph::KnobExpr::Ref& r) -> const graph::Node* {
+            return r.node.empty() ? this : (g ? g->find(r.node) : nullptr);
+        };
         // Every reference resolves now.
         for (const auto& r : e->refs()) {
-            const graph::Node* n = g ? g->find(r.node) : nullptr;
+            const graph::Node* n = nodeOf(r);
             if (!n) return "no node '" + r.node + "'";
+            const std::string where = r.node.empty() ? "this node " : "'" + r.node + "' ";
             const graph::Knob* rk = n->findKnob(r.knob);
-            if (!rk || rk->kind() == graph::KnobKind::Text) return "'" + r.node + "' has no param '" + r.knob + "' with numbers";
-            if (r.component >= rk->components()) return "'" + r.node + "." + r.knob + "' has no component " + std::to_string(r.component);
+            if (!rk || rk->kind() == graph::KnobKind::Text) return where + "has no param '" + r.knob + "' with numbers";
+            const std::string what = r.node.empty() ? "this node's '" + r.knob + "'" : "'" + r.node + "." + r.knob + "'";
+            if (r.component >= rk->components()) return what + " has no component " + std::to_string(r.component);
         }
         // No cycle: following references (and theirs) never comes back to this knob's components.
         struct Item {
@@ -318,7 +324,7 @@ std::string Expression::setParamExpression(std::string_view name, int component,
         for (int c = c0; c < c1; ++c) {
             std::vector<Item> todo;
             for (const auto& r : e->refs())
-                if (const graph::Node* n = g->find(r.node)) todo.push_back({n, n->findKnob(r.knob), r.component >= 0 ? r.component : c});
+                if (const graph::Node* n = nodeOf(r)) todo.push_back({n, n->findKnob(r.knob), r.component >= 0 ? r.component : c});
             int guard = 0;
             while (!todo.empty()) {
                 const Item it = todo.back();
@@ -329,7 +335,8 @@ std::string Expression::setParamExpression(std::string_view name, int component,
                 if (++guard > 100000) return "the expressions it reads are too deeply linked";
                 if (const graph::KnobExpr* x = it.knob->parsedExpression(it.comp))
                     for (const auto& r : x->refs())
-                        if (const graph::Node* n = g->find(r.node)) todo.push_back({n, n->findKnob(r.knob), r.component >= 0 ? r.component : it.comp});
+                        if (const graph::Node* n = r.node.empty() ? it.node : g->find(r.node))
+                            todo.push_back({n, n->findKnob(r.knob), r.component >= 0 ? r.component : it.comp});
             }
         }
     }

@@ -123,8 +123,9 @@ The sections below hold everything open, in no fixed order.
   2026-11-29 top-level OCIO calls batched per row in the JIT. Later: ICtCp / u'v'.
 - User functions: `out` / `inout` parameters done 2026-11-27. Later: array parameters.
 - Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
-  renames followed). Later: completion in the expression dialog, expressions on text knobs,
-  referencing the node's own params without its name.
+  renames followed). Done 2026-12-04: a bare `gain` in a knob expression is the node's own param
+  (no node name, so renames leave it alone; a component goes with a node: `size.x`, not the
+  node's own `size.x`). Later: completion in the expression dialog, expressions on text knobs.
 
 ## Speed
 - Done 2026-11-24: release app build, parallel viewer display, plane memory pool (huge pages,

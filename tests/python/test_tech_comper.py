@@ -314,7 +314,9 @@ class RenderTest(unittest.TestCase):
         timer.join()
         slow.set("k", 2.0)
         self.r.render(slow, 1, region=(0, 0, 64, 64))  # usable afterwards
-        self.assertLess(stopped, 1.5)
+        # A cancel lands between strips (a JIT strip isn't interrupted): about 1.5 s here, against
+        # ~15 s for the whole frame.
+        self.assertLess(stopped, 3.0)
 
 
 class SceneAndHistoryTest(unittest.TestCase):

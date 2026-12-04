@@ -164,9 +164,10 @@ double Knob::raw(double frame, int i) const {
     const KnobExpr* e = expr_[static_cast<std::size_t>(i)].get();
     if (!e || !owner_ || !owner_->graph() || exprDepth > 32) return v;
     const Graph& g = *owner_->graph();
+    const Node* owner = owner_;
     ++exprDepth;
-    const auto r = e->evaluate(frame, i, [&g](const KnobExpr::Ref& ref, int component, double f) -> std::optional<double> {
-        const Node* n = g.find(ref.node);
+    const auto r = e->evaluate(frame, i, [&g, owner](const KnobExpr::Ref& ref, int component, double f) -> std::optional<double> {
+        const Node* n = ref.node.empty() ? owner : g.find(ref.node);  // a bare param: this node's
         const Knob* k = n ? n->findKnob(ref.knob) : nullptr;
         const int c = ref.component >= 0 ? ref.component : component;
         if (!k || c < 0 || c >= k->components()) return std::nullopt;

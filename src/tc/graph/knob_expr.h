@@ -12,8 +12,9 @@
 // the DSL's mod) and ** (right-associative, above unary minus), parentheses, the functions sin cos
 // tan asin acos atan atan2 sqrt exp log pow abs floor ceil round fract sign min max clamp lerp mix
 // mod, and references `Node.param` or `Node.param.x` (a component: x y z w, r g b a, or a number
-// 0..). A reference without a component reads the same component as the knob being computed
-// (blur.size on a vec2's y reads size.y). Qt-free.
+// 0..), or a bare `param` of the node itself (its Ref has an empty node name, so renames and
+// copies leave it alone). A reference without a component reads the same component as the knob
+// being computed (blur.size on a vec2's y reads size.y). Qt-free.
 namespace tc::graph {
 
 class KnobExpr {
