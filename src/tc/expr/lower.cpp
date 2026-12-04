@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cassert>
 #include <map>
+#include <optional>
 #include <unordered_map>
 
 namespace tc::expr {
@@ -421,6 +422,8 @@ private:
             if (e->builtin == static_cast<int>(BuiltinFn::Rotation))
                 return rotation(args[0], static_cast<RotOrder>(e->refIndex), e->type, e->loc);
             if (e->builtin == static_cast<int>(BuiltinFn::Cdl)) return cdl(args, e->type, e->loc);
+            if (e->builtin == static_cast<int>(BuiltinFn::Worley)) return worley(args, e->type, e->loc);
+            if (e->builtin == static_cast<int>(BuiltinFn::Curl)) return curl(args, e->type, e->loc);
             return emit(Op::Call, e->type, std::move(args), e->loc, e->builtin);
         }
         case ExprKind::Member:
@@ -586,6 +589,47 @@ private:
     // Per channel: v = c * slope + offset; v = v > 0 ? pow(v, power) : v (negatives pass, as
     // OCIO's no-clamp CDL); then saturation around Rec.709 luma, l = (0.2126 r + 0.7152 g) +
     // 0.0722 b: out = l + saturation * (v - l). Alpha passes through.
+    // curl(p, seed) = (dN/dy, -dN/dx) of noise N at p, by central differences with a step of
+    // 2^-10 (exact in both precisions, and dividing by 2 * step is multiplying by 512 exactly).
+    ValueId curl(const std::vector<ValueId>& a, Type t, SourceLoc loc) {
+        const Type s = t.element();
+        const double h = 1.0 / 1024.0;
+        auto noiseAt = [&](double dx, double dy) {
+            const ValueId q = emit(Op::Add, t, {a[0], constant(t, {dx, dy})}, loc);
+            return emit(Op::Call, s, {q, a[1]}, loc, static_cast<int>(BuiltinFn::Noise));
+        };
+        const ValueId scale = constant(s, {512.0});
+        const ValueId dndx = emit(Op::Mul, s, {emit(Op::Sub, s, {noiseAt(h, 0.0), noiseAt(-h, 0.0)}, loc), scale}, loc);
+        const ValueId dndy = emit(Op::Mul, s, {emit(Op::Sub, s, {noiseAt(0.0, h), noiseAt(0.0, -h)}, loc), scale}, loc);
+        return emit(Op::Construct, t, {dndy, emit(Op::Neg, s, {dndx}, loc)}, loc);
+    }
+
+    // worley(p, seed) = the distance from p to the nearest feature point among the 3 x 3 cells
+    // around it, one point per cell at (cell + random(cell.x, cell.y, seed, 0), cell + random(..., 1)).
+    ValueId worley(const std::vector<ValueId>& a, Type t, SourceLoc loc) {
+        const Type s = t.element(), it = Type::intType();
+        const ValueId px = part(a[0], 0, loc), py = part(a[0], 1, loc);
+        const ValueId cx = emit(Op::Convert, it, {emit(Op::Call, s, {px}, loc, static_cast<int>(BuiltinFn::Floor))}, loc);
+        const ValueId cy = emit(Op::Convert, it, {emit(Op::Call, s, {py}, loc, static_cast<int>(BuiltinFn::Floor))}, loc);
+        std::optional<ValueId> best;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const ValueId ix = emit(Op::Add, it, {cx, constant(it, {double(dx)})}, loc);
+                const ValueId iy = emit(Op::Add, it, {cy, constant(it, {double(dy)})}, loc);
+                auto feature = [&](int salt, ValueId cell) {
+                    const ValueId r = emit(Op::Call, Type::floatType(), {ix, iy, a[1], constant(it, {double(salt)})}, loc,
+                                           static_cast<int>(BuiltinFn::Random));
+                    return emit(Op::Add, s, {emit(Op::Convert, s, {cell}, loc), emit(Op::Convert, s, {r}, loc)}, loc);
+                };
+                const ValueId ddx = emit(Op::Sub, s, {feature(0, ix), px}, loc);
+                const ValueId ddy = emit(Op::Sub, s, {feature(1, iy), py}, loc);
+                const ValueId d2 = emit(Op::Add, s, {emit(Op::Mul, s, {ddx, ddx}, loc), emit(Op::Mul, s, {ddy, ddy}, loc)}, loc);
+                const ValueId d = emit(Op::Call, s, {d2}, loc, static_cast<int>(BuiltinFn::Sqrt));
+                best = best ? emit(Op::Call, s, {*best, d}, loc, static_cast<int>(BuiltinFn::Min)) : d;
+            }
+        return *best;
+    }
+
     ValueId cdl(const std::vector<ValueId>& a, Type t, SourceLoc loc) {
         const Type s = t.element();
         auto comp = [&](ValueId v, int i) {

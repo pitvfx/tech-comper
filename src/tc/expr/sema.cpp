@@ -2372,6 +2372,34 @@ private:
             }
             return;
         }
+        case BuiltinFn::Worley: case BuiltinFn::Curl: {
+            // worley(p[, seed]) and curl(p[, seed]): p a vec2 or dvec2; the seed an int (0 when
+            // left out, as noise's). Lowering expands both.
+            const bool curl = fn == BuiltinFn::Curl;
+            if (n < 1 || n > 2) {
+                fail(e, e->loc, quoted(e->name) + " takes a 2D position and optionally a seed: " + std::string(e->name) + "(p) or " + std::string(e->name) + "(p, seed)");
+                return;
+            }
+            Expr*& p = e->operands[0];
+            finish(p);
+            if (!(p->type.isVector() && p->type.isReal() && p->type.rows == 2)) {
+                fail(e, p->loc, quoted(e->name) + " needs a 2D position: a vec2 or dvec2, found " + withArticle(p->type));
+                return;
+            }
+            if (n == 2) {
+                finish(e->operands[1]);
+                if (e->operands[1]->type != Type::intType()) {
+                    fail(e, e->operands[1]->loc, "the seed of " + quoted(e->name) + " must be an int, found " + withArticle(e->operands[1]->type));
+                    return;
+                }
+            } else {
+                Expr* zero = ast_.newExpr(ExprKind::IntLit, e->loc);
+                zero->type = Type::intType();
+                e->operands.push_back(zero);  // (invalidates p)
+            }
+            e->type = curl ? e->operands[0]->type : e->operands[0]->type.element();
+            return;
+        }
         case BuiltinFn::Length: case BuiltinFn::Normalize:
             if (!arity(1) || !vectorArg(e->operands[0])) return;
             e->type = fn == BuiltinFn::Length ? e->operands[0]->type.element() : e->operands[0]->type;
