@@ -823,7 +823,14 @@ bool Expression::readsAtSamples(const graph::RenderContext&, int input) const {
 }
 
 image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const {
-    if (!program_ || isScatter()) return getChannels(ctx);
+    if (!program_) return getChannels(ctx);
+    if (isScatter()) {  // only the channels asked for (the accumulators are per channel anyway)
+        const image::ChannelSet all = getChannels(ctx);
+        image::ChannelSet out;
+        for (const std::string& c : missing)
+            if (all.contains(c)) out.insert(c);
+        return out;
+    }
     const auto& written = program_->function.outputs;
     const bool kernel = std::any_of(written.begin(), written.end(), [&](const std::string& c) { return missing.contains(c); });
     if (!kernel) return missing;
@@ -833,7 +840,20 @@ image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, 
 }
 
 std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const {
-    if (program_ && isScatter()) return Node::getChannelsNeeded(ctx, channels);
+    if (program_ && isScatter()) {
+        // The first input gives the asked channels it has (a scatter copies them through and
+        // starts its out channels from them) and what the script reads; the others what it reads.
+        std::vector<image::ChannelSet> out(static_cast<std::size_t>(inputCount()));
+        if (inputCount() > 0) {
+            const image::ChannelSet have = input(0)->getChannels(ctx);
+            for (const std::string& c : channels)
+                if (have.contains(c)) out[0].insert(c);
+        }
+        for (const expr::ir::SampleRef& s : program_->function.samples)
+            if (s.input >= 0 && s.input < inputCount())
+                for (const std::string& c : s.channels) out[static_cast<std::size_t>(s.input)].insert(c);
+        return out;
+    }
     std::vector<image::ChannelSet> out(static_cast<std::size_t>(inputCount()));
     if (!program_) return out;  // a compile error renders black: nothing to read
     const auto& written = program_->function.outputs;
@@ -948,7 +968,9 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     // The channels each write adds: the script's out channels, then the source's other channels
     // (pass channels, read at the source pixel from flat copies of the first input).
     const std::vector<std::string>& values = program_->function.outputs;
-    const std::vector<std::string> pass = passThroughChannels(ctx);
+    std::vector<std::string> pass;  // the pass channels the output holds (the rest are neither copied nor read)
+    for (const std::string& c : passThroughChannels(ctx))
+        if (out.channels().contains(c)) pass.push_back(c);
     const std::size_t nch = values.size() + pass.size();
     if (static_cast<int>(nch) > expr::kMaxSplatChannels)
         throw std::runtime_error("Expression: a scatter adds at most " + std::to_string(expr::kMaxSplatChannels) + " channels, this one " +
