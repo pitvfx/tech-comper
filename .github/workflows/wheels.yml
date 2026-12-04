@@ -81,7 +81,7 @@ jobs:
             cp /project/vcpkg-triplets/*.cmake triplets/ &&
             ./bootstrap-vcpkg.sh -disableMetrics &&
             (./vcpkg install openssl:${{ matrix.triplet }} || (cat buildtrees/openssl/*-err.log buildtrees/openssl/config-*-err.log 2>/dev/null; exit 1))
-          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.triplet == 'tc-x64-osx-release' && '10.15' || matrix.os == 'macos-15' && '11.0' || '' }}
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.triplet }}

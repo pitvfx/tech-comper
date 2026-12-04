@@ -10,8 +10,10 @@ wheel is one stable-ABI (abi3) binary, so it works on CPython 3.12 and every new
 | Linux x86_64 | ubuntu-latest (manylinux_2_28) | tc-x64-linux-release |
 | Linux arm64 | ubuntu-24.04-arm (manylinux_2_28) | tc-arm64-linux-release |
 | Windows x86_64 | windows-latest | tc-x64-windows-release |
-| macOS arm64 (macOS 11+) | macos-14 | tc-arm64-osx-release |
-| macOS x86_64 (macOS 10.15+) | macos-15-intel | tc-x64-osx-release |
+| macOS arm64 (macOS 14+) | macos-15 | tc-arm64-osx-release |
+| macOS x86_64 (macOS 14+) | macos-15-intel | tc-x64-osx-release |
+
+macOS 14 is the floor for both macOS wheels: libc++ provides the floating-point `std::from_chars` (used by the knob expression parser) only from 14.0, and the build fails below that (found in CI, 2026-12-04).
 
 Python: CPython 3.12 and newer. Older versions are not in the wheels (an abi3 binary fails to
 load on 3.9 with `undefined symbol: Py_Version`, tested). Building from source with CMake still
