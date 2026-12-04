@@ -202,9 +202,10 @@ The sections below hold everything open, in no fixed order.
   the app (Script Editor dock, Script > Run file, startup script, tc.app); long scripts keep
   the app responsive with a Cancel bar, and tc.app.add_menu registers menu entries. Later
   there: callbacks on graph events, completion in the Script Editor (renders cancel from the bar
-  since 2026-11-29). Later: type stubs
-  (`nanobind_add_stub`) for editors,
-  wheels/packaging, knob callbacks or custom nodes written in Python (never per pixel).
+  since 2026-11-29). Done 2026-12-04: type
+  stubs (`tech_comper/*.pyi`, from `nanobind_add_stub` in the build: `tech_comper_stub`; tests check
+  they name every public name). Later: wheels/packaging, knob callbacks or custom nodes written in
+  Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
   Done 2026-11-26: a baked 129^3 LUT for heavy display transforms (ACES 1.0 SDR at 960x540:
   12 -> 3 ms; Exact checkbox). Later: a GPU viewer (OCIO's GPU shaders: exact and fast), a

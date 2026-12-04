@@ -12,3 +12,13 @@ if(TC_BUILD_TESTS)
            COMMAND ${Python_EXECUTABLE} -m unittest discover -v -s ${PROJECT_SOURCE_DIR}/tests/python -p "test_*.py")
   set_tests_properties(python.tech_comper PROPERTIES ENVIRONMENT "PYTHONPATH=${PROJECT_BINARY_DIR}/python")
 endif()
+
+# Type stubs for editors: tech_comper/ (__init__.pyi, color.pyi, path.pyi, app.pyi) next to the module,
+# generated from the built module (recursive: one stub per submodule). The marker file records the run.
+nanobind_add_stub(tech_comper_stub
+  MODULE tech_comper
+  RECURSIVE
+  PYTHON_PATH ${PROJECT_BINARY_DIR}/python
+  OUTPUT_PATH ${PROJECT_BINARY_DIR}/python
+  MARKER_FILE ${PROJECT_BINARY_DIR}/python/tech_comper.stubs.stamp
+  DEPENDS tech_comper)
