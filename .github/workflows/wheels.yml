@@ -1,11 +1,10 @@
 # Python wheels of the tech_comper module: one abi3 wheel per platform (CPython 3.12 and newer).
 # The dependencies come from vcpkg at the commit pinned by vcpkg.json's builtin-baseline, built
-# static and release-only with the triplets in vcpkg-triplets/. Untested until it first runs on
-# GitHub (see docs/packaging.md).
+# static and release-only with the triplets in vcpkg-triplets/ (copied into vcpkg's triplets
+# directory first). Manual runs only: each run builds the dependencies from source, about an hour
+# per platform. See docs/packaging.md.
 name: wheels
 
-# Manual runs only until the first run succeeds: each run builds the dependencies from source
-# (about an hour per platform). Add push / pull_request triggers after that.
 on:
   workflow_dispatch:
 
@@ -19,56 +18,55 @@ jobs:
         include:
           - name: linux x86_64
             os: ubuntu-latest
-            archs: x86_64
             triplet: tc-x64-linux-release
           - name: linux arm64
             os: ubuntu-24.04-arm
-            archs: aarch64
             triplet: tc-arm64-linux-release
           - name: windows x86_64
             os: windows-latest
-            archs: AMD64
             triplet: tc-x64-windows-release
           - name: macos arm64
             os: macos-14
-            archs: arm64
             triplet: tc-arm64-osx-release
           - name: macos x86_64
             os: macos-15-intel
-            archs: x86_64
             triplet: tc-x64-osx-release
     env:
       CIBW_BUILD: "cp312-*"
       CIBW_SKIP: "*musllinux*"
       CIBW_ARCHS_LINUX: ${{ matrix.os == 'ubuntu-24.04-arm' && 'aarch64' || 'x86_64' }}
       CIBW_ARCHS_WINDOWS: AMD64
-      CIBW_ARCHS_MACOS: ${{ matrix.archs }}
+      CIBW_ARCHS_MACOS: ${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
       CIBW_TEST_COMMAND: "python -m unittest discover -s {project}/tests/python -p \"test_*.py\""
-      # Linux builds run in manylinux containers, where the project is mounted at /project.
+      # The triplets are copied into vcpkg's triplets directory by the BEFORE_ALL steps below.
       CIBW_ENVIRONMENT_LINUX: >-
         VCPKG_ROOT=/opt/vcpkg
-        CMAKE_ARGS="-DVCPKG_OVERLAY_TRIPLETS=/project/vcpkg-triplets -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
+        CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
       CIBW_ENVIRONMENT_MACOS: >-
         VCPKG_ROOT=$HOME/vcpkg
-        CMAKE_ARGS="-DVCPKG_OVERLAY_TRIPLETS=$GITHUB_WORKSPACE/vcpkg-triplets -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
-      # cibuildwheel runs these under bash on Windows too: forward slashes, bash syntax.
+        CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
       CIBW_ENVIRONMENT_WINDOWS: >-
         VCPKG_ROOT=C:/vcpkg
-        CMAKE_ARGS="-DVCPKG_OVERLAY_TRIPLETS=${{ replace(github.workspace, '\', '/') }}/vcpkg-triplets -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
+        CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
+      # Linux: the manylinux container mounts the project at /project.
       CIBW_BEFORE_ALL_LINUX: >-
         yum install -y zip unzip perl-IPC-Cmd autoconf automake libtool bison flex &&
         git clone https://github.com/microsoft/vcpkg /opt/vcpkg &&
         cd /opt/vcpkg && git checkout $(python3 -c "import json;print(json.load(open('/project/vcpkg.json'))['builtin-baseline'])") &&
+        cp /project/vcpkg-triplets/*.cmake triplets/ &&
         ./bootstrap-vcpkg.sh -disableMetrics
       CIBW_BEFORE_ALL_MACOS: >-
         git clone https://github.com/microsoft/vcpkg $HOME/vcpkg &&
-        cd $HOME/vcpkg && git checkout $(python3 -c "import json;print(json.load(open('vcpkg.json'))['builtin-baseline'])") &&
+        cd $HOME/vcpkg && git checkout $(python3 -c "import json;print(json.load(open('$GITHUB_WORKSPACE/vcpkg.json'))['builtin-baseline'])") &&
+        cp $GITHUB_WORKSPACE/vcpkg-triplets/*.cmake triplets/ &&
         ./bootstrap-vcpkg.sh -disableMetrics
+      # cibuildwheel runs these under bash on Windows too: forward slashes, bash syntax.
       CIBW_BEFORE_ALL_WINDOWS: >-
         git clone https://github.com/microsoft/vcpkg C:/vcpkg &&
         cd C:/vcpkg && git checkout $(python -c "import json;print(json.load(open('$GITHUB_WORKSPACE/vcpkg.json'))['builtin-baseline'])") &&
+        cp $GITHUB_WORKSPACE/vcpkg-triplets/*.cmake triplets/ &&
         ./bootstrap-vcpkg.bat -disableMetrics
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.triplet == 'tc-x64-osx-release' && '10.15' || '11.0' }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.os == 'macos-15-intel' && '10.15' || '11.0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: pypa/cibuildwheel@v3
