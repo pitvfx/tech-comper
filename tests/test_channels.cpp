@@ -175,7 +175,7 @@ TEST_CASE("Channels: an Expression asks its inputs only for what it reads", "[re
     }
 }
 
-TEST_CASE("Channels: a scatter reads and renders every channel", "[render][channels][splat]") {
+TEST_CASE("Channels: a scatter reads and renders the channels asked for", "[render][channels][splat]") {
     tc::graph::Graph g;
     auto& src = g.create<Source>();
     auto& e = g.create<Expression>();
@@ -184,12 +184,17 @@ TEST_CASE("Channels: a scatter reads and renders every channel", "[render][chann
     tc::render::TileCache cache(256 << 20);
     tc::render::Evaluator ev(cache);
     const RenderContext ctx;
+    // A pass channel asked for: that one is read (copied through). The splat's value is the
+    // source's out (rgba by default), so rgba is read too; depth.Z, asked for by nobody, isn't.
     CHECK(ev.sample(e, ctx, 10, 20, "motion.u") == Source::value(5, 10, 20));
-    for (const std::string& c : Source::all()) CHECK(src.rendered(c) == kTiles);
-    // Every channel of the splat was cached by that one render.
-    const std::size_t entries = cache.size();
-    CHECK(ev.view(&e, ctx, kRod, {"rgba.red", "write.weight"}).at(1, 10, 20) == 1.0f);
-    CHECK(cache.size() == entries);
+    CHECK(src.rendered("motion.u") == kTiles);
+    CHECK(src.rendered("rgba.red") == kTiles);
+    CHECK(src.rendered("depth.Z") == 0);
+    // Asking for other channels reads those; the output holds only what was asked for.
+    const auto v = ev.view(&e, ctx, kRod, {"rgba.red", "write.weight"});
+    CHECK(v.at(1, 10, 20) == 1.0f);
+    CHECK(src.rendered("rgba.red") == kTiles);
+    CHECK(!v.channels().contains("motion.u"));
 }
 
 TEST_CASE("Channels: a written channel starts at the input's value, which is then read", "[render][channels][node]") {

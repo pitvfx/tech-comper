@@ -188,8 +188,9 @@ The sections below hold everything open, in no fixed order.
   shown ones; Write: its channel list), nodes ask their inputs only for what they read, the cache
   keeps each tile of each channel on its own, and Read decodes only the rows of tiles and the
   parts/channels asked for (4K, 24 AOVs: rgba 312 ms and 126 MB vs all 750 ms and 759 MB; a part
-  per layer: 92 ms). Later: scatters read every input channel (only the ones they move would
-  do), the inspector shows only the channels rendered, mip levels; `--threads 1` reads
+  per layer: 92 ms). Done 2026-12-04: scatters ask their inputs and render only the channels
+  asked for (a write's value is the source's out, rgba by default, so those are still read).
+  Later: the inspector shows only the channels rendered, mip levels; `--threads 1` reads
   decompress on that one thread.
 
 ## Pipeline
