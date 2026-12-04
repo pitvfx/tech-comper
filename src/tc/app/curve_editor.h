@@ -7,6 +7,7 @@
 #include <QWidget>
 
 #include <optional>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -103,6 +104,13 @@ public:
     void moveSelected(double dFrame, double dValue);
     void deleteSelected();
     void setSelectedInterp(graph::Interp interp);
+    // Copy and paste of keys (Ctrl+C, Ctrl+V; an in-app clipboard). Copying keeps each key's frame
+    // relative to the first; pasting puts the first at `frame` on the curves they came from (matched
+    // by node id, param and component; others are skipped) and selects the pasted keys. False when
+    // nothing was pasted.
+    void copySelected();
+    bool pasteAt(double frame);
+    bool hasClip() const { return !clip_.empty(); }
     // Adds a key on curve `curve` at `frame` with the curve's value there (false: no such curve).
     bool addKey(int curve, double frame);
     // Tangents of the selected keys: a slope (value per frame, tied) or back to automatic (nullopt).
@@ -127,6 +135,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    bool event(QEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
@@ -155,6 +164,14 @@ private:
     QPointF pressAt_, lastAt_;
     QRectF box_;
     std::vector<DragKey> drag_;
+    struct Clip {
+        std::uint64_t node = 0;  // the node's id
+        std::string knob;
+        int component = 0;
+        double dFrame = 0.0;  // from the first copied key
+        graph::Key key;
+    };
+    std::vector<Clip> clip_;
 };
 
 }  // namespace tc::app

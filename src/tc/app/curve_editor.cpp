@@ -404,6 +404,55 @@ void CurveView::deleteSelected() {
     update();
 }
 
+void CurveView::copySelected() {
+    const auto& shown = editor_.shown();
+    std::vector<std::pair<const CurveEditor::Shown*, graph::Key>> found;
+    for (const KeyRef& r : selection_) {
+        const CurveEditor::Shown& s = shown[std::size_t(r.curve)];
+        const graph::Knob* k = s.node->knob(s.knob);
+        if (!k) continue;
+        for (const graph::Key& key : k->curve(s.component).keys())
+            if (key.frame == r.frame) found.push_back({&s, key});
+    }
+    clip_.clear();
+    if (found.empty()) return;
+    double first = found.front().second.frame;
+    for (const auto& [s, key] : found) first = std::min(first, key.frame);
+    for (const auto& [s, key] : found) clip_.push_back({s->node->id(), s->knob, s->component, key.frame - first, key});
+}
+
+bool CurveView::pasteAt(double frame) {
+    if (clip_.empty()) return false;
+    const auto& shown = editor_.shown();
+    struct Put {
+        int curve;
+        graph::Key key;
+    };
+    std::vector<Put> puts;
+    for (const Clip& c : clip_)
+        for (std::size_t i = 0; i < shown.size(); ++i) {
+            const CurveEditor::Shown& s = shown[i];
+            if (s.node->id() != c.node || s.knob != c.knob || s.component != c.component) continue;
+            graph::Key key = c.key;  // slopes come along
+            key.frame = frame + c.dFrame;
+            puts.push_back({int(i), key});
+        }
+    if (puts.empty()) return false;
+    std::set<nodes::Expression*> touched;
+    for (const Put& p : puts) touched.insert(shown[std::size_t(p.curve)].node);
+    for (nodes::Expression* n : touched) n->aboutToChange();
+    std::vector<KeyRef> next;
+    for (const Put& p : puts) {
+        const CurveEditor::Shown& s = shown[std::size_t(p.curve)];
+        if (graph::Knob* k = s.node->knob(s.knob)) k->setKey(s.component, p.key);
+        next.push_back({p.curve, p.key.frame});
+    }
+    for (nodes::Expression* n : touched) n->notifyChanged();
+    selection_ = std::move(next);
+    update();
+    return true;
+}
+
 void CurveView::setSelectedInterp(graph::Interp interp) {
     const auto& shown = editor_.shown();
     std::set<nodes::Expression*> touched;
@@ -652,6 +701,13 @@ void CurveView::wheelEvent(QWheelEvent* event) {
 void CurveView::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) return deleteSelected();
     if (event->key() == Qt::Key_F) return frameAll(!selection_.empty());
+    if (event->modifiers() & Qt::ControlModifier) {
+        if (event->key() == Qt::Key_C) return copySelected();
+        if (event->key() == Qt::Key_V) {
+            pasteAt(std::round(frame_));
+            return;
+        }
+    }
     // Arrows nudge the selected keys: left and right by a frame, up and down by 1% of the visible
     // value range; Shift makes the step ten times larger.
     const bool arrow = event->key() == Qt::Key_Left || event->key() == Qt::Key_Right || event->key() == Qt::Key_Up ||
@@ -667,6 +723,18 @@ void CurveView::keyPressEvent(QKeyEvent* event) {
         }
     }
     QWidget::keyPressEvent(event);
+}
+
+bool CurveView::event(QEvent* e) {
+    // Ctrl+C and Ctrl+V are the curve editor's while it has focus, before the window's Edit menu.
+    if (e->type() == QEvent::ShortcutOverride) {
+        auto* k = static_cast<QKeyEvent*>(e);
+        if ((k->modifiers() & Qt::ControlModifier) && (k->key() == Qt::Key_C || k->key() == Qt::Key_V)) {
+            e->accept();
+            return true;
+        }
+    }
+    return QWidget::event(e);
 }
 
 void CurveView::contextMenuEvent(QContextMenuEvent* event) {
