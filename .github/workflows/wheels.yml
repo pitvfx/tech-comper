@@ -1,8 +1,7 @@
 # Python wheels of the tech_comper module: one abi3 wheel per platform (CPython 3.12 and newer).
 # The dependencies come from vcpkg at the commit pinned by vcpkg.json's builtin-baseline, built
-# static and release-only with the triplets in vcpkg-triplets/ (copied into vcpkg's triplets
-# directory first). Manual runs only: each run builds the dependencies from source, about an hour
-# per platform. See docs/packaging.md.
+# static and release-only with the triplets in vcpkg-triplets/. Manual runs only: each run builds
+# the dependencies from source, about an hour per platform. See docs/packaging.md.
 name: wheels
 
 on:
@@ -25,53 +24,64 @@ jobs:
           - name: windows x86_64
             os: windows-latest
             triplet: tc-x64-windows-release
+            vcpkg: C:/tc-vcpkg
           - name: macos arm64
             os: macos-15
             triplet: tc-arm64-osx-release
+            vcpkg: /Users/runner/tc-vcpkg
           - name: macos x86_64
             os: macos-15-intel
             triplet: tc-x64-osx-release
-    env:
-      CIBW_BUILD: "cp312-*"
-      CIBW_SKIP: "*musllinux*"
-      CIBW_ARCHS_LINUX: ${{ matrix.os == 'ubuntu-24.04-arm' && 'aarch64' || 'x86_64' }}
-      CIBW_ARCHS_WINDOWS: AMD64
-      CIBW_ARCHS_MACOS: ${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
-      CIBW_TEST_COMMAND: "python -m unittest discover -s {project}/tests/python -p \"test_*.py\""
-      # The triplets are copied into vcpkg's triplets directory by the BEFORE_ALL steps below.
-      CIBW_ENVIRONMENT_LINUX: >-
-        VCPKG_ROOT=/opt/vcpkg
-        CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
-      CIBW_ENVIRONMENT_MACOS: >-
-        VCPKG_ROOT=$HOME/vcpkg
-        CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
-      CIBW_ENVIRONMENT_WINDOWS: >-
-        VCPKG_ROOT=C:/tc-vcpkg
-        CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
-      # Linux: the manylinux container mounts the project at /project.
-      # OpenSSL is built first on its own: if it fails, its configure logs are printed here.
-      CIBW_BEFORE_ALL_LINUX: >-
-        yum install -y zip unzip perl-IPC-Cmd perl-FindBin perl-File-Compare perl-IO-Socket-IP autoconf automake libtool bison flex &&
-        git clone https://github.com/microsoft/vcpkg /opt/vcpkg &&
-        cd /opt/vcpkg && git checkout $(python3 -c "import json;print(json.load(open('/project/vcpkg.json'))['builtin-baseline'])") &&
-        cp /project/vcpkg-triplets/*.cmake triplets/ &&
-        ./bootstrap-vcpkg.sh -disableMetrics &&
-        (./vcpkg install openssl:${{ matrix.triplet }} || (cat buildtrees/openssl/*-err.log buildtrees/openssl/config-*-err.log 2>/dev/null; exit 1))
-      CIBW_BEFORE_ALL_MACOS: >-
-        git clone https://github.com/microsoft/vcpkg $HOME/vcpkg &&
-        cd $HOME/vcpkg && git checkout $(python3 -c "import json;print(json.load(open('$GITHUB_WORKSPACE/vcpkg.json'))['builtin-baseline'])") &&
-        cp $GITHUB_WORKSPACE/vcpkg-triplets/*.cmake triplets/ &&
-        ./bootstrap-vcpkg.sh -disableMetrics
-      # cibuildwheel runs these under bash on Windows too: forward slashes, bash syntax.
-      CIBW_BEFORE_ALL_WINDOWS: >-
-        git clone https://github.com/microsoft/vcpkg C:/tc-vcpkg &&
-        cd C:/tc-vcpkg && git checkout $(python -c "import json;print(json.load(open('$GITHUB_WORKSPACE/vcpkg.json'))['builtin-baseline'])") &&
-        cp $GITHUB_WORKSPACE/vcpkg-triplets/*.cmake triplets/ &&
-        ./bootstrap-vcpkg.bat -disableMetrics
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.os == 'macos-15-intel' && '10.15' || '11.0' }}
+            vcpkg: /Users/runner/tc-vcpkg
     steps:
       - uses: actions/checkout@v4
+      - name: Read the vcpkg baseline
+        id: baseline
+        shell: bash
+        run: echo "value=$(grep -o '[0-9a-f]\{40\}' vcpkg.json | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Clone and bootstrap vcpkg (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          git clone https://github.com/microsoft/vcpkg "${{ matrix.vcpkg }}"
+          git -C "${{ matrix.vcpkg }}" checkout ${{ steps.baseline.outputs.value }}
+          cp vcpkg-triplets/*.cmake "${{ matrix.vcpkg }}/triplets/"
+          "${{ matrix.vcpkg }}/bootstrap-vcpkg.sh" -disableMetrics
+      - name: Clone and bootstrap vcpkg (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          git clone https://github.com/microsoft/vcpkg C:\tc-vcpkg
+          cd C:\tc-vcpkg && git checkout ${{ steps.baseline.outputs.value }}
+          copy /Y "%GITHUB_WORKSPACE%\vcpkg-triplets\*.cmake" C:\tc-vcpkg\triplets\
+          C:\tc-vcpkg\bootstrap-vcpkg.bat -disableMetrics
       - uses: pypa/cibuildwheel@v4.3.5
+        env:
+          CIBW_BUILD: "cp312-*"
+          CIBW_SKIP: "*musllinux*"
+          CIBW_ARCHS_LINUX: ${{ matrix.os == 'ubuntu-24.04-arm' && 'aarch64' || 'x86_64' }}
+          CIBW_ARCHS_WINDOWS: AMD64
+          CIBW_ARCHS_MACOS: ${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
+          CIBW_TEST_COMMAND: "python -m unittest discover -s {project}/tests/python -p \"test_*.py\""
+          CIBW_ENVIRONMENT_LINUX: >-
+            VCPKG_ROOT=/opt/vcpkg
+            CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
+          CIBW_ENVIRONMENT_MACOS: >-
+            VCPKG_ROOT=${{ matrix.vcpkg }}
+            CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
+          CIBW_ENVIRONMENT_WINDOWS: >-
+            VCPKG_ROOT=${{ matrix.vcpkg }}
+            CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
+          # Linux builds run in the manylinux container, where vcpkg is cloned to /opt/vcpkg. OpenSSL
+          # is built first on its own: if that fails, vcpkg's configure logs are printed here.
+          CIBW_BEFORE_ALL_LINUX: >-
+            yum install -y zip unzip perl-IPC-Cmd autoconf automake libtool bison flex &&
+            git clone https://github.com/microsoft/vcpkg /opt/vcpkg &&
+            cd /opt/vcpkg && git checkout ${{ steps.baseline.outputs.value }} &&
+            cp /project/vcpkg-triplets/*.cmake triplets/ &&
+            ./bootstrap-vcpkg.sh -disableMetrics &&
+            (./vcpkg install openssl:${{ matrix.triplet }} || (cat buildtrees/openssl/*-err.log buildtrees/openssl/config-*-err.log 2>/dev/null; exit 1))
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.triplet == 'tc-x64-osx-release' && '10.15' || matrix.os == 'macos-15' && '11.0' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.triplet }}
