@@ -1,6 +1,7 @@
 # The tech_comper Python module (nanobind): graphs, scripts, scene files, rendering, undo, OCIO.
 # Built into <build>/python; import it with PYTHONPATH=<build>/python.
-nanobind_add_module(tech_comper NB_STATIC module.cpp)
+# STABLE_ABI: one binary per platform for every Python from 3.9 (the wheel's abi3 tag).
+nanobind_add_module(tech_comper STABLE_ABI NB_STATIC module.cpp)
 target_link_libraries(tech_comper PRIVATE tc::nodes tc::render tc::scene tc::color tc::expr)
 if(TC_ENABLE_IO)
   target_link_libraries(tech_comper PRIVATE tc::io)
@@ -12,6 +13,11 @@ if(TC_BUILD_TESTS)
            COMMAND ${Python_EXECUTABLE} -m unittest discover -v -s ${PROJECT_SOURCE_DIR}/tests/python -p "test_*.py")
   set_tests_properties(python.tech_comper PROPERTIES ENVIRONMENT "PYTHONPATH=${PROJECT_BINARY_DIR}/python")
 endif()
+
+# Install the module at the top of a wheel (scikit-build-core, see pyproject.toml). The stubs are
+# installed with it once built (below).
+install(TARGETS tech_comper LIBRARY DESTINATION . RUNTIME DESTINATION .)
+install(DIRECTORY ${PROJECT_BINARY_DIR}/python/tech_comper DESTINATION . FILES_MATCHING PATTERN "*.pyi")
 
 # Type stubs for editors: tech_comper/ (__init__.pyi, color.pyi, path.pyi, app.pyi) next to the module,
 # generated from the built module (recursive: one stub per submodule). The marker file records the run.

@@ -2242,6 +2242,15 @@ std::unique_ptr<llvm::Module> generate(llvm::LLVMContext& ctx, const ir::Functio
     return m;
 }
 
+// The module's target triple. LLVM 21+ takes an llvm::Triple, older versions a string.
+void setTargetTriple(llvm::Module& m, const llvm::TargetMachine& tm) {
+#if LLVM_VERSION_MAJOR >= 21
+    m.setTargetTriple(tm.getTargetTriple());
+#else
+    m.setTargetTriple(tm.getTargetTriple().str());
+#endif
+}
+
 }  // namespace
 
 std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::string& key) {
@@ -2255,7 +2264,7 @@ std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::st
     const std::string name = "tc_kernel_" + std::to_string(e.counter++);
     auto ctx = std::make_unique<llvm::LLVMContext>();
     auto m = generate(*ctx, f, name, &e.jit().getDataLayout());
-    m->setTargetTriple(e.targetMachine().getTargetTriple().str());
+    setTargetTriple(*m, e.targetMachine());
     optimize(*m, e.targetMachine());
     auto kernel = std::make_shared<JitKernel>();
     kernel->fn = e.add<KernelFn>(std::move(m), std::move(ctx), name);
@@ -2271,7 +2280,7 @@ std::string jitDumpIR(const ir::Function& f, bool optimized) {
     std::lock_guard lock(e.mutex);
     auto m = generate(ctx, f, "kernel", &e.jit().getDataLayout());
     if (optimized) {
-        m->setTargetTriple(e.targetMachine().getTargetTriple().str());
+        setTargetTriple(*m, e.targetMachine());
         optimize(*m, e.targetMachine());
     }
     std::string s;
