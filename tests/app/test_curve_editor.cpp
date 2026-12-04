@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QApplication>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTabWidget>
 #include <QTreeWidget>
@@ -276,4 +277,28 @@ TEST_CASE("Curve editor: a path's curves grouped by point (and shape)", "[app][c
     // Unchecking a point hides its curves.
     path->child(1)->setCheckState(0, Qt::Unchecked);
     CHECK(editor.shown().size() == 1);
+}
+
+TEST_CASE("Curve editor: arrow keys nudge the selected keys (Shift: ten times)", "[app][curves]") {
+    Fixture f;
+    f.editor.showOnly(&f.e, "gain");
+    CurveView* v = f.editor.view();
+    v->select({{0, 11.0}});
+    const auto press = [&](Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        QKeyEvent ev(QEvent::KeyPress, key, mods);
+        QApplication::sendEvent(v, &ev);
+    };
+    press(Qt::Key_Right);
+    CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{1, 0}, {12, 10}});
+    CHECK(v->selection().front().frame == 12.0);
+    press(Qt::Key_Left, Qt::ShiftModifier);
+    CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{1, 0}, {2, 10}});
+    const double span = v->range().height();  // the visible value range
+    press(Qt::Key_Up);
+    CHECK(std::fabs(f.e.knob("gain")->curve(0).keys()[1].value - (10.0 + span / 100.0)) < 1e-9);
+    press(Qt::Key_Down, Qt::ShiftModifier);
+    CHECK(std::fabs(f.e.knob("gain")->curve(0).keys()[1].value - (10.0 + span / 100.0 - span / 10.0)) < 1e-9);
+    v->select({});
+    press(Qt::Key_Right);  // nothing selected: no change
+    CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{1, 0}, {2, 10.0 + span / 100.0 - span / 10.0}});
 }

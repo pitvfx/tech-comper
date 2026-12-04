@@ -652,6 +652,20 @@ void CurveView::wheelEvent(QWheelEvent* event) {
 void CurveView::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) return deleteSelected();
     if (event->key() == Qt::Key_F) return frameAll(!selection_.empty());
+    // Arrows nudge the selected keys: left and right by a frame, up and down by 1% of the visible
+    // value range; Shift makes the step ten times larger.
+    const bool arrow = event->key() == Qt::Key_Left || event->key() == Qt::Key_Right || event->key() == Qt::Key_Up ||
+                       event->key() == Qt::Key_Down;
+    if (arrow && !selection_.empty()) {
+        const double step = event->modifiers() & Qt::ShiftModifier ? 10.0 : 1.0;
+        const double valueStep = step * (v2_ - v1_) / 100.0;
+        switch (event->key()) {
+            case Qt::Key_Left: return moveSelected(-step, 0.0);
+            case Qt::Key_Right: return moveSelected(step, 0.0);
+            case Qt::Key_Up: return moveSelected(0.0, valueStep);
+            default: return moveSelected(0.0, -valueStep);
+        }
+    }
     QWidget::keyPressEvent(event);
 }
 
