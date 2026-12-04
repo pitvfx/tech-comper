@@ -67,6 +67,9 @@ enum class BuiltinFn {
     // color_cdl(c, slope, offset, power, saturation): ASC CDL, expanded into arithmetic by
     // lowering (Op::Pow etc.), so the backends never see it.
     Cdl,
+    // worley(p[, seed]) (F1: the distance to the nearest feature point) and curl(p[, seed]) (the
+    // 2D curl of noise): 2D positions, expanded by lowering into random, noise and arithmetic.
+    Worley, Curl,
     // Paths (path.h), operands after sema: [site (int), ...]. PathDraw: [site, pos vec2, width at
     // the start, width at the end (with kStrokeTaper), softness, t0, t1, style (int)] -> float; PathFill: [site, pos, softness] -> float; PathDistance: [site,
     // pos] -> float; PathAt / PathTangent: [site, t, shape (int, -1: all)] -> vec2; PathLength:
@@ -85,7 +88,7 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "random", "noise", "fbm",
     "@color",  // not a script name: rgb_to_hsv, color_transform, ... (sema)
     "inverse",
-    "color_cdl",
+    "color_cdl", "worley", "curl",
     "draw", "fill", "path_distance", "path_at", "path_tangent", "path_length", "@shapes",
 };
 static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::PathShapes) + 1);

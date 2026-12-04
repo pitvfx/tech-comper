@@ -178,3 +178,44 @@ TEST_CASE("random and noise cost at 1080p", "[!benchmark][expr][random]") {
         }
     }
 }
+
+TEST_CASE("worley() and curl(): F1 is a distance to a feature point, curl is noise's gradient turned by 90 degrees", "[expr][random]") {
+    constexpr Box2i box{0, 0, 120, 80};
+    // Both backends agree (render checks the bits); the curl also matches its written-out formula.
+    const auto img = render(R"(
+vec2 p = vec2(float(x), float(y)) * 0.0731;
+float h = 0.0009765625;  // 2^-10
+out.r = worley(p);
+out.g = float(worley(dvec2(double(x), double(y)) * 0.05d, 3));
+out.b = curl(p, 5).x;
+out.a = curl(p, 5).y;
+out.depth.Z = (noise(p + vec2(0.0, h), 5) - noise(p + vec2(0.0, -h), 5)) * 512.0 - curl(p, 5).x;
+out.motion.u = (noise(p + vec2(h, 0.0), 5) - noise(p + vec2(-h, 0.0), 5)) * 512.0 + curl(p, 5).y;
+)", box);
+    float lo = 1e9f, hi = -1e9f, sum = 0.0f;
+    for (int y = box.y1; y < box.y2; ++y)
+        for (int x = box.x1; x < box.x2; ++x) {
+            const float w = img.at(0, x, y);
+            lo = std::min(lo, w);
+            hi = std::max(hi, w);
+            sum += w;
+            CHECK(img.at(1, x, y) >= 0.0f);
+            CHECK(img.at(4, x, y) == 0.0f);  // the curl's x: the same bits as the formula
+            CHECK(img.at(5, x, y) == 0.0f);
+        }
+    const float n = float(box.width() * box.height());
+    CHECK(lo >= 0.0f);
+    CHECK(hi < 1.5f);      // a 3 x 3 neighbourhood reaches every nearest point of a unit cell
+    CHECK(sum / n > 0.2f); // on average a fraction of a cell
+    CHECK(sum / n < 0.9f);
+    CHECK(hi > 0.5f);      // and it spreads over the range
+}
+
+TEST_CASE("worley and curl messages", "[expr][random]") {
+    CHECK(firstError("float w = worley(1.0);") == "'worley' needs a 2D position: a vec2 or dvec2, found a float");
+    CHECK(firstError("float w = worley(vec3(1.0));") == "'worley' needs a 2D position: a vec2 or dvec2, found a vec3");
+    CHECK(firstError("float w = worley(vec2(1.0), 1.5);") == "the seed of 'worley' must be an int, found a float");
+    CHECK(firstError("float w = worley(vec2(1.0), 1, 2);").find("'worley' takes a 2D position") == 0);
+    CHECK(firstError("dvec2 c = curl(dvec2(1.0), 2);").empty());
+    CHECK(firstError("vec3 c = curl(vec2(1.0));") == "the initial value of 'c' needs a vec3, found a vec2");
+}

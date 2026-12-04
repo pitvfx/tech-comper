@@ -212,6 +212,8 @@ QString ScriptEditor::signature(const QString& name) {
         {"random", "random(a[, b, c, d])  [0, 1) from up to 4 numbers, e.g. random(x, y, frame, seed)"},
         {"noise", "noise(p[, seed])  gradient noise in about [-1, 1]; p: float, vec2 or vec3"},
         {"fbm", "fbm(p, octaves[, seed])  layered noise in about [-1, 1]"},
+        {"worley", "worley(p[, seed])  distance to the nearest feature point (2D)"},
+        {"curl", "curl(p[, seed])  2D curl of noise: divergence-free (2D)"},
         {"color_transform", "color_transform(c, from, to)  OCIO: colorspaces as \"names\" or colorspace params; c vec3/vec4"},
         {"color_display", "color_display(c, display, view, forward|inverse[, colorspace])  OCIO display/view, from (or to) the working space; "
                           "or color_display(c, dv, forward|inverse[, colorspace]) with a `param display dv`"},

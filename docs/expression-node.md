@@ -712,6 +712,8 @@ All of these give the same values on every machine, in every mode, at every zoom
 | `random(a[, b, c, d])` | a number from 0 up to (not including) 1, a hash of one to four arguments (ints, floats or doubles, by their bits: `random(1)` and `random(1.0)` differ) |
 | `noise(p[, seed])` | gradient (Perlin-style) noise for a float, vec2 or vec3 position (double versions computed in double), about -1..1, 0 at whole numbers |
 | `fbm(p, octaves[, seed])` | layered noise: each octave twice the frequency at half the amplitude (octaves clamped to 1..16), each with its own seed, normalised to about -1..1 |
+| `worley(p[, seed])` | cellular noise (F1): the distance from a 2D position to the nearest feature point, one per cell (3 x 3 cells searched); 0 at a feature point, about 0.5 on average for unit cells |
+| `curl(p[, seed])` | the 2D curl of `noise`: (dN/dy, -dN/dx) by central differences, so its flow has no divergence (a 2D position, a vec2 result) |
 
 The seed is an int, 0 when left out. Int positions are converted to float.
 
