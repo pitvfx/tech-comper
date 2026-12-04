@@ -171,14 +171,18 @@ private:
             n->value = 3.14159265358979323846;
             return n;
         }
-        // Node.param[.component]
+        // Node.param[.component], or a bare param of the node itself (an empty node name, the
+        // component being computed).
         skip();
-        if (!eat(".")) fail("unknown name '" + name + "'; other knobs are Node.param (or Node.param.x)");
         KnobExpr::Ref r;
-        r.node = name;
-        r.knob = ident();
-        if (r.knob.empty()) fail("expected a param's name after '" + name + ".'");
         if (eat(".")) {
+            r.node = name;
+            r.knob = ident();
+            if (r.knob.empty()) fail("expected a param's name after '" + name + ".'");
+        } else {
+            r.knob = name;
+        }
+        if (!r.node.empty() && eat(".")) {
             skip();
             const std::string comp = i_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[i_])) ? digits() : ident();
             static const std::string kNames = "xyzw";

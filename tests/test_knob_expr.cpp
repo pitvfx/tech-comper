@@ -61,7 +61,10 @@ TEST_CASE("Knob expressions: syntax, precedence, functions, references", "[knob]
     CHECK(parseError("1 +") == "col 4: expected a value, found the end");
     CHECK(parseError("foo(1)") == "col 1: unknown function 'foo'");
     CHECK(parseError("max(1)") == "col 1: 'max' takes 2 arguments, got 1");
-    CHECK(parseError("gain") == "col 5: unknown name 'gain'; other knobs are Node.param (or Node.param.x)");
+    CHECK(parseError("gain") == "<ok>");  // a bare param of the node itself
+    CHECK(parseError("gain.") == "col 6: expected a param's name after 'gain.'");
+    CHECK(parseError("foo") == "<ok>");  // checked against the node when set (no node 'foo' param)
+    CHECK(parseError("gain + 1 2") == "col 10: unexpected '2'");
     CHECK(parseError("a.k.q") == "col 6: a component is x y z w, r g b a or a number, found 'q'");
     CHECK(parseError("1 2") == "col 3: unexpected '2'");
     // Renames touch node names only (not params, components or other words).
@@ -128,4 +131,21 @@ TEST_CASE("Knob expressions on Expression nodes: renders, hashes, checks, rename
     CHECK(a.knob("gain")->value(4.0) == 1.0);
     CHECK(a.setParamExpression("gain", 0, "") == "");
     CHECK_FALSE(a.knob("gain")->hasExpression());
+}
+
+TEST_CASE("Knob expressions: a bare param is the node's own, and survives renames", "[knob][knobexpr][node]") {
+    tc::graph::Graph g;
+    Expression& a = gain(g, "a");
+    CHECK(a.setParamExpression("gain", 0, "size * 2") == "");  // size's component being computed: 3
+    CHECK(a.knob("gain")->value(1.0) == 6.0);
+    CHECK(a.setParamExpression("gain", 0, "gain + 1") == "this makes a cycle: 'gain' would depend on itself");
+    CHECK(a.setParamExpression("gain", 0, "nope + 1") == "this node has no param 'nope' with numbers");
+    CHECK(a.setParamExpression("gain", 0, "size.x") == "no node 'size'");  // a component goes with a node
+    CHECK(a.knob("gain")->expression(0) == "size * 2");
+    REQUIRE(g.rename(a, "aa"));
+    CHECK(a.knob("gain")->expression(0) == "size * 2");  // no node name to rewrite
+    CHECK(a.knob("gain")->value(1.0) == 6.0);
+    // Saved as text, the same text loads back.
+    const std::string text = tc::scene::save(g);
+    CHECK(text.find("\"expr\": [\"size * 2\"]") != std::string::npos);
 }
