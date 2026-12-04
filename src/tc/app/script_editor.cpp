@@ -240,6 +240,8 @@ QString ScriptEditor::signature(const QString& name) {
         {"ycbcr_to_rgb", "ycbcr_to_rgb(ycbcr[, standard])"},
         {"rgb_to_ypbpr", "rgb_to_ypbpr(c[, rec601|rec709|rec2020])  Y 0..1, Pb/Pr -0.5..0.5"},
         {"ypbpr_to_rgb", "ypbpr_to_rgb(ypbpr[, standard])"},
+        {"rgb_to_ictcp", "rgb_to_ictcp(c)  ICtCp (BT.2100; 1.0 = 100 nits)"}, {"ictcp_to_rgb", "ictcp_to_rgb(ictcp)"},
+        {"rgb_to_uvprime", "rgb_to_uvprime(c)  (Y, u', v') CIE 1976"}, {"uvprime_to_rgb", "uvprime_to_rgb(yuvp)"},
         {"rgb_to_yiq", "rgb_to_yiq(c)  NTSC YIQ"}, {"yiq_to_rgb", "yiq_to_rgb(yiq)"},
         {"rgb_to_yuv", "rgb_to_yuv(c)  analogue YUV (BT.470)"}, {"yuv_to_rgb", "yuv_to_rgb(yuv)"},
     };

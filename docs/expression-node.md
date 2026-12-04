@@ -779,6 +779,8 @@ out.rgb = mix(d, f, 0.5);
 | `ypbpr` | Y 0..1, Pb and Pr -0.5..0.5; a second argument picks the standard: `rec601`, `rec709` (default) or `rec2020` |
 | `ycbcr` | video range as 0..1 numbers (Y 16..235 / 255, Cb and Cr 16..240 / 255); the same choice of standard |
 | `yiq`, `yuv` | NTSC YIQ, PAL YUV |
+| `ictcp` | BT.2100 ICtCp: I, Ct, Cp from the working space's linear RGB, through BT.2020 and PQ with 1.0 = 100 nits (white is I 0.508) |
+| `uvprime` | (Y, u', v') CIE 1976 chromaticity, the same triple layout as `yxy` (D65 for black) |
 
 The CIE models (`xyz`, `yxy`, `lab`, `lch`, `luv`, `lchuv`, and Oklab, which starts from XYZ)
 use the working space's primaries; the others work on the numbers as they are. Alpha passes

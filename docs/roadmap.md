@@ -120,7 +120,8 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-26: colour functions (color_transform, color_display, `param colorspace`, the
   rgb_to_* / *_to_rgb shorthands for HSV, HSL, HSI, CMY, XYZ, Yxy, Lab, LCh, Luv, LChuv, Oklab,
   OkLCh, YCbCr, YPbPr, YIQ, YUV); 2026-11-27 `param display`, `color_look`, `color_cdl`;
-  2026-11-29 top-level OCIO calls batched per row in the JIT. Later: ICtCp / u'v'.
+  2026-11-29 top-level OCIO calls batched per row in the JIT. Done 2026-12-04: ICtCp
+  (BT.2100: 1.0 = 100 nits) and u'v' (as (Y, u', v'), like Yxy) shorthands.
 - User functions: `out` / `inout` parameters done 2026-11-27. Later: array parameters.
 - Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
   renames followed). Done 2026-12-04: a bare `gain` in a knob expression is the node's own param

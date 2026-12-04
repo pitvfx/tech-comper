@@ -83,7 +83,8 @@ TEST_CASE("Colour shorthands: every pair round-trips", "[expr][color]") {
     constexpr Box2i box{0, 0, 32, 16};
     const std::vector<std::pair<std::string, double>> pairs = {
         {"hsv", 1e-5}, {"hsl", 1e-5}, {"hsi", 1e-4}, {"cmy", 1e-6}, {"xyz", 1e-5}, {"yxy", 1e-5}, {"lab", 1e-4}, {"lch", 1e-4},
-        {"luv", 1e-4}, {"lchuv", 1e-4}, {"oklab", 1e-4}, {"oklch", 1e-4}, {"ycbcr", 1e-5}, {"ypbpr", 1e-5}, {"yiq", 1e-5}, {"yuv", 1e-5}};
+        {"luv", 1e-4}, {"lchuv", 1e-4}, {"oklab", 1e-4}, {"oklch", 1e-4}, {"ycbcr", 1e-5}, {"ypbpr", 1e-5}, {"yiq", 1e-5}, {"yuv", 1e-5},
+        {"ictcp", 1e-4}, {"uvprime", 1e-5}};
     for (const auto& [space, tol] : pairs) {
         INFO(space);
         const auto img = render(std::string(kColours) + "out.rgb = " + space + "_to_rgb(rgb_to_" + space + "(c));\nout.a = 1.0;", box);
@@ -131,6 +132,9 @@ TEST_CASE("Colour shorthands: reference values", "[expr][color]") {
     CHECK(near(at(ColorOp::RgbToYcbcr, {1, 1, 1}), {235.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0}, 1e-9));
     CHECK(near(at(ColorOp::RgbToYiq, {1, 0, 0}), {0.299, 0.595716, 0.211456}, 1e-6));
     CHECK(near(at(ColorOp::RgbToCmy, {0.25, 0.5, 1}), {0.75, 0.5, 0}, 1e-12));
+    // BT.2100: white at 100 nits is PQ 0.508; no chroma. Rec.709 white's chromaticity is D65's.
+    CHECK(near(at(ColorOp::RgbToIctcp, {1, 1, 1}), {0.50808, 0, 0}, 2e-4));
+    CHECK(near(at(ColorOp::RgbToUvprime, {1, 1, 1}), {1, 0.19783, 0.46832}, 2e-5));  // from x 0.3127, y 0.3290
     const auto lch = at(ColorOp::RgbToLch, {1, 0, 0});
     CHECK(std::fabs(lch[1] - std::hypot(80.09, 67.20)) < 0.1);
     CHECK(std::fabs(lch[2] - 39.999) < 0.05);  // degrees
