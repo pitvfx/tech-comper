@@ -434,5 +434,30 @@ class FilesTest(unittest.TestCase):
             tc.color.set_current(None)
 
 
+class StubsTest(unittest.TestCase):
+    """The type stubs (tech_comper/*.pyi, written next to the module by the build) name what the module has."""
+
+    def stub_text(self, name):
+        path = os.path.join(os.path.dirname(tc.__file__), "tech_comper", name)
+        if not os.path.exists(path):
+            self.skipTest("stubs not generated (the build's tech_comper_stub target)")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_public_name_has_a_stub(self):
+        top = self.stub_text("__init__.pyi")
+        for name in dir(tc):
+            if name.startswith("_") or name in ("app", "color", "path"):
+                continue
+            self.assertTrue(f"class {name}" in top or f"def {name}" in top, name)
+
+    def test_submodules_have_stubs(self):
+        for sub, names in (("color", ["Config", "current", "load"]), ("path", ["rect", "ellipse"]),
+                           ("app", ["add_menu"])):
+            text = self.stub_text(sub + ".pyi")
+            for name in names:
+                self.assertIn(name, text, sub + "." + name)
+
+
 if __name__ == "__main__":
     unittest.main()
