@@ -100,6 +100,10 @@ public:
     void cutSelected();
     // False (with a status message) if the clipboard holds no nodes.
     bool paste(std::optional<QPointF> at = std::nullopt);
+    bool pasteWith(std::optional<QPointF> at, const graph::Node* feed);
+    // Paste with the selected node (one) feeding the first pasted node whose first input is free:
+    // one undo step, "Paste connected". False (and nothing changes) without exactly one selected node.
+    bool pasteConnected();
     void duplicateSelected();
     HistoryPanel* historyPanel() const { return historyPanel_; }
 

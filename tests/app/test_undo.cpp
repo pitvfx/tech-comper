@@ -129,6 +129,42 @@ TEST_CASE("Undo in the window: a press-to-release gesture is one step; opening a
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("Window: paste connected feeds the selected node into the first pasted node with a free input", "[app][undo][clipboard]") {
+    MainWindow w;
+    turn();
+    w.clearGraph();
+    w.history().clear();
+    turn();
+    auto* a = static_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", QPointF(0, 0)));
+    auto* b = static_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", QPointF(0, 120)));
+    REQUIRE(a->setSource("out = vec4(0.5);").empty());
+    REQUIRE(b->setSource("input plate;\nout = plate(x, y);").empty());
+    turn();
+    // Copy a (no inputs): pasting connected to b feeds b's free input, a's copy has none to take.
+    w.scene()->selectNodes({a});
+    w.copySelected();
+    w.scene()->selectNodes({b});
+    REQUIRE(w.pasteConnected());
+    turn();
+    const std::vector<tc::graph::Node*> pasted = w.scene()->selectedNodes();
+    REQUIRE(pasted.size() == 1);
+    CHECK(w.graph().size() == 3);
+    // Copy b (one input): pasted connected to a, its free input takes a.
+    w.scene()->selectNodes({b});
+    w.copySelected();
+    w.scene()->selectNodes({a});
+    REQUIRE(w.pasteConnected());
+    turn();
+    const std::vector<tc::graph::Node*> pasted2 = w.scene()->selectedNodes();
+    REQUIRE(pasted2.size() == 1);
+    CHECK(pasted2[0]->input(0) == a);
+    CHECK(w.history().undoLabel() == "Paste connected");
+    // Without exactly one selected node nothing changes.
+    w.scene()->selectNodes({a, b});
+    CHECK_FALSE(w.pasteConnected());
+    CHECK(w.graph().size() == 4);
+}
+
 TEST_CASE("Window: copy, cut, paste and duplicate nodes; the Undo History dock", "[app][undo][clipboard]") {
     MainWindow w;
     turn();

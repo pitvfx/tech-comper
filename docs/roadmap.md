@@ -190,7 +190,7 @@ The sections below hold everything open, in no fixed order.
   parts/channels asked for (4K, 24 AOVs: rgba 312 ms and 126 MB vs all 750 ms and 759 MB; a part
   per layer: 92 ms). Done 2026-12-04: scatters ask their inputs and render only the channels
   asked for (a write's value is the source's out, rgba by default, so those are still read).
-  Later: the inspector shows only the channels rendered, mip levels; `--threads 1` reads
+  Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 
 ## Pipeline
@@ -247,4 +247,5 @@ The sections below hold everything open, in no fixed order.
   Ctrl+= / Ctrl+- steps. Later there: a horizontal wipe, B at another frame, difference in
   linear values instead of display values, several ROIs.
 - Done 2026-11-27: copy/cut/paste/duplicate of nodes (scene text on the system clipboard) and
-  the Undo History dock. Later there: paste connected to the selected node, copy of keys.
+  the Undo History dock. Done 2026-12-04: Edit > Paste connected (Ctrl+Shift+V) feeds the one selected node into the
+  first pasted node with a free first input (one step, "Paste connected"). Later there: none.

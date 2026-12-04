@@ -255,6 +255,7 @@ MainWindow::MainWindow(QWidget* parent)
     edit->addAction("&Copy nodes\tCtrl+C", this, &MainWindow::copySelected);
     edit->addAction("Cu&t nodes\tCtrl+X", this, &MainWindow::cutSelected);
     edit->addAction("&Paste nodes\tCtrl+V", this, [this] { paste(); });
+    edit->addAction("Paste &connected\tCtrl+Shift+V", this, [this] { pasteConnected(); });
     edit->addAction("D&uplicate nodes\tCtrl+D", this, &MainWindow::duplicateSelected);
     connect(view_, &NodeGraphView::copyRequested, this, &MainWindow::copySelected);
     connect(view_, &NodeGraphView::cutRequested, this, &MainWindow::cutSelected);
@@ -378,7 +379,18 @@ void MainWindow::cutSelected() {
     history_->end();
 }
 
-bool MainWindow::paste(std::optional<QPointF> at) {
+bool MainWindow::paste(std::optional<QPointF> at) { return pasteWith(at, nullptr); }
+
+bool MainWindow::pasteConnected() {
+    const std::vector<graph::Node*> sel = scene_->selectedNodes();
+    if (sel.size() != 1) {
+        statusBar()->showMessage("Select the one node to connect the paste to", 4000);
+        return false;
+    }
+    return pasteWith(std::nullopt, sel.front());
+}
+
+bool MainWindow::pasteWith(std::optional<QPointF> at, const graph::Node* feed) {
     const std::string text = QGuiApplication::clipboard()->text().toStdString();
     if (!at) {
         // The cursor in the node graph, else its centre.
@@ -394,11 +406,18 @@ bool MainWindow::paste(std::optional<QPointF> at) {
             return false;
         }
     }
-    history_->begin("Paste");
+    history_->begin(feed ? "Paste connected" : "Paste");
     const scene::PasteResult r = scene::pasteNodes(text, *graph_, std::make_pair(at->x(), at->y()));
+    // The first pasted node whose first input is free takes the fed node (its inputs from the
+    // paste itself are already made).
+    bool connected = false;
+    if (feed)
+        for (graph::Node* n : r.nodes)
+            if (!connected && n->inputCount() > 0 && !n->input(0)) connected = graph_->connect(*n, 0, feed);
     history_->end();
     scene_->selectNodes(r.nodes);
     QString msg = QString("Pasted %1 node%2").arg(r.nodes.size()).arg(r.nodes.size() == 1 ? "" : "s");
+    if (feed && !connected) msg += " (nothing took the selected node: no free input)";
     if (!r.warnings.empty()) msg += QString(" (%1)").arg(QString::fromStdString(r.warnings.front()));
     statusBar()->showMessage(msg, 4000);
     return true;
