@@ -1,4 +1,5 @@
 #include "tc/core/json.h"
+#include "tc/core/parse_double.h"
 
 #include <cctype>
 #include <charconv>
@@ -257,7 +258,7 @@ private:
                                   s_[i_] == '+' || s_[i_] == '-'))
             ++i_;
         double d = 0.0;
-        const auto r = std::from_chars(s_.data() + start, s_.data() + i_, d);
+        const auto r = tc::core::parseDouble(s_.data() + start, s_.data() + i_, d);
         if (r.ec != std::errc() || r.ptr != s_.data() + i_) {
             i_ = start;
             fail("invalid number");

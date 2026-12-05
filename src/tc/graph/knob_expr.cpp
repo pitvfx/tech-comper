@@ -1,5 +1,7 @@
 #include "tc/graph/knob_expr.h"
 
+#include "tc/core/parse_double.h"
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -127,7 +129,7 @@ private:
         if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') {
             const char* b = s_.data() + i_;
             double v = 0.0;
-            const auto [p, ec] = std::from_chars(b, s_.data() + s_.size(), v);
+            const auto [p, ec] = tc::core::parseDouble(b, s_.data() + s_.size(), v);
             if (ec != std::errc()) fail("expected a number");
             i_ += static_cast<std::size_t>(p - b);
             if (i_ < s_.size() && (s_[i_] == 'f' || s_[i_] == 'd')) ++i_;  // 1.0f, 1.0d as in the DSL
