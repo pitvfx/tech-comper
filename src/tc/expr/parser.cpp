@@ -5,6 +5,7 @@
 #include <string>
 #include <system_error>
 
+#include "tc/core/parse_double.h"
 #include "tc/expr/lexer.h"
 
 namespace tc::expr {
@@ -244,7 +245,7 @@ private:
         std::string_view digits = t.text;
         if (digits.back() == 'f' || digits.back() == 'd') digits.remove_suffix(1);
         double v = 0.0;
-        std::from_chars(digits.data(), digits.data() + digits.size(), v);
+        tc::core::parseDouble(digits.data(), digits.data() + digits.size(), v);
         ++pos_;
         return sign * v;
     }
@@ -680,7 +681,7 @@ private:
                 e->realSuffix = digits.back();
                 digits.remove_suffix(1);
             }
-            const auto r = std::from_chars(digits.data(), digits.data() + digits.size(), e->realValue);
+            const auto r = tc::core::parseDouble(digits.data(), digits.data() + digits.size(), e->realValue);
             if (r.ec == std::errc::result_out_of_range) error(t.loc, "number " + std::string(t.text) + " is out of range");
             ++pos_;
             return e;
