@@ -13,7 +13,7 @@ wheel is one stable-ABI (abi3) binary, so it works on CPython 3.12 and every new
 | macOS arm64 (macOS 14+) | macos-15 | tc-arm64-osx-release |
 | macOS x86_64 (macOS 14+) | macos-15-intel | tc-x64-osx-release |
 
-macOS 14 is the floor for both macOS wheels: libc++ provides the floating-point `std::from_chars` (used by the knob expression parser) only from 14.0, and the build fails below that (found in CI, 2026-12-04).
+macOS 14 is the floor for both macOS wheels. Apple's libc++ had no floating-point `std::from_chars` below macOS 15 (the build failed at 14.0 in CI, 2026-12-06); the code now parses doubles with `strtod` (`tc::core::parseDouble`), so the floor may be lower. It stays 14.0 until a CI run proves another floor works.
 
 Python: CPython 3.12 and newer. Older versions are not in the wheels (an abi3 binary fails to
 load on 3.9 with `undefined symbol: Py_Version`, tested). Building from source with CMake still
@@ -47,11 +47,15 @@ The wheel is `dist/tech_comper-*-cp312-abi3-linux_x86_64.whl`. Install it into a
 
 ## CI
 
-`.github/workflows/wheels.yml` builds the five wheels with cibuildwheel (v3) on a manual run
+`.github/workflows/wheels.yml` builds the five wheels with cibuildwheel (v4.3.5) on a manual run
 (`workflow_dispatch`; push and pull request triggers come after its first success), and runs the
-Python tests in each. Linux builds run in the
-manylinux container with vcpkg cloned to `/opt/vcpkg`. The workflow has not run yet: until it
-has, the Linux x86_64 wheel is the only one built and tested here.
+Python tests in each. Linux builds run in the manylinux container with vcpkg cloned to
+`/opt/vcpkg`.
 
-Open: the package license (not in `pyproject.toml`), a README for the wheel's page, and caching
-the vcpkg binaries between CI runs (not set up: the first runs build everything from source).
+Status (2026-12-06): the workflow is blocked by GitHub billing on the account (every job fails at
+start with "recent account payments have failed or your spending limit needs to be increased").
+Until it runs green, only the Linux x86_64 wheel has been built and tested, locally (installed
+in a clean venv, the 17 Python tests pass).
+
+Open: the package license (not in `pyproject.toml`), and caching the vcpkg binaries between CI
+runs (not set up: the first runs build everything from source). The wheel's page is `README.md`.
