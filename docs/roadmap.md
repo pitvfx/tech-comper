@@ -244,8 +244,9 @@ The sections below hold everything open, in no fixed order.
   handles, curves of nodes without open panels.
 - Done 2026-11-27: viewer tools: A/B compare (key 2 sets B; wipe with a draggable line and W,
   difference, side by side), a region of interest (Ctrl+drag, Alt+R), the zoom readout and
-  Ctrl+= / Ctrl+- steps. Later there: a horizontal wipe, B at another frame, difference in
-  linear values instead of display values, several ROIs.
+  Ctrl+= / Ctrl+- steps. Done 2026-12-06: a horizontal wipe (A above, B below; "Wipe up/down"
+  in the compare menu). Later there: B at another frame, difference in linear values instead of
+  display values, several ROIs.
 - Done 2026-11-27: copy/cut/paste/duplicate of nodes (scene text on the system clipboard) and
   the Undo History dock. Done 2026-12-04: Edit > Paste connected (Ctrl+Shift+V) feeds the one selected node into the
   first pasted node with a free first input (one step, "Paste connected"). Later there: none.

@@ -230,3 +230,53 @@ TEST_CASE("Viewer compare in the window: key 2 sets B (wipe), the panel's menu, 
     CHECK(v->compare() == Compare::Off);
     CHECK(combo->currentIndex() == 0);
 }
+
+TEST_CASE("Viewer compare: horizontal wipe (A above the line, B below)", "[app][viewer][compare]") {
+    tc::graph::Graph g;
+    auto& a = constant(g, "1.0, 0.0, 0.0");
+    auto& b = constant(g, "0.0, 0.0, 1.0");
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    ViewerWidget v(ev);
+    v.resize(600, 400);
+    v.setNode(&a);
+    settle(v);
+    v.setCompareNode(&b);
+    v.setCompare(Compare::WipeHorizontal);
+    v.setWipe(0.25);  // the line at y = 100
+    REQUIRE(v.compareViewer());
+    settleBoth(v);
+    const QPointF above(300, 50), below(300, 300);
+    CHECK(qRed(onScreen(v, above)) == 255);
+    CHECK(qBlue(onScreen(v, below)) == 255);
+    CHECK(qRed(onScreen(v, below)) == 0);
+
+    // Dragging the line moves it to the press's height.
+    {
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(300, 300), QPointF(300, 300), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&v, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(300, 300), QPointF(300, 300), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&v, &release);
+    }
+    CHECK(v.wipe() == 0.75);
+    CHECK(qRed(onScreen(v, QPointF(300, 250))) == 255);
+    CHECK(qBlue(onScreen(v, QPointF(300, 350))) == 255);
+
+    // The inspector: A above the line, B below.
+    {
+        QString info;
+        auto c = QObject::connect(&v, &ViewerWidget::hovered, [&](const QString& s) { info = s; });
+        QMouseEvent moveUp(QEvent::MouseMove, QPointF(300, 250), QPointF(300, 250), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&v, &moveUp);
+        CHECK(info.startsWith("A  "));
+        QMouseEvent moveDown(QEvent::MouseMove, QPointF(300, 350), QPointF(300, 350), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&v, &moveDown);
+        CHECK(info.startsWith("B  "));
+        QObject::disconnect(c);
+    }
+    // W turns the wipe off and back on (to the vertical wipe).
+    key(&v, Qt::Key_W);
+    CHECK(v.compare() == Compare::Off);
+    key(&v, Qt::Key_W);
+    CHECK(v.compare() == Compare::Wipe);
+}
