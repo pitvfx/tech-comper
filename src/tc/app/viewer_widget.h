@@ -176,11 +176,14 @@ public:
     // display cache, the same look, frame and region of interest) in a hidden viewer that maps
     // image points as A does, and A draws it: Wipe (A left of a vertical line dragged with the
     // mouse, B right; W toggles), Difference (|A - B| of the displayed images: black where they
-    // match), SideBySide (B to the right of A, fitted together) or WipeHorizontal (A above a
-    // horizontal line, B below). The inspector shows the values of the image under the cursor
-    // (both in Difference).
-    enum class Compare { Off, Wipe, Difference, SideBySide, WipeHorizontal };
+    // match), SideBySide (B to the right of A, fitted together), WipeHorizontal (A above a
+    // horizontal line, B below) or DifferenceLinear (|A - B| of the scene-linear values, at each
+    // pixel, displayed with the look: the job renders B's values with A's, so it costs B's render
+    // too; B's frame is A's plus the offset). The inspector shows the values of the image under
+    // the cursor (both in Difference and DifferenceLinear).
+    enum class Compare { Off, Wipe, Difference, SideBySide, WipeHorizontal, DifferenceLinear };
     bool isWipe() const { return compare_ == Compare::Wipe || compare_ == Compare::WipeHorizontal; }
+    bool linearDifference() const { return compare_ == Compare::DifferenceLinear; }
     void setCompareNode(graph::Node* node);  // null: no B (compare off)
     graph::Node* compareNode() const;
     void setCompare(Compare mode);
@@ -265,8 +268,13 @@ private:
         std::array<std::uint8_t, 4097> lut{};
     };
     // One render of `want` at `step` and its display image (on the render thread).
+    // With `other` (linear difference), B's values at otherFrame are subtracted before the display.
     static Result renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
-                               const core::Box2i& want, int step, const Look& look);
+                               const core::Box2i& want, int step, const Look& look, const graph::Node* other = nullptr,
+                               double otherFrame = 0.0);
+    // |a - b| of the shown channels' scene-linear values, times the exposure, through the look.
+    static QImage differenceImage(render::Evaluator& evaluator, const image::TileView& a, const image::TileView& b,
+                                  const core::Box2i& sampleBox, const Look& look);
     void accept(Result& r);
     void acceptPrefetch(Result& r);
     void schedulePrefetch(int delayMs);
