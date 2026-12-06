@@ -261,6 +261,11 @@ void ViewerWidget::setWipe(double fraction) {
     update();
 }
 
+double ViewerWidget::wipeFraction(QPointF at) const {
+    if (compare_ == Compare::WipeHorizontal) return height() > 0 ? at.y() / height() : 0.5;
+    return width() > 0 ? at.x() / width() : 0.5;
+}
+
 void ViewerWidget::copyLook(const ViewerWidget& a) {
     channel_ = a.channel_;
     exposure_ = a.exposure_;
@@ -1000,12 +1005,14 @@ void ViewerWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), QColor(24, 24, 26));
     const bool withB = b_ && b_->node_ && compare_ != Compare::Off;
-    const double wipeX = wipe_ * width();
-    if (withB && compare_ == Compare::Wipe) {
+    const bool horizontal = compare_ == Compare::WipeHorizontal;
+    const double wipeX = horizontal ? wipe_ * height() : wipe_ * width();  // the line's position
+    if (withB && isWipe()) {
         p.save();
-        p.setClipRect(QRectF(0, 0, wipeX, height()));
+        p.setClipRect(horizontal ? QRectF(0, 0, width(), wipeX) : QRectF(0, 0, wipeX, height()));
         drawLayer(p, *this);
-        p.setClipRect(QRectF(wipeX, 0, width() - wipeX, height()));
+        p.setClipRect(horizontal ? QRectF(0, wipeX, width(), height() - wipeX)
+                                 : QRectF(wipeX, 0, width() - wipeX, height()));
         drawLayer(p, *b_);
         p.restore();
     } else if (withB && compare_ == Compare::Difference) {
@@ -1026,7 +1033,12 @@ void ViewerWidget::paintEvent(QPaintEvent*) {
         const QString a = QString::fromStdString(node_ ? node_->name() : std::string());
         const QString b = QString::fromStdString(b_->node_->name());
         const QRect r = rect().adjusted(12, 12, -12, -12);
-        if (compare_ == Compare::Wipe) {
+        if (horizontal) {
+            p.setPen(QPen(QColor(240, 240, 240), 1));
+            p.drawLine(QPointF(0, wipeX), QPointF(width(), wipeX));
+            p.drawText(QRectF(12, wipeX - 24, std::max(0.0, width() - 24.0), 20), Qt::AlignLeft | Qt::AlignVCenter, "A  " + a);
+            p.drawText(QRectF(12, wipeX + 4, std::max(0.0, width() - 24.0), 20), Qt::AlignLeft | Qt::AlignVCenter, "B  " + b);
+        } else if (compare_ == Compare::Wipe) {
             p.setPen(QPen(QColor(240, 240, 240), 1));
             p.drawLine(QPointF(wipeX, 0), QPointF(wipeX, height()));
             p.drawText(QRectF(0, height() - 28, std::max(0.0, wipeX - 8), 20), Qt::AlignRight | Qt::AlignVCenter, "A  " + a);
@@ -1082,9 +1094,9 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
     if (paths_ && paths_->active() && paths_->press(event)) return;  // editing a path: clicks are its
-    if (event->button() == Qt::LeftButton && compare_ == Compare::Wipe && compareNode()) {
+    if (event->button() == Qt::LeftButton && isWipe() && compareNode()) {
         draggingWipe_ = true;
-        setWipe(width() > 0 ? event->position().x() / width() : 0.5);
+        setWipe(wipeFraction(event->position()));
     }
 }
 
@@ -1099,7 +1111,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
         roiEnd_ = event->position();
         update();
     }
-    if (draggingWipe_) setWipe(width() > 0 ? event->position().x() / width() : 0.5);
+    if (draggingWipe_) setWipe(wipeFraction(event->position()));
     if (fromCache_ && !playing_ && !rendering_) renderVisible(true);  // the inspector needs the values
     // The inspector: the image under the cursor (both in Difference).
     const bool withB = compareNode() && compare_ != Compare::Off;
@@ -1111,7 +1123,11 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
     const QString b = b_->inspect(int(std::floor(bt.x())), int(std::floor(bt.y())));
     switch (compare_) {
         case Compare::Wipe:
-            return Q_EMIT hovered(event->position().x() < wipe_ * width() ? "A  " + a : "B  " + b);
+        case Compare::WipeHorizontal: {
+            const bool inA = compare_ == Compare::WipeHorizontal ? event->position().y() < wipe_ * height()
+                                                                 : event->position().x() < wipe_ * width();
+            return Q_EMIT hovered(inA ? "A  " + a : "B  " + b);
+        }
         case Compare::Difference:
             return Q_EMIT hovered("A  " + a + "\nB  " + b);
         default:
@@ -1189,7 +1205,7 @@ void ViewerWidget::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_R && mods == Qt::AltModifier) return setRoi({});
     if (event->key() == Qt::Key_W && mods == Qt::NoModifier) {
         if (!compareNode()) return;
-        return setCompare(compare_ == Compare::Wipe ? Compare::Off : Compare::Wipe);
+        return setCompare(isWipe() ? Compare::Off : Compare::Wipe);
     }
     if (event->key() == Qt::Key_F) {
         fit();

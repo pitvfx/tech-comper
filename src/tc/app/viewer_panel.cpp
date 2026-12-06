@@ -55,11 +55,11 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     exact_->setToolTip("OCIO's exact display transform instead of the baked 129^3 LUT (about 5x slower on ACES views; "
                        "the LUT is off by an 8-bit step on a few percent of values, more near clips)");
     bar->addWidget(exact_);
-    // Compare with B (key 2 in the node graph): wipe (W), difference, side by side.
+    // Compare with B (key 2 in the node graph): wipe (W), difference, side by side, wipe up/down.
     bar->addSpacing(12);
     compare_ = new QComboBox;
     compare_->setObjectName("compare");
-    compare_->addItems({"Compare off", "Wipe", "Difference", "Side by side"});
+    compare_->addItems({"Compare off", "Wipe", "Difference", "Side by side", "Wipe up/down"});
     compare_->setToolTip("Compare the viewed node (A) with B: select a node and press 2 in the node graph");
     bar->addWidget(compare_);
     compareLabel_ = new QLabel;

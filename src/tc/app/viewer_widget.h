@@ -176,14 +176,16 @@ public:
     // display cache, the same look, frame and region of interest) in a hidden viewer that maps
     // image points as A does, and A draws it: Wipe (A left of a vertical line dragged with the
     // mouse, B right; W toggles), Difference (|A - B| of the displayed images: black where they
-    // match) or SideBySide (B to the right of A, fitted together). The inspector shows the values
-    // of the image under the cursor (both in Difference).
-    enum class Compare { Off, Wipe, Difference, SideBySide };
+    // match), SideBySide (B to the right of A, fitted together) or WipeHorizontal (A above a
+    // horizontal line, B below). The inspector shows the values of the image under the cursor
+    // (both in Difference).
+    enum class Compare { Off, Wipe, Difference, SideBySide, WipeHorizontal };
+    bool isWipe() const { return compare_ == Compare::Wipe || compare_ == Compare::WipeHorizontal; }
     void setCompareNode(graph::Node* node);  // null: no B (compare off)
     graph::Node* compareNode() const;
     void setCompare(Compare mode);
     Compare compare() const { return compare_; }
-    void setWipe(double fraction);  // the wipe line, 0..1 of the width
+    void setWipe(double fraction);  // the wipe line, 0..1 of the width (of the height when horizontal)
     double wipe() const { return wipe_; }
     ViewerWidget* compareViewer() const { return b_.get(); }  // B's (hidden) viewer
     // The region of interest, in image pixels: only it renders (Ctrl+drag draws one, Alt+R clears).
@@ -306,6 +308,7 @@ private:
     Compare compare_ = Compare::Off;
     double wipe_ = 0.5;
     bool draggingWipe_ = false;
+    double wipeFraction(QPointF at) const;  // where a point is across the wipe (0..1)
     core::Box2i roi_;
     bool roiDragging_ = false;
     QPointF roiStart_, roiEnd_;
