@@ -280,3 +280,33 @@ TEST_CASE("Viewer compare: horizontal wipe (A above the line, B below)", "[app][
     key(&v, Qt::Key_W);
     CHECK(v.compare() == Compare::Wipe);
 }
+
+TEST_CASE("Viewer compare: B at another frame (an offset from A's frame)", "[app][viewer][compare]") {
+    tc::graph::Graph g;
+    auto& a = constant(g, "1.0, 0.0, 0.0");
+    auto& b = constant(g, "0.0, 0.0, 1.0");
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    ViewerWidget v(ev);
+    v.resize(600, 400);
+    v.setNode(&a);
+    v.setFrame(5);
+    settle(v);
+    v.setCompareNode(&b);
+    v.setCompare(Compare::Wipe);
+    REQUIRE(v.compareViewer());
+    CHECK(v.compareViewer()->frame() == 5);
+    v.setCompareFrameOffset(-1);
+    CHECK(v.compareFrameOffset() == -1);
+    CHECK(v.compareViewer()->frame() == 4);
+    // A's frame changes move B with it, keeping the offset.
+    v.setFrame(7);
+    CHECK(v.compareViewer()->frame() == 6);
+    // Back to the same frame.
+    v.setCompareFrameOffset(0);
+    CHECK(v.compareViewer()->frame() == 7);
+    // Removing B resets the offset.
+    v.setCompareFrameOffset(3);
+    v.setCompareNode(nullptr);
+    CHECK(v.compareFrameOffset() == 0);
+}

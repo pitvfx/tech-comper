@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -64,6 +65,15 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     bar->addWidget(compare_);
     compareLabel_ = new QLabel;
     bar->addWidget(compareLabel_);
+    compareOffset_ = new QSpinBox;
+    compareOffset_->setObjectName("compareOffset");
+    compareOffset_->setRange(-100000, 100000);
+    compareOffset_->setPrefix("B at frame +");
+    compareOffset_->setToolTip("B shows the frame A shows plus this offset (-1: the previous frame; 0: the same frame)");
+    compareOffset_->setEnabled(false);
+    connect(compareOffset_, qOverload<int>(&QSpinBox::valueChanged), this,
+            [this](int offset) { viewer_->setCompareFrameOffset(offset); });
+    bar->addWidget(compareOffset_);
     bar->addStretch();
     bar->addSpacing(12);
     status_ = new QLabel;
@@ -115,6 +125,11 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
         }
         graph::Node* b = viewer_->compareNode();
         compareLabel_->setText(b ? QString("B: %1").arg(QString::fromStdString(b->name())) : QString());
+        {
+            const QSignalBlocker block(compareOffset_);
+            compareOffset_->setValue(viewer_->compareFrameOffset());
+        }
+        compareOffset_->setEnabled(b != nullptr);
         updateStatus();
     });
     connect(viewer_, &ViewerWidget::hovered, inspector_, &QLabel::setText);

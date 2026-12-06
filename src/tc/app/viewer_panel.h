@@ -8,6 +8,7 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QSpinBox;
 
 namespace tc::render {
 class Evaluator;
@@ -52,6 +53,7 @@ private:
     QLabel* status_;
     QComboBox* compare_;
     QLabel* compareLabel_;
+    QSpinBox* compareOffset_;
     QLabel* inspector_;
     bool refreshPending_ = false;
 };

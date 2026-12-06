@@ -218,6 +218,7 @@ void ViewerWidget::setCompareNode(graph::Node* node) {
             b_->clearCache();
         }
         compare_ = Compare::Off;
+        compareOffset_ = 0;
         update();
         Q_EMIT viewMoved();
         return;
@@ -252,6 +253,14 @@ void ViewerWidget::setCompare(Compare mode) {
     if (layout && !userView_) fit();
     syncCompare(true);
     renderVisible();  // the visible part of A changes with the layout
+    update();
+    Q_EMIT viewMoved();
+}
+
+void ViewerWidget::setCompareFrameOffset(int offset) {
+    if (offset == compareOffset_) return;
+    compareOffset_ = offset;
+    syncCompare(true);
     update();
     Q_EMIT viewMoved();
 }
@@ -298,8 +307,8 @@ void ViewerWidget::syncCompare(bool refresh) {
     b.copyLook(*this);
     b.roi_ = roi_;
     b.playing_ = playing_;
-    if (refresh || b.frame_ != frame_) {
-        b.frame_ = frame_;
+    if (refresh || b.frame_ != frame_ + compareOffset_) {
+        b.frame_ = frame_ + compareOffset_;
         b.updateBox();
         b.followView(*this, compare_ == Compare::SideBySide ? sideOffset() : 0.0);
         b.renderVisible();
@@ -928,7 +937,7 @@ void ViewerWidget::fit() {
     // Side by side: A and B (B shifted right) together.
     core::Box2i fb = box_;
     if (compare_ == Compare::SideBySide && b_ && b_->node_) {
-        b_->frame_ = frame_;
+        b_->frame_ = frame_ + compareOffset_;
         b_->updateBox();
         if (!b_->box_.empty()) {
             const int off = int(std::lround(sideOffset()));
