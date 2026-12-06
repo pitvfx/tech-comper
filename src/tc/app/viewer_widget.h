@@ -185,6 +185,9 @@ public:
     graph::Node* compareNode() const;
     void setCompare(Compare mode);
     Compare compare() const { return compare_; }
+    // B shows A's frame plus this offset (-1: the previous frame; 0: the same frame). Reset when B goes.
+    void setCompareFrameOffset(int offset);
+    int compareFrameOffset() const { return compareOffset_; }
     void setWipe(double fraction);  // the wipe line, 0..1 of the width (of the height when horizontal)
     double wipe() const { return wipe_; }
     ViewerWidget* compareViewer() const { return b_.get(); }  // B's (hidden) viewer
@@ -316,6 +319,7 @@ private:
     render::Evaluator& evaluator_;
     graph::Node* node_ = nullptr;
     double frame_ = 1.0;
+    int compareOffset_ = 0;  // B's frame = frame_ + compareOffset_
     QString channel_ = kRgb;
     double exposure_ = 0.0, gamma_ = 1.0;
     std::array<std::uint8_t, 4097> lut_{};  // [0, 1] in 4096 steps -> 8-bit display
