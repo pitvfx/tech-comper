@@ -60,7 +60,7 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     bar->addSpacing(12);
     compare_ = new QComboBox;
     compare_->setObjectName("compare");
-    compare_->addItems({"Compare off", "Wipe", "Difference", "Side by side", "Wipe up/down"});
+    compare_->addItems({"Compare off", "Wipe", "Difference", "Side by side", "Wipe up/down", "Difference (linear)"});
     compare_->setToolTip("Compare the viewed node (A) with B: select a node and press 2 in the node graph");
     bar->addWidget(compare_);
     compareLabel_ = new QLabel;

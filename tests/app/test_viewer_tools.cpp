@@ -310,3 +310,30 @@ TEST_CASE("Viewer compare: B at another frame (an offset from A's frame)", "[app
     v.setCompareNode(nullptr);
     CHECK(v.compareFrameOffset() == 0);
 }
+
+TEST_CASE("Viewer compare: difference of linear values", "[app][viewer][compare]") {
+    tc::graph::Graph g;
+    auto& a = constant(g, "1.0, 0.0, 0.0");
+    auto& b = constant(g, "0.0, 0.0, 1.0");
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    ViewerWidget v(ev);
+    v.resize(600, 400);
+    v.setNode(&a);
+    settle(v);
+    v.setCompareNode(&b);
+    v.setCompare(Compare::DifferenceLinear);
+    REQUIRE(v.compareViewer());
+    settleBoth(v);
+    // |(1, 0, 0) - (0, 0, 1)| = (1, 0, 1): magenta; values are scene-linear, so 1.0 is full on screen.
+    CHECK(onScreen(v, QPointF(300, 200)) == qRgb(255, 0, 255));
+    // The same node on both sides: black.
+    v.setCompareNode(&a);
+    settleBoth(v);
+    CHECK(onScreen(v, QPointF(300, 200)) == qRgb(0, 0, 0));
+    // Compare off shows A again.
+    v.setCompareNode(&b);
+    v.setCompare(Compare::Off);
+    settleBoth(v);
+    CHECK(qRed(onScreen(v, QPointF(300, 200))) == 255);
+}

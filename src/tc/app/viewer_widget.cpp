@@ -145,7 +145,7 @@ void ViewerWidget::redisplay() {
     }
     // A cached image has no pixel values to convert again, and the pixels shown may lack the
     // channel now asked for (only the shown channels are rendered): look up or render the new look.
-    if (fromCache_ || (rendered_ && !hasChannelsFor(channel_))) return renderVisible();
+    if (fromCache_ || linearDifference() || (rendered_ && !hasChannelsFor(channel_))) return renderVisible();
     rebuildDisplay();
     if (rendered_ && node_) {
         try {
@@ -209,6 +209,7 @@ void ViewerWidget::updateBox() {
 // Compare ------------------------------------------------------------------------------------
 
 void ViewerWidget::setCompareNode(graph::Node* node) {
+    const bool wasLinear = linearDifference();
     if (!node) {
         if (b_) {
             b_->stopRendering();
@@ -219,6 +220,7 @@ void ViewerWidget::setCompareNode(graph::Node* node) {
         }
         compare_ = Compare::Off;
         compareOffset_ = 0;
+        if (wasLinear) renderVisible();  // A alone again
         update();
         Q_EMIT viewMoved();
         return;
@@ -240,6 +242,7 @@ void ViewerWidget::setCompareNode(graph::Node* node) {
     b_->fitPending_ = false;
     if (compare_ == Compare::SideBySide && !userView_) fit();
     syncCompare(true);
+    if (linearDifference()) renderVisible();  // the difference is with the new B
     update();
 }
 
@@ -261,6 +264,7 @@ void ViewerWidget::setCompareFrameOffset(int offset) {
     if (offset == compareOffset_) return;
     compareOffset_ = offset;
     syncCompare(true);
+    if (linearDifference()) renderVisible();  // B's frame is part of the difference
     update();
     Q_EMIT viewMoved();
 }
@@ -366,6 +370,10 @@ core::Box2i ViewerWidget::visibleBox() const {
 core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& region) const {
     core::Hasher h;
     h.add(evaluator_.nodeHash(*node_, graph::RenderContext{frame}));
+    if (linearDifference() && b_ && b_->node_) {  // the difference also depends on B at its frame
+        h.add(std::string_view("linear difference"));
+        h.add(evaluator_.nodeHash(*b_->node_, graph::RenderContext{frame + compareOffset_}));
+    }
     h.add(step).add(region).add(channel_.toStdString()).add(exposure_).add(gamma_);
     h.add(display_.toStdString()).add(displayView_.toStdString()).add(configId_).add(exact_);
     return h.value();
@@ -510,6 +518,8 @@ void ViewerWidget::renderVisible(bool force) {
     const graph::Node* node = node_;
     const double frame = frame_;
     const Look look = this->look();
+    const graph::Node* other = linearDifference() && b_ ? b_->node_ : nullptr;
+    const double otherFrame = frame_ + compareOffset_;
     render::Evaluator& evaluator = evaluator_;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         const graph::RenderContext c{frame, &cancel};
@@ -519,13 +529,13 @@ void ViewerWidget::renderVisible(bool force) {
         };
         try {
             if (coarse) {
-                Result r = renderResult(evaluator, node, c, want, step * 4, look);
+                Result r = renderResult(evaluator, node, c, want, step * 4, look, other, otherFrame);
                 r.generation = generation;
                 r.final = false;
                 post(std::move(r));
             }
             c.throwIfCancelled();
-            Result r = renderResult(evaluator, node, c, want, step, look);
+            Result r = renderResult(evaluator, node, c, want, step, look, other, otherFrame);
             r.generation = generation;
             r.key = key;
             post(std::move(r));
@@ -544,7 +554,8 @@ void ViewerWidget::renderVisible(bool force) {
 }
 
 ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
-                                                const core::Box2i& want, int step, const Look& look) {
+                                                const core::Box2i& want, int step, const Look& look, const graph::Node* other,
+                                                double otherFrame) {
     const auto t0 = std::chrono::steady_clock::now();
     Result r;
     r.shown = want;
@@ -564,9 +575,76 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
     // Zoomed out, a view in sample units (cached tiles of samples, not copied).
     r.view = evaluator.sampledTiles(node, ctx, want, step, fetch);
     ctx.throwIfCancelled();
+    if (other) {
+        const graph::RenderContext oc{otherFrame, ctx.cancel};
+        const image::TileView viewB = evaluator.sampledTiles(other, oc, want, step, fetch);
+        ctx.throwIfCancelled();
+        r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        r.image = differenceImage(evaluator, r.view, viewB, r.sampleBox, look);
+        return r;
+    }
     r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
     r.image = displayImage(evaluator, r.view, r.sampleBox, step, look);
     return r;
+}
+
+QImage ViewerWidget::differenceImage(render::Evaluator& evaluator, const image::TileView& a, const image::TileView& b,
+                                     const core::Box2i& sb, const Look& look) {
+    const int w = sb.width(), h = sb.height();
+    QImage image(std::max(w, 0), std::max(h, 0), QImage::Format_RGB32);
+    if (sb.empty()) return image;
+    // The channel of each of red, green and blue, by name (a missing one reads 0).
+    std::string names[3];
+    if (look.channel == kRgb) {
+        names[0] = "rgba.red", names[1] = "rgba.green", names[2] = "rgba.blue";
+    } else {
+        const QString name = look.channel == "R" ? "rgba.red" : look.channel == "G" ? "rgba.green" : look.channel == "B" ? "rgba.blue"
+                             : look.channel == "A" ? "rgba.alpha" : look.channel;
+        names[0] = names[1] = names[2] = name.toStdString();
+    }
+    const float gain = static_cast<float>(std::exp2(look.exposure));
+    const auto quantise = [&](float v) -> std::uint32_t {
+        const float s = v * 4096.0f;
+        if (!(s > 0.0f)) return look.lut[0];
+        return look.lut[s >= 4096.0f ? 4096 : static_cast<std::size_t>(s)];
+    };
+    constexpr int kBand = 16;
+    const int bytesPerLine = static_cast<int>(image.bytesPerLine());
+    std::uint8_t* bits = image.bits();  // detaches once, here, not per thread
+    // Copies one row's values of a channel into dst (a missing channel: 0).
+    auto fill = [&](const image::TileView& v, const std::string& name, int y, float* dst) {
+        const int c = v.channelIndex(name);
+        for (int x = sb.x1; x < sb.x2;) {
+            const int end = std::min(sb.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
+            const image::TileView::Pixel p = v.pixel(x, y);
+            if (c >= 0 && p.planes) std::copy_n(p.planes[c] + p.offset, end - x, dst + (x - sb.x1));
+            else std::fill_n(dst + (x - sb.x1), end - x, 0.0f);
+            x = end;
+        }
+    };
+    evaluator.parallelFor((h + kBand - 1) / kBand, [&](int band) {
+        std::vector<float> rgb(std::size_t(w) * 3), other(std::size_t(w) * 3);
+        float* R = rgb.data();
+        float* G = R + w;
+        float* B = G + w;
+        float* R2 = other.data();
+        float* G2 = R2 + w;
+        float* B2 = G2 + w;
+        float* dst[3] = {R, G, B};
+        float* src[3] = {R2, G2, B2};
+        for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
+            const int y = sb.y2 - 1 - r;
+            for (int k = 0; k < 3; ++k) {
+                fill(a, names[k], y, dst[k]);
+                fill(b, names[k], y, src[k]);
+            }
+            for (int i = 0; i < 3 * w; ++i) rgb[std::size_t(i)] = std::fabs(rgb[std::size_t(i)] - other[std::size_t(i)]) * gain;
+            if (look.ocio && !look.transform.isNoOp()) look.transform.apply(R, G, B, std::size_t(w));
+            auto* line = reinterpret_cast<std::uint32_t*>(bits + static_cast<std::ptrdiff_t>(r) * bytesPerLine);
+            for (int i = 0; i < w; ++i) line[i] = 0xff000000u | (quantise(R[i]) << 16) | (quantise(G[i]) << 8) | quantise(B[i]);
+        }
+    });
+    return image;
 }
 
 void ViewerWidget::accept(Result& r) {
@@ -596,6 +674,10 @@ void ViewerWidget::accept(Result& r) {
     if (!sameLook && !hasChannelsFor(channel_)) {
         rendering_ = false;
         return renderVisible();
+    }
+    if (!sameLook && linearDifference()) {
+        rendering_ = false;
+        return renderVisible();  // the difference's pixels need B's values too: render again
     }
     if (!sameLook) rebuildDisplay();
     if (!r.final) {
@@ -657,6 +739,7 @@ void ViewerWidget::schedulePrefetch(int delayMs) {
 }
 
 void ViewerWidget::startPrefetch() {
+    if (linearDifference()) return;  // prefetched frames would be A alone
     if (!prefetchEnabled_ || rendering_ || renderPending_ || prefetchInFlight_ || !node_ || !rendered_ || shown_.empty()) return;
     if (prefetchLast_ < prefetchFirst_) return;
     // The next frames without an image, from the playhead in the play direction (paused: the last
@@ -1032,6 +1115,8 @@ void ViewerWidget::paintEvent(QPaintEvent*) {
         p.setCompositionMode(QPainter::CompositionMode_Difference);
         drawLayer(p, *b_);
         p.restore();
+    } else if (withB && compare_ == Compare::DifferenceLinear) {
+        drawLayer(p, *this);  // A's image is the difference already
     } else {
         drawLayer(p, *this);
         if (withB) drawLayer(p, *b_);  // side by side
@@ -1054,6 +1139,8 @@ void ViewerWidget::paintEvent(QPaintEvent*) {
             p.drawText(QRectF(wipeX + 8, height() - 28, std::max(0.0, width() - wipeX - 8), 20), Qt::AlignLeft | Qt::AlignVCenter, "B  " + b);
         } else if (compare_ == Compare::Difference) {
             p.drawText(r, Qt::AlignBottom | Qt::AlignLeft, QString("difference  A  %1  -  B  %2").arg(a, b));
+        } else if (compare_ == Compare::DifferenceLinear) {
+            p.drawText(r, Qt::AlignBottom | Qt::AlignLeft, QString("difference, linear values  A  %1  -  B  %2").arg(a, b));
         } else if (!box_.empty() && !b_->box_.empty()) {
             p.drawText(toWidget(QPointF(box_.x1, box_.y1)) + QPointF(0, 16), "A  " + a);
             p.drawText(b_->toWidget(QPointF(b_->box_.x1, b_->box_.y1)) + QPointF(0, 16), "B  " + b);
@@ -1138,6 +1225,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
             return Q_EMIT hovered(inA ? "A  " + a : "B  " + b);
         }
         case Compare::Difference:
+        case Compare::DifferenceLinear:
             return Q_EMIT hovered("A  " + a + "\nB  " + b);
         default:
             return Q_EMIT hovered(b_->box_.contains(int(std::floor(bt.x())), int(std::floor(bt.y()))) ? "B  " + b : "A  " + a);

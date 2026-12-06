@@ -246,8 +246,10 @@ The sections below hold everything open, in no fixed order.
   difference, side by side), a region of interest (Ctrl+drag, Alt+R), the zoom readout and
   Ctrl+= / Ctrl+- steps. Done 2026-12-06: a horizontal wipe (A above, B below; "Wipe up/down"
   in the compare menu). Done 2026-12-06: B at another frame: an offset from A's frame ("B at
-  frame +N" next to the compare menu; -1 is the previous frame). Later there: an absolute frame
-  for B, difference in linear values instead of display values, several ROIs.
+  frame +N" next to the compare menu; -1 is the previous frame). Done 2026-12-06: difference of
+  the scene-linear values ("Difference (linear)"): |A - B| per pixel before the display transform,
+  so the look is applied once; the job renders B too, prefetch is off in that mode. Later there:
+  an absolute frame for B, several ROIs, B's own render skipped in that mode.
 - Done 2026-11-27: copy/cut/paste/duplicate of nodes (scene text on the system clipboard) and
   the Undo History dock. Done 2026-12-04: Edit > Paste connected (Ctrl+Shift+V) feeds the one selected node into the
   first pasted node with a free first input (one step, "Paste connected"). Later there: none.
