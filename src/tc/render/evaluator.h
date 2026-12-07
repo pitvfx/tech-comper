@@ -95,6 +95,8 @@ public:
     // Cache key root: node type + params + frame + upstream hashes.
     core::Hash nodeHash(const graph::Node& node, const graph::RenderContext& ctx) const;
 
+    // Every tile of `want` of `node` over roi is in the cache.
+    bool cached(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, const image::ChannelSet& want);
 private:
     struct InFlight;
 
@@ -121,8 +123,6 @@ private:
     // `node` sampled at step over full (on the step grid) as a view of its samples (see sampledInputViews).
     TileView stridedSamples(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& full, int step,
                          const image::ChannelSet& want);
-    // Every tile of `want` of `node` over roi is in the cache.
-    bool cached(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, const image::ChannelSet& want);
 
     // The cached tile t of each of `channels` (all channels of the node) into out[0 .. channels.size()),
     // rendering the missing ones.

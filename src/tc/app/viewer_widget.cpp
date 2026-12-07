@@ -528,7 +528,7 @@ void ViewerWidget::renderVisible(bool force) {
         QTimer::singleShot(kIndicatorMs + 10, this, [this] { update(); });
         return;
     }
-    prefetchInFlight_ = false;  // the submit below cancels it
+    prefetchInFlight_ = regionInFlight_ = false;  // the submit below cancels it
     prefetchKeys_.clear();
     const auto* viewNode = node_->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(node_) : nullptr;
     const bool coarse = !force && !playing_ && lastFullMs_ > kCoarseAfterMs && viewNode && viewNode->rendersSampled(ctx);
@@ -733,7 +733,7 @@ void ViewerWidget::setPrefetchEnabled(bool on) {
     prefetchTimer_.stop();
     if (prefetchInFlight_ && !adoptPrefetch_) {  // an adopted one is the frame on screen: let it finish
         renderer_.cancel();
-        prefetchInFlight_ = false;
+        prefetchInFlight_ = regionInFlight_ = false;
         prefetchKeys_.clear();
     }
 }
@@ -751,14 +751,17 @@ int ViewerWidget::prefetchDelay() const {
 }
 
 void ViewerWidget::schedulePrefetch(int delayMs) {
-    if (!prefetchEnabled_ || prefetchLast_ < prefetchFirst_) return;
+    if (!prefetchEnabled_ || (prefetchLast_ < prefetchFirst_ && !regionPrefetch_)) return;
     prefetchTimer_.start(delayMs);
 }
 
 void ViewerWidget::startPrefetch() {
     if (linearDifference()) return;  // prefetched frames would be A alone
     if (!prefetchEnabled_ || rendering_ || renderPending_ || prefetchInFlight_ || !node_ || !rendered_ || shown_.empty()) return;
-    if (prefetchLast_ < prefetchFirst_) return;
+    if (prefetchLast_ < prefetchFirst_) {
+        startRegionPrefetch();
+        return;
+    }
     // The next frames without an image, from the playhead in the play direction (paused: the last
     // frame change's), wrapping around the range; the view as it is now (region, step, look).
     // Light comps: several per job, rendered in parallel.
@@ -782,7 +785,10 @@ void ViewerWidget::startPrefetch() {
         if (cache_.count(key) || prefetchFailed_.count(key)) continue;
         frames.emplace_back(f, key);
     }
-    if (frames.empty()) return;
+    if (frames.empty()) {
+        startRegionPrefetch();
+        return;
+    }
     prefetchInFlight_ = true;
     prefetchKeys_.clear();
     for (const auto& fk : frames) prefetchKeys_.push_back(fk.second);
@@ -808,6 +814,59 @@ void ViewerWidget::startPrefetch() {
             QMetaObject::invokeMethod(this, [this, shared] { acceptPrefetch(*shared); }, Qt::QueuedConnection);
         });
     });
+}
+
+bool ViewerWidget::startRegionPrefetch() {
+    if (!regionPrefetch_ || playing_) return false;
+    core::Box2i region = box_;
+    if (!roi_.empty()) region = region.intersect(roi_);
+    if (region.empty() || shown_.intersect(region) == region) return false;  // all of it is on screen (so cached)
+    core::Hash key = 0;
+    try {
+        key = cacheKey(frame_, step_, region);
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (key == regionDone_ || prefetchFailed_.count(key)) return false;
+    prefetchInFlight_ = regionInFlight_ = true;
+    prefetchKeys_.clear();
+    const std::uint64_t job = ++prefetchJob_;
+    const graph::Node* node = node_;
+    const double frame = frame_;
+    const int step = step_;
+    const QString channel = look().channel;
+    render::Evaluator& evaluator = evaluator_;
+    renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
+        const graph::RenderContext ctx{frame, &cancel};
+        bool ok = true;
+        try {
+            const image::ChannelSet fetch = fetchChannels(channel, node->getChannels(ctx));
+            (void)evaluator.sampledTiles(node, ctx, region, step, fetch);  // into the tile cache; the view is dropped
+        } catch (const graph::RenderCancelled&) {
+            return;  // an interactive request took over
+        } catch (const std::exception&) {
+            ok = false;
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, job, key, ok] {
+                if (job != prefetchJob_ || !regionInFlight_) return;  // cancelled meanwhile
+                prefetchInFlight_ = regionInFlight_ = false;
+                if (!ok) {
+                    prefetchFailed_.insert(key);
+                    return;
+                }
+                regionDone_ = key;
+                ++regionsPrefetched_;
+            },
+            Qt::QueuedConnection);
+    });
+    return true;
+}
+
+void ViewerWidget::setRegionPrefetch(bool on) {
+    regionPrefetch_ = on;
+    if (on) schedulePrefetch(prefetchDelay());
 }
 
 void ViewerWidget::acceptPrefetch(Result& r) {
@@ -856,7 +915,7 @@ void ViewerWidget::stopRendering() {
     editClock_.restart();
     renderer_.stop();
     const bool wasPrefetching = prefetchInFlight_;
-    prefetchInFlight_ = false;
+    prefetchInFlight_ = regionInFlight_ = false;
     prefetchKeys_.clear();
     adoptPrefetch_ = false;
     if (wasPrefetching && !rendering_) schedulePrefetch(kPrefetchIdleMs);

@@ -57,6 +57,11 @@ class PathEditor;
 // images would be dropped by the next drag step). Any interactive render cancels it (~0.3 ms
 // measured); a request for the frame being prefetched waits for that render instead.
 //
+// Region prefetch (2026-12-07): once the frames are in (or without a range), paused and idle, it
+// renders the rest of the image (the RoD, or the region of interest) at the frame and step shown
+// into the tile cache, so a pan or a zoom back to this step views cached tiles. Once per view
+// (node key, frame, step, channels); interactive renders cancel it like any prefetch.
+//
 // It renders what's visible (zoomed out, plus a margin of a quarter of the view on each side, so
 // small pans only redraw). Zoomed out it renders every step-th pixel only (step = the largest power of two,
 // up to 64, with step image pixels per screen pixel or fewer): exact pixel values of the image,
@@ -167,6 +172,10 @@ public:
     bool prefetchRunning() const { return prefetchInFlight_; }
     // Frames prefetched into the display cache since construction (tests, benchmarks).
     int prefetchedFrames() const { return prefetched_; }
+    // Region prefetch (on by default; off for A/B benchmarks), and how many it finished.
+    void setRegionPrefetch(bool on);
+    bool regionPrefetch() const { return regionPrefetch_; }
+    int regionsPrefetched() const { return regionsPrefetched_; }
     void clearCache();
     const QString& message() const { return message_; }
     double renderMs() const { return renderMs_; }
@@ -389,6 +398,12 @@ private:
     int prefetched_ = 0;
     std::unordered_set<core::Hash> prefetchFailed_;  // keys whose render failed: not retried
     QTimer prefetchTimer_;
+    bool regionPrefetch_ = true;
+    bool regionInFlight_ = false;   // the running prefetch job is a region's
+    std::uint64_t prefetchJob_ = 0;  // region jobs, so a stale one's completion is ignored
+    core::Hash regionDone_ = 0;      // the last region prefetched (cacheKey of it)
+    int regionsPrefetched_ = 0;
+    bool startRegionPrefetch();
     QElapsedTimer renderClock_;
     bool rendered_ = false;  // shown_ / step_ are valid for the node and frame
     bool fromCache_ = false;  // image_ came from the display cache: view_ is empty

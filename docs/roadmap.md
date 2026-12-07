@@ -181,8 +181,9 @@ The sections below hold everything open, in no fixed order.
   to the JIT: flat copies plus row-table-free reads gave 0-4% on the reprojection for ~380 MB of
   copies at 720p.
 - Done 2026-11-26: prefetch of the timeline range (display images as viewed); 2026-11-29 three
-  frames per job for light comps. Later: prefetching tiles only so a pan or zoom after it is cheap too, a separate memory budget for
-  prefetched frames.
+  frames per job for light comps. Done 2026-12-07: region prefetch (idle and paused, the rest of the image at the step shown goes
+  into the tile cache: a 4K blur's pan at 1:1 9.9 -> 1.0 ms). Later: other steps (zooming in or
+  out), a separate memory budget for prefetched frames.
 - Scatter: overlap of record and replay done 2026-11-29 (with the 4K-aliasing fix). Measured 2026-11-30 (thread time per 2K render, 12 threads, summed): record 186 ms, the
   sort into bins 76, replay 366, against ~141 ms for the whole serial render. Recording with an
   empty recorder takes 61 of the 186 (the kernel and the call): the rest is writing 88-byte

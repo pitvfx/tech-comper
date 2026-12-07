@@ -319,6 +319,59 @@ TEST_CASE("Viewer prefetch: fills the range from the playhead, wraps, follows ed
     CHECK(v.cachedFrames(1, 6) == std::vector<int>{2});
 }
 
+TEST_CASE("Viewer region prefetch: idle, the rest of the image goes into the tile cache, so pans view cached tiles", "[app][viewer][prefetch]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(512ull << 20);
+    tc::render::Evaluator ev(cache);
+    ViewerWidget v(ev);
+    g.setEditGuard([&] { v.stopRendering(); });
+    v.resize(400, 200);
+    auto& e = g.create<tc::nodes::Expression>();
+    const Box2i rod{0, 0, 2000, 1000};
+    e.setFormat(rod);
+    REQUIRE(e.setSource("param float k = 1.0;\nout = vec4(float(x) * 0.0005 * k, float(y) * 0.001, 0.0, 1.0);").empty());
+    v.setNode(&e);
+    settle(v);
+    v.setView(1.0, QPointF(200, 100));  // 1:1 at the bottom-left corner: a 400x200 part shows
+    settle(v);
+    REQUIRE(v.step() == 1);
+    const auto channels = ViewerWidget::fetchChannels(ViewerWidget::kRgb, e.getChannels({1.0}));
+    CHECK(ev.cached(&e, {1.0}, v.renderedBox(), channels));
+    CHECK_FALSE(ev.cached(&e, {1.0}, rod, channels));
+    REQUIRE(until([&] { return v.regionsPrefetched() == 1; }));
+    CHECK_FALSE(v.isPrefetching());
+    CHECK(ev.cached(&e, {1.0}, rod, channels));
+    // A pan to the far corner views cached tiles: the right pixels.
+    v.setView(1.0, QPointF(1800, 900));
+    settle(v);
+    CHECK(qRed(shown(v, 1900, 950)) == srgb8(1900 * 0.0005));
+    CHECK(qGreen(shown(v, 1900, 950)) == srgb8(0.95));
+    // Once per view: nothing more until something changes; an edit prefetches the new version.
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 2 * ViewerWidget::kPrefetchIdleMs) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    CHECK(v.regionsPrefetched() == 1);
+    e.setParam("k", {0.5});
+    v.refresh();
+    settle(v);
+    REQUIRE(until([&] { return v.regionsPrefetched() == 2; }));
+    CHECK(ev.cached(&e, {1.0}, rod, channels));
+    // Zoomed out (step 2: tiles of samples) it prefetches that step's samples.
+    v.setView(0.5, QPointF(400, 200));
+    settle(v);
+    REQUIRE(v.step() == 2);
+    REQUIRE(until([&] { return v.regionsPrefetched() == 3; }));
+    // Off: nothing.
+    v.setRegionPrefetch(false);
+    e.setParam("k", {0.25});
+    v.refresh();
+    settle(v);
+    t.restart();
+    while (t.elapsed() < 2 * ViewerWidget::kPrefetchIdleMs) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    CHECK(v.regionsPrefetched() == 3);
+    CHECK_FALSE(v.isPrefetching());
+}
+
 TEST_CASE("Viewer prefetch: at once after frame changes (scrubbing, in their direction), after the idle wait after edits", "[app][viewer][prefetch]") {
     tc::graph::Graph g;
     tc::render::TileCache cache(256ull << 20);

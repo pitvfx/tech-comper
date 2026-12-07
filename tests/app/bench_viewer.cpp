@@ -128,6 +128,51 @@ TEST_CASE("Viewer: knob edit to new image, 4K fitted", "[!benchmark][app][viewer
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
+TEST_CASE("Viewer: pans after the region prefetch, 4K at 1:1", "[!benchmark][app][viewer][prefetch]") {
+    // A 9x9 blur of a cached 4K source in a 960x540 viewer at 1:1: each pan moves a view's width
+    // to pixels not shown yet. Without the region prefetch they render; with it (waited for after
+    // each edit) they view cached tiles.
+    tc::render::TileCache cache(std::size_t{4} << 30);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    auto& src = g.create<tc::nodes::Expression>();
+    src.setFormat(tc::core::Box2i{0, 0, 4096, 2160});
+    REQUIRE(src.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
+    (void)ev.view(&src, {1}, src.format());
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("input src;\nparam float gain = 1.0;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
+                        "out.rgb = s / 81.0 * gain;\n").empty());
+    REQUIRE(g.connect(e, 0, &src));
+    tc::app::ViewerWidget viewer(ev);
+    g.setEditGuard([&] { viewer.stopRendering(); });
+    viewer.resize(960, 540);
+    viewer.setNode(&e);
+    REQUIRE(viewer.waitForRender());
+    for (const bool region : {false, true}) {
+        viewer.setRegionPrefetch(region);
+        std::vector<double> pans, waits;
+        for (int round = 0; round < 5; ++round) {
+            e.setParam("gain", {1.0 + 0.01 * (round + 1) + (region ? 0.5 : 0.0)});
+            viewer.setView(1.0, QPointF(480, 270));
+            REQUIRE(viewer.waitForRender());
+            const auto w0 = std::chrono::steady_clock::now();
+            if (region) {
+                const int before = viewer.regionsPrefetched();
+                while (viewer.regionsPrefetched() == before) QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+            }
+            waits.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
+            for (int k = 1; k <= 3; ++k) {
+                const auto t0 = std::chrono::steady_clock::now();
+                viewer.setView(1.0, QPointF(480 + 960 * k, 270 + 540 * (k % 3)));
+                REQUIRE(viewer.waitForRender());
+                pans.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+        }
+        std::printf("blur9 4K 1:1 pan -> image, region prefetch %s: %6.1f ms (prefetch after the edit took %6.1f ms)\n", region ? "on " : "off",
+                    median(pans), median(waits));
+    }
+}
+
 TEST_CASE("Viewer: upstream knob edit in a chain, fitted", "[!benchmark][app][viewer]") {
     // A source (cached before timing, as a Read's frame would be) -> grade (edited) -> a node below
     // it (viewed), in a 960x540 viewer fitted: the viewed node renders sampled; the grade too when
