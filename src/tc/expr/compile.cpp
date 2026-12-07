@@ -277,7 +277,10 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         }
     p->interp = prepareInterpreter(p->function, full);
     for (const ir::Inst& I : p->function.insts)
+    {
         if (I.op == ir::Op::Splat && (I.imm & ir::kSplatDepth)) p->splatUsesDepth = true;
+        if (I.op == ir::Op::Builtin && (I.imm == int(BuiltinVar::FormatWidth) || I.imm == int(BuiltinVar::FormatHeight))) p->usesFormat = true;
+    }
     p->splatMovesPixel = ast.splatUsesOut;
 #if defined(TC_HAS_JIT)
     if (options.jit) {

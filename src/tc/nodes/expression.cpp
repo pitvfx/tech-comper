@@ -630,6 +630,11 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
     }
     // Colour functions convert through the config: another config, other pixels.
     if (program_ && program_->usesColor()) h.add(std::string_view(color::Config::current()->id()));
+    // format_width / height and cameras: the format is in the pixels.
+    if (program_ && program_->usesFormat) {
+        const core::Box2i f = getFormat(ctx);
+        h.add(f.x1).add(f.y1).add(f.x2).add(f.y2);
+    }
     // Params read at other frames: their values at every frame of the table.
     if (program_ && program_->paramFrames.used() && knobs_.size() == program_->params.size()) {
         const auto [first, last] = paramFrameRange(ctx);
@@ -658,6 +663,9 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
     exec.frame = kernelFrame(ctx);
     exec.width = rod.width();
     exec.height = rod.height();
+    const core::Box2i format = node.getFormat(ctx);
+    exec.formatWidth = format.width();
+    exec.formatHeight = format.height();
     exec.inputs = std::span<const expr::InputFrames>(inputs).first(std::min(inputs.size(), std::size_t(node.programInputs())));
     exec.uniforms = &node.uniforms_;
     if (node.program_ && (!node.program_->params.empty() || !node.program_->connected.empty())) {

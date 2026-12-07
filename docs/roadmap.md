@@ -106,7 +106,8 @@ The sections below hold everything open, in no fixed order.
   clamps (black, white, alpha on by default).
 - Done 2026-11-25: camera helpers (`param camera cam;`, `project`, `unproject`, `rotation` in
   Nuke's rotation orders, `cam@(f)`, .chan keys); `mat4` / `dmat4` and `inverse` done
-  2026-11-27. Later for cameras: project onto the format rather than the RoD (overscan), window
+  2026-11-27. Done 2026-12-07: cameras project onto the format, not the RoD (overscan
+  and tight data windows; built-ins `format_width`, `format_height`). Later for cameras: window
   translate/scale, vertical or fill film fit, lens distortion.
 - Done 2026-11-27: `write()` of every channel (`out` is the pixel a write adds, starting as the
   source pixel; `out.motion.u = ...; write(px, py);`). Later: a weight per layer (today one
@@ -187,8 +188,10 @@ The sections below hold everything open, in no fixed order.
   reads a compact bins array (8 bytes per record: 951 -> 218 ms of thread time) and replay runs
   records of one filter, precision and depth flag through one specialised loop (-8%); 12 threads
   bilinear 114-118 -> 110-115 ms, cubic 130-137 -> 126-130, the depth-tested forward warp
-  70-72 -> 66-69 (A/B). Next if it matters: smaller records (positions as float for float
-  kernels, values as float when exact, z only with depth).
+  70-72 -> 66-69 (A/B). Done 2026-12-04 (2de32d1): compact records (36 bytes: float positions,
+  up to 4 float values, the weight; writes that don't fit, with doubles, depth or more values, go
+  to a full record looked up only when needed): 2K translate bilinear, 12 threads, 1.16 -> 1.06 s
+  over five interleaved rounds.
 - SIMD (8-wide SPMD JIT): deferred; ~1.1x on read-heavy kernels. Revisit for math-heavy float
   kernels together with own vectorised math (own sin 8-wide 0.86 ns vs libm sinf 3.0 ns).
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)

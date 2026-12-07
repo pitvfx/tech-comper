@@ -379,6 +379,7 @@ private:
                 const int c = node(b == BuiltinVar::Width ? K::Width : K::Height);
                 return Rel{-1, c, c};
             }
+            if (b == BuiltinVar::FormatWidth || b == BuiltinVar::FormatHeight) return Rel{};  // not tracked
             const int z = cst(0);
             return Rel{I.imm, z, z};  // x, y, frame: the variable itself
         }

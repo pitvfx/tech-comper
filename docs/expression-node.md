@@ -146,7 +146,8 @@ The conventions are Nuke's:
   **centre is at (3.5, 5.5)**. Reads with whole numbers read exact pixels; reads with real numbers
   interpolate, and `plate(float(x) + 0.5, float(y) + 0.5)` is exactly pixel (x, y).
 - `width` and `height` are the size of the first input (or of the node's format when it has no
-  input).
+  input). `format_width` and `format_height` are the format's (the display window): different
+  from `width` and `height` when a plate has overscan or a tight data window.
 - Files on disk are stored top row first; the Read node flips them, so you never have to.
 
 The pixel inspector under the viewer shows the same coordinates you use in scripts.
@@ -626,6 +627,7 @@ and paths can (`cam@(f)` reads a camera at another frame; paths have no `@`).
 | `x`, `y` | int | the pixel being computed |
 | `frame` | int | the frame being rendered (rounded) |
 | `width`, `height` | int | the first input's size, or the format's |
+| `format_width`, `format_height` | int | the format's size (the display window), what cameras project onto |
 | `in` | vec4 | the first input at (x, y) |
 | `out` | pixel | the output ([section 7](#7-output-writing-pixels)) |
 | `pi` | - | in knob expressions only; in scripts write `3.14159265358979` |
@@ -818,9 +820,10 @@ one more).
 
 - The camera looks down -Z with y up. Rotation order `zxy` rotates about z first, then x,
   then y.
-- The aperture spans the image width (`width`: the first input's, or the format's), with
-  square pixels; there's no vertical aperture or film-fit choice yet. For overscan plates, that
-  width is the overscan's.
+- The aperture spans the format's width (`format_width`: the display window, not the
+  overscan), with square pixels, and the camera's centre is the format's; there's no vertical
+  aperture or film-fit choice yet. Plates with overscan or a tight data window project like the
+  full frame.
 - Depth is the distance along the view axis (not Nuke's 1/z).
 - `project` returns pixel positions with centres at i + 0.5, so `plate(p.x, p.y)` reads exactly
   where the point lands.

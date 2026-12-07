@@ -90,6 +90,8 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.paths = ctx.paths.empty() ? nullptr : ctx.paths.data();
     a.width = ctx.width;
     a.height = ctx.height;
+    a.formatWidth = ctx.formatWidth > 0 ? ctx.formatWidth : ctx.width;
+    a.formatHeight = ctx.formatHeight > 0 ? ctx.formatHeight : ctx.height;
     if (out) {
         const core::Box2i& ob = out->bounds();
         outPlanes_.assign(outputs.size(), nullptr);

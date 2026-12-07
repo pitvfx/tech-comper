@@ -113,6 +113,9 @@ struct Program {
     // A CIE shorthand reads the working space's XYZ matrix (ExecContext::colorMatrix).
     bool usesColorMatrix = false;
     bool usesColor() const { return usesColorMatrix || !colorSites.empty(); }
+    // The kernel reads format_width / format_height (directly, or through project / unproject):
+    // the host hashes its format, which otherwise doesn't change pixels.
+    bool usesFormat = false;
     InterpCode interp;
     std::shared_ptr<const JitKernel> jit;  // null without the JIT (or if it failed: then a warning says so)
     // A scatter that uses `out` (Ast::splatUsesOut): its writes also add the source's other
