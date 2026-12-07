@@ -231,8 +231,9 @@ The sections below hold everything open, in no fixed order.
   references from outside the file (`--node`).
 - Done 2026-11-26: Python bindings (`tech_comper`, nanobind). Done 2026-11-27: Python inside
   the app (Script Editor dock, Script > Run file, startup script, tc.app); long scripts keep
-  the app responsive with a Cancel bar, and tc.app.add_menu registers menu entries. Later
-  there: completion in the Script Editor (renders cancel from the bar since 2026-11-29). Done
+  the app responsive with a Cancel bar, and tc.app.add_menu registers menu entries. Done 2026-12-07:
+  completion in the Script Editor (rlcompleter over the scripts' namespace, plus the text's names;
+  renders cancel from the bar since 2026-11-29). Done
   2026-12-07: `Graph.on_event(fn)` calls fn(event, node) for added, removed, changed, connection
   and moved nodes (a Subscription with cancel(); the graph stays alive while one is active, so
   cancel what you no longer need). Done 2026-12-07: an 'about_to_change' event before each change.

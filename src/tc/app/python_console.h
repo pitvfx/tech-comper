@@ -1,12 +1,16 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <atomic>
 #include <functional>
 #include <QWidget>
 
-class QPlainTextEdit;
+#include <QPlainTextEdit>
+
+class QCompleter;
 class QPushButton;
+class QStringListModel;
 
 namespace tc::python {
 class App;
@@ -39,6 +43,34 @@ public:
     static bool call(const std::function<bool()>& body, python::App* app, const Control* control = nullptr);
     // The interpreter's version ("3.12.2"), or empty without Python.
     static QString version();
+    // Completions of `text` (a name or a dotted expression, "tc.app.gr") against the scripts'
+    // namespace, through Python's rlcompleter (properties aren't evaluated): the full dotted
+    // names, without the "(" it adds to callables. Empty while a script runs, or without Python.
+    static QStringList completions(const QString& text);
+};
+
+// The Script Editor's input: Python, with Ctrl+Enter (runRequested), Tab as four spaces, and
+// completion of names (2+ characters, after '.', or Ctrl+Space) from the scripts' namespace and
+// the text's own identifiers.
+class PythonInput final : public QPlainTextEdit {
+    Q_OBJECT
+public:
+    explicit PythonInput(QWidget* parent = nullptr);
+    QCompleter* completer() const { return completer_; }
+    // The dotted expression before the cursor ("tc.app.gr"), or empty.
+    QString expressionBeforeCursor() const;
+
+Q_SIGNALS:
+    void runRequested();
+
+protected:
+    void keyPressEvent(QKeyEvent* e) override;
+
+private:
+    void updateCompleter(bool force);
+    void insertCompletion(const QString& name);
+    QCompleter* completer_;
+    QStringListModel* model_;
 };
 
 // The Script Editor: the output (code run, printed text, errors in red) above an input editor
@@ -49,7 +81,7 @@ class ScriptEditorPanel final : public QWidget {
 public:
     explicit ScriptEditorPanel(QWidget* parent = nullptr);
 
-    QPlainTextEdit* input() const { return input_; }
+    PythonInput* input() const { return input_; }
     QPlainTextEdit* output() const { return output_; }
     // Text printed by scripts (stdout, or stderr in red); the code run, in grey.
     void append(const QString& text, bool error);
@@ -60,12 +92,9 @@ public:
 Q_SIGNALS:
     void runRequested(const QString& code);
 
-protected:
-    bool eventFilter(QObject* watched, QEvent* event) override;
-
 private:
     QPlainTextEdit* output_;
-    QPlainTextEdit* input_;
+    PythonInput* input_;
 };
 
 }  // namespace tc::app

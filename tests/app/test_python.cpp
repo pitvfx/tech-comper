@@ -1,6 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <QAbstractItemView>
+#include <QCompleter>
 #include <QCoreApplication>
+#include <QKeyEvent>
 #include <QPlainTextEdit>
 #include <QSettings>
 
@@ -235,4 +238,73 @@ TEST_CASE("Python in the app: tc.app.add_menu entries run as one undo step each;
     found = false;
     for (QAction* a : w.menuBar()->actions()) found = found || a->text() == "Tools";
     CHECK_FALSE(found);  // made for script entries: gone when empty
+}
+
+TEST_CASE("Python in the app: the Script Editor completes names from the namespace and the text", "[app][python]") {
+    if (!PythonRuntime::available()) return;
+    MainWindow w;
+    REQUIRE(w.runScript("import tech_comper as tc\nmy_long_name = 3\n"));
+    // The runtime: rlcompleter over __main__, "(" dropped, properties not evaluated.
+    const QStringList app = PythonRuntime::completions("tc.app.gr");
+    CHECK(app.contains("tc.app.graph"));
+    CHECK(PythonRuntime::completions("my_lo") == QStringList{"my_long_name"});
+    CHECK(PythonRuntime::completions("nothing_like_this.x").isEmpty());
+
+    tc::app::PythonInput* in = w.scriptEditor()->input();
+    auto key = [&](int k, Qt::KeyboardModifiers m = Qt::NoModifier, const QString& text = {}) {
+        QKeyEvent e(QEvent::KeyPress, k, m, text);
+        QCoreApplication::sendEvent(in, &e);
+    };
+    auto type = [&](const QString& s) {
+        for (QChar c : s) {
+            if (c == '\n') key(Qt::Key_Return, Qt::NoModifier, "\r");
+            else key(0, Qt::NoModifier, QString(c));
+        }
+    };
+    QAbstractItemView* popup = in->completer()->popup();
+    in->setPlainText("unrun_variable = 1\n");
+    in->moveCursor(QTextCursor::End);
+    // Two characters of a name: the namespace's and the text's names.
+    type("my");
+    REQUIRE(popup->isVisible());
+    CHECK(in->completer()->currentCompletion() == "my_long_name");
+    key(Qt::Key_Return);
+    CHECK_FALSE(popup->isVisible());
+    CHECK(in->toPlainText().endsWith("my_long_name"));
+    type("\n");
+    type("unr");
+    REQUIRE(popup->isVisible());
+    CHECK(in->completer()->currentCompletion() == "unrun_variable");
+    key(Qt::Key_Escape);
+    CHECK_FALSE(popup->isVisible());
+    CHECK(in->toPlainText().endsWith("unr"));
+    // After a '.': the object's attributes; Tab inserts the rest.
+    type("\ntc.app.");
+    REQUIRE(popup->isVisible());
+    QStringList shown;
+    for (int r = 0; r < in->completer()->completionCount(); ++r) {
+        in->completer()->setCurrentRow(r);
+        shown << in->completer()->currentCompletion();
+    }
+    CHECK(shown.contains("graph"));
+    CHECK(shown.contains("add_menu"));
+    CHECK_FALSE(shown.contains("_write"));  // private names only after '_'
+    type("vi");
+    REQUIRE(popup->isVisible());
+    CHECK(in->completer()->currentCompletion() == "view");
+    key(Qt::Key_Tab);
+    CHECK(in->toPlainText().endsWith("tc.app.view"));
+    // No completion after a call or a number; Ctrl+Space forces one for a single character.
+    type("\nf().gr");
+    CHECK_FALSE(popup->isVisible());
+    type("\n3.5");
+    CHECK_FALSE(popup->isVisible());
+    type("\nt");
+    CHECK_FALSE(popup->isVisible());
+    key(Qt::Key_Space, Qt::ControlModifier);
+    CHECK(popup->isVisible());
+    key(Qt::Key_Escape);
+    // Tab without the popup: four spaces; Ctrl+Enter runs (the panel's runRequested).
+    key(Qt::Key_Tab);
+    CHECK(in->toPlainText().endsWith("t    "));
 }
