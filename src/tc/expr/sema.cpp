@@ -1159,6 +1159,19 @@ private:
             e->type = Type::intType();
             return;
         }
+        // An array's length (a parameter or a uniform array, or an array parameter): a constant.
+        if (obj->kind == ExprKind::Name && findLocal(obj->name) < 0 && e->name == "length") {
+            int length = 0;
+            if (const int k = arrayParamIndex(obj->name); k >= 0) length = func_->params[static_cast<std::size_t>(k)].arrayLength;
+            else if (const int u = findUniform(obj->name); u >= 0) length = host_.uniforms[static_cast<std::size_t>(u)].arrayLength;
+            if (length > 0) {
+                e->kind = ExprKind::IntLit;
+                e->intValue = length;
+                e->operands.clear();
+                e->type = Type::intType();
+                return;
+            }
+        }
         if (obj->kind == ExprKind::Name) {
             if (const int param = pathParam(obj->name); param >= 0) {
                 if (e->name != "shapes") {
