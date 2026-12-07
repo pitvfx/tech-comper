@@ -217,9 +217,11 @@ The sections below hold everything open, in no fixed order.
   2026-12-07: `Graph.on_event(fn)` calls fn(event, node) for added, removed, changed, connection
   and moved nodes (a Subscription with cancel(); the graph stays alive while one is active, so
   cancel what you no longer need). Done 2026-12-07: an 'about_to_change' event before each change.
-  Later there: knob callbacks. Done 2026-12-04: type
+  Done 2026-12-07: `Expression.on_param(name, fn)` calls fn(node, name) when that param's settings
+  change (value, keys or expression, from the UI, a script, undo or a load: compared with a snapshot
+  of the param's scene JSON, so no change to the graph's events). Done 2026-12-04: type
   stubs (`tech_comper/*.pyi`, from `nanobind_add_stub` in the build: `tech_comper_stub`; tests check
-  they name every public name). Later: wheels/packaging, knob callbacks or custom nodes written in
+  they name every public name). Later: wheels/packaging, or custom nodes written in
   Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
   Done 2026-11-26: a baked 129^3 LUT for heavy display transforms (ACES 1.0 SDR at 960x540:
