@@ -171,7 +171,7 @@ constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t accum = 152, weightAcc = 160, passPlanes = 168, numPass = 180, passStride = 184, passX1 = 304, passY1 = 308;
 constexpr int64_t accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
 constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248, windowPlanes = 256, windowStride = 264, windowBox = 272;
-constexpr int64_t colorProcs = 280, colorApply = 288;
+constexpr int64_t colorProcs = 280, colorApply = 288, formatWidth = 328, formatHeight = 332;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
 constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
@@ -360,6 +360,8 @@ private:
         frame_ = field(i32, args_, off::frame);
         width_ = field(i32, args_, off::width);
         height_ = field(i32, args_, off::height);
+        formatWidth_ = field(i32, args_, off::formatWidth);
+        formatHeight_ = field(i32, args_, off::formatHeight);
         // Output planes: one pointer per channel the kernel writes (KernelCall guarantees each).
         {
             llvm::Value* table = field(bytePtr, args_, off::out);
@@ -470,6 +472,8 @@ private:
             case BuiltinVar::Frame: return {frame_};
             case BuiltinVar::Width: return {width_};
             case BuiltinVar::Height: return {height_};
+            case BuiltinVar::FormatWidth: return {formatWidth_};
+            case BuiltinVar::FormatHeight: return {formatHeight_};
             }
             return {x_};
         case Op::Uniform: return uniform(I);
@@ -2206,7 +2210,7 @@ private:
     llvm::PHINode *x_ = nullptr, *y_ = nullptr, *col_ = nullptr;
     llvm::Value* rowOff_ = nullptr;
     llvm::Value* step_ = nullptr;
-    llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *outStride_, *outX1_, *outY1_, *channels_, *rowTables_;
+    llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *formatWidth_, *formatHeight_, *outStride_, *outX1_, *outY1_, *channels_, *rowTables_;
     std::vector<llvm::Value*> out_;
     std::vector<llvm::Value*> accum_;  // per output channel: its accumulator plane
     llvm::Value *accArr_ = nullptr, *weightAcc_ = nullptr, *passPlanes_ = nullptr, *numPass_ = nullptr, *passStride_ = nullptr;

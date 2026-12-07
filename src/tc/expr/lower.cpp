@@ -781,11 +781,12 @@ private:
     // ---- cameras (camera.h): plain arithmetic, in the order written in camera.h ----------------
 
     ValueId part(ValueId v, int i, SourceLoc loc) { return emit(Op::Extract, f_[v].type.element(), {v}, loc, packSwizzle({i})); }
-    // width / height as doubles, and 0.5.
+    // The format's width / height as doubles: cameras project onto the format (the display
+    // window), so overscan and tight data windows don't move the image (2026-12-07; was the RoD).
     std::pair<ValueId, ValueId> imageSize(SourceLoc loc) {
         const Type d = Type::doubleType();
-        const ValueId w = emit(Op::Convert, d, {entryValue(Op::Builtin, Type::intType(), int(BuiltinVar::Width))}, loc);
-        const ValueId h = emit(Op::Convert, d, {entryValue(Op::Builtin, Type::intType(), int(BuiltinVar::Height))}, loc);
+        const ValueId w = emit(Op::Convert, d, {entryValue(Op::Builtin, Type::intType(), int(BuiltinVar::FormatWidth))}, loc);
+        const ValueId h = emit(Op::Convert, d, {entryValue(Op::Builtin, Type::intType(), int(BuiltinVar::FormatHeight))}, loc);
         return {w, h};
     }
     // k = focal * width / haperture: pixels per unit at depth 1.

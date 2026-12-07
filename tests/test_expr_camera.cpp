@@ -13,6 +13,8 @@
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
 
+#include "fixtures/constant.h"
+
 using namespace tc::expr;
 using tc::core::Box2i;
 using tc::graph::Interp;
@@ -223,4 +225,31 @@ TEST_CASE("Camera params: knob, defaults, recompiles and messages", "[expr][came
     CHECK(firstError("param float camera;") == "'camera' is a type; pick another name");
     // .xyz swizzles still work: orders are names, not members.
     CHECK(firstError("vec4 v = vec4(1.0); vec3 w = v.xyz; out = v;").empty());
+}
+
+TEST_CASE("Cameras project onto the format, not the RoD: overscan and tight data windows", "[expr][camera]") {
+    // A plate whose data window overscans its 64x32 format by 8 / 4 pixels, then one cropped to a
+    // tight box inside it: the camera's centre stays at the format's (32, 16) and k = 50 * 64 / 25.
+    tc::graph::Graph g;
+    auto& plate = g.create<tc::fixtures::Constant>(Box2i{-8, -4, 72, 36}, std::array<float, 4>{0.f, 0.f, 0.f, 1.f});
+    plate.setDisplay(Box2i{0, 0, 64, 32});
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setClampAlpha(false);
+    const auto& d = e.setSource("input plate;\nparam camera cam;\ndvec3 p = project(cam, dvec3(1.0, -0.5, 0.0));\n"
+                                "out = vec4(float(p.x), float(p.y), float(format_width), float(width));");
+    REQUIRE_FALSE(d.hasErrors());
+    if (kJitAvailable) e.setBackend(GENERATE(Backend::Interpreter, Backend::Jit));
+    g.connect(e, 0, &plate);
+    e.setParam("cam", {0, 0, 10, 0, 0, 0, 50, 25, 4});
+    tc::render::TileCache cache{64ull << 20};
+    tc::render::Evaluator ev{cache};
+    auto at = [&](const char* ch) { return ev.sample(e, RenderContext{1.0}, 3, 3, ch); };
+    CHECK(at("rgba.red") == Catch::Approx(1.0 * 128 / 10 + 32));
+    CHECK(at("rgba.green") == Catch::Approx(-0.5 * 128 / 10 + 16));
+    CHECK(at("rgba.blue") == 64.0f);   // format_width
+    CHECK(at("rgba.alpha") == 80.0f);  // width: the RoD's
+    // Another format is another image (the format is hashed when the script reads it).
+    plate.setDisplay(Box2i{0, 0, 128, 32});
+    CHECK(at("rgba.red") == Catch::Approx(1.0 * 256 / 10 + 64));
+    CHECK(at("rgba.blue") == 128.0f);
 }

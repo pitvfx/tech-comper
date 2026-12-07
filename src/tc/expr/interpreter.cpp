@@ -458,6 +458,8 @@ private:
             case BuiltinVar::Frame: d->i = a_.frame; return;
             case BuiltinVar::Width: d->i = a_.width; return;
             case BuiltinVar::Height: d->i = a_.height; return;
+            case BuiltinVar::FormatWidth: d->i = a_.formatWidth; return;
+            case BuiltinVar::FormatHeight: d->i = a_.formatHeight; return;
             }
             return;
         case Op::Uniform: {

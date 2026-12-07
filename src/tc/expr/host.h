@@ -42,8 +42,10 @@ struct HostInterface {
 };
 
 // Read-only int values every pixel sees.
-enum class BuiltinVar { X, Y, Frame, Width, Height };
-inline constexpr std::string_view kBuiltinVarNames[] = {"x", "y", "frame", "width", "height"};
+// format_width / format_height (2026-12-07): the node's format (display window), which cameras
+// project onto; width / height are the first input's RoD (or the format without one).
+enum class BuiltinVar { X, Y, Frame, Width, Height, FormatWidth, FormatHeight };
+inline constexpr std::string_view kBuiltinVarNames[] = {"x", "y", "frame", "width", "height", "format_width", "format_height"};
 
 enum class BuiltinFn {
     Sin, Cos, Tan, Sqrt, Exp, Log, Floor, Ceil, Abs, Fract, Sign,  // componentwise, one argument

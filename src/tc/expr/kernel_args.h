@@ -30,6 +30,7 @@ struct ExecContext {
     int frame = 0;  // the frame being rendered (the `frame` built-in)
     int width = 0;  // `width`, `height` built-ins
     int height = 0;
+    int formatWidth = 0, formatHeight = 0;  // `format_width`, `format_height` (0: width, height)
     std::span<const InputFrames> inputs;  // one per input
     const UniformValues* uniforms = nullptr;
     // Colour functions (KernelArgs::colorProcs, colorApply, colorMatrix): set by the host.
@@ -138,6 +139,7 @@ struct KernelArgs {
     std::int32_t passX1 = 0, passY1 = 0;  // see passPlanes
     void (*colorApplyRows)(const void* proc, float* r, float* g, float* b, std::int64_t n) = nullptr;  // see ExecContext
     const void* const* paths = nullptr;  // see ExecContext::paths
+    std::int32_t formatWidth = 0, formatHeight = 0;  // `format_width`, `format_height` (never 0: width, height then)
 };
 
 // At most this many channels per write (value and pass channels together).
@@ -286,7 +288,8 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) ==
               offsetof(KernelArgs, windowPlanes) == 256 && offsetof(KernelArgs, windowStride) == 264 &&
               offsetof(KernelArgs, windowBox) == 272 && offsetof(KernelArgs, colorProcs) == 280 &&
               offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && offsetof(KernelArgs, passX1) == 304 &&
-              offsetof(KernelArgs, colorApplyRows) == 312 && offsetof(KernelArgs, paths) == 320 && sizeof(KernelArgs) == 328);
+              offsetof(KernelArgs, colorApplyRows) == 312 && offsetof(KernelArgs, paths) == 320 &&
+              offsetof(KernelArgs, formatWidth) == 328 && offsetof(KernelArgs, formatHeight) == 332 && sizeof(KernelArgs) == 336);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr
