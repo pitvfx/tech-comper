@@ -400,13 +400,19 @@ out = vec4(closer(h, g).p, 1.0);
 ```
 
 - Declare a struct at the top level, before its uses. Fields are values (scalars, vectors,
-  matrices); arrays and structs as fields aren't supported yet.
-- `Hit(...)` takes every field in order, converted like assignments.
+  matrices) or earlier structs (`struct Seg { Hit a; Hit b; };`, then `s.a.p.x`); array fields
+  aren't supported yet.
+- `Hit(...)` takes every field in order, converted like assignments (a struct field takes a
+  struct: `Seg(Hit(...), h)`).
 - Struct values are copies: assigning, passing (`in`) and returning copy every field. `out` and
   `inout` struct parameters work as for other types.
 - `?:` picks between two values of the same struct. There is no arithmetic or comparison on
-  whole structs, and no arrays of structs yet.
-- They cost nothing at run time: each field is its own variable.
+  whole structs.
+- Arrays of structs work like other local arrays: `Hit hits[4];` (every field 0),
+  `Hit hits[] = {Hit(...), Hit(...)};`, `hits[i].d += 1.0;`, `hits[i] = h;`, elements as `out`
+  arguments, and `float nearest(Hit hs[4])` parameters.
+- They cost nothing at run time: each field is its own variable (an array of structs is an
+  array per field).
 
 ---
 

@@ -172,7 +172,8 @@ struct FuncDecl {
 };
 
 // `struct Hit { vec3 p; float d; };` at the top level, before its uses: a value of several named
-// fields (no arrays or structs as fields yet). Hit(p, d) constructs one (every field, in order).
+// fields (a field may be an earlier struct; no array fields yet). Hit(p, d) constructs one (every
+// field, in order).
 struct StructDecl {
     std::string_view name;
     SourceLoc loc, nameLoc;
@@ -276,6 +277,28 @@ struct Ast {
     std::vector<std::string> structNames() const {
         std::vector<std::string> n;
         for (const StructDecl& d : structs) n.emplace_back(d.name);
+        return n;
+    }
+    // A struct value is its leaves, the non-struct values of its fields, depth first (a struct
+    // field's own leaves in place). A struct variable is a variable per leaf, consecutive.
+    void structLeaves(Type t, std::vector<Type>& out) const {
+        if (!t.isStruct()) {
+            out.push_back(t);
+            return;
+        }
+        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields) structLeaves(f.type, out);
+    }
+    int leafCount(Type t) const {
+        if (!t.isStruct()) return 1;
+        int n = 0;
+        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields) n += leafCount(f.type);
+        return n;
+    }
+    // The first leaf of field k of struct t, counted from the struct's first.
+    int fieldOffset(Type t, int k) const {
+        int n = 0;
+        const auto& fields = structs[static_cast<std::size_t>(t.structIndex())].fields;
+        for (int i = 0; i < k; ++i) n += leafCount(fields[static_cast<std::size_t>(i)].type);
         return n;
     }
     std::deque<Expr> exprs;  // deque: stable addresses

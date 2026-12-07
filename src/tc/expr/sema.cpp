@@ -199,7 +199,7 @@ private:
     int newVar(Type t) {
         const int id = static_cast<int>(ast_.varTypes.size());
         if (t.isStruct()) {
-            for (const StructDecl::Field& f : structOf(t).fields) ast_.varTypes.push_back(f.type);
+            ast_.structLeaves(t, ast_.varTypes);
             structVars_[id] = t;
         } else {
             ast_.varTypes.push_back(t);
@@ -228,7 +228,8 @@ private:
             if (!clash.empty()) d_.error(d.nameLoc, quoted(d.name) + " is " + clash + "; pick another name");
             for (std::size_t k = 0; k < d.fields.size(); ++k) {
                 const StructDecl::Field& f = d.fields[k];
-                if (f.type.isStruct()) d_.error(f.loc, "a struct field can't be a struct yet (" + quoted(f.name) + " in " + quoted(d.name) + ")");
+                if (f.type.isStruct() && f.type.structIndex() >= static_cast<int>(i))  // only earlier structs: no cycles
+                    d_.error(f.loc, "a struct can't contain itself (" + quoted(f.name) + " in " + quoted(d.name) + ")");
                 for (std::size_t j = 0; j < k; ++j)
                     if (d.fields[j].name == f.name) {
                         d_.error(f.loc, quoted(d.name) + " already has a field " + quoted(f.name));
@@ -282,7 +283,7 @@ private:
         if (obj->kind == ExprKind::Name && obj->ref == NameRef::Local) {
             e->kind = ExprKind::Name;
             e->ref = NameRef::Local;
-            e->refIndex = obj->refIndex + k;
+            e->refIndex = obj->refIndex + ast_.fieldOffset(obj->type, k);
             e->operands.clear();
             e->type = ft;
             return;
@@ -506,9 +507,7 @@ private:
         } else if (scopes_.back().count(s->name)) {
             d_.error(s->nameLoc, quoted(s->name) + " is already declared here");
         }
-        if (s->arrayLength != 0 && t.isStruct()) d_.error(s->nameLoc, "an array of structs isn't supported yet");
-        if (s->arrayLength != 0 && t.isStruct()) t = kError;
-        s->varId = newVar(t);  // an array: the element's type (lowering gives it storage); a struct: its fields
+        s->varId = newVar(t);  // an array: the element's type (lowering gives it storage, an array per leaf of a struct); a struct: its leaves
         if (s->arrayLength > 0) localArrays_[s->varId] = s->arrayLength;
         scopes_.back()[s->name] = s->varId;
     }
@@ -786,18 +785,22 @@ private:
             d_.error(e->loc, "can't assign to " + quoted(e->operands[0]->name) + "[...]: it's an array parameter (read-only)");
             return false;
         }
-        if (base->kind == ExprKind::Index && base->operands[0]->kind == ExprKind::Name && localArray(base->operands[0]->name).second > 0) {
-            expr(e);  // an element of a local array, or one component of one
+        const Expr* elem = base;  // hs[i].p.x: the element under struct fields
+        while (elem->kind == ExprKind::Member) elem = elem->operands[0];
+        if (elem->kind == ExprKind::Index && elem->operands[0]->kind == ExprKind::Name && localArray(elem->operands[0]->name).second > 0) {
+            expr(e);  // an element of a local array, a struct field of one, or one component of those
             if (isError(e->type)) return false;
-            if (e->kind == ExprKind::Member && e->components.size() != 1) {
+            if (e->kind == ExprKind::Member && e->ref != NameRef::StructField &&
+                (e->components.size() != 1 || (e->operands[0]->kind == ExprKind::Member && e->operands[0]->ref != NameRef::StructField))) {
                 d_.error(e->loc, "assign one component at a time, e.g. 'v[i].x = ...;'");
                 return false;
             }
             return true;
         }
-        if (base->kind == ExprKind::Member && base->operands[0]->kind == ExprKind::Name && findLocal(base->operands[0]->name) >= 0 &&
-            varType(findLocal(base->operands[0]->name)).isStruct()) {
-            expr(e);  // h.p.x: one component of a struct variable's field (h.p becomes the field's variable)
+        const Expr* root = base;
+        while (root->kind == ExprKind::Member) root = root->operands[0];
+        if (base->kind == ExprKind::Member && root->kind == ExprKind::Name && findLocal(root->name) >= 0 && varType(findLocal(root->name)).isStruct()) {
+            expr(e);  // h.p.x, o.a.p.x: one component of a struct variable's field (h.p becomes the field's variable)
             if (isError(e->type)) return false;
             if (e->kind == ExprKind::Member && e->components.size() != 1) {
                 d_.error(e->loc, "assign one component at a time, e.g. 'v.x = ...;'");
@@ -1172,7 +1175,7 @@ private:
         expr(e->operands[1]);
         if (base->kind == ExprKind::Name) {
             if (const auto [id, length] = localArray(base->name); length > 0) {  // a local array's element
-                const Type t = ast_.varTypes[static_cast<std::size_t>(id)];
+                const Type t = varType(id);
                 base->ref = NameRef::Local;
                 base->refIndex = id;
                 base->type = t;
@@ -2465,7 +2468,7 @@ private:
             if (const auto [id, length] = localArray(a->name); length > 0) {  // a local array (read through its variables)
                 a->ref = NameRef::Local;
                 a->refIndex = id;
-                a->type = ast_.varTypes[static_cast<std::size_t>(id)];
+                a->type = varType(id);
                 a->arrayLength = length;
                 return;
             }
@@ -2584,8 +2587,11 @@ private:
             // out / inout: something the call can write back to, of exactly the parameter's type.
             const Expr* a = e->operands[i];
             const char* mode = f.params[i].mode == FuncDecl::Mode::Out ? "an out" : "an inout";
-            auto element = [](const Expr* x) { return x->kind == ExprKind::Index && x->ref == NameRef::Local && x->arrayLength > 0; };
-            const bool component = a->kind == ExprKind::Member && a->components.size() == 1 &&
+            auto element = [](const Expr* x) {  // a local array's element, or a struct field of one (hs[i].p)
+                while (x->kind == ExprKind::Member && x->ref == NameRef::StructField) x = x->operands[0];
+                return x->kind == ExprKind::Index && x->ref == NameRef::Local && x->arrayLength > 0;
+            };
+            const bool component = a->kind == ExprKind::Member && a->ref != NameRef::StructField && a->components.size() == 1 &&
                                    ((a->operands[0]->kind == ExprKind::Name && a->operands[0]->ref == NameRef::Local) || element(a->operands[0]));
             const bool local = (a->kind == ExprKind::Name && a->ref == NameRef::Local) || element(a);
             bool output = a->kind == ExprKind::Output && !func_;

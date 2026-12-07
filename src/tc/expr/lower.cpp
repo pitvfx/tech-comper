@@ -334,44 +334,108 @@ private:
 
     // ---- structs: a value per field (sema made a struct variable's fields consecutive variables) --
 
-    const StructDecl& structOf(Type t) const { return ast_.structs[static_cast<std::size_t>(t.structIndex())]; }
     std::vector<ValueId> readStruct(int var, Type t) {
         std::vector<ValueId> v;
-        for (std::size_t k = 0; k < structOf(t).fields.size(); ++k) v.push_back(readVar(var + static_cast<int>(k), cur_));
+        for (int k = 0; k < ast_.leafCount(t); ++k) v.push_back(readVar(var + k, cur_));
         return v;
     }
     void writeStruct(int var, const std::vector<ValueId>& v) {
         for (std::size_t k = 0; k < v.size(); ++k) writeVar(var + static_cast<int>(k), cur_, v[k]);
     }
     std::vector<ValueId> zeroStruct(Type t) {
+        std::vector<Type> leaves;
+        ast_.structLeaves(t, leaves);
         std::vector<ValueId> v;
-        for (const StructDecl::Field& f : structOf(t).fields) v.push_back(constZero(f.type));
+        for (Type l : leaves) v.push_back(constZero(l));
         return v;
     }
-    // A struct-typed expression's fields: a variable, Hit(...), ?: (a select per field) or a
-    // function's result.
+    // A struct-typed expression's leaves (Ast::structLeaves): a variable, Hit(...), ?: (a select
+    // per leaf), a function's result, or a struct field of another struct value.
     std::vector<ValueId> exprStruct(const Expr* e) {
         switch (e->kind) {
         case ExprKind::Name: return readStruct(e->refIndex, e->type);
         case ExprKind::Construct: {
             std::vector<ValueId> v;
-            for (const Expr* a : e->operands) v.push_back(expr(a));
+            for (const Expr* a : e->operands) {
+                if (!a->type.isStruct()) {
+                    v.push_back(expr(a));
+                    continue;
+                }
+                const std::vector<ValueId> f = exprStruct(a);
+                v.insert(v.end(), f.begin(), f.end());
+            }
             return v;
         }
         case ExprKind::Ternary: {
             const ValueId c = expr(e->operands[0]);
             const std::vector<ValueId> a = exprStruct(e->operands[1]), b = exprStruct(e->operands[2]);
+            std::vector<Type> leaves;
+            ast_.structLeaves(e->type, leaves);
             std::vector<ValueId> v;
-            const auto& fields = structOf(e->type).fields;
-            for (std::size_t k = 0; k < a.size(); ++k) v.push_back(emit(Op::Select, fields[k].type, {c, a[k], b[k]}, e->loc));
+            for (std::size_t k = 0; k < a.size(); ++k) v.push_back(emit(Op::Select, leaves[k], {c, a[k], b[k]}, e->loc));
             return v;
         }
         case ExprKind::Call: {
             (void)expr(e);  // inlined: the result is in the function's return variables
             return readStruct(ast_.functions[static_cast<std::size_t>(e->refIndex)].returnVar, e->type);
         }
+        case ExprKind::Index: {  // an element of an array of structs: an array per leaf
+            const ValueId idx = expr(e->operands[1]);
+            const int var = elementVar(e);
+            std::vector<Type> leaves;
+            ast_.structLeaves(e->type, leaves);
+            std::vector<ValueId> v;
+            for (std::size_t k = 0; k < leaves.size(); ++k) v.push_back(readElement(var + static_cast<int>(k), idx, leaves[k], e->loc));
+            return v;
+        }
+        case ExprKind::Member: {  // a struct field of a struct value that isn't a variable
+            const std::vector<ValueId> all = exprStruct(e->operands[0]);
+            const auto first = all.begin() + ast_.fieldOffset(e->operands[0]->type, e->refIndex);
+            return std::vector<ValueId>(first, first + ast_.leafCount(e->type));
+        }
         default: throw std::logic_error("lower: a struct value of an unexpected kind");
         }
+    }
+
+    // The local array variable an element (Index) reads: its own, or the one an array parameter's
+    // call passed.
+    int elementVar(const Expr* e) const {
+        if (e->ref == NameRef::Local) return e->refIndex;
+        if (e->ref == NameRef::ArrayParam) {
+            const ArrayAlias a = arrayAliases_.back()[static_cast<std::size_t>(e->refIndex)];
+            if (a.localLength > 0) return a.id;
+        }
+        throw std::logic_error("lower: a struct element of something that isn't a local array");
+    }
+    // An lvalue under a local array's element: hs[i], hs[i].p, hs[i].p.x. The element (null if it
+    // isn't one), the target's first leaf counted from the element's, its type, and a component.
+    struct ElementTarget {
+        const Expr* element = nullptr;
+        int offset = 0;
+        int component = -1;
+        Type type;
+    };
+    ElementTarget elementTarget(const Expr* t) const {
+        ElementTarget r;
+        if (t->kind == ExprKind::Member && t->ref != NameRef::StructField) {
+            r.component = t->components[0];
+            t = t->operands[0];
+        }
+        r.type = t->type;
+        for (; t->kind == ExprKind::Member && t->ref == NameRef::StructField; t = t->operands[0])
+            r.offset += ast_.fieldOffset(t->operands[0]->type, t->refIndex);
+        if (t->kind == ExprKind::Index) r.element = t;
+        return r;
+    }
+    // A struct-typed target gets the leaves v: a struct variable, or (a struct field of) an element.
+    void assignStruct(const Expr* t, const std::vector<ValueId>& v, SourceLoc loc, ValueId index = kNone) {
+        if (t->kind == ExprKind::Name) return writeStruct(t->refIndex, v);
+        const ElementTarget et = elementTarget(t);
+        const ValueId idx = index != kNone ? index : expr(et.element->operands[1]);
+        std::vector<Type> leaves;
+        ast_.structLeaves(et.type, leaves);
+        for (std::size_t k = 0; k < v.size(); ++k)
+            writeElement(et.element->refIndex + et.offset + static_cast<int>(k), idx, v[k], -1, leaves[k], loc);
     }
 
     ValueId readElement(int var, ValueId idx, Type t, SourceLoc loc) {
@@ -391,20 +455,28 @@ private:
             return;
         case StmtKind::VarDecl:
             if (s->arrayLength > 0) {  // a new array; every element its value from the list, or 0
-                std::vector<ValueId> vals;
-                for (int k = 0; k < s->arrayLength; ++k)
-                    vals.push_back(s->inits.empty() ? constZero(s->declType) : expr(s->inits[static_cast<std::size_t>(k)]));
-                arrayOf_[s->varId] = static_cast<std::int32_t>(f_.arrays.size());
-                f_.arrays.push_back(ir::LocalArray{s->declType, s->arrayLength});
-                for (int k = 0; k < s->arrayLength; ++k)
-                    emit(Op::Store, Type::voidType(), {constant(Type::intType(), {double(k)}), vals[static_cast<std::size_t>(k)]}, s->loc, arrayOf_[s->varId]);
+                std::vector<Type> leaves;  // an array of structs is an array per leaf
+                ast_.structLeaves(s->declType, leaves);
+                std::vector<std::vector<ValueId>> vals;  // per element, its leaves
+                for (int k = 0; k < s->arrayLength; ++k) {
+                    if (s->inits.empty()) vals.push_back(s->declType.isStruct() ? zeroStruct(s->declType) : std::vector<ValueId>{constZero(s->declType)});
+                    else if (s->declType.isStruct()) vals.push_back(exprStruct(s->inits[static_cast<std::size_t>(k)]));
+                    else vals.push_back({expr(s->inits[static_cast<std::size_t>(k)])});
+                }
+                for (std::size_t l = 0; l < leaves.size(); ++l) {
+                    const int var = s->varId + static_cast<int>(l);
+                    arrayOf_[var] = static_cast<std::int32_t>(f_.arrays.size());
+                    f_.arrays.push_back(ir::LocalArray{leaves[l], s->arrayLength});
+                    for (int k = 0; k < s->arrayLength; ++k)
+                        emit(Op::Store, Type::voidType(), {constant(Type::intType(), {double(k)}), vals[static_cast<std::size_t>(k)][l]}, s->loc, arrayOf_[var]);
+                }
                 return;
             }
             if (s->init->type.isStruct()) return writeStruct(s->varId, exprStruct(s->init));
             writeVar(s->varId, cur_, expr(s->init));
             return;
         case StmtKind::Assign: {
-            if (s->value->type.isStruct()) return writeStruct(s->target->refIndex, exprStruct(s->value));  // sema: a struct variable
+            if (s->value->type.isStruct()) return assignStruct(s->target, exprStruct(s->value), s->loc);  // a struct variable or element
             const ValueId v = expr(s->value);
             assignTo(s->target, v, s->loc);
             return;
@@ -568,7 +640,8 @@ private:
             return emit(Op::Call, e->type, std::move(args), e->loc, e->builtin);
         }
         case ExprKind::Member:
-            if (e->ref == NameRef::StructField) return exprStruct(e->operands[0])[static_cast<std::size_t>(e->refIndex)];
+            if (e->ref == NameRef::StructField)
+                return exprStruct(e->operands[0])[static_cast<std::size_t>(ast_.fieldOffset(e->operands[0]->type, e->refIndex))];
             return emit(Op::Extract, e->type, {expr(e->operands[0])}, e->loc, packSwizzle(e->components));
         case ExprKind::Index: {
             // An array parameter reads the array its call passed.
@@ -625,10 +698,9 @@ private:
     // An element of a local array (or one component of one) takes the index `index` when given (an
     // out argument's, computed before the call's body), else evaluates it.
     void assignTo(const Expr* t, ValueId v, SourceLoc loc, ValueId index = kNone) {
-        const Expr* element = t->kind == ExprKind::Index ? t : t->kind == ExprKind::Member && t->operands[0]->kind == ExprKind::Index ? t->operands[0] : nullptr;
-        if (element) {
-            const ValueId idx = index != kNone ? index : expr(element->operands[1]);
-            writeElement(element->refIndex, idx, v, element == t ? -1 : t->components[0], element->type, loc);
+        if (const ElementTarget et = elementTarget(t); et.element) {
+            const ValueId idx = index != kNone ? index : expr(et.element->operands[1]);
+            writeElement(et.element->refIndex + et.offset, idx, v, et.component, et.type, loc);
         } else if (t->kind == ExprKind::Output) {
             writeOutputs(t->components, v, loc);
         } else if (t->kind == ExprKind::Name) {
@@ -660,8 +732,9 @@ private:
         for (std::size_t i = 0; i < f.params.size(); ++i) {
             const Expr* a = e->operands[i];
             if (f.params[i].mode != FuncDecl::Mode::In) {
-                const Expr* el = a->kind == ExprKind::Index ? a : a->kind == ExprKind::Member && a->operands[0]->kind == ExprKind::Index ? a->operands[0] : nullptr;
-                if (el) outIndex[i] = expr(el->operands[1]);
+                const Expr* el = a;
+                while (el->kind == ExprKind::Member) el = el->operands[0];
+                if (el->kind == ExprKind::Index) outIndex[i] = expr(el->operands[1]);
             }
             if (f.params[i].arrayLength == 0) continue;
             aliases[i] = a->ref == NameRef::ArrayParam ? arrayAliases_.back()[static_cast<std::size_t>(a->refIndex)]
@@ -682,7 +755,7 @@ private:
         const ValueId result = f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
         for (std::size_t i = 0; i < f.params.size(); ++i) {
             if (f.params[i].mode == FuncDecl::Mode::In) continue;
-            if (f.params[i].type.isStruct()) writeStruct(e->operands[i]->refIndex, readStruct(f.params[i].varId, f.params[i].type));  // a struct variable
+            if (f.params[i].type.isStruct()) assignStruct(e->operands[i], readStruct(f.params[i].varId, f.params[i].type), e->loc, outIndex[i]);
             else assignTo(e->operands[i], readVar(f.params[i].varId, cur_), e->loc, outIndex[i]);
         }
         return result;
