@@ -165,7 +165,8 @@ The sections below hold everything open, in no fixed order.
   tiles of samples (a node edited under a pointwise chain: 4K 22 -> 13 ms).
 - Done 2026-11-27: per-frame hoisting (uniform work in loops over a uniform counter computed
   once per call into a table: `rotation(rot@(f))` in a 21-frame loop 381 -> 18.8 ms at 1080p).
-  Later: nested hoisted loops, steps other than +-1, a heap table instead of the general version
+  Done 2026-12-07: any constant step (|step| <= 2^16; the table row is (counter - init) / step,
+  an exact division). Later: nested hoisted loops, a heap table instead of the general version
   for long loops.
 - Tried 2026-11-27, not kept: flat-frame caching. The scalar C++ target (1.55x) didn't carry over
   to the JIT: flat copies plus row-table-free reads gave 0-4% on the reprojection for ~380 MB of

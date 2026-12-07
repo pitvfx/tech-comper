@@ -815,7 +815,9 @@ void analyzeHoisting(Function& f) {
                 step = constInt(Bk.operands[1]);
                 if (step) step = -*step;
             }
-            if (!step || (*step != 1 && *step != -1)) continue;
+            // Any nonzero constant step up to 2^16: the table has at most 8192 rows, so
+            // iteration * step stays inside the int range and (counter - init) / step is exact.
+            if (!step || *step == 0 || *step > 65536 || *step < -65536) continue;
             // The header's test: cmp(p, bound) or cmp(bound, p), bound computed once per call.
             const Inst& C = f[T.operands[0]];
             if (C.op != Op::Lt && C.op != Op::Le && C.op != Op::Gt && C.op != Op::Ge && C.op != Op::Ne) continue;

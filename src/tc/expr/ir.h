@@ -124,7 +124,7 @@ std::optional<std::int64_t> evaluate(const std::vector<BoundExpr>& bounds, int e
 // values the call computes once) the JIT computes once per call, before the pixel loop, into a
 // table indexed by the iteration (analyzeHoisting). The counter starts at `init` (an entry-block
 // uniform, or computable from those: the JIT computes such values in its prologue), steps by `step`
-// (+1 or -1) and stays in the loop while `cmp(counter, bound)` (or, when
+// (a nonzero constant, |step| <= 2^16) and stays in the loop while `cmp(counter, bound)` (or, when
 // !counterLeft, `cmp(bound, counter)`) is `stayOn`.
 struct HoistedLoop {
     BlockId header = kNone;
