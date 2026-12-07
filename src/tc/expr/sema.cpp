@@ -536,6 +536,43 @@ private:
         }
         Expr* a = e->operands[0];
         Expr* read = nullptr;
+        {  // an input parameter: the uniform of the input the call passes (lowering)
+            const bool idx = a->kind == ExprKind::Index && a->operands[0]->kind == ExprKind::Name;
+            const std::string_view n = idx ? a->operands[0]->name : a->kind == ExprKind::Name ? a->name : std::string_view();
+            const int k = !n.empty() && findLocal(n) < 0 ? inputParamIndex(n) : -1;
+            if (k >= 0) {
+                if (func_->params[static_cast<std::size_t>(k)].inputArray != idx) {
+                    if (idx) expr(a->operands[1]);
+                    fail(e, a->loc, idx ? quoted(n) + " is one input, not an array: connected(" + std::string(n) + ")"
+                                        : quoted(n) + " is an array of inputs: ask about one, connected(" + std::string(n) + "[i])");
+                    return;
+                }
+                Expr* ix = nullptr;
+                if (idx) {
+                    ix = a->operands[1];
+                    expr(ix);
+                    if (isError(ix->type)) {
+                        e->type = kError;
+                        return;
+                    }
+                    if (ix->type != Type::intType()) {
+                        finish(ix);
+                        fail(e, ix->loc, "an input array's index must be an int, found " + typeName(ix->type));
+                        return;
+                    }
+                }
+                connectedTable();
+                e->kind = ExprKind::Name;
+                e->name = n;
+                e->ref = NameRef::InputParam;
+                e->refIndex = k;
+                e->builtin = 1;
+                e->arrayIndex = ix;
+                e->operands.clear();
+                e->type = Type::boolType();
+                return;
+            }
+        }
         if (a->kind == ExprKind::Index && a->operands[0]->kind == ExprKind::Name && isInputArray(a->operands[0]->name)) {
             Expr*& ix = a->operands[1];
             expr(ix);
@@ -752,6 +789,13 @@ private:
         if (isOutForm(e)) return output(e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});
         if (findLocal(e->name) < 0 && arrayParamIndex(e->name) >= 0) {
             fail(e, e->loc, quoted(e->name) + " is an array parameter; pick an element like " + std::string(e->name) + "[i]");
+            return;
+        }
+        if (const int k = findLocal(e->name) < 0 ? inputParamIndex(e->name) : -1; k >= 0) {
+            const std::string n(e->name);
+            fail(e, e->loc, func_->params[static_cast<std::size_t>(k)].inputArray
+                                ? quoted(n) + " is an array of inputs: read one as " + n + "[i](x, y); " + n + ".length is how many there are"
+                                : "input " + quoted(n) + " is read with a position and channel, e.g. " + n + "(x, y).rgb");
             return;
         }
         if (const int id = findLocal(e->name); id >= 0) {
@@ -1202,11 +1246,27 @@ private:
 
     bool isInputCall(const Expr* e) const {
         if (e->kind != ExprKind::Call || findLocal(e->name) >= 0) return false;
+        if (const int k = inputParamIndex(e->name); k >= 0) return func_->params[static_cast<std::size_t>(k)].inputArray == (e->arrayIndex != nullptr);
         return e->arrayIndex ? isInputArray(e->name) : findInput(e->name) >= 0;
     }
 
     void member(Expr* e) {
         Expr* obj = e->operands[0];
+        if (obj->kind == ExprKind::Name && findLocal(obj->name) < 0) {
+            if (const int k = inputParamIndex(obj->name); k >= 0 && func_->params[static_cast<std::size_t>(k)].inputArray) {
+                if (e->name != "length") {
+                    fail(e, e->loc, "an input array has '.length' (how many there are); read an element as " + std::string(obj->name) + "[i](x, y)");
+                    return;
+                }
+                e->kind = ExprKind::Name;  // the passed array's length: a constant per call (lowering)
+                e->ref = NameRef::InputParam;
+                e->refIndex = k;
+                e->builtin = 0;
+                e->operands.clear();
+                e->type = Type::intType();
+                return;
+            }
+        }
         if (obj->kind == ExprKind::Name && isInputArray(obj->name)) {
             const ArrayInput& array = *findArray(obj->name);
             if (e->name != "length") {
@@ -1318,8 +1378,23 @@ private:
     void sample(Expr* e, Expr* c, std::vector<std::string> channels) {
         int in = findInput(c->name);
         Expr* arrayIndex = c->arrayIndex;
-        const ArrayInput* array = arrayIndex ? findArray(c->name) : nullptr;
-        if (arrayIndex) {  // plates[i](...): a constant index in range reads that input; others pick at run time
+        const int inputParam = inputParamIndex(c->name);
+        const ArrayInput* array = arrayIndex && inputParam < 0 ? findArray(c->name) : nullptr;
+        if (inputParam >= 0) {  // through a function's input parameter: lowering picks the input
+            in = inputParam;
+            if (arrayIndex) {
+                expr(arrayIndex);
+                if (isError(arrayIndex->type)) {
+                    e->type = kError;
+                    return;
+                }
+                if (arrayIndex->type != Type::intType()) {
+                    finish(arrayIndex);
+                    fail(e, arrayIndex->loc, "an input array's index must be an int, found " + typeName(arrayIndex->type));
+                    return;
+                }
+            }
+        } else if (arrayIndex) {  // plates[i](...): a constant index in range reads that input; others pick at run time
             expr(arrayIndex);
             if (isError(arrayIndex->type)) {
                 e->type = kError;
@@ -1340,11 +1415,11 @@ private:
         e->kind = ExprKind::Sample;
         e->name = c->name;  // the input's name as written (for messages and dumps)
         e->refIndex = in;
-        e->ref = NameRef::Input;
+        e->ref = inputParam >= 0 ? NameRef::InputParam : NameRef::Input;
         e->channels = std::move(channels);
         e->builtin = static_cast<int>(Filter::None);
         e->arrayIndex = arrayIndex;
-        e->arrayLength = arrayIndex ? array->length : 0;
+        e->arrayLength = arrayIndex && array ? array->length : 0;
         const std::size_t n = e->channels.size();
         const std::string name(c->name);
         // A trailing filter name: only recognised as the last argument, after a position.
@@ -1400,7 +1475,7 @@ private:
 
     // A read of an input array element picked at run time merges into a variable of its type.
     void arrayVar(Expr* e) {
-        if (!e->arrayIndex) return;
+        if (!e->arrayIndex && e->ref != NameRef::InputParam) return;  // an input parameter may name an element picked at run time
         e->arrayVar = static_cast<int>(ast_.varTypes.size());
         ast_.varTypes.push_back(e->type);
     }
@@ -1562,6 +1637,14 @@ private:
             return;
         }
         if (isInputCall(e)) return sample(e, e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});  // bare: rgba
+        if (findLocal(e->name) < 0 && inputParamIndex(e->name) >= 0) {  // isInputCall said no: the index is missing or extra
+            if (e->arrayIndex) expr(e->arrayIndex);
+            for (Expr*& a : e->operands) expr(a);
+            const std::string n(e->name);
+            fail(e, e->loc, e->arrayIndex ? quoted(n) + " is one input, not an array: read it as " + n + "(x, y)"
+                                          : quoted(n) + " is an array of inputs: read one as " + n + "[i](x, y)");
+            return;
+        }
         if (!e->arrayIndex && isInputArray(e->name)) {
             for (Expr*& a : e->operands) expr(a);
             fail(e, e->loc, quoted(e->name) + " is an array of inputs: read one as " + std::string(e->name) + "[i](x, y)");
@@ -1584,9 +1667,11 @@ private:
         voidCallOk_ = false;
         const auto userFn = functions_.find(e->name);
         for (std::size_t i = 0; i < e->operands.size(); ++i) {
-            const bool array = userFn != functions_.end() && i < ast_.functions[static_cast<std::size_t>(userFn->second)].params.size() &&
-                               ast_.functions[static_cast<std::size_t>(userFn->second)].params[i].arrayLength > 0;
-            if (array) arrayArgument(e->operands[i]);
+            const FuncDecl::Param* p = userFn != functions_.end() && i < ast_.functions[static_cast<std::size_t>(userFn->second)].params.size()
+                                           ? &ast_.functions[static_cast<std::size_t>(userFn->second)].params[i]
+                                           : nullptr;
+            if (p && p->input) inputArgument(e->operands[i], p->inputArray);
+            else if (p && p->arrayLength > 0) arrayArgument(e->operands[i]);
             else expr(e->operands[i]);
         }
         voidCallOk_ = voidOk;
@@ -2147,6 +2232,97 @@ private:
         e->type = Type::vec(Scalar::Double, 3);
     }
 
+    // The index of the current function's input parameter named n (-1 if none).
+    int inputParamIndex(std::string_view n) const {
+        if (!func_) return -1;
+        for (std::size_t k = 0; k < func_->params.size(); ++k)
+            if (func_->params[k].input && func_->params[k].name == n) return static_cast<int>(k);
+        return -1;
+    }
+
+    // Ast::connectedUniform, from the uniforms compile() declared for every input when a
+    // connected() names something other than a script input (an input parameter).
+    void connectedTable() {
+        if (!ast_.connectedUniform.empty()) return;
+        ast_.connectedUniform.assign(static_cast<std::size_t>(host_.numInputs()), {-1, -1});
+        for (int i = 0; i < host_.numInputs(); ++i)
+            ast_.connectedUniform[static_cast<std::size_t>(i)] = {findUniform(host_.inputs[static_cast<std::size_t>(i)] + "@connected"), -1};
+        for (const ArrayInput& a : arrays_)
+            for (int j = 0; j < a.length; ++j) ast_.connectedUniform[static_cast<std::size_t>(a.first + j)] = {findUniform(a.name + "@connected"), j + 1};
+    }
+
+    // An argument for an input parameter: a script input (or `in`), an input array's element (any
+    // index), or the current function's input parameter (an element of an array one); for an
+    // input array parameter, a whole input array or the current function's array one. Marked as
+    // NameRef::Input (refIndex the slot, or the array's first with arrayLength) or InputParam.
+    void inputArgument(Expr* a, bool array) {
+        const bool idx = a->kind == ExprKind::Index && a->operands[0]->kind == ExprKind::Name;
+        const std::string_view n = idx ? a->operands[0]->name : a->kind == ExprKind::Name ? a->name : std::string_view();
+        auto bad = [&] {
+            if (a->kind != ExprKind::Name) expr(a);
+            if (a->kind == ExprKind::Name || !isError(a->type))  // names aren't typed here: always report
+                fail(a, a->loc, array ? std::string("an input array parameter takes an input array: pass one like `plates` (declared `input plates[];`)")
+                                      : std::string("an input parameter takes an input: pass one like `plate`, `in` or `plates[i]`"));
+            a->type = kError;
+        };
+        if (n.empty() || findLocal(n) >= 0) return bad();
+        const int k = inputParamIndex(n);
+        const bool paramArray = k >= 0 && func_->params[static_cast<std::size_t>(k)].inputArray;
+        if (array) {
+            if (idx) return bad();
+            if (k >= 0 && paramArray) {
+                a->ref = NameRef::InputParam;
+                a->refIndex = k;
+            } else if (const ArrayInput* arr = k < 0 ? findArray(n) : nullptr) {
+                a->ref = NameRef::Input;
+                a->refIndex = arr->first;
+                a->arrayLength = arr->length;
+            } else {
+                return bad();
+            }
+            a->type = kInputArg;
+            return;
+        }
+        if (idx) {
+            const ArrayInput* arr = k < 0 ? findArray(n) : nullptr;
+            if (!(k >= 0 && paramArray) && !arr) return bad();
+            Expr*& ix = a->operands[1];
+            expr(ix);
+            if (isError(ix->type)) {
+                a->type = kError;
+                return;
+            }
+            if (ix->type != Type::intType()) {
+                finish(ix);
+                fail(a, ix->loc, "an input array's index must be an int, found " + typeName(ix->type));
+                return;
+            }
+            if (k >= 0) {
+                a->ref = NameRef::InputParam;
+                a->refIndex = k;
+            } else {
+                a->ref = NameRef::Input;
+                a->refIndex = arr->first;
+                a->arrayLength = arr->length;
+            }
+            a->type = kInputArg;
+            return;
+        }
+        if (k >= 0 && !paramArray) {
+            a->ref = NameRef::InputParam;
+            a->refIndex = k;
+        } else if (const int in = k < 0 ? findInput(n) : -1; in >= 0) {
+            a->ref = NameRef::Input;
+            a->refIndex = in;
+            a->arrayLength = 0;
+        } else {
+            return bad();
+        }
+        a->type = kInputArg;
+    }
+    // The type an input argument is given: anything but void (which marks errors); no value.
+    static constexpr Type kInputArg = Type::intType();
+
     // The index of the current function's array parameter named n (-1 if none).
     int arrayParamIndex(std::string_view n) const {
         if (!func_) return -1;
@@ -2231,9 +2407,9 @@ private:
             }
             if (&p != &f.params.front() && !p.name.empty()) {  // array parameters aren't in scopes_
                 for (const FuncDecl::Param* q = f.params.data(); q != &p; ++q)
-                    if (q->arrayLength > 0 && q->name == p.name) d_.error(p.loc, quoted(p.name) + " is already a parameter");
+                    if ((q->arrayLength > 0 || q->input) && q->name == p.name) d_.error(p.loc, quoted(p.name) + " is already a parameter");
             }
-            if (p.arrayLength > 0) {  // read through the arguments (v[i]), no variable
+            if (p.arrayLength > 0 || p.input) {  // read through the arguments (v[i], src(x, y)), no variable
                 continue;
             }
             p.varId = static_cast<int>(ast_.varTypes.size());
@@ -2266,6 +2442,7 @@ private:
         bool ok = true;
         for (std::size_t i = 0; i < f.params.size(); ++i) {
             const std::string what = "argument " + std::to_string(i + 1) + " of " + quoted(f.name) + " (" + std::string(f.params[i].name) + ")";
+            if (f.params[i].input) continue;  // inputArgument checked it
             if (f.params[i].arrayLength > 0) {
                 const Expr* a = e->operands[i];
                 if (a->arrayLength != f.params[i].arrayLength || a->type != f.params[i].type) {

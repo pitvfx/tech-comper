@@ -23,7 +23,11 @@ enum class ExprKind { IntLit, RealLit, BoolLit, StringLit, Name, Unary, Binary, 
 
 // What a Name refers to, resolved by sema.
 // Function: a Call of a user function (refIndex = its index in Ast::functions).
-enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input, Function, ArrayParam };
+// InputParam: a user function's input parameter (refIndex = the parameter's index): a Sample read
+// through it, or (Name) its `.length` (builtin 0) or `connected(p)` (builtin 1); lowering resolves
+// it to the input its call passed. As an argument for an input parameter, Input (refIndex = the
+// slot; arrayLength > 0: an input array's elements from refIndex) or InputParam (the caller's).
+enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input, Function, ArrayParam, InputParam };
 
 // How sema typed a '*': componentwise (both operands the same type) or a matrix product.
 enum class MulKind : std::uint8_t { Componentwise, MatVec, VecMat, MatMat };
@@ -151,6 +155,12 @@ struct FuncDecl {
         // host uniform) that the call passes: read-only, in only, exact length and element type.
         // No variable: v[i] reads the argument's uniform (lowering's alias frames).
         int arrayLength = 0;
+        // `input src` / `input src[]`: an input parameter. The argument is an input, an element of
+        // an input array (any index), or the caller's input parameter; `input p[]` takes a whole
+        // input array (or the caller's array parameter). No variable: reads go to the argument's
+        // input (lowering's alias frames).
+        bool input = false;
+        bool inputArray = false;
         int varId = -1;  // sema
     };
     std::vector<Param> params;
@@ -240,6 +250,9 @@ struct Ast {
     // expression (an IntLit or a param's Name), or null.
     std::vector<const Expr*> inputRadius;
     std::vector<const Expr*> inputFrameRadius;  // the same for `frames r`
+    // Per input slot, for connected(p) of an input parameter (sema, when a script asks): the hidden
+    // uniform and, for an input array's element, its index in it (element + 1; -1: a plain input).
+    std::vector<std::pair<int, int>> connectedUniform;
     // Path sites (sema): per site, the index of its `param path` in `params` (one per path param used).
     std::vector<int> pathSites;
     std::vector<ParamDecl> params;

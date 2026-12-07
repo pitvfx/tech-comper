@@ -267,3 +267,75 @@ TEST_CASE("Input array loop vs named inputs, 1080p, 4 plates", "[!benchmark][exp
         return ev.readRegion(&named, ctx, hd).at(0, 10, 10);
     };
 }
+
+TEST_CASE("Input parameters: functions read the input their call passes (ROIs per input)", "[expr][inputs][functions]") {
+    Plates p;
+    Expression& e = p.script(R"(
+input a;
+optional input b;
+vec4 tap(input src, int dx) { return src(x + dx, y); }
+float twice(input s) { return connected(s) ? tap(s, 0).r * 2.0 : -1.0; }   // passed on to another function
+out = vec4(tap(a, 0).r, tap(b, 1).r, tap(in, 0).r, twice(b));
+)");
+    REQUIRE(p.g.connect(e, 0, p.c[0]));  // a = 1
+    REQUIRE(p.g.connect(e, 1, p.c[1]));  // b = 2
+    CHECK(p.at(e, 3, 3) == 1.0f);
+    CHECK(p.at(e, 3, 3, "rgba.green") == 2.0f);
+    CHECK(p.at(e, 3, 3, "rgba.blue") == 1.0f);
+    CHECK(p.at(e, 3, 3, "rgba.alpha") == 4.0f);
+    // Each input gets the reads made through it: a at (x, y), b at (x + 1, y) and (x, y).
+    const auto rois = e.getRegionsOfInterest({}, Box2i{0, 0, 10, 10});
+    REQUIRE(rois.size() == 2);
+    CHECK(rois[0] == (Box2i{0, 0, 10, 10}));
+    CHECK(rois[1] == (Box2i{0, 0, 11, 10}));
+    REQUIRE(p.g.connect(e, 1, nullptr));
+    CHECK(p.at(e, 3, 3, "rgba.alpha") == -1.0f);
+}
+
+TEST_CASE("Input array parameters: a whole array or one element (any index), .length and connected()", "[expr][inputs][functions]") {
+    Plates p;
+    Expression& e = p.script(R"(
+input plates[];
+float total(input p[]) {
+    float s = 0.0;
+    for (int i = 0; i < p.length; i++) s += p[i](x, y).r;
+    return s;
+}
+float one(input src) { return connected(src) ? src(x, y).r : -1.0; }
+float pick(input p[], int i) { return connected(p[i]) ? one(p[i]) * 10.0 : -10.0; }
+int k = x % 4;
+out = vec4(total(plates), one(plates[k]), pick(plates, k), one(plates[1]) + one(plates[7]) * 100.0);
+)");
+    REQUIRE(p.g.connect(e, 0, p.c[0]));
+    REQUIRE(p.g.connect(e, 1, p.c[1]));
+    REQUIRE(p.g.connect(e, 2, p.c[3]));  // plates = 1, 2, 4
+    CHECK(p.at(e, 0, 0) == 7.0f);
+    CHECK(p.at(e, 0, 0, "rgba.alpha") == 2.0f - 100.0f);  // plates[7] isn't connected
+    for (int x = 0; x < 8; ++x) {
+        INFO("x = " << x);
+        const float want[] = {1, 2, 4, -1};
+        CHECK(p.at(e, x, 2, "rgba.green") == want[x % 4]);
+        CHECK(p.at(e, x, 2, "rgba.blue") == (x % 4 < 3 ? want[x % 4] * 10.0f : -10.0f));
+    }
+}
+
+TEST_CASE("Input parameters: messages and signatures", "[expr][inputs][functions]") {
+    CHECK(firstError("input a;\nvec4 f(input s) { return s; }").find("input 's' is read with a position and channel") == 0);
+    CHECK(firstError("input a;\nfloat f(input s) { return s(x, y).r; }\nout = vec4(f(2.0));").find("an input parameter takes an input") == 0);
+    CHECK(firstError("input a;\nfloat f(input s) { return s(x, y).r; }\nfloat v = 1.0;\nout = vec4(f(v));").find("an input parameter takes an input") == 0);
+    CHECK(firstError("input a;\nfloat f(input p[]) { return p[0](x, y).r; }\nout = vec4(f(a));").find("an input array parameter takes an input array") == 0);
+    CHECK(firstError("input plates[];\nfloat f(input s) { return s(x, y).r; }\nout = vec4(f(plates));").find("an input parameter takes an input") == 0);
+    CHECK(firstError("float f(input p[]) { return p(x, y).r; }").find("'p' is an array of inputs") == 0);
+    CHECK(firstError("float f(input s) { return s[0](x, y).r; }").find("'s' is one input, not an array") == 0);
+    CHECK(firstError("float f(input p[]) { return p.size; }").find("an input array has '.length'") == 0);
+    CHECK(firstError("float f(input p[]) { return connected(p) ? 1.0 : 0.0; }").find("'p' is an array of inputs: ask about one") == 0);
+    CHECK(firstError("float f(input p[4]) { return 1.0; }").find("an input array parameter has no length") == 0);
+    CHECK(firstError("float f(input s, float s) { return 1.0; }").find("'s' is already a parameter") == 0);
+    CHECK(firstError("input plates[];\nfloat f(input s) { return s(x, y).r; }\nout = vec4(f(plates[0.5]));").find("an input array's index must be an int") == 0);
+    // Fine: a function nobody calls, and connected() asked only through a parameter.
+    CHECK(firstError("float f(input s) { return connected(s) ? s(x, y).r : 0.0; }").empty());
+    const CompileResult r = compile("input plates[];\nfloat total(input p[], input one, float w) { return p[0](x, y).r + one(x, y).r * w; }", HostInterface{}, {.jit = false});
+    REQUIRE(r.program);
+    REQUIRE(r.program->functions.size() == 1);
+    CHECK(r.program->functions[0].second == "float total(input p[], input one, float w)");
+}

@@ -6,6 +6,7 @@
 #include <cassert>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace tc::expr {
@@ -291,6 +292,39 @@ private:
         int localLength = 0;
     };
     std::vector<std::vector<ArrayAlias>> arrayAliases_;
+    // Per inlined call, the input each input parameter names: input `first` (index kNone), or one of
+    // inputs first .. first + length - 1 picked by `index` at run time (length 0: none, reads 0);
+    // an input array parameter: the array's inputs first .. first + length - 1.
+    struct InputAlias {
+        int first = -1;
+        int length = 0;
+        ValueId index = kNone;
+    };
+    std::vector<std::vector<InputAlias>> inputAliases_;
+
+    // An element of inputs first .. first + length - 1: a constant index picks it now.
+    InputAlias inputElement(int first, int length, ValueId index) {
+        if (f_[index].op == Op::Const && f_[index].type == Type::intType()) {
+            const double k = f_.constants[static_cast<std::size_t>(f_[index].imm)];
+            if (k >= 0 && k < length) return {first + static_cast<int>(k), 0, kNone};
+            return {first, 0, index};  // out of range: reads 0
+        }
+        return {first, length, index};
+    }
+    // An argument for an input parameter (sema's inputArgument), in the caller's frame.
+    InputAlias inputArgument(const Expr* a, bool array) {
+        const InputAlias* caller = a->ref == NameRef::InputParam ? &inputAliases_.back()[static_cast<std::size_t>(a->refIndex)] : nullptr;
+        const int first = caller ? caller->first : a->refIndex;
+        const int length = caller ? caller->length : a->arrayLength;
+        if (a->kind == ExprKind::Index) return inputElement(first, length, expr(a->operands[1]));
+        if (caller) return *caller;
+        return array ? InputAlias{first, length, kNone} : InputAlias{first, 0, kNone};
+    }
+    // What a read or connected() through input parameter k names (elementIndex: p[i] of an array one).
+    InputAlias inputParam(int k, const Expr* elementIndex) {
+        const InputAlias a = inputAliases_.back()[static_cast<std::size_t>(k)];
+        return elementIndex ? inputElement(a.first, a.length, expr(elementIndex)) : a;
+    }
 
     // ---- local arrays: per pixel storage (Op::Load / Op::Store, indices clamp) ----------------
 
@@ -446,6 +480,11 @@ private:
             case NameRef::Local: return readVar(e->refIndex, cur_);
             case NameRef::Builtin: return entryValue(Op::Builtin, e->type, e->refIndex);
             case NameRef::Uniform: return entryValue(Op::Uniform, e->type, e->refIndex);
+            case NameRef::InputParam: {
+                if (e->builtin == 0)  // p.length
+                    return constant(Type::intType(), {double(inputAliases_.back()[static_cast<std::size_t>(e->refIndex)].length)});
+                return connectedOf(inputParam(e->refIndex, e->arrayIndex), e->loc);
+            }
             default: assert(false && "unresolved name"); return kNone;
             }
         case ExprKind::Unary: {
@@ -464,7 +503,7 @@ private:
             std::vector<ValueId> args;
             const FuncDecl* uf = e->ref == NameRef::Function ? &ast_.functions[static_cast<std::size_t>(e->refIndex)] : nullptr;
             for (std::size_t i = 0; i < e->operands.size(); ++i) {  // array arguments are no values
-                if (uf && uf->params[i].arrayLength > 0) args.push_back(kNone);
+                if (uf && (uf->params[i].arrayLength > 0 || uf->params[i].input)) args.push_back(kNone);
                 else args.push_back(expr(e->operands[i]));
             }
             if (e->ref == NameRef::Function) return inlineCall(e, args);
@@ -514,7 +553,12 @@ private:
         case ExprKind::Sample: {
             std::vector<ValueId> args;
             for (const Expr* a : e->operands) args.push_back(expr(a));
-            if (e->arrayIndex) return arraySample(e, args);
+            if (e->ref == NameRef::InputParam) {
+                const InputAlias a = inputParam(e->refIndex, e->arrayIndex);
+                if (a.index == kNone) return sampleOf(e, a.first, args);
+                return arraySample(e, a.first, a.length, a.index, args);
+            }
+            if (e->arrayIndex) return arraySample(e, e->refIndex, e->arrayLength, expr(e->arrayIndex), args);
             return sampleOf(e, e->refIndex, args);
         }
         }
@@ -549,7 +593,11 @@ private:
     ValueId inlineCall(const Expr* e, const std::vector<ValueId>& args) {
         const FuncDecl& f = ast_.functions[static_cast<std::size_t>(e->refIndex)];
         for (std::size_t i = 0; i < f.params.size(); ++i)
-            writeVar(f.params[i].varId, cur_, f.params[i].mode == FuncDecl::Mode::Out ? constZero(f.params[i].type) : args[i]);
+            if (!f.params[i].input) writeVar(f.params[i].varId, cur_, f.params[i].mode == FuncDecl::Mode::Out ? constZero(f.params[i].type) : args[i]);
+        // Input parameters: the input each argument names (an element's index evaluated here, once).
+        std::vector<InputAlias> inputs(f.params.size());
+        for (std::size_t i = 0; i < f.params.size(); ++i)
+            if (f.params[i].input) inputs[i] = inputArgument(e->operands[i], f.params[i].inputArray);
         // Array parameters: the uniform each argument names (through the caller's own aliases).
         std::vector<ArrayAlias> aliases(f.params.size());
         std::vector<ValueId> outIndex(f.params.size(), kNone);  // out / inout array elements: their index, fixed before the body
@@ -565,18 +613,35 @@ private:
                                                        : ArrayAlias{a->refIndex, 0};
         }
         arrayAliases_.push_back(std::move(aliases));
+        inputAliases_.push_back(std::move(inputs));
         const BlockId exit = newBlock();
         calls_.push_back({exit, f.returnVar});
         stmt(f.body);
         emitBr(exit);  // falling off the end (void functions; unreachable otherwise)
         calls_.pop_back();
         arrayAliases_.pop_back();
+        inputAliases_.pop_back();
         seal(exit);
         cur_ = exit;
         const ValueId result = f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
         for (std::size_t i = 0; i < f.params.size(); ++i)
             if (f.params[i].mode != FuncDecl::Mode::In) assignTo(e->operands[i], readVar(f.params[i].varId, cur_), e->loc, outIndex[i]);
         return result;
+    }
+
+    // connected(p) of an input parameter: the hidden uniform of the input it names (an element
+    // picked at run time reads its array's uniform at index + 1: out of range clamps onto a 0).
+    ValueId connectedOf(const InputAlias& a, SourceLoc loc) {
+        const Type it = Type::intType();
+        if (a.index != kNone && a.length == 0) return constant(Type::boolType(), {0.0});
+        if (a.first < 0 || static_cast<std::size_t>(a.first) >= ast_.connectedUniform.size()) throw std::logic_error("lower: connected() of an unknown input");
+        const auto [u, element] = ast_.connectedUniform[static_cast<std::size_t>(a.first)];
+        if (u < 0) throw std::logic_error("lower: connected() without its uniform");
+        ValueId v;
+        if (a.index != kNone) v = emit(Op::Uniform, it, {emit(Op::Add, it, {a.index, constant(it, {1.0})}, loc)}, loc, u);
+        else if (element < 0) v = entryValue(Op::Uniform, it, u);
+        else v = emit(Op::Uniform, it, {constant(it, {double(element)})}, loc, u);
+        return emit(Op::Ne, Type::boolType(), {v, constant(it, {0.0})}, loc);
     }
 
     ValueId sampleOf(const Expr* e, int input, std::vector<ValueId> args) {
@@ -642,18 +707,17 @@ private:
     // own branch (so every element keeps its own read site, ROI and window), merged through the
     // sample's variable; an index out of range reads 0. Loops over plates.length (a constant)
     // unroll in the JIT, and the tests fold away.
-    ValueId arraySample(const Expr* e, const std::vector<ValueId>& args) {
-        const ValueId index = expr(e->arrayIndex);
+    ValueId arraySample(const Expr* e, int first, int length, ValueId index, const std::vector<ValueId>& args) {
         writeVar(e->arrayVar, cur_, constZero(e->type));
-        if (e->arrayLength == 0) return readVar(e->arrayVar, cur_);
+        if (length == 0) return readVar(e->arrayVar, cur_);
         const BlockId merge = newBlock();
-        for (int k = 0; k < e->arrayLength; ++k) {
+        for (int k = 0; k < length; ++k) {
             const ValueId c = emit(Op::Eq, Type::boolType(), {index, constant(Type::intType(), {double(k)})}, e->loc);
             const BlockId read = newBlock(), next = newBlock();
             emitCondBr(c, read, next);
             seal(read);
             cur_ = read;
-            writeVar(e->arrayVar, cur_, sampleOf(e, e->refIndex + k, args));
+            writeVar(e->arrayVar, cur_, sampleOf(e, first + k, args));
             emitBr(merge);
             seal(next);
             cur_ = next;
