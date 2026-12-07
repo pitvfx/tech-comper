@@ -119,10 +119,10 @@ MainWindow::MainWindow(QWidget* parent)
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, properties_, &PropertiesBin::nodeAboutToBeRemoved);
     // The curve editor lists the nodes with open panels and follows their changes.
     connect(properties_, &PropertiesBin::panelsChanged, this, [this] {
+        refreshCurveNodes();
         std::vector<nodes::Expression*> list;
         for (PropertiesPanel* panel : properties_->panels())
             if (auto* e = dynamic_cast<nodes::Expression*>(panel->node())) list.push_back(e);
-        curveEditor_->setNodes(list);
         // Paths: the open panels' are drawn in the viewer; editing stops when its panel closes.
         ViewerWidget* v = viewer_->viewer();
         v->setPathOverlays(list);
@@ -159,7 +159,26 @@ MainWindow::MainWindow(QWidget* parent)
         for (PropertiesPanel* panel : properties_->panels()) panel->knobs()->setPathEditing({});
     });
     connect(scene_, &NodeGraphScene::nodeUpdated, this, [this](graph::Node* n) {
+        refreshCurveNodes();  // a node may have gained its first animation
         if (auto* e = dynamic_cast<nodes::Expression*>(n)) curveEditor_->nodeUpdated(e);
+    });
+    connect(scene_, &NodeGraphScene::graphChanged, this, [this] { refreshCurveNodes(); });
+    // The graph lists a node until after its removal notice, so the curve editor drops it here
+    // (its panel, if any, closed first: that refresh still listed it).
+    // The refreshes of this removal (its graphChanged) still see the node, so it is skipped until
+    // the removal is over.
+    connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, this, [this](graph::Node* n) {
+        curveRemoving_ = n;
+        const auto it = std::find(curveNodes_.begin(), curveNodes_.end(), dynamic_cast<nodes::Expression*>(n));
+        if (it != curveNodes_.end()) {
+            if (static_cast<std::size_t>(it - curveNodes_.begin()) < curveOpened_) --curveOpened_;
+            curveNodes_.erase(it);
+            curveEditor_->setNodes(curveNodes_, curveOpened_);
+        }
+        QTimer::singleShot(0, this, [this] {
+            curveRemoving_ = nullptr;
+            refreshCurveNodes();
+        });
     });
     connect(curveEditor_, &CurveEditor::frameRequested, this, [this](int f) { timeline_->setFrame(f); });
 #ifdef TC_HAVE_IO
@@ -341,6 +360,24 @@ void MainWindow::markSaved() {
     history_->markSaved();
     uiModified_ = false;
     setModified(false);
+}
+
+void MainWindow::refreshCurveNodes() {
+    std::vector<nodes::Expression*> list;
+    for (PropertiesPanel* panel : properties_->panels())
+        if (auto* e = dynamic_cast<nodes::Expression*>(panel->node())) list.push_back(e);
+    const std::size_t opened = list.size();
+    for (graph::Node* n : graph_->nodes()) {
+        auto* e = dynamic_cast<nodes::Expression*>(n);
+        if (!e || e == curveRemoving_ || std::find(list.begin(), list.end(), e) != list.end()) continue;
+        const auto knobs = e->knobs();
+        const bool animated = std::any_of(knobs.begin(), knobs.end(), [](const auto& k) { return k->animated(); });
+        if (animated) list.push_back(e);
+    }
+    if (list == curveNodes_ && opened == curveOpened_) return;
+    curveNodes_ = list;
+    curveOpened_ = opened;
+    curveEditor_->setNodes(list, opened);
 }
 
 void MainWindow::setModified(bool modified) {

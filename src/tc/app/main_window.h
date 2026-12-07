@@ -26,6 +26,10 @@ namespace tc::io {
 class Write;
 }
 
+namespace tc::nodes {
+class Expression;
+}
+
 namespace tc::app {
 
 class CurveEditor;
@@ -123,6 +127,12 @@ protected:
 private:
     void buildStartGraph();
     void setModified(bool modified);
+    // The curve editor's nodes: the open panels' first, then the graph's Expressions with
+    // animated params. Called when the graph or the panels change.
+    void refreshCurveNodes();
+    std::vector<nodes::Expression*> curveNodes_;
+    std::size_t curveOpened_ = 0;
+    const graph::Node* curveRemoving_ = nullptr;  // being removed: not listed
     // Modified: the history isn't at the saved step, or settings outside it (the timeline's) changed.
     void updateModified();
     void markSaved();  // after saving or opening: this state is the saved one

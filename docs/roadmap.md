@@ -244,8 +244,11 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-27: the curve editor (a tab beside the node graph), with tangent handles (user
   slopes on smooth keys, tied or broken, auto/flat). Done 2026-12-04: nudging keys with the
   arrow keys (a frame; 1% of the value range; Shift x10) and copy/paste of keys (Ctrl+C, Ctrl+V:
-  onto the curves they came from, at the playhead). Later there: weighted (bezier-length)
-  handles, curves of nodes without open panels.
+  onto the curves they came from, at the playhead). Done 2026-12-07: the curves of nodes without
+  open panels: every Expression of the graph with an animated param is listed after the open
+  panels' nodes (removed nodes drop out, closing a panel keeps an animated node listed). Later
+  there: weighted (bezier-length) handles, and listing non-animated params so an unanimated node
+  can be animated from the editor.
 - Done 2026-11-27: viewer tools: A/B compare (key 2 sets B; wipe with a draggable line and W,
   difference, side by side), a region of interest (Ctrl+drag, Alt+R), the zoom readout and
   Ctrl+= / Ctrl+- steps. Done 2026-12-06: a horizontal wipe (A above, B below; "Wipe up/down"
