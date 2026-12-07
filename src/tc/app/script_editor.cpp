@@ -35,7 +35,7 @@ namespace tc::app {
 namespace {
 
 const QStringList& keywords() {
-    static const QStringList k = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param", "input", "optional", "inout"};
+    static const QStringList k = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param", "input", "optional", "inout", "struct"};
     return k;
 }
 const QStringList& typeNames() {
@@ -96,11 +96,12 @@ public:
         for (const QString& o : rotOrderNames()) kinds_.insert(o, FilterName);
     }
 
-    void setNames(const QSet<QString>& inputs, const QSet<QString>& params, const QSet<QString>& functions) {
-        if (inputs == inputs_ && params == params_ && functions == functions_) return;
+    void setNames(const QSet<QString>& inputs, const QSet<QString>& params, const QSet<QString>& functions, const QSet<QString>& structs = {}) {
+        if (inputs == inputs_ && params == params_ && functions == functions_ && structs == structs_) return;
         inputs_ = inputs;
         params_ = params;
         functions_ = functions;
+        structs_ = structs;
         rehighlight();
     }
 
@@ -180,6 +181,7 @@ protected:
                     if (inputs_.contains(word)) setFormat(i, j - i, formatOf(Input));
                     else if (params_.contains(word)) setFormat(i, j - i, formatOf(Param));
                     else if (functions_.contains(word)) setFormat(i, j - i, formatOf(Function));
+                    else if (structs_.contains(word)) setFormat(i, j - i, formatOf(TypeName));
                     else if (auto it = kinds_.find(word); it != kinds_.end()) setFormat(i, j - i, formatOf(*it));
                 }
                 i = j;
@@ -191,7 +193,7 @@ protected:
 
 private:
     QHash<QString, int> kinds_;
-    QSet<QString> inputs_, params_, functions_;
+    QSet<QString> inputs_, params_, functions_, structs_;
 };
 
 QString ScriptEditor::signature(const QString& name) {
@@ -406,7 +408,11 @@ void ScriptEditor::checkNow() {
         for (const std::string& in : host_.inputs) inputs_.insert(QString::fromStdString(in));
     }
     const QList<QString> fnNames = functions_.keys();
-    highlighter_->setNames(inputs_, params_, QSet<QString>(fnNames.begin(), fnNames.end()));
+    // Struct names (`struct Hit {`), coloured as types whether or not the script compiles.
+    static const QRegularExpression structDecl(R"(\bstruct\s+([A-Za-z_]\w*))");
+    QSet<QString> structs;
+    for (auto it = structDecl.globalMatch(toPlainText()); it.hasNext();) structs.insert(it.next().captured(1));
+    highlighter_->setNames(inputs_, params_, QSet<QString>(fnNames.begin(), fnNames.end()), structs);
     // Locals: the other identifiers in the text.
     QSet<QString> seen;
     locals_.clear();

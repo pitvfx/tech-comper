@@ -438,6 +438,28 @@ TEST_CASE("Sema: splat kernels", "[expr][sema][splat]") {
     CHECK(splatErrors("float write = 1.0;") == "'write' is a function; pick another name\n");
 }
 
+TEST_CASE("Sema: structs", "[expr][sema][structs]") {
+    const std::string hit = "struct Hit { vec3 p; float d; };\n";
+    CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2); h.d += 1.0; h.p.x = 0.5; float k = h.p.y + h.d;") == "<no error>");
+    CHECK(firstError(hit + "let h = Hit(vec3(1.0), 2.0); Hit g = true ? h : Hit(vec3(0.0), 0.0); float k = (false ? h : g).d;") == "<no error>");
+    CHECK(firstError(hit + "Hit h = Hit(vec3(1.0));") == "'Hit' takes 2 values (vec3 p, float d), got 1");
+    CHECK(firstError(hit + "Hit h = Hit(1.0, 2.0);") == "field 'p' of 'Hit' needs a vec3, found a float");
+    CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2.0); float k = h.q;") == "'Hit' has no field 'q' (it has p, d)");
+    CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2.0); vec3 v = h;") == "the initial value of 'v' needs a vec3, found a Hit");
+    CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2.0); float k = float(h);") == "float(...) can't take a Hit; pick one of its fields");
+    CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2.0); Hit g = h + h;").find("Hit") != std::string::npos);
+    CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2.0); h += h;").find("Hit") != std::string::npos);
+    CHECK(firstError(hit + "Hit v[2];") == "an array of structs isn't supported yet");
+    CHECK(firstError(hit + "float Hit = 1.0;") == "'Hit' is a type; pick another name");
+    CHECK(firstError("struct S { float a; float a; };") == "'S' already has a field 'a'");
+    CHECK(firstError("struct S { float a; };\nstruct T { S inner; };") == "a struct field can't be a struct yet ('inner' in 'T')");
+    CHECK(firstError("struct S { float a[2]; };") == "a struct field can't be an array yet");
+    CHECK(firstError("struct S { };") == "a struct needs at least one field");
+    CHECK(firstError("struct S { float a; };\nstruct S { float b; };") == "'S' is already a type");
+    CHECK(firstError("struct sin { float a; };") == "'sin' is a built-in function; pick another name");
+    CHECK(firstError(hit + "float f(Hit h) { return h.d; }\nfloat k = f(vec3(1.0));").find("needs a Hit, found a vec3") != std::string::npos);
+}
+
 TEST_CASE("Sema: local arrays", "[expr][sema]") {
     CHECK(firstError("float v[4]; float w[] = {1.0, 2.0}; v[1] = w[0] + float(v.length + w.length);") == "<no error>");
     CHECK(firstError("vec3 c[2] = {vec3(1.0), vec3(0.0)}; c[1].y = 2.0; c[0] += c[1];") == "<no error>");

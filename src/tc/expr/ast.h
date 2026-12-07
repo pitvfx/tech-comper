@@ -27,7 +27,9 @@ enum class ExprKind { IntLit, RealLit, BoolLit, StringLit, Name, Unary, Binary, 
 // through it, or (Name) its `.length` (builtin 0) or `connected(p)` (builtin 1); lowering resolves
 // it to the input its call passed. As an argument for an input parameter, Input (refIndex = the
 // slot; arrayLength > 0: an input array's elements from refIndex) or InputParam (the caller's).
-enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input, Function, ArrayParam, InputParam };
+// StructField: a Member reading field refIndex of a struct value that isn't a variable (a call's
+// result, a constructor, ?:); a variable's field is rewritten into a Name (its own variable).
+enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input, Function, ArrayParam, InputParam, StructField };
 
 // How sema typed a '*': componentwise (both operands the same type) or a matrix product.
 enum class MulKind : std::uint8_t { Componentwise, MatVec, VecMat, MatMat };
@@ -169,6 +171,19 @@ struct FuncDecl {
     bool ok = false;       // sema: the definition checked without errors
 };
 
+// `struct Hit { vec3 p; float d; };` at the top level, before its uses: a value of several named
+// fields (no arrays or structs as fields yet). Hit(p, d) constructs one (every field, in order).
+struct StructDecl {
+    std::string_view name;
+    SourceLoc loc, nameLoc;
+    struct Field {
+        Type type;
+        std::string_view name;
+        SourceLoc loc;
+    };
+    std::vector<Field> fields;
+};
+
 // `param <type> name[N] = <default>;` at the top of a script: a knob the node creates. `init` is
 // null when there is no default (0), and is only folded by compile (params.h), never lowered.
 struct ParamDecl {
@@ -257,6 +272,12 @@ struct Ast {
     std::vector<int> pathSites;
     std::vector<ParamDecl> params;
     std::vector<FuncDecl> functions;
+    std::vector<StructDecl> structs;  // Type::structType(i) is structs[i]
+    std::vector<std::string> structNames() const {
+        std::vector<std::string> n;
+        for (const StructDecl& d : structs) n.emplace_back(d.name);
+        return n;
+    }
     std::deque<Expr> exprs;  // deque: stable addresses
     std::deque<Stmt> stmts;
     Stmt* root = nullptr;

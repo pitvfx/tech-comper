@@ -986,6 +986,41 @@ TEST_CASE("Local arrays: computed indices read and write elements, clamped; both
         }
 }
 
+TEST_CASE("Structs: fields, constructors, copies, functions (in, out, inout, returned), ?: ; both backends", "[expr][interp][structs]") {
+    Fixture fx;
+    const std::string src =
+        "struct Hit { vec3 p; float d; int id; };\n"
+        "Hit closer(Hit a, Hit b) { return a.d <= b.d ? a : b; }\n"
+        "Hit make(float d) { return Hit(vec3(d, 2.0 * d, 3), d, int(d) * 10); }\n"
+        "void push(inout Hit h, float by) { h.d += by; h.p.x = h.p.x + by; }\n"
+        "void split(Hit h, out vec3 p, out Hit copy) { p = h.p; copy = h; copy.id += 1; }\n"
+        "Hit a = make(float(x));\n"
+        "Hit b = Hit(vec3(1.0), float(y), 7);\n"
+        "Hit c = b;\n"                       // a copy: changing c leaves b alone
+        "c.d = 100.0; c.p.y = 5.0;\n"
+        "push(a, 0.5);\n"
+        "Hit n = closer(a, b);\n"
+        "vec3 p = vec3(0.0);\n"
+        "Hit q = Hit(vec3(0.0), 0.0, 0);\n"
+        "split(n, p, q);\n"
+        "out = vec4(n.d + float(n.id) * 100.0, b.d + c.d * 10.0 + c.p.y * 1000.0 + b.p.y * 10000.0,\n"
+        "           p.x + float(q.id) * 100.0, make(2.0).p.y + closer(b, c).d * 10.0);\n";
+    const auto out = fx.run(src, Box2i{0, 0, 6, 5});  // run() checks the JIT gives the same bits
+    for (int y = 0; y < 5; ++y)
+        for (int x = 0; x < 6; ++x) {
+            INFO(x << ", " << y);
+            const float ad = float(x) + 0.5f, apx = float(x) + 0.5f;
+            const int aid = x * 10;
+            const bool firstA = ad <= float(y);
+            const float nd = firstA ? ad : float(y), npx = firstA ? apx : 1.0f;
+            const int nid = firstA ? aid : 7;
+            CHECK(out.at(0, x, y) == nd + float(nid) * 100.0f);
+            CHECK(out.at(1, x, y) == float(y) + 1000.0f + 5000.0f + 10000.0f);
+            CHECK(out.at(2, x, y) == npx + float(nid + 1) * 100.0f);
+            CHECK(out.at(3, x, y) == 4.0f + float(y) * 10.0f);
+        }
+}
+
 TEST_CASE("Lowering: a loop whose condition uses && inside another loop (phi cycles), both backends", "[expr][interp]") {
     // Lowering used to assert ("use of a dropped value"): a phi removed as trivial was still
     // returned as the variable's value when a cycle of phis through the loops collapsed.

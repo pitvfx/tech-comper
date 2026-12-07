@@ -105,8 +105,11 @@ public:
 
     void run() {
         ast_.varTypes.clear();
+        const std::vector<std::string> names = ast_.structNames();
+        const StructNames scope(&names);  // typeName() spells struct names in messages
         inputs();
         params();
+        structs();
         block(ast_.root, false);
     }
 
@@ -182,6 +185,113 @@ private:
         }
         return -1;
     }
+    // ---- structs ---------------------------------------------------------------------------
+
+    // The struct named n (or nullopt).
+    std::optional<Type> structNamed(std::string_view n) const {
+        for (std::size_t i = 0; i < ast_.structs.size(); ++i)
+            if (ast_.structs[i].name == n) return Type::structType(static_cast<int>(i));
+        return std::nullopt;
+    }
+    const StructDecl& structOf(Type t) const { return ast_.structs[static_cast<std::size_t>(t.structIndex())]; }
+
+    // A new variable of type t: a struct's fields are consecutive variables (the id is the first).
+    int newVar(Type t) {
+        const int id = static_cast<int>(ast_.varTypes.size());
+        if (t.isStruct()) {
+            for (const StructDecl::Field& f : structOf(t).fields) ast_.varTypes.push_back(f.type);
+            structVars_[id] = t;
+        } else {
+            ast_.varTypes.push_back(t);
+        }
+        return id;
+    }
+    Type varType(int id) const {
+        if (const auto it = structVars_.find(id); it != structVars_.end()) return it->second;
+        return ast_.varTypes[static_cast<std::size_t>(id)];
+    }
+
+    // The declarations: free names, distinct fields, value fields.
+    void structs() {
+        for (std::size_t i = 0; i < ast_.structs.size(); ++i) {
+            StructDecl& d = ast_.structs[i];
+            std::string clash;
+            if (builtinVar(d.name) || d.name == "in" || d.name == "out") clash = "a built-in value";
+            else if (findInput(d.name) >= 0 || isInputArray(d.name)) clash = "an input";
+            else if (const int u = findUniform(d.name); u >= 0) clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
+            else if (isCamera(d.name) || isColorspaceParam(d.name) || pathParam(d.name) >= 0) clash = "a param";
+            else if (d.name == "camera" || d.name == "colorspace" || d.name == "path" || d.name == "void") clash = "a type";
+            else if (parseRotOrder(d.name)) clash = "a rotation order";
+            else if (isColorKeyword(d.name)) clash = "a colour keyword";
+            else if (builtinFn(d.name) || d.name == "write" || isColorFunction(d.name) || d.name == "connected") clash = "a built-in function";
+            else if (parseFilter(d.name)) clash = "a filter";
+            if (!clash.empty()) d_.error(d.nameLoc, quoted(d.name) + " is " + clash + "; pick another name");
+            for (std::size_t k = 0; k < d.fields.size(); ++k) {
+                const StructDecl::Field& f = d.fields[k];
+                if (f.type.isStruct()) d_.error(f.loc, "a struct field can't be a struct yet (" + quoted(f.name) + " in " + quoted(d.name) + ")");
+                for (std::size_t j = 0; j < k; ++j)
+                    if (d.fields[j].name == f.name) {
+                        d_.error(f.loc, quoted(d.name) + " already has a field " + quoted(f.name));
+                        break;
+                    }
+            }
+        }
+    }
+
+    // Hit(p, d): every field, in order, converted like assignments.
+    void structConstruct(Expr* e, Type t) {
+        for (Expr*& a : e->operands) expr(a);
+        for (Expr* a : e->operands)
+            if (isError(a->type)) {
+                e->type = kError;
+                return;
+            }
+        const StructDecl& d = structOf(t);
+        if (e->operands.size() != d.fields.size()) {
+            std::string list;
+            for (const StructDecl::Field& f : d.fields) list += (list.empty() ? "" : ", ") + typeName(f.type) + " " + std::string(f.name);
+            fail(e, e->loc, quoted(d.name) + " takes " + std::to_string(d.fields.size()) + " value" + (d.fields.size() == 1 ? "" : "s") + " (" + list +
+                                "), got " + std::to_string(e->operands.size()));
+            return;
+        }
+        bool ok = true;
+        for (std::size_t k = 0; k < d.fields.size(); ++k)
+            ok = assignable(e->operands[k], d.fields[k].type, e->operands[k]->loc, "field " + quoted(d.fields[k].name) + " of " + quoted(d.name)) && ok;
+        if (!ok) {
+            e->type = kError;
+            return;
+        }
+        e->kind = ExprKind::Construct;
+        e->type = t;
+    }
+
+    // obj.name where obj is a struct: a variable's field becomes that field's variable, other
+    // values' (calls, constructors, ?:) a StructField read.
+    void structMember(Expr* e, Expr* obj) {
+        const StructDecl& d = structOf(obj->type);
+        int k = -1;
+        for (std::size_t i = 0; i < d.fields.size(); ++i)
+            if (d.fields[i].name == e->name) k = static_cast<int>(i);
+        if (k < 0) {
+            std::string list;
+            for (const StructDecl::Field& f : d.fields) list += (list.empty() ? "" : ", ") + std::string(f.name);
+            fail(e, e->loc, quoted(d.name) + " has no field " + quoted(e->name) + " (it has " + list + ")");
+            return;
+        }
+        const Type ft = d.fields[static_cast<std::size_t>(k)].type;
+        if (obj->kind == ExprKind::Name && obj->ref == NameRef::Local) {
+            e->kind = ExprKind::Name;
+            e->ref = NameRef::Local;
+            e->refIndex = obj->refIndex + k;
+            e->operands.clear();
+            e->type = ft;
+            return;
+        }
+        e->ref = NameRef::StructField;
+        e->refIndex = k;
+        e->type = ft;
+    }
+
     int findUniform(std::string_view name) const {
         for (std::size_t i = 0; i < host_.uniforms.size(); ++i)
             if (host_.uniforms[i].name == name) return static_cast<int>(i);
@@ -385,7 +495,7 @@ private:
             clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         else if (findInput(s->name) >= 0 || isInputArray(s->name)) clash = "an input";
         else if (isCamera(s->name) || isColorspaceParam(s->name) || pathParam(s->name) >= 0) clash = "a param";
-        else if (parseTypeName(s->name) || s->name == "camera" || s->name == "colorspace" || s->name == "path") clash = "a type";
+        else if (parseTypeName(s->name) || structNamed(s->name) || s->name == "camera" || s->name == "colorspace" || s->name == "path") clash = "a type";
         else if (parseRotOrder(s->name)) clash = "a rotation order";
         else if (isColorKeyword(s->name)) clash = "a colour keyword";
         else if (builtinFn(s->name) || isColorFunction(s->name)) clash = "a function";
@@ -396,8 +506,9 @@ private:
         } else if (scopes_.back().count(s->name)) {
             d_.error(s->nameLoc, quoted(s->name) + " is already declared here");
         }
-        s->varId = static_cast<int>(ast_.varTypes.size());
-        ast_.varTypes.push_back(t);  // an array: the element's type (lowering gives it storage)
+        if (s->arrayLength != 0 && t.isStruct()) d_.error(s->nameLoc, "an array of structs isn't supported yet");
+        if (s->arrayLength != 0 && t.isStruct()) t = kError;
+        s->varId = newVar(t);  // an array: the element's type (lowering gives it storage); a struct: its fields
         if (s->arrayLength > 0) localArrays_[s->varId] = s->arrayLength;
         scopes_.back()[s->name] = s->varId;
     }
@@ -684,6 +795,16 @@ private:
             }
             return true;
         }
+        if (base->kind == ExprKind::Member && base->operands[0]->kind == ExprKind::Name && findLocal(base->operands[0]->name) >= 0 &&
+            varType(findLocal(base->operands[0]->name)).isStruct()) {
+            expr(e);  // h.p.x: one component of a struct variable's field (h.p becomes the field's variable)
+            if (isError(e->type)) return false;
+            if (e->kind == ExprKind::Member && e->components.size() != 1) {
+                d_.error(e->loc, "assign one component at a time, e.g. 'v.x = ...;'");
+                return false;
+            }
+            return true;
+        }
         if (base->kind != ExprKind::Name) {
             d_.error(e->loc, "can only assign to a variable, an element of a local array, or one component of one");
             return false;
@@ -806,7 +927,7 @@ private:
             }
             e->ref = NameRef::Local;
             e->refIndex = id;
-            e->type = ast_.varTypes[static_cast<std::size_t>(id)];
+            e->type = varType(id);
             return;
         }
         if (auto v = builtinVar(e->name)) {
@@ -1023,6 +1144,10 @@ private:
         }
         if (A->type.isBool() && B->type.isBool()) {
             e->type = Type::boolType();
+            return;
+        }
+        if ((A->type.isStruct() || B->type.isStruct()) && A->type == B->type) {
+            e->type = A->type;
             return;
         }
         const auto k = commonKind(A->type, B->type);
@@ -1355,6 +1480,7 @@ private:
             e->type = kError;
             return;
         }
+        if (t.isStruct()) return structMember(e, e->operands[0]);
         if (!t.isVector()) {
             fail(e, e->loc, "'." + std::string(e->name) + "' needs a vector, found " + typeName(t));
             return;
@@ -1659,6 +1785,7 @@ private:
         }
         if (e->name == "connected" && !functions_.count(e->name)) return connectedCall(e);
         if (auto t = parseTypeName(e->name)) return construct(e, *t);
+        if (auto t = findLocal(e->name) < 0 ? structNamed(e->name) : std::nullopt) return structConstruct(e, *t);
         if ((e->name == "project" || e->name == "unproject" || e->name == "rotation") && !functions_.count(e->name))
             return cameraCall(e);
         if (isColorFunction(e->name) && !functions_.count(e->name)) return colorCall(e);
@@ -2375,7 +2502,7 @@ private:
         if (const int u = findUniform(n); u >= 0) return host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         if (isCamera(n)) return "a param";
         if (isColorspaceParam(n) || pathParam(n) >= 0) return "a param";
-        if (parseTypeName(n) || n == "void" || n == "camera" || n == "colorspace" || n == "path") return "a type";
+        if (parseTypeName(n) || structNamed(n) || n == "void" || n == "camera" || n == "colorspace" || n == "path") return "a type";
         if (parseRotOrder(n)) return "a rotation order";
         if (isColorKeyword(n)) return "a colour keyword";
         if (builtinFn(n) || n == "write" || isColorFunction(n)) return "a built-in function";
@@ -2412,13 +2539,11 @@ private:
             if (p.arrayLength > 0 || p.input) {  // read through the arguments (v[i], src(x, y)), no variable
                 continue;
             }
-            p.varId = static_cast<int>(ast_.varTypes.size());
-            ast_.varTypes.push_back(p.type);
+            p.varId = newVar(p.type);
             scopes_.back()[p.name] = p.varId;
         }
         if (!f.returnType.isVoid()) {
-            f.returnVar = static_cast<int>(ast_.varTypes.size());
-            ast_.varTypes.push_back(f.returnType);
+            f.returnVar = newVar(f.returnType);
         }
         block(f.body, false);
         if (!f.returnType.isVoid() && !terminates(f.body))
@@ -2492,6 +2617,11 @@ private:
         for (Expr* a : e->operands)
             if (isError(a->type)) {
                 e->type = kError;
+                return;
+            }
+        for (Expr* a : e->operands)
+            if (a->type.isStruct()) {
+                fail(e, a->loc, typeName(t) + "(...) can't take " + withArticle(a->type) + "; pick one of its fields");
                 return;
             }
         const std::string tn = typeName(t);
@@ -2781,6 +2911,7 @@ private:
     Diagnostics& d_;
     std::vector<std::unordered_map<std::string_view, int>> scopes_;
     std::unordered_map<int, int> localArrays_;  // first variable id -> length
+    std::unordered_map<int, Type> structVars_;  // first variable id -> struct type
     int loops_ = 0;
     // User functions defined so far (callable), the one being checked, and whether the call being
     // typed may be void (a call on its own line).

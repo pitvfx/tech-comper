@@ -158,6 +158,8 @@ std::string kernelKey(std::string_view source, const HostInterface& host) {
 CompileResult compile(std::string_view source, const HostInterface& host, const CompileOptions& options) {
     CompileResult r;
     Ast ast = parse(source, r.diagnostics);
+    const std::vector<std::string> structNames = ast.structNames();
+    const StructNames structScope(&structNames);  // typeName() spells struct names (messages, signatures)
     // Type errors in a program with syntax errors are mostly noise; report the syntax first.
     if (r.diagnostics.hasErrors()) return r;
     // The script's params are uniforms after the host's: the rest of the pipeline sees no difference.
