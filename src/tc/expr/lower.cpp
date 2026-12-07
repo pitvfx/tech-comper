@@ -272,6 +272,8 @@ private:
         int returnVar;
     };
     std::vector<CallTarget> calls_;  // inlined user functions being lowered, innermost last
+    // Per inlined call, innermost last: the uniform array each array parameter names.
+    std::vector<std::vector<int>> arrayAliases_;
 
     void stmt(const Stmt* s) {
         switch (s->kind) {
@@ -415,7 +417,11 @@ private:
         }
         case ExprKind::Call: {
             std::vector<ValueId> args;
-            for (const Expr* a : e->operands) args.push_back(expr(a));
+            const FuncDecl* uf = e->ref == NameRef::Function ? &ast_.functions[static_cast<std::size_t>(e->refIndex)] : nullptr;
+            for (std::size_t i = 0; i < e->operands.size(); ++i) {  // array arguments are no values
+                if (uf && uf->params[i].arrayLength > 0) args.push_back(kNone);
+                else args.push_back(expr(e->operands[i]));
+            }
             if (e->ref == NameRef::Function) return inlineCall(e, args);
             if (e->builtin == static_cast<int>(BuiltinFn::Project)) return project(args, e->loc);
             if (e->builtin == static_cast<int>(BuiltinFn::Unproject)) return unproject(args, e->loc);
@@ -428,8 +434,11 @@ private:
         }
         case ExprKind::Member:
             return emit(Op::Extract, e->type, {expr(e->operands[0])}, e->loc, packSwizzle(e->components));
-        case ExprKind::Index:
-            return emit(Op::Uniform, e->type, {expr(e->operands[1])}, e->loc, e->refIndex);
+        case ExprKind::Index: {
+            // An array parameter reads the uniform its call passed.
+            const int u = e->ref == NameRef::ArrayParam ? arrayAliases_.back()[static_cast<std::size_t>(e->refIndex)] : e->refIndex;
+            return emit(Op::Uniform, e->type, {expr(e->operands[1])}, e->loc, u);
+        }
         case ExprKind::Convert: {
             const ValueId v = expr(e->operands[0]);
             if (e->operands[0]->type == e->type) return v;
@@ -487,11 +496,20 @@ private:
         const FuncDecl& f = ast_.functions[static_cast<std::size_t>(e->refIndex)];
         for (std::size_t i = 0; i < f.params.size(); ++i)
             writeVar(f.params[i].varId, cur_, f.params[i].mode == FuncDecl::Mode::Out ? constZero(f.params[i].type) : args[i]);
+        // Array parameters: the uniform each argument names (through the caller's own aliases).
+        std::vector<int> aliases(f.params.size(), -1);
+        for (std::size_t i = 0; i < f.params.size(); ++i) {
+            if (f.params[i].arrayLength == 0) continue;
+            const Expr* a = e->operands[i];
+            aliases[i] = a->ref == NameRef::ArrayParam ? arrayAliases_.back()[static_cast<std::size_t>(a->refIndex)] : a->refIndex;
+        }
+        arrayAliases_.push_back(std::move(aliases));
         const BlockId exit = newBlock();
         calls_.push_back({exit, f.returnVar});
         stmt(f.body);
         emitBr(exit);  // falling off the end (void functions; unreachable otherwise)
         calls_.pop_back();
+        arrayAliases_.pop_back();
         seal(exit);
         cur_ = exit;
         const ValueId result = f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;

@@ -609,6 +609,11 @@ private:
             return true;
         }
         Expr* base = e->kind == ExprKind::Member ? e->operands[0] : e;
+        if (e->kind == ExprKind::Index && e->operands[0]->kind == ExprKind::Name && findLocal(e->operands[0]->name) < 0 &&
+            arrayParamIndex(e->operands[0]->name) >= 0) {
+            d_.error(e->loc, "can't assign to " + quoted(e->operands[0]->name) + "[...]: it's an array parameter (read-only)");
+            return false;
+        }
         if (base->kind != ExprKind::Name) {
             d_.error(e->loc, "can only assign to a variable or one component of it");
             return false;
@@ -618,6 +623,7 @@ private:
             if (isError(base->type)) return false;
             std::string what = base->ref == NameRef::Builtin   ? "it's a built-in value"
                                : base->ref == NameRef::Uniform ? "it's a uniform (read-only)"
+                               : base->ref == NameRef::ArrayParam ? "it's an array parameter (read-only)"
                                                                : "it's an input";
             d_.error(base->loc, "can't assign to " + quoted(base->name) + ": " + what);
             return false;
@@ -710,6 +716,10 @@ private:
             return;
         }
         if (isOutForm(e)) return output(e, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});
+        if (findLocal(e->name) < 0 && arrayParamIndex(e->name) >= 0) {
+            fail(e, e->loc, quoted(e->name) + " is an array parameter; pick an element like " + std::string(e->name) + "[i]");
+            return;
+        }
         if (const int id = findLocal(e->name); id >= 0) {
             e->ref = NameRef::Local;
             e->refIndex = id;
@@ -952,6 +962,24 @@ private:
     void index(Expr* e) {
         Expr* base = e->operands[0];
         expr(e->operands[1]);
+        if (base->kind == ExprKind::Name && findLocal(base->name) < 0 && arrayParamIndex(base->name) >= 0) {
+            const int k = arrayParamIndex(base->name);
+            const FuncDecl::Param& p = func_->params[static_cast<std::size_t>(k)];
+            base->ref = NameRef::ArrayParam;
+            base->refIndex = k;
+            base->type = p.type;
+            base->arrayLength = p.arrayLength;
+            e->ref = NameRef::ArrayParam;
+            e->refIndex = k;
+            if (isError(e->operands[1]->type)) return void(e->type = kError);
+            if (e->operands[1]->type != Type::intType()) {
+                finish(e->operands[1]);
+                fail(e, e->operands[1]->loc, "an array index must be an int, found " + typeName(e->operands[1]->type) + "; use int(...)");
+                return;
+            }
+            e->type = p.type;
+            return;
+        }
         const int u = base->kind == ExprKind::Name ? findUniform(base->name) : -1;
         if (u < 0 || host_.uniforms[static_cast<std::size_t>(u)].arrayLength == 0 || findLocal(base->name) >= 0) {
             if (base->kind == ExprKind::Name) expr(e->operands[0]);  // report unknown names first
@@ -1479,7 +1507,13 @@ private:
         if (isPathFunction(e->name) && !functions_.count(e->name)) return pathCall(e);
         const bool voidOk = voidCallOk_;  // only this call may be void, not one in its arguments
         voidCallOk_ = false;
-        for (Expr*& a : e->operands) expr(a);
+        const auto userFn = functions_.find(e->name);
+        for (std::size_t i = 0; i < e->operands.size(); ++i) {
+            const bool array = userFn != functions_.end() && i < ast_.functions[static_cast<std::size_t>(userFn->second)].params.size() &&
+                               ast_.functions[static_cast<std::size_t>(userFn->second)].params[i].arrayLength > 0;
+            if (array) arrayArgument(e->operands[i]);
+            else expr(e->operands[i]);
+        }
         voidCallOk_ = voidOk;
         for (Expr* a : e->operands)
             if (isError(a->type)) {
@@ -2038,6 +2072,42 @@ private:
         e->type = Type::vec(Scalar::Double, 3);
     }
 
+    // The index of the current function's array parameter named n (-1 if none).
+    int arrayParamIndex(std::string_view n) const {
+        if (!func_) return -1;
+        for (std::size_t k = 0; k < func_->params.size(); ++k)
+            if (func_->params[k].arrayLength > 0 && func_->params[k].name == n) return static_cast<int>(k);
+        return -1;
+    }
+
+    // An argument for an array parameter: a uniform array (a param or a host uniform) or the
+    // current function's array parameter. Typed as its element; arrayLength is its length.
+    void arrayArgument(Expr* a) {
+        if (a->kind == ExprKind::Name && findLocal(a->name) < 0) {
+            if (const int k = arrayParamIndex(a->name); k >= 0) {
+                const FuncDecl::Param& p = func_->params[static_cast<std::size_t>(k)];
+                a->ref = NameRef::ArrayParam;
+                a->refIndex = k;
+                a->type = p.type;
+                a->arrayLength = p.arrayLength;
+                return;
+            }
+            if (const int u = findUniform(a->name); u >= 0 && host_.uniforms[static_cast<std::size_t>(u)].arrayLength > 0) {
+                const UniformDecl& d = host_.uniforms[static_cast<std::size_t>(u)];
+                a->ref = NameRef::Uniform;
+                a->refIndex = u;
+                a->type = d.type;
+                a->arrayLength = d.arrayLength;
+                return;
+            }
+        }
+        expr(a);
+        if (!isError(a->type)) {
+            fail(a, a->loc, "an array parameter takes an array: a param or uniform array (e.g. `gains`), or an array parameter");
+            return;
+        }
+    }
+
     // What a user function's or parameter's name would clash with ("" if free).
     std::string clashOf(std::string_view n) const {
         if (builtinVar(n) || n == "in" || n == "out") return "a built-in value";
@@ -2075,6 +2145,13 @@ private:
             } else if (scopes_.back().count(p.name)) {
                 d_.error(p.loc, quoted(p.name) + " is already a parameter");
             }
+            if (&p != &f.params.front() && !p.name.empty()) {  // array parameters aren't in scopes_
+                for (const FuncDecl::Param* q = f.params.data(); q != &p; ++q)
+                    if (q->arrayLength > 0 && q->name == p.name) d_.error(p.loc, quoted(p.name) + " is already a parameter");
+            }
+            if (p.arrayLength > 0) {  // read through the arguments (v[i]), no variable
+                continue;
+            }
             p.varId = static_cast<int>(ast_.varTypes.size());
             ast_.varTypes.push_back(p.type);
             scopes_.back()[p.name] = p.varId;
@@ -2105,6 +2182,15 @@ private:
         bool ok = true;
         for (std::size_t i = 0; i < f.params.size(); ++i) {
             const std::string what = "argument " + std::to_string(i + 1) + " of " + quoted(f.name) + " (" + std::string(f.params[i].name) + ")";
+            if (f.params[i].arrayLength > 0) {
+                const Expr* a = e->operands[i];
+                if (a->arrayLength != f.params[i].arrayLength || a->type != f.params[i].type) {
+                    const std::string want = typeName(f.params[i].type) + "[" + std::to_string(f.params[i].arrayLength) + "]";
+                    d_.error(a->loc, what + " is an array parameter of " + want + "; pass an array of that type and length");
+                    ok = false;
+                }
+                continue;
+            }
             if (f.params[i].mode == FuncDecl::Mode::In) {
                 ok = assignable(e->operands[i], f.params[i].type, e->operands[i]->loc, what) && ok;
                 continue;

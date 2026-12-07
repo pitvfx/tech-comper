@@ -23,7 +23,7 @@ enum class ExprKind { IntLit, RealLit, BoolLit, StringLit, Name, Unary, Binary, 
 
 // What a Name refers to, resolved by sema.
 // Function: a Call of a user function (refIndex = its index in Ast::functions).
-enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input, Function };
+enum class NameRef : std::uint8_t { None, Local, Builtin, Uniform, Input, Function, ArrayParam };
 
 // How sema typed a '*': componentwise (both operands the same type) or a matrix product.
 enum class MulKind : std::uint8_t { Componentwise, MatVec, VecMat, MatMat };
@@ -142,6 +142,10 @@ struct FuncDecl {
         std::string_view name;
         SourceLoc loc;
         Mode mode = Mode::In;
+        // `float v[4]`: an array parameter (0 = a value). It names a uniform array (a param, or a
+        // host uniform) that the call passes: read-only, in only, exact length and element type.
+        // No variable: v[i] reads the argument's uniform (lowering's alias frames).
+        int arrayLength = 0;
         int varId = -1;  // sema
     };
     std::vector<Param> params;

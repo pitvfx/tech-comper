@@ -124,7 +124,11 @@ The sections below hold everything open, in no fixed order.
   OkLCh, YCbCr, YPbPr, YIQ, YUV); 2026-11-27 `param display`, `color_look`, `color_cdl`;
   2026-11-29 top-level OCIO calls batched per row in the JIT. Done 2026-12-04: ICtCp
   (BT.2100: 1.0 = 100 nits) and u'v' (as (Y, u', v'), like Yxy) shorthands.
-- User functions: `out` / `inout` parameters done 2026-11-27. Later: array parameters.
+- User functions: `out` / `inout` parameters done 2026-11-27. Done 2026-12-07: array parameters
+  (`float sum(float v[4])`): the argument is a uniform array (a param or host uniform array) or the
+  caller's array parameter, same length and element type, read-only and `in` only; `v[i]` reads
+  the argument's uniform (lowering's alias frames), so nested calls work. Later: local arrays
+  (an argument that is a local), `v.length`, array parameters of input arrays.
 - Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
   renames followed). Done 2026-12-04: a bare `gain` in a knob expression is the node's own param
   (no node name, so renames leave it alone; a component goes with a node: `size.x`, not the
