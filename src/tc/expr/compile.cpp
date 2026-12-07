@@ -155,6 +155,9 @@ std::string kernelKey(std::string_view source, const HostInterface& host) {
 }  // namespace
 #endif
 
+// The most local array memory a kernel may use per pixel (see compile()).
+constexpr std::size_t kMaxLocalArrayBytes = 256 * 1024;
+
 CompileResult compile(std::string_view source, const HostInterface& host, const CompileOptions& options) {
     CompileResult r;
     Ast ast = parse(source, r.diagnostics);
@@ -283,6 +286,28 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         p->functions.emplace_back(std::string(f.name), sig + ")");
     }
     p->function = lower(ast, full);
+    {  // local arrays are per-pixel stack memory in the JIT: keep them well inside any thread's stack
+        // (Windows gives std::threads 1 MB)
+        std::size_t bytes = 0, largest = 0;
+        std::int32_t which = -1;
+        for (std::size_t i = 0; i < p->function.arrays.size(); ++i) {
+            const ir::LocalArray& a = p->function.arrays[i];
+            const std::size_t n = static_cast<std::size_t>(a.length) * static_cast<std::size_t>(a.type.components()) * (a.type.scalar == Scalar::Double ? 8u : 4u);
+            bytes += n;
+            if (n > largest) largest = n, which = static_cast<std::int32_t>(i);
+        }
+        if (bytes > kMaxLocalArrayBytes) {
+            SourceLoc at{1, 1};  // the largest array's declaration
+            for (const ir::Inst& I : p->function.insts)
+                if (I.op == ir::Op::Store && I.imm == which) {
+                    at = I.loc;
+                    break;
+                }
+            r.diagnostics.error(at, "local arrays need " + std::to_string((bytes + 1023) / 1024) + " KB per pixel (every call of a function holding one "
+                                    "has its own); at most " + std::to_string(kMaxLocalArrayBytes / 1024) + " KB");
+            return r;
+        }
+    }
     analyzeUniformity(p->function);
     analyzeRanges(p->function);
     analyzeHoisting(p->function);

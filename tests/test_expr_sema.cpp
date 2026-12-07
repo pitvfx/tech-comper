@@ -471,8 +471,9 @@ TEST_CASE("Sema: local arrays", "[expr][sema]") {
     CHECK(firstError("float v[3] = {1.0, 2.0};") == "'v' has 3 elements, and the list has 2 values");
     CHECK(firstError("float v[1] = {1.0, 2.0};") == "'v' has 1 element, and the list has 2 values");
     CHECK(firstError("float v[] ;") == "'v[]' takes its length from a list: 'float v[] = {1.0, 2.0};'");
-    CHECK(firstError("float v[0];") == "a local array has 1 to 256 elements");
-    CHECK(firstError("float v[300];") == "a local array has 1 to 256 elements");
+    CHECK(firstError("float v[0];") == "a local array has 1 to 65536 elements");
+    CHECK(firstError("float v[65537];") == "a local array has 1 to 65536 elements");
+    CHECK(firstError("float v[65536];") == "<no error>");  // compile() also caps the bytes per pixel
     CHECK(firstError("float v[2] = 1.0;") == "an array's initial values are a list in braces, like '{1.0, 2.0, 3.0}', found '1.0'");
     CHECK(firstError("let v[2] = {1.0, 2.0};") == "an array is declared with its type: 'float v[4];'");
     CHECK(firstError("int k[2] = {1, 0.5};") == "element 1 of 'k' needs an int, found a float; convert it with int(...)");
