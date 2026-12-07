@@ -201,7 +201,8 @@ The syntax is C-like, close to GLSL.
 | `dmat3`, `dmat4` | 3 x 3 and 4 x 4 double matrices |
 
 Params also have the types `camera`, `colorspace`, `display` and `path`
-([section 8](#8-params-the-nodes-knobs)). There are no local arrays or structs yet.
+([section 8](#8-params-the-nodes-knobs)). Local arrays and structs:
+[5.8](#58-local-arrays) and [5.9](#59-structs).
 
 ### 5.2 Variables
 
@@ -360,6 +361,52 @@ float coverage(input p[]) {       // how many of the array's inputs are connecte
 }
 out = mix(blur3(bg), blur3(fg), fg(x, y).a) * coverage(plates);
 ```
+
+### 5.8 Local arrays
+
+```tcx
+input src;
+float v[9];                              // nine zeros
+int dx[] = {-1, 0, 1};                   // the list's length
+for (int j = 0; j < 3; j++)
+    for (int i = 0; i < 3; i++) v[j * 3 + i] = src(x + dx[i], y + dx[j]).g;
+for (int i = 1; i < v.length; i++)       // an insertion sort: the median is v[4]
+    for (int k = i; k > 0 && v[k - 1] > v[k]; k--) { float t = v[k]; v[k] = v[k - 1]; v[k - 1] = t; }
+out = vec4(vec3(v[4]), 1.0);
+```
+
+- 1 to 256 elements of any type, per pixel. `v.length` is the count; a bare `v` is an error.
+- Indices computed at run time clamp to the array, as everywhere in the language.
+- An element can be an `out` argument (`polar(p, r[i], a[i])`), and a local array can be passed
+  to an array parameter (`float sum(float v[9])`).
+- Reads at offsets kept in an array (`src(x + dx[i], y)`) still get exact regions.
+
+### 5.9 Structs
+
+```tcx
+struct Hit {
+    vec3 p;
+    float d;
+    int id;
+};
+
+Hit closer(Hit a, Hit b) { return a.d <= b.d ? a : b; }
+
+Hit h = Hit(vec3(1.0), 2.5, 3);          // every field, in order
+Hit g = h;                               // a copy
+g.d = 1.0;                               // fields are assigned like variables
+g.p.x += 0.5;
+out = vec4(closer(h, g).p, 1.0);
+```
+
+- Declare a struct at the top level, before its uses. Fields are values (scalars, vectors,
+  matrices); arrays and structs as fields aren't supported yet.
+- `Hit(...)` takes every field in order, converted like assignments.
+- Struct values are copies: assigning, passing (`in`) and returning copy every field. `out` and
+  `inout` struct parameters work as for other types.
+- `?:` picks between two values of the same struct. There is no arithmetic or comparison on
+  whole structs, and no arrays of structs yet.
+- They cost nothing at run time: each field is its own variable.
 
 ---
 

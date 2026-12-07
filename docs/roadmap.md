@@ -138,7 +138,10 @@ The sections below hold everything open, in no fixed order.
   (`input src`, `input p[]`: a helper reads whichever input or input array the call passes). Done 2026-12-07: `v.length` (also of a param or uniform array). Done 2026-12-07: local
   arrays (`float v[9];`, `float v[] = {...};`, up to 256 elements, computed indices clamp, elements as
   out arguments, passed to array parameters; per pixel stack memory in the JIT, Load / Store ops in
-  the IR; a 3x3 median at 1080p 15.7 ms on 12 threads). Later there: structs, arrays of more than 256.
+  the IR; a 3x3 median at 1080p 15.7 ms on 12 threads). Done 2026-12-07: structs (`struct Hit { vec3 p; float d; };`,
+  constructors, copies, struct parameters and returns, `?:`; one variable per field, nothing in
+  the IR). Later there: arrays of more than 256, struct fields that are arrays or structs,
+  arrays of structs.
 - Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
   renames followed). Done 2026-12-04: a bare `gain` in a knob expression is the node's own param
   (no node name, so renames leave it alone; a component goes with a node: `size.x`, not the

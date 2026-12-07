@@ -332,6 +332,48 @@ private:
     // declaration (an inlined function's array is a new one at each call).
     std::unordered_map<int, std::int32_t> arrayOf_;
 
+    // ---- structs: a value per field (sema made a struct variable's fields consecutive variables) --
+
+    const StructDecl& structOf(Type t) const { return ast_.structs[static_cast<std::size_t>(t.structIndex())]; }
+    std::vector<ValueId> readStruct(int var, Type t) {
+        std::vector<ValueId> v;
+        for (std::size_t k = 0; k < structOf(t).fields.size(); ++k) v.push_back(readVar(var + static_cast<int>(k), cur_));
+        return v;
+    }
+    void writeStruct(int var, const std::vector<ValueId>& v) {
+        for (std::size_t k = 0; k < v.size(); ++k) writeVar(var + static_cast<int>(k), cur_, v[k]);
+    }
+    std::vector<ValueId> zeroStruct(Type t) {
+        std::vector<ValueId> v;
+        for (const StructDecl::Field& f : structOf(t).fields) v.push_back(constZero(f.type));
+        return v;
+    }
+    // A struct-typed expression's fields: a variable, Hit(...), ?: (a select per field) or a
+    // function's result.
+    std::vector<ValueId> exprStruct(const Expr* e) {
+        switch (e->kind) {
+        case ExprKind::Name: return readStruct(e->refIndex, e->type);
+        case ExprKind::Construct: {
+            std::vector<ValueId> v;
+            for (const Expr* a : e->operands) v.push_back(expr(a));
+            return v;
+        }
+        case ExprKind::Ternary: {
+            const ValueId c = expr(e->operands[0]);
+            const std::vector<ValueId> a = exprStruct(e->operands[1]), b = exprStruct(e->operands[2]);
+            std::vector<ValueId> v;
+            const auto& fields = structOf(e->type).fields;
+            for (std::size_t k = 0; k < a.size(); ++k) v.push_back(emit(Op::Select, fields[k].type, {c, a[k], b[k]}, e->loc));
+            return v;
+        }
+        case ExprKind::Call: {
+            (void)expr(e);  // inlined: the result is in the function's return variables
+            return readStruct(ast_.functions[static_cast<std::size_t>(e->refIndex)].returnVar, e->type);
+        }
+        default: throw std::logic_error("lower: a struct value of an unexpected kind");
+        }
+    }
+
     ValueId readElement(int var, ValueId idx, Type t, SourceLoc loc) {
         return emit(Op::Load, t, {idx}, loc, arrayOf_.at(var));
     }
@@ -358,9 +400,11 @@ private:
                     emit(Op::Store, Type::voidType(), {constant(Type::intType(), {double(k)}), vals[static_cast<std::size_t>(k)]}, s->loc, arrayOf_[s->varId]);
                 return;
             }
+            if (s->init->type.isStruct()) return writeStruct(s->varId, exprStruct(s->init));
             writeVar(s->varId, cur_, expr(s->init));
             return;
         case StmtKind::Assign: {
+            if (s->value->type.isStruct()) return writeStruct(s->target->refIndex, exprStruct(s->value));  // sema: a struct variable
             const ValueId v = expr(s->value);
             assignTo(s->target, v, s->loc);
             return;
@@ -421,7 +465,10 @@ private:
             return;
         case StmtKind::Return:
             if (!calls_.empty()) {  // from an inlined function: its result, then its exit
-                if (s->value && calls_.back().returnVar >= 0) writeVar(calls_.back().returnVar, cur_, expr(s->value));
+                if (s->value && calls_.back().returnVar >= 0) {
+                    if (s->value->type.isStruct()) writeStruct(calls_.back().returnVar, exprStruct(s->value));
+                    else writeVar(calls_.back().returnVar, cur_, expr(s->value));
+                }
                 emitBr(calls_.back().exit);
                 startUnreachable();
                 return;
@@ -502,11 +549,15 @@ private:
         case ExprKind::Call: {
             std::vector<ValueId> args;
             const FuncDecl* uf = e->ref == NameRef::Function ? &ast_.functions[static_cast<std::size_t>(e->refIndex)] : nullptr;
+            std::vector<std::vector<ValueId>> structArgs(e->operands.size());
             for (std::size_t i = 0; i < e->operands.size(); ++i) {  // array arguments are no values
                 if (uf && (uf->params[i].arrayLength > 0 || uf->params[i].input)) args.push_back(kNone);
-                else args.push_back(expr(e->operands[i]));
+                else if (uf && uf->params[i].type.isStruct()) {
+                    args.push_back(kNone);
+                    if (uf->params[i].mode != FuncDecl::Mode::Out) structArgs[i] = exprStruct(e->operands[i]);
+                } else args.push_back(expr(e->operands[i]));
             }
-            if (e->ref == NameRef::Function) return inlineCall(e, args);
+            if (e->ref == NameRef::Function) return inlineCall(e, args, structArgs);
             if (e->builtin == static_cast<int>(BuiltinFn::Project)) return project(args, e->loc);
             if (e->builtin == static_cast<int>(BuiltinFn::Unproject)) return unproject(args, e->loc);
             if (e->builtin == static_cast<int>(BuiltinFn::Rotation))
@@ -517,6 +568,7 @@ private:
             return emit(Op::Call, e->type, std::move(args), e->loc, e->builtin);
         }
         case ExprKind::Member:
+            if (e->ref == NameRef::StructField) return exprStruct(e->operands[0])[static_cast<std::size_t>(e->refIndex)];
             return emit(Op::Extract, e->type, {expr(e->operands[0])}, e->loc, packSwizzle(e->components));
         case ExprKind::Index: {
             // An array parameter reads the array its call passed.
@@ -590,10 +642,14 @@ private:
 
     // out / inout parameters: out ones start at 0; after the body, each out / inout parameter is
     // assigned to its argument, left to right.
-    ValueId inlineCall(const Expr* e, const std::vector<ValueId>& args) {
+    ValueId inlineCall(const Expr* e, const std::vector<ValueId>& args, const std::vector<std::vector<ValueId>>& structArgs) {
         const FuncDecl& f = ast_.functions[static_cast<std::size_t>(e->refIndex)];
-        for (std::size_t i = 0; i < f.params.size(); ++i)
-            if (!f.params[i].input) writeVar(f.params[i].varId, cur_, f.params[i].mode == FuncDecl::Mode::Out ? constZero(f.params[i].type) : args[i]);
+        for (std::size_t i = 0; i < f.params.size(); ++i) {
+            const FuncDecl::Param& p = f.params[i];
+            if (p.input) continue;
+            if (p.type.isStruct()) writeStruct(p.varId, p.mode == FuncDecl::Mode::Out ? zeroStruct(p.type) : structArgs[i]);
+            else writeVar(p.varId, cur_, p.mode == FuncDecl::Mode::Out ? constZero(p.type) : args[i]);
+        }
         // Input parameters: the input each argument names (an element's index evaluated here, once).
         std::vector<InputAlias> inputs(f.params.size());
         for (std::size_t i = 0; i < f.params.size(); ++i)
@@ -624,8 +680,11 @@ private:
         seal(exit);
         cur_ = exit;
         const ValueId result = f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
-        for (std::size_t i = 0; i < f.params.size(); ++i)
-            if (f.params[i].mode != FuncDecl::Mode::In) assignTo(e->operands[i], readVar(f.params[i].varId, cur_), e->loc, outIndex[i]);
+        for (std::size_t i = 0; i < f.params.size(); ++i) {
+            if (f.params[i].mode == FuncDecl::Mode::In) continue;
+            if (f.params[i].type.isStruct()) writeStruct(e->operands[i]->refIndex, readStruct(f.params[i].varId, f.params[i].type));  // a struct variable
+            else assignTo(e->operands[i], readVar(f.params[i].varId, cur_), e->loc, outIndex[i]);
+        }
         return result;
     }
 

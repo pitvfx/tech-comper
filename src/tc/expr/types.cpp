@@ -2,9 +2,20 @@
 
 namespace tc::expr {
 
+namespace {
+thread_local const std::vector<std::string>* gStructNames = nullptr;
+}  // namespace
+
+StructNames::StructNames(const std::vector<std::string>* names) : saved_(gStructNames) { gStructNames = names; }
+StructNames::~StructNames() { gStructNames = saved_; }
+
 std::string typeName(Type t) {
     switch (t.scalar) {
     case Scalar::Void: return "void";
+    case Scalar::Struct:
+        if (gStructNames && t.structIndex() >= 0 && static_cast<std::size_t>(t.structIndex()) < gStructNames->size())
+            return (*gStructNames)[static_cast<std::size_t>(t.structIndex())];
+        return "struct";
     case Scalar::UntypedReal: return "float";  // what an unconstrained literal becomes
     case Scalar::Bool: return "bool";
     case Scalar::Int: return "int";

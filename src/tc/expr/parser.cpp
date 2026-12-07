@@ -27,6 +27,10 @@ public:
                 ++pos_;
                 continue;
             }
+            if (at(Tok::Ident) && cur().text == "struct" && peekTok(1).kind == Tok::Ident) {
+                structOrRecover();
+                continue;
+            }
             if (startsFunction()) {
                 if (Stmt* f = functionOrRecover()) root->body.push_back(f);
                 continue;
@@ -75,7 +79,7 @@ private:
         switch (cur().kind) {
         case Tok::If: case Tok::For: case Tok::While: case Tok::Return:
         case Tok::Break: case Tok::Continue: case Tok::Let: case Tok::Param: case Tok::Input: return true;
-        case Tok::Ident: return parseTypeName(cur().text) && peekTok(1).kind == Tok::Ident;
+        case Tok::Ident: return typeNamed(cur().text) && peekTok(1).kind == Tok::Ident;
         default: return false;
         }
     }
@@ -136,9 +140,58 @@ private:
         }
     }
 
+    // A type keyword or a struct declared above.
+    std::optional<Type> typeNamed(std::string_view name) const {
+        if (auto t = parseTypeName(name)) return t;
+        for (std::size_t i = 0; i < ast_.structs.size(); ++i)
+            if (ast_.structs[i].name == name) return Type::structType(static_cast<int>(i));
+        return std::nullopt;
+    }
+
+    // `struct Name { type field; ... };` (the ';' after '}' optional). Fields are values (no
+    // arrays, no structs yet: sema reports those); sema checks names.
+    void structOrRecover() {
+        try {
+            StructDecl d;
+            d.loc = cur().loc;
+            ++pos_;
+            d.nameLoc = cur().loc;
+            d.name = cur().text;
+            ++pos_;
+            if (typeNamed(d.name)) error(d.nameLoc, "'" + std::string(d.name) + "' is already a type");
+            expect(Tok::LBrace, "to start the struct's fields");
+            while (!at(Tok::RBrace)) {
+                StructDecl::Field f;
+                f.loc = cur().loc;
+                if (!at(Tok::Ident)) error(cur().loc, "expected a field's type, found " + found());
+                const auto t = typeNamed(cur().text);
+                if (!t) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
+                ++pos_;
+                do {
+                    if (!at(Tok::Ident)) error(cur().loc, "expected the field's name, found " + found());
+                    f.type = *t;
+                    f.name = cur().text;
+                    f.loc = cur().loc;
+                    ++pos_;
+                    if (at(Tok::LBracket)) error(cur().loc, "a struct field can't be an array yet");
+                    d.fields.push_back(f);
+                } while (accept(Tok::Comma));
+                expect(Tok::Semi, "after a field");
+            }
+            ++pos_;
+            accept(Tok::Semi);
+            if (d.fields.empty()) error(d.nameLoc, "a struct needs at least one field");
+            ast_.structs.push_back(std::move(d));
+        } catch (const ParseError&) {  // skip to the end of the struct's body
+            while (!at(Tok::End) && !at(Tok::RBrace)) ++pos_;
+            accept(Tok::RBrace);
+            accept(Tok::Semi);
+        }
+    }
+
     // `type name (` or `void name (`: a function definition.
     bool startsFunction() const {
-        return at(Tok::Ident) && (cur().text == "void" || parseTypeName(cur().text)) && peekTok(1).kind == Tok::Ident &&
+        return at(Tok::Ident) && (cur().text == "void" || typeNamed(cur().text)) && peekTok(1).kind == Tok::Ident &&
                peekTok(2).kind == Tok::LParen;
     }
 
@@ -148,7 +201,7 @@ private:
         try {
             FuncDecl f;
             f.loc = cur().loc;
-            f.returnType = cur().text == "void" ? Type::voidType() : *parseTypeName(cur().text);
+            f.returnType = cur().text == "void" ? Type::voidType() : *typeNamed(cur().text);
             ++pos_;
             f.nameLoc = cur().loc;
             f.name = cur().text;
@@ -160,7 +213,7 @@ private:
                     p.loc = cur().loc;
                     // GLSL qualifiers: `in` (the default), `out`, `inout`, before the type.
                     if (at(Tok::Ident) && (cur().text == "in" || cur().text == "out" || cur().text == "inout") &&
-                        peekTok(1).kind == Tok::Ident && parseTypeName(peekTok(1).text)) {
+                        peekTok(1).kind == Tok::Ident && typeNamed(peekTok(1).text)) {
                         p.mode = cur().text == "out" ? FuncDecl::Mode::Out : cur().text == "inout" ? FuncDecl::Mode::InOut : FuncDecl::Mode::In;
                         ++pos_;
                     }
@@ -183,7 +236,7 @@ private:
                     }
                     if (!at(Tok::Ident)) error(cur().loc, "expected a parameter's type, found " + found());
                     if (cur().text == "void") error(cur().loc, "a parameter can't be void");
-                    const auto t = parseTypeName(cur().text);
+                    const auto t = typeNamed(cur().text);
                     if (!t) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
                     p.type = *t;
                     ++pos_;
@@ -491,13 +544,13 @@ private:
         const SourceLoc loc = cur().loc;
         if (accept(Tok::Let)) return declaration(loc, true, {});
         if (at(Tok::Ident) && peekTok(1).kind == Tok::Ident) {
-            if (auto t = parseTypeName(cur().text)) {
+            if (auto t = typeNamed(cur().text)) {
                 ++pos_;
                 return declaration(loc, false, *t);
             }
             error(loc, "unknown type '" + std::string(cur().text) + "'");
         }
-        if (at(Tok::Ident) && parseTypeName(cur().text) && peekTok(1).kind != Tok::LParen) {
+        if (at(Tok::Ident) && typeNamed(cur().text) && peekTok(1).kind != Tok::LParen) {
             const std::string type(cur().text);
             ++pos_;
             error(cur().loc, "expected a variable name after '" + type + "', found " + found());
