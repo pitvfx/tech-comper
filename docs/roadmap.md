@@ -180,8 +180,9 @@ The sections below hold everything open, in no fixed order.
   Done 2026-12-07: any constant step (|step| <= 2^16; the table row is (counter - init) / step,
   an exact division). Done 2026-12-07: nested loops (work in an inner loop that depends only on
   the outer counter goes into the outer loop's table: a rotation per frame in a 4-sample loop inside
-  a 21-frame loop, 1080p, 12 threads, 396 -> 46.6 ms). Later: a heap table instead of the general
-  version for long loops.
+  a 21-frame loop, 1080p, 12 threads, 396 -> 46.6 ms). Done 2026-12-08: no second (general)
+  version: a call whose loop outgrows its table computes the values where they are used (a flag per
+  call, so LLVM unswitches it); compile 33 -> 28 ms, renders 20.1 -> 18.4 ms (A/B).
 - Tried 2026-11-27, not kept: flat-frame caching. The scalar C++ target (1.55x) didn't carry over
   to the JIT: flat copies plus row-table-free reads gave 0-4% on the reprojection for ~380 MB of
   copies at 720p.
