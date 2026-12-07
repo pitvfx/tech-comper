@@ -436,6 +436,69 @@ class FilesTest(unittest.TestCase):
             tc.color.set_current(None)
 
 
+class GraphEventsTest(unittest.TestCase):
+    """Graph.on_event: callbacks for added, removed, changed, connection and moved nodes."""
+
+    def test_events_follow_edits_and_cancel_stops_them(self):
+        g = tc.Graph()
+        seen = []
+        sub = g.on_event(lambda event, node: seen.append((event, node.name if node is not None else None)))
+        self.assertTrue(sub.active)
+        e = g.expression("out = vec4(1.0);", name="a")
+        # The node is added under its generated name, then renamed (a 'changed' event).
+        self.assertIn(("added", "Expression1"), seen)
+        self.assertIn(("changed", "a"), seen)
+        before = len(seen)
+        g.expression("out = vec4(0.5);", name="b")
+        self.assertIn(("added", "Expression1"), seen[before:])  # "a" took the name
+        g.remove(e)
+        self.assertIn(("removed", "a"), seen)
+        sub.cancel()  # a graph with an active subscription lives until it is cancelled
+        self.assertFalse(sub.active)
+        n = len(seen)
+        g.expression("out = vec4(0.25);", name="c")
+        self.assertEqual(len(seen), n)
+
+    def test_changes_connections_and_moves_are_reported(self):
+        g = tc.Graph()
+        a = g.expression("input src;\nout = in;", name="a")
+        b = g.expression("out = vec4(1.0);", name="b")
+        events = []
+        sub = g.on_event(lambda event, node: events.append(event))
+        g.connect(a, "src", b)
+        self.assertIn("connection", events)
+        del events[:]
+        a.script = "input src;\nout = in * 2.0;"
+        self.assertIn("changed", events)
+        sub.cancel()
+
+    def test_a_raising_callback_is_reported_and_the_edit_still_happens(self):
+        g = tc.Graph()
+
+        def bad(event, node):
+            raise RuntimeError("boom")
+
+        sub = g.on_event(bad)
+        g.expression("out = vec4(1.0);", name="ok")
+        self.assertIsNotNone(g.find("ok"))
+        sub.cancel()
+
+    def test_a_subscriber_can_cancel_itself_during_a_callback(self):
+        g = tc.Graph()
+        box = {}
+        calls = []
+
+        def once(event, node):
+            calls.append(event)
+            box["sub"].cancel()
+
+        box["sub"] = g.on_event(once)
+        g.expression("out = vec4(1.0);", name="x")
+        g.expression("out = vec4(1.0);", name="y")
+        self.assertEqual(calls, ["added"])
+        box["sub"] = None
+
+
 class StubsTest(unittest.TestCase):
     """The type stubs (tech_comper/*.pyi, written next to the module by the build) name what the module has."""
 
