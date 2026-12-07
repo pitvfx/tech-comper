@@ -128,6 +128,7 @@ MainWindow::MainWindow(QWidget* parent)
         v->setPathOverlays(list);
         if (PathEditor* pe = v->pathEditor(); pe->node() && std::find(list.begin(), list.end(), pe->node()) == list.end())
             v->setPathEdit(nullptr, {});
+        if (pickNode_ && std::find(list.begin(), list.end(), pickNode_) == list.end()) stopColorPick();
     });
     // A path row's Edit: one path at a time, in the viewer.
     connect(properties_, &PropertiesBin::pathEditToggled, this, [this](graph::Node* node, const QString& knob, bool on) {
@@ -142,6 +143,24 @@ MainWindow::MainWindow(QWidget* parent)
             v->setPathEdit(nullptr, {});
         }
     });
+    // The eyedropper: one colour param at a time picks from the viewer.
+    connect(properties_, &PropertiesBin::colorPickToggled, this, [this](graph::Node* node, const QString& knob, bool on) {
+        if (on) {
+            for (PropertiesPanel* panel : properties_->panels())
+                if (panel->node() != node) panel->knobs()->setColorPicking({});
+            pickNode_ = node;
+            pickKnob_ = knob;
+            viewer_->viewer()->setColorPick(true);
+            viewer_->viewer()->setFocus();
+        } else if (pickNode_ == node && pickKnob_ == knob) {
+            stopColorPick();
+        }
+    });
+    connect(viewer_->viewer(), &ViewerWidget::colorPicked, this, [this](double r, double g, double b, double) {
+        for (PropertiesPanel* panel : properties_->panels())
+            if (panel->node() == pickNode_) panel->knobs()->setPickedColor(pickKnob_, r, g, b);
+    });
+    connect(viewer_->viewer(), &ViewerWidget::colorPickEnded, this, [this] { stopColorPick(); });
     // Colour params' swatches show values as the viewer does (its display and view).
     connect(viewer_->viewer(), &ViewerWidget::displayChanged, this, [this] {
         ViewerWidget* v = viewer_->viewer();
@@ -360,6 +379,13 @@ void MainWindow::markSaved() {
     history_->markSaved();
     uiModified_ = false;
     setModified(false);
+}
+
+void MainWindow::stopColorPick() {
+    pickNode_ = nullptr;
+    pickKnob_.clear();
+    viewer_->viewer()->setColorPick(false);
+    for (PropertiesPanel* panel : properties_->panels()) panel->knobs()->setColorPicking({});
 }
 
 void MainWindow::refreshCurveNodes() {

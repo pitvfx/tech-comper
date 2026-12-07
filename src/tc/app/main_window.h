@@ -125,6 +125,10 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    // The eyedropper's target: the node and colour param picked into (null: not picking).
+    graph::Node* pickNode_ = nullptr;
+    QString pickKnob_;
+    void stopColorPick();
     void buildStartGraph();
     void setModified(bool modified);
     // The curve editor's nodes: the open panels' first, then the graph's Expressions with

@@ -89,6 +89,8 @@ PropertiesPanel* PropertiesBin::open(graph::Node* node) {
 #endif
     connect(panel->knobs(), &KnobsWidget::pathEditToggled, this,
             [this, node](const QString& knob, bool on) { Q_EMIT pathEditToggled(node, knob, on); });
+    connect(panel->knobs(), &KnobsWidget::colorPickToggled, this,
+            [this, node](const QString& knob, bool on) { Q_EMIT colorPickToggled(node, knob, on); });
     connect(arrow, &QToolButton::clicked, this, [this, node] { setCollapsed(node, !isCollapsed(node)); });
     connect(closeButton, &QToolButton::clicked, this, [this, node] { close(node); });
 
