@@ -24,6 +24,9 @@ struct WriteOptions {
     // The colorspace to write (of color::Config::current()): rgb is converted from the working
     // space as it is written; alpha and other layers never are. Empty: as it is (working space).
     std::string colorspace;
+    // One EXR part per layer ("rgba", "depth", ...; unlayered channels in part "other") instead
+    // of one part with every channel. Each part is the whole image's size. Other formats ignore it.
+    bool multipart = false;
 };
 
 // Whether a path's file format keeps float pixels (EXR, HDR, TIFF, PFM) by its extension.
@@ -63,6 +66,9 @@ public:
     void setChannels(std::vector<std::string> channels);
     bool half() const { return half_; }
     void setHalf(bool half);
+    // One EXR part per layer instead of one part (see WriteOptions::multipart).
+    bool multipart() const { return multipart_; }
+    void setMultipart(bool multipart);
     // OIIO names: none, zip, zips, piz, dwaa, ...
     const std::string& compression() const { return compression_; }
     void setCompression(std::string compression);
@@ -93,6 +99,7 @@ private:
     std::string path_;
     std::vector<std::string> channels_;
     bool half_ = false;
+    bool multipart_ = false;
     std::string compression_ = "zip";
     std::string colorspace_;
     int first_ = 1, last_ = 1;

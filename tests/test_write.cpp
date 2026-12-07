@@ -110,6 +110,59 @@ TEST_CASE("Write then Read gives back the pixels, windows and channels", "[io][w
     CHECK_FALSE(tc::io::writeImage(dir.file("missing/dir/x.exr"), img).empty());
 }
 
+TEST_CASE("Write: multipart writes one EXR part per layer, read back as the same channels", "[io][write]") {
+    TempDir dir;
+    const tc::image::ChannelSet channels{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z", "motion.u", "motion.v", "write.weight"};
+    const Box2i format{0, 0, 640, 360};
+    const Box2i data{-20, -10, 600, 300};
+    const auto img = makeImage(data, channels);
+    tc::io::WriteOptions opt;
+    opt.format = format;
+    opt.multipart = true;
+    const std::string path = dir.file("parts.exr");
+    const std::string werr = tc::io::writeImage(path, img, opt);
+    INFO(werr);
+    REQUIRE(werr.empty());
+
+    tc::io::Read read(path);
+    const auto hdr = read.header(0);
+    REQUIRE(hdr->error.empty());
+    CHECK(hdr->parts.size() == 4);  // rgba, depth, motion, write
+    CHECK(hdr->format == format);
+    CHECK(hdr->dataWindow == data);
+    CHECK(hdr->channels == channels);
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    const auto back = ev.readRegion(&read, RenderContext{0.0}, data);
+    for (const std::string& name : {"rgba.red", "rgba.alpha", "depth.Z", "motion.v", "write.weight"}) {
+        const int c = channels.indexOf(name);
+        for (int y : {-10, 0, 299})
+            for (int x : {-20, 0, 599}) REQUIRE(back.at(c, x, y) == value(c, x, y));
+    }
+
+    // The file has the parts, named by layer, and the channels of each part in their own names.
+    auto in = OIIO::ImageInput::open(path);
+    REQUIRE(in);
+    int subimages = 1;
+    std::vector<std::string> names;
+    std::vector<std::string> first;
+    for (int s = 0; in->seek_subimage(s, 0); ++s) {
+        names.push_back(in->spec(s, 0).get_string_attribute("name"));
+        if (s == 0) first = in->spec(s, 0).channelnames;
+        subimages = s + 1;
+    }
+    in->close();
+    CHECK(subimages == 4);
+    CHECK(names == std::vector<std::string>{"rgba", "depth", "motion", "write"});
+    CHECK(first == std::vector<std::string>{"R", "G", "B", "A"});
+
+    // Single-part writing (the default) still writes one part with every channel.
+    opt.multipart = false;
+    const std::string flat = dir.file("flat.exr");
+    REQUIRE(tc::io::writeImage(flat, img, opt).empty());
+    CHECK(tc::io::Read(flat).header(0)->parts.size() == 1);
+}
+
 TEST_CASE("writeFrame renders a script per frame into a pattern", "[io][write]") {
     TempDir dir;
     tc::graph::Graph g;

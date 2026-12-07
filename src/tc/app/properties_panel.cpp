@@ -173,6 +173,9 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     form->addRow("Channels", channels_);
     half_ = new QCheckBox("16-bit half float");
     form->addRow("Data", half_);
+    multipart_ = new QCheckBox("One EXR part per layer");
+    multipart_->setToolTip("Each layer (rgba, depth, motion, ...) is its own part of the EXR file, as Nuke writes with multipart on");
+    form->addRow("Parts", multipart_);
     compression_ = new QComboBox;
     compression_->addItems({"none", "zip", "zips", "piz", "rle", "pxr24", "b44", "b44a", "dwaa", "dwab"});
     form->addRow("Compression", compression_);
@@ -202,6 +205,7 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     });
     connect(channels_, &QLineEdit::editingFinished, this, &PropertiesPanel::applyWrite);
     connect(half_, &QCheckBox::toggled, this, &PropertiesPanel::applyWrite);
+    connect(multipart_, &QCheckBox::toggled, this, &PropertiesPanel::applyWrite);
     connect(compression_, &QComboBox::currentTextChanged, this, &PropertiesPanel::applyWrite);
     connect(writeColorspace_, qOverload<int>(&QComboBox::currentIndexChanged), this, &PropertiesPanel::applyWrite);
     connect(render_, &QPushButton::clicked, this, [this] {
@@ -372,6 +376,7 @@ void PropertiesPanel::applyWrite() {
     for (const QString& c : splitChannels(channels_->text())) channels.push_back(c.toStdString());
     if (channels != w->channels()) w->setChannels(std::move(channels));
     if (half_->isChecked() != w->half()) w->setHalf(half_->isChecked());
+    if (multipart_->isChecked() != w->multipart()) w->setMultipart(multipart_->isChecked());
     const std::string comp = compression_->currentText().toStdString();
     if (comp != w->compression()) w->setCompression(comp);
     const std::string cs = writeColorspace_->currentData().toString().toStdString();
@@ -394,6 +399,7 @@ void PropertiesPanel::showWrite() {
         channels_->setText(ch.join(' '));
     }
     half_->setChecked(w->half());
+    multipart_->setChecked(w->multipart());
     const QString comp = QString::fromStdString(w->compression());
     if (compression_->findText(comp) < 0) compression_->addItem(comp);  // a name from a scene file
     compression_->setCurrentText(comp);

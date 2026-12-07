@@ -222,8 +222,9 @@ The sections below hold everything open, in no fixed order.
   12 -> 3 ms; Exact checkbox). Later: a GPU viewer (OCIO's GPU shaders: exact and fast), a
   smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error); a per-scene config; un-premultiplying before colour conversions of
   images with alpha.
-- Done 2026-11-27: multi-part EXR reads (every part, part names as layers). Later: writing
-  multi-part files (a part per layer), deep data. (Reading only the parts a request needs: done
+- Done 2026-11-27: multi-part EXR reads (every part, part names as layers). Done 2026-12-07:
+  multi-part writing (Write's "One EXR part per layer" checkbox, `multipart` in scenes and Python;
+  off by default, so files stay as they were). Later: deep data. (Reading only the parts a request needs: done
   2026-11-28 with channel requests.)
 
 ## UI (started 2026-11-24)
