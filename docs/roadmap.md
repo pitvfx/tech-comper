@@ -252,8 +252,9 @@ The sections below hold everything open, in no fixed order.
   onto the curves they came from, at the playhead). Done 2026-12-07: the curves of nodes without
   open panels: every Expression of the graph with an animated param is listed after the open
   panels' nodes (removed nodes drop out, closing a panel keeps an animated node listed). Later
-  there: weighted (bezier-length) handles, and listing non-animated params so an unanimated node
-  can be animated from the editor.
+  there: weighted (bezier-length) handles. Done 2026-12-07: every param of a listed node is in the
+  tree (a constant one draws as a flat line; Ctrl+click animates it); arrays and paths stay
+  animated-only. Later: listing the graph's unanimated nodes, so one can be animated from the editor.
 - Done 2026-11-27: viewer tools: A/B compare (key 2 sets B; wipe with a draggable line and W,
   difference, side by side), a region of interest (Ctrl+drag, Alt+R), the zoom readout and
   Ctrl+= / Ctrl+- steps. Done 2026-12-06: a horizontal wipe (A above, B below; "Wipe up/down"
