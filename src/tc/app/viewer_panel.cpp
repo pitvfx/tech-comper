@@ -74,6 +74,15 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     connect(compareOffset_, qOverload<int>(&QSpinBox::valueChanged), this,
             [this](int offset) { viewer_->setCompareFrameOffset(offset); });
     bar->addWidget(compareOffset_);
+    compareAbsolute_ = new QCheckBox("absolute");
+    compareAbsolute_->setObjectName("compareAbsolute");
+    compareAbsolute_->setToolTip("B shows this frame number, whatever frame A shows");
+    compareAbsolute_->setEnabled(false);
+    connect(compareAbsolute_, &QCheckBox::toggled, this, [this](bool on) {
+        compareOffset_->setPrefix(on ? "B at frame " : "B at frame +");
+        viewer_->setCompareAbsolute(on);
+    });
+    bar->addWidget(compareAbsolute_);
     bar->addStretch();
     bar->addSpacing(12);
     status_ = new QLabel;
@@ -130,6 +139,12 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
             compareOffset_->setValue(viewer_->compareFrameOffset());
         }
         compareOffset_->setEnabled(b != nullptr);
+        compareAbsolute_->setEnabled(b != nullptr);
+        {
+            const QSignalBlocker block(compareAbsolute_);
+            compareAbsolute_->setChecked(viewer_->compareAbsolute());
+        }
+        compareOffset_->setPrefix(viewer_->compareAbsolute() ? "B at frame " : "B at frame +");
         updateStatus();
     });
     connect(viewer_, &ViewerWidget::hovered, inspector_, &QLabel::setText);

@@ -269,6 +269,15 @@ void ViewerWidget::setCompareFrameOffset(int offset) {
     Q_EMIT viewMoved();
 }
 
+void ViewerWidget::setCompareAbsolute(bool absolute) {
+    if (absolute == compareAbsolute_) return;
+    compareAbsolute_ = absolute;
+    syncCompare(true);
+    if (linearDifference()) renderVisible();
+    update();
+    Q_EMIT viewMoved();
+}
+
 void ViewerWidget::setWipe(double fraction) {
     wipe_ = std::clamp(fraction, 0.0, 1.0);
     update();
@@ -311,8 +320,8 @@ void ViewerWidget::syncCompare(bool refresh) {
     b.copyLook(*this);
     b.roi_ = roi_;
     b.playing_ = playing_;
-    if (refresh || b.frame_ != frame_ + compareOffset_) {
-        b.frame_ = frame_ + compareOffset_;
+    if (refresh || b.frame_ != compareFrame(frame_)) {
+        b.frame_ = compareFrame(frame_);
         b.updateBox();
         b.followView(*this, compare_ == Compare::SideBySide ? sideOffset() : 0.0);
         b.renderVisible();
@@ -372,7 +381,7 @@ core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& reg
     h.add(evaluator_.nodeHash(*node_, graph::RenderContext{frame}));
     if (linearDifference() && b_ && b_->node_) {  // the difference also depends on B at its frame
         h.add(std::string_view("linear difference"));
-        h.add(evaluator_.nodeHash(*b_->node_, graph::RenderContext{frame + compareOffset_}));
+        h.add(evaluator_.nodeHash(*b_->node_, graph::RenderContext{compareFrame(frame)}));
     }
     h.add(step).add(region).add(channel_.toStdString()).add(exposure_).add(gamma_);
     h.add(display_.toStdString()).add(displayView_.toStdString()).add(configId_).add(exact_);
@@ -519,7 +528,7 @@ void ViewerWidget::renderVisible(bool force) {
     const double frame = frame_;
     const Look look = this->look();
     const graph::Node* other = linearDifference() && b_ ? b_->node_ : nullptr;
-    const double otherFrame = frame_ + compareOffset_;
+    const double otherFrame = compareFrame(frame_);
     render::Evaluator& evaluator = evaluator_;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         const graph::RenderContext c{frame, &cancel};
@@ -1020,7 +1029,7 @@ void ViewerWidget::fit() {
     // Side by side: A and B (B shifted right) together.
     core::Box2i fb = box_;
     if (compare_ == Compare::SideBySide && b_ && b_->node_) {
-        b_->frame_ = frame_ + compareOffset_;
+        b_->frame_ = compareFrame(frame_);
         b_->updateBox();
         if (!b_->box_.empty()) {
             const int off = int(std::lround(sideOffset()));
