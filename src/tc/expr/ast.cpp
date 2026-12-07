@@ -110,6 +110,12 @@ std::string dump(const Stmt& s, bool types) {
     }
     case StmtKind::VarDecl:
         if (s.isLet) return "(let " + std::string(s.name) + " " + ex(s.init) + ")";
+        if (s.arrayLength != 0) {
+            std::string out = "(decl " + typeName(s.declType) + " " + std::string(s.name) + "[" +
+                              (s.arrayLength > 0 ? std::to_string(s.arrayLength) : std::string()) + "]";
+            for (const Expr* e : s.inits) out += " " + ex(e);
+            return out + ")";
+        }
         return "(decl " + typeName(s.declType) + " " + std::string(s.name) + " " + ex(s.init) + ")";
     case StmtKind::Assign:
         return "(" + std::string(opSpelling(s.assignOp)) + " " + ex(s.target) + " " + ex(s.value) + ")";

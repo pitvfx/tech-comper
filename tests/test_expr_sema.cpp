@@ -437,3 +437,20 @@ TEST_CASE("Sema: splat kernels", "[expr][sema][splat]") {
           "write(...) is a statement: put it on its own, not inside an expression\n");
     CHECK(splatErrors("float write = 1.0;") == "'write' is a function; pick another name\n");
 }
+
+TEST_CASE("Sema: local arrays", "[expr][sema]") {
+    CHECK(firstError("float v[4]; float w[] = {1.0, 2.0}; v[1] = w[0] + float(v.length + w.length);") == "<no error>");
+    CHECK(firstError("vec3 c[2] = {vec3(1.0), vec3(0.0)}; c[1].y = 2.0; c[0] += c[1];") == "<no error>");
+    CHECK(firstError("float v[4]; float a = v;") == "'v' is an array; pick an element like v[i] (v.length is how many there are)");
+    CHECK(firstError("float v[3] = {1.0, 2.0};") == "'v' has 3 elements, and the list has 2 values");
+    CHECK(firstError("float v[1] = {1.0, 2.0};") == "'v' has 1 element, and the list has 2 values");
+    CHECK(firstError("float v[] ;") == "'v[]' takes its length from a list: 'float v[] = {1.0, 2.0};'");
+    CHECK(firstError("float v[0];") == "a local array has 1 to 256 elements");
+    CHECK(firstError("float v[300];") == "a local array has 1 to 256 elements");
+    CHECK(firstError("float v[2] = 1.0;") == "an array's initial values are a list in braces, like '{1.0, 2.0, 3.0}', found '1.0'");
+    CHECK(firstError("let v[2] = {1.0, 2.0};") == "an array is declared with its type: 'float v[4];'");
+    CHECK(firstError("int k[2] = {1, 0.5};") == "element 1 of 'k' needs an int, found a float; convert it with int(...)");
+    CHECK(firstError("float v[2]; v[0.5] = 1.0;") == "an array index must be an int, found float; use int(...)");
+    CHECK(firstError("vec3 c[2]; c[0].xy = vec2(1.0);") == "assign one component at a time, e.g. 'v[i].x = ...;'");
+    CHECK(firstError("float v[2]; v[0] = vec3(1.0);").find("assigning to 'v[...]'") == 0);
+}

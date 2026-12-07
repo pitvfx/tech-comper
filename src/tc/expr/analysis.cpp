@@ -120,6 +120,8 @@ void analyzeUniformity(Function& f) {
                     vary = I.imm == static_cast<int>(BuiltinVar::X) || I.imm == static_cast<int>(BuiltinVar::Y);
                     break;
                 case Op::Sample:
+                case Op::Load:   // local arrays are per pixel
+                case Op::Store:
                 case Op::Splat: vary = true; break;  // a side effect: never hoisted into the prologue
                 case Op::Phi:
                     for (std::size_t i = 0; i < I.operands.size() && !vary; ++i)
@@ -363,6 +365,7 @@ private:
 
     Rel compute(ValueId v, BlockId at) {
         const Inst& I = f_[v];
+        if (I.op == Op::Load) return stored(I.imm);
         if (isRealScalar(v)) return computeReal(v, at);
         if (!isInt(v)) return Rel{};
         switch (I.op) {
@@ -508,6 +511,21 @@ private:
         }
         default: return Rel{};
         }
+    }
+
+    // An element of a local array: any value stored into it (every element starts with a store),
+    // each as seen where it is stored. Arrays are per pixel, so a value relative to x stays
+    // relative to the same x.
+    Rel stored(std::int32_t array) {
+        std::optional<Rel> r;
+        for (ValueId s = 0; s < f_.insts.size(); ++s) {
+            const Inst& S = f_[s];
+            if (S.op != Op::Store || S.imm != array) continue;
+            const Rel a = rel(S.operands[1], S.block);
+            if (r && a.var != r->var) return Rel{};
+            r = r ? Rel{r->var, minAny(r->lo, a.lo), maxAny(r->hi, a.hi)} : a;
+        }
+        return r ? *r : Rel{};
     }
 
     Rel phi(ValueId v, BlockId at) {

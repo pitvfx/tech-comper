@@ -355,9 +355,23 @@ private:
     }
 
     void declare(Stmt* s) {
-        expr(s->init);
         Type t;
-        if (s->isLet) {
+        if (s->arrayLength != 0) {  // a local array: each element a variable
+            t = s->declType;
+            for (std::size_t i = 0; i < s->inits.size(); ++i) {
+                expr(s->inits[i]);
+                assignable(s->inits[i], t, s->inits[i]->loc, "element " + std::to_string(i) + " of " + quoted(s->name));
+            }
+            if (s->arrayLength < 0) s->arrayLength = static_cast<int>(s->inits.size());
+            if (!s->inits.empty() && s->inits.size() != static_cast<std::size_t>(s->arrayLength))
+                d_.error(s->inits.size() > static_cast<std::size_t>(s->arrayLength) ? s->inits[static_cast<std::size_t>(s->arrayLength)]->loc : s->nameLoc,
+                         quoted(s->name) + " has " + std::to_string(s->arrayLength) + " element" + (s->arrayLength == 1 ? "" : "s") + ", and the list has " +
+                             std::to_string(s->inits.size()) + " value" + (s->inits.size() == 1 ? "" : "s"));
+        } else {
+            expr(s->init);
+        }
+        if (s->arrayLength != 0) {
+        } else if (s->isLet) {
             finish(s->init);
             t = s->init->type;  // kError after an error: later uses stay quiet
         } else {
@@ -383,8 +397,20 @@ private:
             d_.error(s->nameLoc, quoted(s->name) + " is already declared here");
         }
         s->varId = static_cast<int>(ast_.varTypes.size());
-        ast_.varTypes.push_back(t);
+        ast_.varTypes.push_back(t);  // an array: the element's type (lowering gives it storage)
+        if (s->arrayLength > 0) localArrays_[s->varId] = s->arrayLength;
         scopes_.back()[s->name] = s->varId;
+    }
+
+    // The length of the local array a variable id starts (0: not an array).
+    int localArrayLength(int id) const {
+        const auto it = localArrays_.find(id);
+        return it == localArrays_.end() ? 0 : it->second;
+    }
+    // The local array named n in scope: its first variable id and length (length 0: none).
+    std::pair<int, int> localArray(std::string_view n) const {
+        const int id = findLocal(n);
+        return {id, id >= 0 ? localArrayLength(id) : 0};
     }
 
     // The script's inputs: the last ast_.inputs.size() of host_.inputs. Names must be free.
@@ -416,7 +442,6 @@ private:
                     ast_.inputFrameRadius[static_cast<std::size_t>(slot + i)] = r;
             }
             if (d.array) {
-                const int n = elements(d.name);
                 if (!findArray(d.name)) arrays_.push_back(ArrayInput{std::string(d.name), slot, n});  // a repeat is reported below
                 slot += n;
             } else {
@@ -613,8 +638,17 @@ private:
             d_.error(e->loc, "can't assign to " + quoted(e->operands[0]->name) + "[...]: it's an array parameter (read-only)");
             return false;
         }
+        if (base->kind == ExprKind::Index && base->operands[0]->kind == ExprKind::Name && localArray(base->operands[0]->name).second > 0) {
+            expr(e);  // an element of a local array, or one component of one
+            if (isError(e->type)) return false;
+            if (e->kind == ExprKind::Member && e->components.size() != 1) {
+                d_.error(e->loc, "assign one component at a time, e.g. 'v[i].x = ...;'");
+                return false;
+            }
+            return true;
+        }
         if (base->kind != ExprKind::Name) {
-            d_.error(e->loc, "can only assign to a variable or one component of it");
+            d_.error(e->loc, "can only assign to a variable, an element of a local array, or one component of one");
             return false;
         }
         if (findLocal(base->name) < 0) {
@@ -665,7 +699,8 @@ private:
             return;
         }
         const Expr* base = s->target->kind == ExprKind::Member ? s->target->operands[0] : s->target;
-        assignable(s->value, s->target->type, s->value->loc, "assigning to " + quoted(base->name));
+        const std::string name = base->kind == ExprKind::Index ? std::string(base->operands[0]->name) + "[...]" : std::string(base->name);
+        assignable(s->value, s->target->type, s->value->loc, "assigning to " + quoted(name));
     }
 
     Expr* cloneLValue(const Expr* t) {
@@ -720,6 +755,11 @@ private:
             return;
         }
         if (const int id = findLocal(e->name); id >= 0) {
+            if (localArrayLength(id) > 0) {
+                fail(e, e->loc, quoted(e->name) + " is an array; pick an element like " + std::string(e->name) + "[i] (" + std::string(e->name) +
+                                    ".length is how many there are)");
+                return;
+            }
             e->ref = NameRef::Local;
             e->refIndex = id;
             e->type = ast_.varTypes[static_cast<std::size_t>(id)];
@@ -961,6 +1001,26 @@ private:
     void index(Expr* e) {
         Expr* base = e->operands[0];
         expr(e->operands[1]);
+        if (base->kind == ExprKind::Name) {
+            if (const auto [id, length] = localArray(base->name); length > 0) {  // a local array's element
+                const Type t = ast_.varTypes[static_cast<std::size_t>(id)];
+                base->ref = NameRef::Local;
+                base->refIndex = id;
+                base->type = t;
+                base->arrayLength = length;
+                e->ref = NameRef::Local;
+                e->refIndex = id;
+                e->arrayLength = length;
+                if (isError(e->operands[1]->type)) return void(e->type = kError);
+                if (e->operands[1]->type != Type::intType()) {
+                    finish(e->operands[1]);
+                    fail(e, e->operands[1]->loc, "an array index must be an int, found " + typeName(e->operands[1]->type) + "; use int(...)");
+                    return;
+                }
+                e->type = t;
+                return;
+            }
+        }
         if (base->kind == ExprKind::Name && findLocal(base->name) < 0 && arrayParamIndex(base->name) >= 0) {
             const int k = arrayParamIndex(base->name);
             const FuncDecl::Param& p = func_->params[static_cast<std::size_t>(k)];
@@ -1160,9 +1220,10 @@ private:
             return;
         }
         // An array's length (a parameter or a uniform array, or an array parameter): a constant.
-        if (obj->kind == ExprKind::Name && findLocal(obj->name) < 0 && e->name == "length") {
+        if (obj->kind == ExprKind::Name && e->name == "length" && (findLocal(obj->name) < 0 || localArray(obj->name).second > 0)) {
             int length = 0;
-            if (const int k = arrayParamIndex(obj->name); k >= 0) length = func_->params[static_cast<std::size_t>(k)].arrayLength;
+            if (const int n = localArray(obj->name).second; n > 0) length = n;
+            else if (const int k = arrayParamIndex(obj->name); k >= 0) length = func_->params[static_cast<std::size_t>(k)].arrayLength;
             else if (const int u = findUniform(obj->name); u >= 0) length = host_.uniforms[static_cast<std::size_t>(u)].arrayLength;
             if (length > 0) {
                 e->kind = ExprKind::IntLit;
@@ -2097,6 +2158,15 @@ private:
     // An argument for an array parameter: a uniform array (a param or a host uniform) or the
     // current function's array parameter. Typed as its element; arrayLength is its length.
     void arrayArgument(Expr* a) {
+        if (a->kind == ExprKind::Name) {
+            if (const auto [id, length] = localArray(a->name); length > 0) {  // a local array (read through its variables)
+                a->ref = NameRef::Local;
+                a->refIndex = id;
+                a->type = ast_.varTypes[static_cast<std::size_t>(id)];
+                a->arrayLength = length;
+                return;
+            }
+        }
         if (a->kind == ExprKind::Name && findLocal(a->name) < 0) {
             if (const int k = arrayParamIndex(a->name); k >= 0) {
                 const FuncDecl::Param& p = func_->params[static_cast<std::size_t>(k)];
@@ -2117,7 +2187,7 @@ private:
         }
         expr(a);
         if (!isError(a->type)) {
-            fail(a, a->loc, "an array parameter takes an array: a param or uniform array (e.g. `gains`), or an array parameter");
+            fail(a, a->loc, "an array parameter takes an array: a local array, a param or uniform array (e.g. `gains`), or an array parameter");
             return;
         }
     }
@@ -2212,9 +2282,10 @@ private:
             // out / inout: something the call can write back to, of exactly the parameter's type.
             const Expr* a = e->operands[i];
             const char* mode = f.params[i].mode == FuncDecl::Mode::Out ? "an out" : "an inout";
-            const bool local = a->kind == ExprKind::Name && a->ref == NameRef::Local;
-            const bool component = a->kind == ExprKind::Member && a->components.size() == 1 && a->operands[0]->kind == ExprKind::Name &&
-                                   a->operands[0]->ref == NameRef::Local;
+            auto element = [](const Expr* x) { return x->kind == ExprKind::Index && x->ref == NameRef::Local && x->arrayLength > 0; };
+            const bool component = a->kind == ExprKind::Member && a->components.size() == 1 &&
+                                   ((a->operands[0]->kind == ExprKind::Name && a->operands[0]->ref == NameRef::Local) || element(a->operands[0]));
+            const bool local = (a->kind == ExprKind::Name && a->ref == NameRef::Local) || element(a);
             bool output = a->kind == ExprKind::Output && !func_;
             if (output)
                 for (std::size_t x = 0; x < a->components.size(); ++x)
@@ -2532,6 +2603,7 @@ private:
     const HostInterface& host_;
     Diagnostics& d_;
     std::vector<std::unordered_map<std::string_view, int>> scopes_;
+    std::unordered_map<int, int> localArrays_;  // first variable id -> length
     int loops_ = 0;
     // User functions defined so far (callable), the one being checked, and whether the call being
     // typed may be void (a call on its own line).
