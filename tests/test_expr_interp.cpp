@@ -785,13 +785,14 @@ TEST_CASE("User functions: array parameters read the uniform array each call pas
         "float second(float v[4]) { return v[1]; }\n"
         "float nested(float v[4]) { return total(v) + second(v); }\n"
         "float pick(float v[4], int i) { return v[i]; }\n"
-        "out = vec4(total(gains), nested(gains), pick(gains, x), second(gains) * 10.0);";
+        "float count(float v[4]) { return float(v.length); }\n"
+        "out = vec4(total(gains), nested(gains), pick(gains, x), count(gains) + float(gains.length) * 10.0);";
     const auto out = fx.run(src, Box2i{0, 0, 4, 1}, 10, {10}, h, u);
     for (int x = 0; x < 4; ++x) {
         CHECK(out.at(0, x, 0) == 10.0f);
         CHECK(out.at(1, x, 0) == 12.0f);
         CHECK(out.at(2, x, 0) == float(x + 1));
-        CHECK(out.at(3, x, 0) == 20.0f);
+        CHECK(out.at(3, x, 0) == 44.0f);  // v.length 4 + gains.length 4 * 10
     }
 }
 
