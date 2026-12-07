@@ -335,6 +335,14 @@ TEST_CASE("Viewer compare: difference of linear values", "[app][viewer][compare]
     settleBoth(v);
     // |(1, 0, 0) - (0, 0, 1)| = (1, 0, 1): magenta; values are scene-linear, so 1.0 is full on screen.
     CHECK(onScreen(v, QPointF(300, 200)) == qRgb(255, 0, 255));
+    // B renders nothing of its own here (A's job renders its values); it renders again in Wipe.
+    CHECK(v.compareViewer()->quiet());
+    CHECK_FALSE(v.compareViewer()->isRendering());
+    v.setCompare(Compare::Wipe);
+    CHECK_FALSE(v.compareViewer()->quiet());
+    v.setCompare(Compare::DifferenceLinear);
+    settleBoth(v);
+    CHECK(onScreen(v, QPointF(300, 200)) == qRgb(255, 0, 255));
     // The same node on both sides: black.
     v.setCompareNode(&a);
     settleBoth(v);
