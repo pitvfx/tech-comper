@@ -113,8 +113,10 @@ The sections below hold everything open, in no fixed order.
   input declarations.
 - Done 2026-11-25: `random(...)`, `noise(p[, seed])`, `fbm(p, octaves[, seed])` (deterministic
   everywhere); 2026-11-29 noise and fbm inline in the JIT. Done 2026-12-04: `worley(p[, seed])`
-  (F1 cellular noise) and `curl(p[, seed])` (2D, from noise), both expanded by lowering. Later:
-  3D worley and curl.
+  (F1 cellular noise) and `curl(p[, seed])` (2D, from noise), both expanded by lowering. Done
+  2026-12-07: 3D. `worley(vec3 p[, seed])` searches 27 cells (its feature points hash
+  `(x, y, z, seed * 3 + axis)`); `curl(vec3 p[, seed])` is the curl of the vector potential
+  (noise at seeds seed, seed + 1, seed + 2), so it has zero divergence. 2D results unchanged.
 - Done 2026-11-25: optional inputs (`optional input matte;`, `connected(matte)`; plain inputs are
   required) and input arrays (`input plates[];`, `plates[i](x, y)`, `plates.length`; a port per
   connection). Later: several input arrays, or one not declared last; an array element's own
