@@ -449,6 +449,40 @@ class FilesTest(unittest.TestCase):
             tc.color.set_current(None)
 
 
+class ParamCallbackTest(unittest.TestCase):
+    """Expression.on_param: a callback when one param's settings change, not the others'."""
+
+    def test_only_the_changed_param_calls_back(self):
+        g = tc.Graph()
+        e = g.expression('param float gain = 1.0; param float bias = 0.0;\nout = vec4(gain + bias);', name="grade")
+        calls = []
+        sub = e.on_param("gain", lambda node, name: calls.append((node.name, name, node.get("gain"))))
+        e.set("gain", 2.5)
+        self.assertEqual(calls, [("grade", "gain", 2.5)])
+        e.set("bias", 1.0)  # another param: no call
+        self.assertEqual(len(calls), 1)
+        e.set_key("gain", 10, 4.0)  # keys are settings too
+        self.assertEqual(len(calls), 2)
+        e.set("gain", 2.5)
+        self.assertEqual(len(calls), 3)  # 2.5 on a key-less constant again differs from the keyed one
+        sub.cancel()
+        e.set("gain", 7.0)
+        self.assertEqual(len(calls), 3)
+
+    def test_undo_and_unknown_params(self):
+        g = tc.Graph()
+        e = g.expression('param float gain = 1.0;\nout = vec4(gain);', name="grade")
+        h = tc.History(g)
+        calls = []
+        sub = e.on_param("gain", lambda node, name: calls.append(name))
+        e.set("gain", 3.0)
+        h.undo()
+        self.assertEqual(calls, ["gain", "gain"])
+        with self.assertRaises(KeyError):
+            e.on_param("nope", lambda node, name: None)
+        sub.cancel()
+
+
 class GraphEventsTest(unittest.TestCase):
     """Graph.on_event: callbacks for added, removed, changed, connection and moved nodes."""
 

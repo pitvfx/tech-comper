@@ -26,6 +26,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <variant>
 #include <vector>
@@ -62,10 +63,16 @@ struct GraphHandle;
 using GraphPtr = std::shared_ptr<GraphHandle>;
 
 // One Graph.on_event callable. cancel() deactivates it (the listener skips it from then on).
+// Expression.on_param subscriptions have a node and a param name: they see 'changed' events of
+// that node only, and call fn(node, name) when the param's settings (value, keys, expression)
+// differ from the snapshot taken at the last call (or at subscription).
 struct EventSub {
     nb::callable fn;
     bool active = true;
     std::weak_ptr<GraphHandle> graph;  // to release the listener's hold when the last one is cancelled
+    std::uint64_t node = 0;            // on_param only
+    std::string param;                 // on_param only; empty for on_event
+    std::string snapshot;              // on_param only: the param's JSON at the last check
 };
 
 struct EventSubscription {
@@ -214,6 +221,11 @@ struct WriteRef : NodeRef {};
 
 nb::object wrap(const GraphPtr& g, graph::Node* n);
 
+// One param's settings as the scene file writes them (value, keys, expression), as text.
+std::string paramSnapshot(const graph::Graph& g, const graph::Node& n, const std::string& name) {
+    return scene::nodeToJson(g, n)["params"][name].dump(0);
+}
+
 void PyEvents::emit(const char* event, graph::Node& node) {
     if (!self || subs.empty()) return;
     const auto copy = subs;  // a subscriber may subscribe or cancel
@@ -221,9 +233,17 @@ void PyEvents::emit(const char* event, graph::Node& node) {
     for (const auto& s : copy) {
         if (!s->active) continue;
         try {
+            if (!s->param.empty()) {
+                if (std::string_view(event) != "changed" || s->node != node.id()) continue;
+                std::string now = paramSnapshot(self->graph(), node, s->param);
+                if (now == s->snapshot) continue;
+                s->snapshot = std::move(now);
+                s->fn(wrap(self, &node), s->param);
+                continue;
+            }
             s->fn(event, wrap(self, &node));
         } catch (nb::python_error& e) {
-            e.discard_as_unraisable("tc.Graph.on_event callback");
+            e.discard_as_unraisable(s->param.empty() ? "tc.Graph.on_event callback" : "Expression.on_param callback");
         }
     }
 }
@@ -531,6 +551,31 @@ NB_MODULE(tech_comper, m) {
                 return out;
             },
             "The script's params (knobs), in declaration order")
+        .def(
+            "on_param",
+            [](const ExpressionRef& r, const std::string& name, nb::callable fn) {
+                graph::Node& n = r.node();
+                if (!r.as<nodes::Expression>().knob(name)) throw nb::key_error(("no param '" + name + "'").c_str());
+                if (!r.g->events) {
+                    r.g->events = std::make_unique<PyEvents>();
+                    r.g->graph().addListener(r.g->events.get());
+                }
+                PyEvents& ev = *r.g->events;
+                ev.self = r.g;
+                std::erase_if(ev.subs, [](const auto& s) { return !s->active; });
+                auto sub = std::make_shared<EventSub>();
+                sub->fn = std::move(fn);
+                sub->graph = r.g;
+                sub->node = r.id;
+                sub->param = name;
+                sub->snapshot = paramSnapshot(r.g->graph(), n, name);
+                ev.subs.push_back(sub);
+                return EventSubscription{sub};
+            },
+            "name"_a, "fn"_a,
+            "Calls fn(node, name) when this param's settings change: its value, keys or expression, from the UI, a script, "
+            "undo or a load (compared with what it was at the last call). Read the new value with get(). Returns a "
+            "Subscription; keep it or call cancel(). An exception in fn is printed, not raised into the edit.")
         .def(
             "get",
             [](const ExpressionRef& r, const std::string& name, double frame) {
