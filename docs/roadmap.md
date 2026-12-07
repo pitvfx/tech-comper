@@ -96,8 +96,8 @@ indices, p.shapes, N in the viewer), Python shape helpers (tc.path, SVG path dat
 editor's tree by point, feathers drawn as offset curves and dragged in the viewer. Done 2026-12-07: SVG arcs (A, converted to cubics; the flags may run together). Later
 there: per-shape transforms as knobs, a feather falloff choice. Done 2026-12-07: importing SVG files in
 the app (the path row's SVG... button, `KnobsWidget::importSvg`: path, rect, circle, ellipse, polygon,
-polyline and line elements, y flipped by the viewBox; elements under a transform are skipped and
-counted). Later: SVG transforms.
+polyline and line elements, y flipped by the viewBox; through their transforms (matrix, translate,
+scale, rotate, skewX, skewY), elements under an unreadable one skipped and counted).
 
 The sections below hold everything open, in no fixed order.
 

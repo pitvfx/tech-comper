@@ -59,8 +59,10 @@ public:
     QStringList expressionCompletions() const;
     // Replaces path param `knob`'s points with the shapes of an SVG file: <path> (M L H V C S Q T
     // A Z), <rect>, <circle>, <ellipse>, <polygon>, <polyline>, <line>, one shape per subpath, in
-    // the viewBox's units with y flipped (SVG is y-down). Elements under a `transform` are skipped
-    // (*note says how many). One undo step. Returns an error message, empty on success.
+    // the viewBox's units with y flipped (SVG is y-down), through their transforms (matrix,
+    // translate, scale, rotate, skewX, skewY; handles by the linear part). Elements under a
+    // transform that can't be read are skipped (*note says how many). One undo step. Returns an
+    // error message, empty on success.
     QString importSvg(const QString& knob, const QString& file, QString* note = nullptr);
     // "constant", "animated" or "key" (at the current frame).
     QString state(const QString& knob) const;

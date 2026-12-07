@@ -271,7 +271,7 @@ TEST_CASE("Knobs: the expression dialog completes functions and the graph's para
     CHECK_FALSE(words.contains("other.cs"));      // text knobs aren't numbers
 }
 
-TEST_CASE("Knobs: a path imports an SVG file's shapes, y flipped by the viewBox, transformed ones skipped", "[app][knobs][path]") {
+TEST_CASE("Knobs: a path imports an SVG file's shapes, y flipped by the viewBox, through their transforms", "[app][knobs][path]") {
     tc::graph::Graph g;
     auto& e = g.create<tc::nodes::Expression>();
     e.setFormat(tc::core::Box2i{0, 0, 100, 100});
@@ -289,26 +289,44 @@ TEST_CASE("Knobs: a path imports an SVG file's shapes, y flipped by the viewBox,
   <path d="M 0 0 L 10 0 L 10 10 Z M 50 10 L 60 10"/>
   <circle cx="70" cy="20" r="5"/>
   <polyline points="1,2 3,4 5,6"/>
-  <g transform="translate(5 5)"><circle cx="1" cy="1" r="1"/></g>
+  <g transform="translate(5 5)"><path d="M 1 1 L 3 1" transform="scale(2)"/></g>
+  <path d="M 0 0 L 1 0" transform="rotate(90) translate(10)"/>
+  <path d="M 0 0 L 1 0" transform="perspective(3)"/>
 </svg>)svg");
     }
     QString note;
     REQUIRE(k.importSvg("p", file, &note) == "");
-    CHECK(note.contains("1 shape under a transform skipped"));
+    CHECK(note.contains("1 shape under a transform that couldn't be read skipped"));
     const tc::graph::Knob& kn = *e.knob("p");
-    // rect (4 points), triangle (3, closed), open line (2), circle (4), polyline (3).
-    const std::vector<tc::graph::PathShape> want{{4, true}, {3, true}, {2, false}, {4, true}, {3, false}};
+    // rect (4 points), triangle (3, closed), open line (2), circle (4), polyline (3), the two
+    // transformed lines (2 each).
+    const std::vector<tc::graph::PathShape> want{{4, true}, {3, true}, {2, false}, {4, true}, {3, false}, {2, false}, {2, false}};
     CHECK(kn.shapes() == want);
     std::vector<double> v(std::size_t(kn.components()));
     kn.values(1.0, v);
     auto pt = [&](int i) { return std::pair{v[std::size_t(i) * 8], v[std::size_t(i) * 8 + 1]}; };
-    // The rect's lower-left corner: y = 50 - 5 - 10 = 35 (viewBox height 50, not the 200px height).
-    CHECK(pt(0) == std::pair{10.0, 35.0});
+    auto near = [&](int i, double x, double y) { return std::abs(pt(i).first - x) < 1e-9 && std::abs(pt(i).second - y) < 1e-9; };
+    // The rect's top-left corner (10, 5) -> y = 50 - 5 = 45 (viewBox height 50, not the 200px
+    // height), then counter-clockwise: down to (10, 35).
+    CHECK(pt(0) == std::pair{10.0, 45.0});
+    CHECK(pt(1) == std::pair{10.0, 35.0});
     // The path's first point (0, 0) flips to (0, 50); the open line starts at (50, 40).
     CHECK(pt(4) == std::pair{0.0, 50.0});
     CHECK(pt(7) == std::pair{50.0, 40.0});
+    // The circle (70, 20) r 5: its rightmost point (75, 30), counter-clockwise (out handle up, in down).
+    CHECK(near(9, 75.0, 30.0));
+    CHECK(v[9 * 8 + 4] == 0.0);
+    CHECK(v[9 * 8 + 5] > 0.0);
+    CHECK(v[9 * 8 + 3] < 0.0);
+    CHECK(near(10, 70.0, 35.0));  // then the top
     // The polyline's first point (1, 2) -> (1, 48).
     CHECK(pt(13) == std::pair{1.0, 48.0});
+    // Group translate(5 5) after the path's scale(2): (1, 1) -> (7, 7) -> y 43; (3, 1) -> (11, 7).
+    CHECK(near(16, 7.0, 43.0));
+    CHECK(near(17, 11.0, 43.0));
+    // rotate(90) after translate(10): (0, 0) -> (10, 0) -> (0, 10) -> y 40; (1, 0) -> (0, 11) -> y 39.
+    CHECK(near(18, 0.0, 40.0));
+    CHECK(near(19, 0.0, 39.0));
     // Errors: not a path param, a missing file, bad path data.
     CHECK(k.importSvg("nope", file) != "");
     CHECK(k.importSvg("p", dir.filePath("missing.svg")).startsWith("can't read"));

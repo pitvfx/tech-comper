@@ -744,6 +744,61 @@ std::vector<double> svgNumbers(const QString& text) {
     for (auto it = number.globalMatch(text); it.hasNext();) out.push_back(it.next().captured(0).toDouble());
     return out;
 }
+// An SVG transform: x' = a x + c y + e, y' = b x + d y + f.
+struct SvgMatrix {
+    double a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
+    bool identity() const { return a == 1 && b == 0 && c == 0 && d == 1 && e == 0 && f == 0; }
+    SvgMatrix operator*(const SvgMatrix& m) const {  // this after m
+        return {a * m.a + c * m.b, b * m.a + d * m.b, a * m.c + c * m.d, b * m.c + d * m.d, a * m.e + c * m.f + e, b * m.e + d * m.f + f};
+    }
+};
+// A transform attribute ("translate(10 20) rotate(30, 5, 5) scale(2)"): the list applied right
+// to left; nullopt for an unknown function or a wrong number of arguments.
+std::optional<SvgMatrix> svgTransform(const QString& text) {
+    SvgMatrix m;
+    static const QRegularExpression item(R"(([A-Za-z]+)\s*\(([^)]*)\))");
+    constexpr double rad = 3.14159265358979323846 / 180.0;
+    QString rest = text;
+    for (auto it = item.globalMatch(text); it.hasNext();) {
+        const auto match = it.next();
+        const QString fn = match.captured(1);
+        const std::vector<double> v = svgNumbers(match.captured(2));
+        SvgMatrix t;
+        if (fn == "matrix" && v.size() == 6) t = {v[0], v[1], v[2], v[3], v[4], v[5]};
+        else if (fn == "translate" && (v.size() == 1 || v.size() == 2)) t = {1, 0, 0, 1, v[0], v.size() == 2 ? v[1] : 0.0};
+        else if (fn == "scale" && (v.size() == 1 || v.size() == 2)) t = {v[0], 0, 0, v.size() == 2 ? v[1] : v[0], 0, 0};
+        else if (fn == "rotate" && (v.size() == 1 || v.size() == 3)) {
+            const double cs = std::cos(v[0] * rad), sn = std::sin(v[0] * rad);
+            t = {cs, sn, -sn, cs, 0, 0};
+            if (v.size() == 3) t = SvgMatrix{1, 0, 0, 1, v[1], v[2]} * t * SvgMatrix{1, 0, 0, 1, -v[1], -v[2]};
+        } else if (fn == "skewX" && v.size() == 1) t = {1, 0, std::tan(v[0] * rad), 1, 0, 0};
+        else if (fn == "skewY" && v.size() == 1) t = {1, std::tan(v[0] * rad), 0, 1, 0, 0};
+        else return std::nullopt;
+        m = m * t;
+        rest.replace(match.captured(0), " ");
+    }
+    if (!rest.trimmed().remove(',').trimmed().isEmpty()) return std::nullopt;  // text that isn't a transform
+    return m;
+}
+// Points and handles through m (handles by its linear part), then y flipped about `height`.
+void svgPlace(graph::ShapePoints& s, const SvgMatrix& m, double height) {
+    for (std::size_t i = 0; i + graph::kPathComponents <= s.points.size(); i += graph::kPathComponents) {
+        double* p = &s.points[i];
+        const double x = p[0], y = p[1];
+        p[0] = m.a * x + m.c * y + m.e;
+        p[1] = m.b * x + m.d * y + m.f;
+        for (int h = 2; h <= 4; h += 2) {
+            const double hx = p[h], hy = p[h + 1];
+            p[h] = m.a * hx + m.c * hy;
+            p[h + 1] = m.b * hx + m.d * hy;
+        }
+        if (height > 0.0) {
+            p[1] = height - p[1];
+            p[3] = -p[3];
+            p[5] = -p[5];
+        }
+    }
+}
 }  // namespace
 
 QString KnobsWidget::importSvg(const QString& knob, const QString& file, QString* note) {
@@ -755,22 +810,26 @@ QString KnobsWidget::importSvg(const QString& knob, const QString& file, QString
     QXmlStreamReader xml(&f);
     double height = 0.0;  // y flips to height - y (the viewBox's bottom edge, or the height)
     std::vector<graph::ShapePoints> shapes;
-    std::vector<bool> transformed;  // per open element: it or an ancestor has a transform
+    // Per open element: the transform from its units to the file's (nullopt: one that couldn't be read).
+    std::vector<std::optional<SvgMatrix>> stack;
     int skipped = 0;
     QString error;
-    auto flipY = [&](double y) { return height > 0.0 ? height - y : y; };
     while (!xml.atEnd() && error.isEmpty()) {
         const auto token = xml.readNext();
         if (token == QXmlStreamReader::EndElement) {
-            if (!transformed.empty()) transformed.pop_back();
+            if (!stack.empty()) stack.pop_back();
             continue;
         }
         if (token != QXmlStreamReader::StartElement) continue;
         const auto a = xml.attributes();
-        const bool under = (!transformed.empty() && transformed.back()) || a.hasAttribute("transform");
-        transformed.push_back(under);
+        std::optional<SvgMatrix> m = stack.empty() ? std::optional<SvgMatrix>(SvgMatrix{}) : stack.back();
+        if (m && a.hasAttribute("transform")) {
+            const auto t = svgTransform(a.value("transform").toString());
+            m = t ? std::optional<SvgMatrix>(*m * *t) : std::nullopt;
+        }
+        stack.push_back(m);
         const QStringView tag = xml.name();
-        if (tag == u"svg" && transformed.size() == 1) {
+        if (tag == u"svg" && stack.size() == 1) {
             const std::vector<double> vb = svgNumbers(a.value("viewBox").toString());
             if (vb.size() == 4) height = vb[1] + vb[3];
             else if (bool ok = false; a.hasAttribute("height")) {
@@ -782,32 +841,42 @@ QString KnobsWidget::importSvg(const QString& knob, const QString& file, QString
         const bool shapeTag = tag == u"path" || tag == u"rect" || tag == u"circle" || tag == u"ellipse" || tag == u"polygon" ||
                               tag == u"polyline" || tag == u"line";
         if (!shapeTag) continue;
-        if (under) {
+        if (!m) {
             ++skipped;
             continue;
         }
         auto num = [&](const char* name) { return svgNumber(a.value(QLatin1String(name)).toString()); };
+        // Built in the file's units (y down), then placed: transformed and flipped. Generated shapes
+        // are reversed first, so after the flip they go counter-clockwise as tc.path's do (a rect
+        // starts at its top-left corner, an ellipse at its rightmost point).
+        std::vector<graph::ShapePoints> got;
+        bool generated = true;
         if (tag == u"path") {
             std::string err;
-            auto got = graph::svgShapes(a.value("d").toString().toStdString(), height, err);
+            got = graph::svgShapes(a.value("d").toString().toStdString(), 0.0, err);
             if (!err.empty()) error = QString("a path's data: %1").arg(QString::fromStdString(err));
-            for (auto& sh : got) shapes.push_back(std::move(sh));
+            generated = false;
         } else if (tag == u"rect") {
             const double w = num("width"), h = num("height");
             if (w <= 0.0 || h <= 0.0) continue;
             const double r = a.hasAttribute("rx") ? num("rx") : a.hasAttribute("ry") ? num("ry") : 0.0;
-            shapes.push_back(graph::rectShape(num("x"), height > 0.0 ? height - num("y") - h : num("y"), w, h, r));
+            got.push_back(graph::rectShape(num("x"), num("y"), w, h, r));
         } else if (tag == u"circle") {
-            shapes.push_back(graph::ellipseShape(num("cx"), flipY(num("cy")), num("r"), num("r")));
+            got.push_back(graph::ellipseShape(num("cx"), num("cy"), num("r"), num("r")));
         } else if (tag == u"ellipse") {
-            shapes.push_back(graph::ellipseShape(num("cx"), flipY(num("cy")), num("rx"), num("ry")));
-        } else {  // polygon, polyline, line
+            got.push_back(graph::ellipseShape(num("cx"), num("cy"), num("rx"), num("ry")));
+        } else {  // polygon, polyline, line: the file's point order
             std::vector<double> xy = tag == u"line" ? std::vector<double>{num("x1"), num("y1"), num("x2"), num("y2")}
                                                      : svgNumbers(a.value("points").toString());
             if (xy.size() % 2) xy.pop_back();
             if (xy.size() < 4) continue;
-            for (std::size_t i = 1; i < xy.size(); i += 2) xy[i] = flipY(xy[i]);
-            shapes.push_back(graph::polygonShape(xy, tag == u"polygon"));
+            got.push_back(graph::polygonShape(xy, tag == u"polygon"));
+            generated = false;
+        }
+        for (auto& sh : got) {
+            if (generated && height > 0.0) sh = graph::reversedShape(sh);
+            svgPlace(sh, *m, height);
+            shapes.push_back(std::move(sh));
         }
     }
     if (error.isEmpty() && xml.hasError()) error = QString("%1 isn't valid SVG: %2").arg(file, xml.errorString());
@@ -819,14 +888,14 @@ QString KnobsWidget::importSvg(const QString& knob, const QString& file, QString
         points.insert(points.end(), sh.points.begin(), sh.points.end());
         list.push_back({sh.count(), sh.closed});
     }
-    if (list.empty()) return QString("%1 has no shapes to import%2").arg(file, skipped ? " (only transformed ones)" : "");
+    if (list.empty()) return QString("%1 has no shapes to import%2").arg(file, skipped ? " (only ones with unreadable transforms)" : "");
     try {
         node_->setParamPath(knob.toStdString(), points, std::nullopt, &list);
     } catch (const std::exception& e) {
         return QString::fromStdString(e.what());
     }
     if (note)
-        *note = skipped ? QString("%1 shape%2 under a transform skipped (transforms aren't read)").arg(skipped).arg(skipped == 1 ? "" : "s")
+        *note = skipped ? QString("%1 shape%2 under a transform that couldn't be read skipped").arg(skipped).arg(skipped == 1 ? "" : "s")
                         : QString();
     refresh();
     return {};
