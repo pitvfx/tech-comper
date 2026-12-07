@@ -106,6 +106,7 @@ private:
     QSpinBox* last_;
     QLineEdit* channels_;
     QCheckBox* half_;
+    QCheckBox* multipart_;
     QComboBox* compression_;
     QPushButton* render_;
     QLabel* writeInfo_;

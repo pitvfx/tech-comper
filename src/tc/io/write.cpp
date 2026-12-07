@@ -33,6 +33,16 @@ std::string autoWriteColorspace(const std::string& path) {
     return s == config->workingSpace() ? std::string() : s;
 }
 
+namespace {
+
+// The layer of a channel name ("motion" for "motion.u"; "" for a name without one).
+std::string layerOf(const std::string& name) {
+    const std::size_t dot = name.find('.');
+    return dot == std::string::npos ? std::string() : name.substr(0, dot);
+}
+
+}  // namespace
+
 std::string writeImage(const std::string& path, const image::ImageBuffer& image, const WriteOptions& options) {
     const core::Box2i& data = image.bounds();
     if (data.empty()) return "nothing to write to " + path + ": the image is empty";
@@ -51,9 +61,26 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     }
     if (planes.empty()) return "nothing to write to " + path + ": the image has no channels";
 
-    // Out of the working space (rgb, as the rows are interleaved below).
+    // Parts: one, or (multipart) one per layer in the order the layers first appear.
+    struct Part {
+        std::string name;
+        std::vector<int> planes;
+    };
+    std::vector<Part> parts;
+    if (!options.multipart) {
+        parts.push_back({std::string(), planes});
+    } else {
+        for (int c : planes) {
+            const std::string layer = layerOf(image.channels()[static_cast<std::size_t>(c)]);
+            auto it = std::find_if(parts.begin(), parts.end(), [&](const Part& p) { return p.name == layer; });
+            if (it == parts.end()) parts.push_back({layer, {}}), it = parts.end() - 1;
+            it->planes.push_back(c);
+        }
+    }
+
+    // Out of the working space (rgb, as the rows are interleaved below). The processor is one for
+    // every part; the rgb positions are each part's own.
     color::Processor fromWorking;
-    int rgb[3] = {-1, -1, -1};  // positions in `planes`
     if (!options.colorspace.empty()) {
         const auto config = color::Config::current();
         if (!config->isData(options.colorspace)) {
@@ -63,32 +90,41 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
                 return "can't write " + path + ": " + e.what();
             }
         }
-        const char* names[3] = {"rgba.red", "rgba.green", "rgba.blue"};
-        for (std::size_t i = 0; i < planes.size(); ++i)
-            for (int k = 0; k < 3; ++k)
-                if (image.channels()[static_cast<std::size_t>(planes[i])] == names[k]) rgb[k] = int(i);
-        if (rgb[0] < 0 || rgb[1] < 0 || rgb[2] < 0) fromWorking = {};  // not an rgb image: as it is
     }
 
     // tech-comper (y up, format from (0, 0)) -> file (y down): file y = (format.y2 - 1) - y.
     const int flip = format.y2 - 1;
-    OIIO::ImageSpec spec(data.width(), data.height(), static_cast<int>(planes.size()),
-                         options.half ? OIIO::TypeDesc::HALF : OIIO::TypeDesc::FLOAT);
-    spec.x = data.x1 - format.x1;
-    spec.y = flip - (data.y2 - 1);
-    spec.full_x = 0;
-    spec.full_y = 0;
-    spec.full_width = format.width();
-    spec.full_height = format.height();
-    spec.channelnames.clear();
-    for (std::size_t i = 0; i < planes.size(); ++i) {
-        const std::string name = fileChannelName(image.channels()[static_cast<std::size_t>(planes[i])]);
-        spec.channelnames.push_back(name);
-        if (name == "A") spec.alpha_channel = static_cast<int>(i);
-        if (name == "Z") spec.z_channel = static_cast<int>(i);
+    std::vector<OIIO::ImageSpec> specs;
+    std::vector<int> rgbOf;  // per part: positions of r, g, b in its planes (-1: not rgb, as it is)
+    for (const Part& part : parts) {
+        OIIO::ImageSpec spec(data.width(), data.height(), static_cast<int>(part.planes.size()),
+                             options.half ? OIIO::TypeDesc::HALF : OIIO::TypeDesc::FLOAT);
+        spec.x = data.x1 - format.x1;
+        spec.y = flip - (data.y2 - 1);
+        spec.full_x = 0;
+        spec.full_y = 0;
+        spec.full_width = format.width();
+        spec.full_height = format.height();
+        spec.channelnames.clear();
+        for (std::size_t i = 0; i < part.planes.size(); ++i) {
+            const std::string name = fileChannelName(image.channels()[static_cast<std::size_t>(part.planes[i])]);
+            spec.channelnames.push_back(name);
+            if (name == "A") spec.alpha_channel = static_cast<int>(i);
+            if (name == "Z") spec.z_channel = static_cast<int>(i);
+        }
+        spec.attribute("compression", options.compression);
+        spec.attribute("Software", "tech-comper");
+        if (options.multipart) spec.attribute("name", part.name.empty() ? std::string("other") : part.name);
+        specs.push_back(spec);
+        int rgb[3] = {-1, -1, -1};
+        const char* names[3] = {"rgba.red", "rgba.green", "rgba.blue"};
+        if (!fromWorking.isNoOp())
+            for (std::size_t i = 0; i < part.planes.size(); ++i)
+                for (int k = 0; k < 3; ++k)
+                    if (image.channels()[static_cast<std::size_t>(part.planes[i])] == names[k]) rgb[k] = int(i);
+        const bool isRgb = rgb[0] >= 0 && rgb[1] >= 0 && rgb[2] >= 0;
+        rgbOf.insert(rgbOf.end(), {isRgb ? rgb[0] : -1, isRgb ? rgb[1] : -1, isRgb ? rgb[2] : -1});
     }
-    spec.attribute("compression", options.compression);
-    spec.attribute("Software", "tech-comper");
 
     // Write under a temporary name in the same directory (same extension: OIIO picks the format
     // by it), then rename over the destination.
@@ -103,30 +139,44 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     } pool;
     auto out = OIIO::ImageOutput::create(tmp.string());
     if (!out) return "can't write " + path + ": " + OIIO::geterror();
-    if (!out->open(tmp.string(), spec)) return "can't write " + path + ": " + out->geterror();
+    // Several parts: the format must know them all at the first open (EXR); the others are then
+    // appended one by one below.
+    const bool opened = options.multipart && specs.size() > 1 ? out->open(tmp.string(), int(specs.size()), specs.data())
+                                                              : out->open(tmp.string(), specs[0]);
+    if (!opened) return "can't write " + path + ": " + out->geterror();
 
-    // The whole image in one call, interleaved and in file row order: OpenEXR then compresses
-    // blocks of lines on several threads (one scanline per call would serialise it).
-    const std::size_t w = static_cast<std::size_t>(data.width()), nch = planes.size();
-    std::vector<float> pixels(w * static_cast<std::size_t>(data.height()) * nch);
+    // Each part in one call, interleaved and in file row order: OpenEXR then compresses blocks of
+    // lines on several threads (one scanline per call would serialise it).
+    const std::size_t w = static_cast<std::size_t>(data.width());
     std::vector<float> converted(fromWorking.isNoOp() ? 0 : 3 * w);  // one row of r, g, b
-    for (int fy = 0; fy < data.height(); ++fy) {
-        const int y = data.y2 - 1 - fy;  // file rows go top to bottom
-        float* dst = pixels.data() + static_cast<std::size_t>(fy) * w * nch;
-        if (!converted.empty()) {
-            for (int k = 0; k < 3; ++k) std::copy_n(image.row(planes[std::size_t(rgb[k])], y), w, converted.data() + std::size_t(k) * w);
-            fromWorking.apply(converted.data(), converted.data() + w, converted.data() + 2 * w, w);
+    std::string err;
+    for (std::size_t p = 0; p < parts.size() && err.empty(); ++p) {
+        const std::vector<int>& pp = parts[p].planes;
+        const std::size_t nch = pp.size();
+        const int* rgb = &rgbOf[3 * p];
+        if (p > 0 && !out->open(tmp.string(), specs[p], OIIO::ImageOutput::AppendSubimage)) {  // the next part
+            err = "can't write " + path + ": " + out->geterror();
+            break;
         }
-        for (std::size_t i = 0; i < nch; ++i) {
-            const float* src = image.row(planes[i], y);
-            for (int k = 0; k < 3; ++k)
-                if (!converted.empty() && int(i) == rgb[k]) src = converted.data() + std::size_t(k) * w;
-            for (std::size_t x = 0; x < w; ++x) dst[x * nch + i] = src[x];
+        std::vector<float> pixels(w * static_cast<std::size_t>(data.height()) * nch);
+        for (int fy = 0; fy < data.height(); ++fy) {
+            const int y = data.y2 - 1 - fy;  // file rows go top to bottom
+            float* dst = pixels.data() + static_cast<std::size_t>(fy) * w * nch;
+            const bool convert = !converted.empty() && rgb[0] >= 0;
+            if (convert) {
+                for (int k = 0; k < 3; ++k) std::copy_n(image.row(pp[std::size_t(rgb[k])], y), w, converted.data() + std::size_t(k) * w);
+                fromWorking.apply(converted.data(), converted.data() + w, converted.data() + 2 * w, w);
+            }
+            for (std::size_t i = 0; i < nch; ++i) {
+                const float* src = image.row(pp[i], y);
+                for (int k = 0; k < 3; ++k)
+                    if (convert && int(i) == rgb[k]) src = converted.data() + std::size_t(k) * w;
+                for (std::size_t x = 0; x < w; ++x) dst[x * nch + i] = src[x];
+            }
         }
+        if (!out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) err = "can't write " + path + ": " + out->geterror();
     }
-    const bool ok = out->write_image(OIIO::TypeDesc::FLOAT, pixels.data());
-    std::string err = ok ? std::string() : "can't write " + path + ": " + out->geterror();
-    if (!out->close() && err.empty()) err = "can't write " + path + ": " + out->geterror();
+    if (err.empty() && !out->close()) err = "can't write " + path + ": " + out->geterror();
     std::error_code ec;
     if (err.empty()) {
         fs::rename(tmp, dest, ec);
@@ -151,6 +201,12 @@ std::string writeFrame(render::Evaluator& evaluator, const graph::Node& node, do
 void Write::setPath(std::string path) {
     aboutToChange();
     path_ = std::move(path);
+    notifyChanged();
+}
+
+void Write::setMultipart(bool multipart) {
+    aboutToChange();
+    multipart_ = multipart;
     notifyChanged();
 }
 
@@ -191,6 +247,7 @@ WriteOptions Write::options(double frame) const {
     o.format = input(0) ? input(0)->getFormat(graph::RenderContext{frame}) : core::Box2i{};
     o.channels = channels_;
     o.half = half_;
+    o.multipart = multipart_;
     o.compression = compression_;
     o.colorspace = colorspace_.empty() ? autoWriteColorspace(resolveFramePath(path_, frame)) : colorspace_;
     return o;

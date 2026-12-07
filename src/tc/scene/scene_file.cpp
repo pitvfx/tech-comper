@@ -178,6 +178,7 @@ Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sources
             j.set("channels", std::move(ch));
         }
         j.set("half", w->half());
+        if (w->multipart()) j.set("multipart", true);
         j.set("compression", w->compression());
     }
 #endif
@@ -348,6 +349,8 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
         if (channels != w->channels()) w->setChannels(std::move(channels));
         const bool half = j["half"].isBool() && j["half"].asBool();
         if (half != w->half()) w->setHalf(half);
+        const bool multipart = j["multipart"].isBool() && j["multipart"].asBool();
+        if (multipart != w->multipart()) w->setMultipart(multipart);
         if (j["compression"].isString() && j["compression"].asString() != w->compression()) w->setCompression(j["compression"].asString());
         if (j["colorspace"].asString() != w->colorspace()) w->setColorspace(j["colorspace"].asString());
     }

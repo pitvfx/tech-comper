@@ -789,6 +789,13 @@ NB_MODULE(tech_comper, m) {
                 r.g->edited();
             })
         .def_prop_rw(
+            "multipart", [](const WriteRef& r) { return r.as<io::Write>().multipart(); },
+            [](WriteRef& r, bool m) {
+                r.as<io::Write>().setMultipart(m);
+                r.g->edited();
+            },
+            "One EXR part per layer (rgba, depth, ...) instead of one part with every channel")
+        .def_prop_rw(
             "compression", [](const WriteRef& r) { return r.as<io::Write>().compression(); },
             [](WriteRef& r, const std::string& c) {
                 r.as<io::Write>().setCompression(c);
@@ -1000,12 +1007,13 @@ NB_MODULE(tech_comper, m) {
         .def(
             "write_frame",
             [](Renderer& r, const NodeRef& node, double frame, const std::string& path, std::vector<std::string> channels, bool half,
-               const std::string& compression, std::optional<std::string> colorspace) {
+               const std::string& compression, std::optional<std::string> colorspace, bool multipart) {
                 graph::Node& n = node.node();
                 io::WriteOptions o;
                 o.format = n.getFormat(graph::RenderContext{frame});
                 o.channels = std::move(channels);
                 o.half = half;
+                o.multipart = multipart;
                 o.compression = compression;
                 o.colorspace = colorspace ? *colorspace : io::autoWriteColorspace(path);
                 RenderScope scope(*node.g);
@@ -1014,7 +1022,7 @@ NB_MODULE(tech_comper, m) {
                 return io::resolveFramePath(path, frame);
             },
             "node"_a, "frame"_a, "path"_a, "channels"_a = std::vector<std::string>{}, "half"_a = false, "compression"_a = "zip",
-            "colorspace"_a = nb::none(), "Renders any node at a frame into a file (path may hold ####); returns the file")
+            "colorspace"_a = nb::none(), "multipart"_a = false, "Renders any node at a frame into a file (path may hold ####); returns the file")
 #endif
         ;
 
