@@ -184,6 +184,8 @@ public:
     enum class Compare { Off, Wipe, Difference, SideBySide, WipeHorizontal, DifferenceLinear };
     bool isWipe() const { return compare_ == Compare::Wipe || compare_ == Compare::WipeHorizontal; }
     bool linearDifference() const { return compare_ == Compare::DifferenceLinear; }
+    // Whether B renders its own image (not while A's difference (linear) renders it).
+    bool quiet() const { return quiet_; }
     void setCompareNode(graph::Node* node);  // null: no B (compare off)
     graph::Node* compareNode() const;
     void setCompare(Compare mode);
@@ -334,6 +336,8 @@ private:
     double frame_ = 1.0;
     int compareOffset_ = 0;  // B's frame = frame_ + compareOffset_ (absolute: compareOffset_ itself)
     bool compareAbsolute_ = false;
+    // B under the difference (linear) mode: A's job renders B's values, so B renders nothing itself.
+    bool quiet_ = false;
     QString channel_ = kRgb;
     double exposure_ = 0.0, gamma_ = 1.0;
     std::array<std::uint8_t, 4097> lut_{};  // [0, 1] in 4096 steps -> 8-bit display

@@ -262,7 +262,7 @@ The sections below hold everything open, in no fixed order.
   frame +N" next to the compare menu; -1 is the previous frame). Done 2026-12-06: difference of
   the scene-linear values ("Difference (linear)"): |A - B| per pixel before the display transform,
   so the look is applied once; the job renders B too, prefetch is off in that mode. Later there:
-  several ROIs, B's own render skipped in that mode. Done 2026-12-07: an absolute frame for B
+  several ROIs. Done 2026-12-07: B renders nothing of its own in that mode (A's job gives its values). Done 2026-12-07: an absolute frame for B
   ("absolute" next to the B frame field: B shows that frame number whatever A shows).
 - Done 2026-11-27: copy/cut/paste/duplicate of nodes (scene text on the system clipboard) and
   the Undo History dock. Done 2026-12-04: Edit > Paste connected (Ctrl+Shift+V) feeds the one selected node into the

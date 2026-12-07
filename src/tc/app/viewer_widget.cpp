@@ -317,6 +317,7 @@ void ViewerWidget::syncCompare(bool refresh) {
     if (!b_ || !b_->node_ || compare_ == Compare::Off) return;
     ViewerWidget& b = *b_;
     if (b.size() != size()) b.resize(size());
+    b.quiet_ = linearDifference();
     b.copyLook(*this);
     b.roi_ = roi_;
     b.playing_ = playing_;
@@ -447,6 +448,13 @@ void ViewerWidget::clearShown() {
 }
 
 void ViewerWidget::renderVisible(bool force) {
+    if (quiet_) {  // B of a difference (linear): A's render gives its values; stop any of its own
+        renderPending_ = false;
+        rendering_ = false;
+        renderer_.cancel();
+        update();
+        return;
+    }
     renderPending_ = false;
     frameImage_ = frameRequest_;
     if (!frameRequest_) editClock_.restart();  // an edit, a view change, a hover render
@@ -881,7 +889,7 @@ void ViewerWidget::viewChanged() {
     update();
     Q_EMIT viewMoved();
     syncCompare(false);
-    if (!node_ || box_.empty() || renderPending_) return;
+    if (quiet_ || !node_ || box_.empty() || renderPending_) return;
     const core::Box2i vis = visibleBox();
     const core::Box2i have = rendering_ ? requested_ : shown_;
     const int haveStep = rendering_ ? requestedStep_ : step_;
