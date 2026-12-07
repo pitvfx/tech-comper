@@ -290,8 +290,21 @@ class RenderTest(unittest.TestCase):
         q = P.svg("M0 0 Q 10 10 20 0")["shapes"][0]["points"]
         self.assertAlmostEqual(q[0][4], 20 / 3)
         self.assertAlmostEqual(q[1][2], -20 / 3)
+        # Arcs become cubics: a half circle of radius 5 from (0, 0) to (10, 0), sweep 1 (through
+        # (5, -5) in SVG's y-down coordinates), in two quarter turns.
+        arc = P.svg("M0 0 A 5 5 0 0 1 10 0")["shapes"][0]
+        self.assertEqual(len(arc["points"]), 3)
+        self.assertAlmostEqual(arc["points"][1][0], 5.0, places=9)
+        self.assertAlmostEqual(arc["points"][1][1], -5.0, places=9)
+        self.assertAlmostEqual(arc["points"][2][0], 10.0, places=9)
+        self.assertAlmostEqual(arc["points"][2][1], 0.0, places=9)
+        # The flags are single digits, even run together: "a5 5 0 01 10 0" is the same arc.
+        self.assertEqual(P.svg("M0 0 a5 5 0 01 10 0")["shapes"][0]["points"], P.svg("M0 0 A 5 5 0 0 1 10 0")["shapes"][0]["points"])
+        # A flag other than 0 or 1 is an error.
         with self.assertRaises(ValueError):
-            P.svg("M0 0 A 5 5 0 0 1 10 0")
+            P.svg("M0 0 A 5 5 0 2 1 10 0")
+        with self.assertRaises(ValueError):
+            P.svg("M0 0 A 5 5 0 0 1")
         with self.assertRaises(ValueError):
             P.svg("10 10")
         e.set("p", s)

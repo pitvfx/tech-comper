@@ -105,6 +105,14 @@ struct Svg {
     void skip() {
         while (i < d.size() && (std::isspace(static_cast<unsigned char>(d[i])) || d[i] == ',')) ++i;
     }
+    // An arc's flag: one character, 0 or 1 (no sign or exponent, so "a1 1 0 01 2 3" works).
+    bool flag(bool& v) {
+        skip();
+        if (i >= d.size() || (d[i] != '0' && d[i] != '1')) return false;
+        v = d[i] == '1';
+        ++i;
+        return true;
+    }
     bool number(double& v) {
         skip();
         if (i >= d.size()) return false;
@@ -134,6 +142,60 @@ struct Svg {
     }
 };
 }  // namespace
+
+// An elliptical arc from (x1, y1) to (x2, y2) as cubic Beziers (SVG 1.1, F.6.5 and F.6.6: the
+// centre, then segments of at most 90 degrees; the radii grow when they can't reach the endpoints).
+template <class Cubic>
+void arcTo(double x1, double y1, double rx, double ry, double angleDeg, bool large, bool sweep, double x2, double y2, Cubic&& cubic) {
+    if (x1 == x2 && y1 == y2) return;  // no arc
+    rx = std::fabs(rx), ry = std::fabs(ry);
+    if (rx == 0.0 || ry == 0.0) {  // a straight line
+        cubic(x1, y1, x2, y2, x2, y2);
+        return;
+    }
+    const double phi = angleDeg * M_PI / 180.0;
+    const double cp = std::cos(phi), sp = std::sin(phi);
+    const double hx = (x1 - x2) / 2, hy = (y1 - y2) / 2;
+    const double x1p = cp * hx + sp * hy, y1p = -sp * hx + cp * hy;
+    const double lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if (lambda > 1.0) {
+        rx *= std::sqrt(lambda);
+        ry *= std::sqrt(lambda);
+    }
+    const double rx2 = rx * rx, ry2 = ry * ry;
+    const double num = rx2 * ry2 - rx2 * y1p * y1p - ry2 * x1p * x1p;
+    const double den = rx2 * y1p * y1p + ry2 * x1p * x1p;
+    double coef = den == 0.0 ? 0.0 : std::sqrt(std::max(0.0, num / den));
+    if (large == sweep) coef = -coef;
+    const double cxp = coef * rx * y1p / ry, cyp = -coef * ry * x1p / rx;
+    const double cx = cp * cxp - sp * cyp + (x1 + x2) / 2, cy = sp * cxp + cp * cyp + (y1 + y2) / 2;
+    auto angleOf = [](double ux, double uy, double vx, double vy) {
+        return std::atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+    };
+    const double ux = (x1p - cxp) / rx, uy = (y1p - cyp) / ry;
+    const double vx = (-x1p - cxp) / rx, vy = (-y1p - cyp) / ry;
+    const double theta1 = angleOf(1.0, 0.0, ux, uy);
+    double dtheta = std::fmod(angleOf(ux, uy, vx, vy), 2 * M_PI);
+    if (!sweep && dtheta > 0) dtheta -= 2 * M_PI;
+    if (sweep && dtheta < 0) dtheta += 2 * M_PI;
+    const int segments = std::max(1, int(std::ceil(std::fabs(dtheta) / (M_PI / 2) - 1e-9)));
+    const double delta = dtheta / segments;
+    const double t = 4.0 / 3.0 * std::tan(delta / 4);
+    auto pointAt = [&](double th) { return std::pair{cx + rx * std::cos(th) * cp - ry * std::sin(th) * sp, cy + rx * std::cos(th) * sp + ry * std::sin(th) * cp}; };
+    auto tangentAt = [&](double th) {
+        return std::pair{-rx * std::sin(th) * cp - ry * std::cos(th) * sp, -rx * std::sin(th) * sp + ry * std::cos(th) * cp};
+    };
+    for (int k = 0; k < segments; ++k) {
+        const double a = theta1 + k * delta, b = a + delta;
+        const auto [ax, ay] = pointAt(a);
+        const auto [bx, by] = pointAt(b);
+        const auto [tax, tay] = tangentAt(a);
+        const auto [tbx, tby] = tangentAt(b);
+        const double c1x = ax + t * tax, c1y = ay + t * tay, c2x = bx - t * tbx, c2y = by - t * tby;
+        if (k == segments - 1) cubic(c1x, c1y, c2x, c2y, x2, y2);
+        else cubic(c1x, c1y, c2x, c2y, bx, by);
+    }
+}
 
 std::vector<ShapePoints> svgShapes(std::string_view d, double flipHeight, std::string& error) {
     std::vector<ShapePoints> out;
@@ -261,9 +323,27 @@ std::vector<ShapePoints> svgShapes(std::string_view d, double flipHeight, std::s
             finish(true);
             px = sx, py = sy;
             break;
-        case 'A':
-            error = "SVG path data: arcs (A) aren't supported; convert them to curves first";
-            return {};
+        case 'A': {
+            double rx, ry, angle, x, y;
+            bool large, sweep;
+            if (!num(rx) || !num(ry) || !num(angle)) return {};
+            in.skip();
+            if (!in.flag(large)) {
+                error = "SVG path data: an arc's large-arc flag must be 0 or 1 (at character " + std::to_string(in.i + 1) + ")";
+                return {};
+            }
+            in.skip();
+            if (!in.flag(sweep)) {
+                error = "SVG path data: an arc's sweep flag must be 0 or 1 (at character " + std::to_string(in.i + 1) + ")";
+                return {};
+            }
+            if (!num(x) || !num(y)) return {};
+            if (rel) x += px, y += py;
+            if (cur.count() == 0) point(px, py);
+            arcTo(px, py, rx, ry, angle, large, sweep, x, y, cubic);
+            px = x, py = y;
+            break;
+        }
         default:
             error = std::string("SVG path data: unknown command '") + cmd + "'";
             return {};
