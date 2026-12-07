@@ -757,7 +757,7 @@ void analyzeHoisting(Function& f) {
             b = idom[b];
         }
     };
-    // Natural loops (header -> body blocks), and each block's innermost loop.
+    // Natural loops (header -> body blocks).
     std::vector<Loop> loops;
     for (BlockId b = 0; b < nb; ++b)
         for (BlockId h : f.successors(b)) {
@@ -783,12 +783,6 @@ void analyzeHoisting(Function& f) {
                     }
             }
         }
-    auto size = [](const Loop& l) { return std::count(l.body.begin(), l.body.end(), true); };
-    std::vector<int> innermost(nb, -1);
-    for (std::size_t k = 0; k < loops.size(); ++k)
-        for (BlockId b = 0; b < nb; ++b)
-            if (loops[k].body[b] && (innermost[b] < 0 || size(loops[k]) < size(loops[static_cast<std::size_t>(innermost[b])])))
-                innermost[b] = static_cast<int>(k);
     // What the JIT computes once per call: entry-block uniform values (and constants).
     // ... and values computable from those alone (pure, uniform, no phi or read on the way: a
     // loop bound `frame + n` recomputed in the header); the JIT computes them in its prologue.
@@ -849,12 +843,15 @@ void analyzeHoisting(Function& f) {
             const bool stayFalse = L.body[T.target[1]] && T.target[1] != h;
             if (stayTrue == stayFalse) continue;
             const BlockId stay = stayTrue ? T.target[0] : T.target[1];
-            // Hoistable: in this loop (not a nested one), past the test (blocks the staying edge
-            // dominates), uniform, pure, operands hoistable / the counter / computed once.
+            // Hoistable: in this loop, nested loops included (2026-12-07: work that depends only on
+            // this counter is the same in every iteration of an inner loop; anything depending on
+            // an inner counter isn't, as that counter is no operand allowed here), past the test
+            // (blocks the staying edge dominates), uniform, pure, operands hoistable / the counter /
+            // computed once.
             std::vector<char> hoist(f.insts.size(), 0);
             std::vector<ValueId> insts;
             for (BlockId b = 0; b < nb; ++b) {  // RPO: definitions before uses
-                if (!L.body[b] || b == h || innermost[b] != static_cast<int>(li) || !dominates(stay, b)) continue;
+                if (!L.body[b] || b == h || !dominates(stay, b)) continue;
                 for (ValueId v : f.blocks[b].insts) {
                     const Inst& I = f[v];
                     if (!I.uniform || v == back || I.op == Op::Phi || I.op == Op::Sample || I.op == Op::Splat || isTerminator(I.op)) continue;
