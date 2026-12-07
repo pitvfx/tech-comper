@@ -607,44 +607,89 @@ private:
     // Per channel: v = c * slope + offset; v = v > 0 ? pow(v, power) : v (negatives pass, as
     // OCIO's no-clamp CDL); then saturation around Rec.709 luma, l = (0.2126 r + 0.7152 g) +
     // 0.0722 b: out = l + saturation * (v - l). Alpha passes through.
-    // curl(p, seed) = (dN/dy, -dN/dx) of noise N at p, by central differences with a step of
+    // curl(p, seed): 2D, (dN/dy, -dN/dx) of noise N at p, by central differences with a step of
     // 2^-10 (exact in both precisions, and dividing by 2 * step is multiplying by 512 exactly).
+    // 3D: the curl of the vector potential (N(p, seed), N(p, seed + 1), N(p, seed + 2)), the
+    // same differences, so the field has zero divergence.
     ValueId curl(const std::vector<ValueId>& a, Type t, SourceLoc loc) {
-        const Type s = t.element();
+        const Type s = t.element(), it = Type::intType();
         const double h = 1.0 / 1024.0;
-        auto noiseAt = [&](double dx, double dy) {
-            const ValueId q = emit(Op::Add, t, {a[0], constant(t, {dx, dy})}, loc);
-            return emit(Op::Call, s, {q, a[1]}, loc, static_cast<int>(BuiltinFn::Noise));
-        };
         const ValueId scale = constant(s, {512.0});
-        const ValueId dndx = emit(Op::Mul, s, {emit(Op::Sub, s, {noiseAt(h, 0.0), noiseAt(-h, 0.0)}, loc), scale}, loc);
-        const ValueId dndy = emit(Op::Mul, s, {emit(Op::Sub, s, {noiseAt(0.0, h), noiseAt(0.0, -h)}, loc), scale}, loc);
-        return emit(Op::Construct, t, {dndy, emit(Op::Neg, s, {dndx}, loc)}, loc);
+        auto noiseAt = [&](const std::vector<double>& d, ValueId seed) {
+            const ValueId q = emit(Op::Add, t, {a[0], constant(t, d)}, loc);
+            return emit(Op::Call, s, {q, seed}, loc, static_cast<int>(BuiltinFn::Noise));
+        };
+        if (t.rows == 2) {
+            auto noise2 = [&](double dx, double dy) { return noiseAt({dx, dy}, a[1]); };
+            const ValueId dndx = emit(Op::Mul, s, {emit(Op::Sub, s, {noise2(h, 0.0), noise2(-h, 0.0)}, loc), scale}, loc);
+            const ValueId dndy = emit(Op::Mul, s, {emit(Op::Sub, s, {noise2(0.0, h), noise2(0.0, -h)}, loc), scale}, loc);
+            return emit(Op::Construct, t, {dndy, emit(Op::Neg, s, {dndx}, loc)}, loc);
+        }
+        // d(potential comp) / d(axis), by central differences.
+        auto deriv = [&](int comp, int axis) {
+            const ValueId seed = comp == 0 ? a[1] : emit(Op::Add, it, {a[1], constant(it, {double(comp)})}, loc);
+            std::vector<double> plus(3, 0.0), minus(3, 0.0);
+            plus[static_cast<std::size_t>(axis)] = h;
+            minus[static_cast<std::size_t>(axis)] = -h;
+            const ValueId diff = emit(Op::Sub, s, {noiseAt(plus, seed), noiseAt(minus, seed)}, loc);
+            return emit(Op::Mul, s, {diff, scale}, loc);
+        };
+        const ValueId x = emit(Op::Sub, s, {deriv(2, 1), deriv(1, 2)}, loc);
+        const ValueId y = emit(Op::Sub, s, {deriv(0, 2), deriv(2, 0)}, loc);
+        const ValueId z = emit(Op::Sub, s, {deriv(1, 0), deriv(0, 1)}, loc);
+        return emit(Op::Construct, t, {x, y, z}, loc);
     }
 
-    // worley(p, seed) = the distance from p to the nearest feature point among the 3 x 3 cells
-    // around it, one point per cell at (cell + random(cell.x, cell.y, seed, 0), cell + random(..., 1)).
+    // worley(p, seed) = the distance from p to the nearest feature point among the cells around
+    // it (3 x 3 in 2D, 3 x 3 x 3 in 3D), one point per cell at cell + random(cell..., seed) per
+    // axis. 2D hashes (cell.x, cell.y, seed, axis); 3D hashes (cell.x, cell.y, cell.z, seed * 3 +
+    // axis), so the seeds of the three axes differ.
     ValueId worley(const std::vector<ValueId>& a, Type t, SourceLoc loc) {
         const Type s = t.element(), it = Type::intType();
-        const ValueId px = part(a[0], 0, loc), py = part(a[0], 1, loc);
-        const ValueId cx = emit(Op::Convert, it, {emit(Op::Call, s, {px}, loc, static_cast<int>(BuiltinFn::Floor))}, loc);
-        const ValueId cy = emit(Op::Convert, it, {emit(Op::Call, s, {py}, loc, static_cast<int>(BuiltinFn::Floor))}, loc);
+        const int dims = f_[a[0]].type.rows;
+        std::vector<ValueId> p(static_cast<std::size_t>(dims)), c(static_cast<std::size_t>(dims));
+        for (int k = 0; k < dims; ++k) {
+            p[static_cast<std::size_t>(k)] = part(a[0], k, loc);
+            c[static_cast<std::size_t>(k)] = emit(Op::Convert, it,
+                                                  {emit(Op::Call, s, {p[static_cast<std::size_t>(k)]}, loc,
+                                                        static_cast<int>(BuiltinFn::Floor))},
+                                                  loc);
+        }
+        const ValueId seed3 = dims == 3 ? emit(Op::Mul, it, {a[1], constant(it, {3.0})}, loc) : ValueId{};
         std::optional<ValueId> best;
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const ValueId ix = emit(Op::Add, it, {cx, constant(it, {double(dx)})}, loc);
-                const ValueId iy = emit(Op::Add, it, {cy, constant(it, {double(dy)})}, loc);
-                auto feature = [&](int salt, ValueId cell) {
-                    const ValueId r = emit(Op::Call, Type::floatType(), {ix, iy, a[1], constant(it, {double(salt)})}, loc,
-                                           static_cast<int>(BuiltinFn::Random));
-                    return emit(Op::Add, s, {emit(Op::Convert, s, {cell}, loc), emit(Op::Convert, s, {r}, loc)}, loc);
-                };
-                const ValueId ddx = emit(Op::Sub, s, {feature(0, ix), px}, loc);
-                const ValueId ddy = emit(Op::Sub, s, {feature(1, iy), py}, loc);
-                const ValueId d2 = emit(Op::Add, s, {emit(Op::Mul, s, {ddx, ddx}, loc), emit(Op::Mul, s, {ddy, ddy}, loc)}, loc);
-                const ValueId d = emit(Op::Call, s, {d2}, loc, static_cast<int>(BuiltinFn::Sqrt));
-                best = best ? emit(Op::Call, s, {*best, d}, loc, static_cast<int>(BuiltinFn::Min)) : d;
-            }
+        const int zMin = dims == 3 ? -1 : 0, zMax = dims == 3 ? 1 : 0;
+        for (int dz = zMin; dz <= zMax; ++dz)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    std::vector<ValueId> cell(static_cast<std::size_t>(dims));
+                    const int offs[3] = {dx, dy, dz};
+                    for (int k = 0; k < dims; ++k)
+                        cell[static_cast<std::size_t>(k)] =
+                            emit(Op::Add, it, {c[static_cast<std::size_t>(k)], constant(it, {double(offs[k])})}, loc);
+                    // The feature point's coordinate along axis k: cell + random(...), in s.
+                    auto feature = [&](int k) {
+                        std::vector<ValueId> args = cell;
+                        if (dims == 2) {
+                            args.push_back(a[1]);
+                            args.push_back(constant(it, {double(k)}));
+                        } else {
+                            args.push_back(k == 0 ? seed3 : emit(Op::Add, it, {seed3, constant(it, {double(k)})}, loc));
+                        }
+                        const ValueId r = emit(Op::Call, Type::floatType(), std::move(args), loc,
+                                               static_cast<int>(BuiltinFn::Random));
+                        return emit(Op::Add, s,
+                                    {emit(Op::Convert, s, {cell[static_cast<std::size_t>(k)]}, loc), emit(Op::Convert, s, {r}, loc)},
+                                    loc);
+                    };
+                    ValueId d2{};
+                    for (int k = 0; k < dims; ++k) {
+                        const ValueId dd = emit(Op::Sub, s, {feature(k), p[static_cast<std::size_t>(k)]}, loc);
+                        const ValueId sq = emit(Op::Mul, s, {dd, dd}, loc);
+                        d2 = k == 0 ? sq : emit(Op::Add, s, {d2, sq}, loc);
+                    }
+                    const ValueId d = emit(Op::Call, s, {d2}, loc, static_cast<int>(BuiltinFn::Sqrt));
+                    best = best ? emit(Op::Call, s, {*best, d}, loc, static_cast<int>(BuiltinFn::Min)) : d;
+                }
         return *best;
     }
 
