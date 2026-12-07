@@ -305,6 +305,14 @@ TEST_CASE("Viewer compare: B at another frame (an offset from A's frame)", "[app
     // Back to the same frame.
     v.setCompareFrameOffset(0);
     CHECK(v.compareViewer()->frame() == 7);
+    // Absolute: B shows the number itself, whatever A shows.
+    v.setCompareFrameOffset(12);
+    v.setCompareAbsolute(true);
+    CHECK(v.compareViewer()->frame() == 12);
+    v.setFrame(20);
+    CHECK(v.compareViewer()->frame() == 12);
+    v.setCompareAbsolute(false);
+    CHECK(v.compareViewer()->frame() == 20 + 12);
     // Removing B resets the offset.
     v.setCompareFrameOffset(3);
     v.setCompareNode(nullptr);

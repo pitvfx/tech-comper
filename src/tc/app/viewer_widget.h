@@ -191,6 +191,11 @@ public:
     // B shows A's frame plus this offset (-1: the previous frame; 0: the same frame). Reset when B goes.
     void setCompareFrameOffset(int offset);
     int compareFrameOffset() const { return compareOffset_; }
+    // B's frame is the offset from A's frame, or (absolute) the offset itself as a frame number.
+    void setCompareAbsolute(bool absolute);
+    bool compareAbsolute() const { return compareAbsolute_; }
+    // The frame B shows while A shows `frame`.
+    double compareFrame(double frame) const { return compareAbsolute_ ? double(compareOffset_) : frame + compareOffset_; }
     void setWipe(double fraction);  // the wipe line, 0..1 of the width (of the height when horizontal)
     double wipe() const { return wipe_; }
     ViewerWidget* compareViewer() const { return b_.get(); }  // B's (hidden) viewer
@@ -327,7 +332,8 @@ private:
     render::Evaluator& evaluator_;
     graph::Node* node_ = nullptr;
     double frame_ = 1.0;
-    int compareOffset_ = 0;  // B's frame = frame_ + compareOffset_
+    int compareOffset_ = 0;  // B's frame = frame_ + compareOffset_ (absolute: compareOffset_ itself)
+    bool compareAbsolute_ = false;
     QString channel_ = kRgb;
     double exposure_ = 0.0, gamma_ = 1.0;
     std::array<std::uint8_t, 4097> lut_{};  // [0, 1] in 4096 steps -> 8-bit display
