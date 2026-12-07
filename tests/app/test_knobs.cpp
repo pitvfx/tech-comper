@@ -251,6 +251,24 @@ TEST_CASE("Knobs: knob expressions from a field's menu, tinted purple, showing t
     CHECK(k.shown("gain", 0) == 1.0);
 }
 
+TEST_CASE("Knobs: the expression dialog completes functions and the graph's params", "[app][knobs]") {
+    tc::graph::Graph g;
+    auto& a = g.create<tc::nodes::Expression>();
+    auto& b = g.create<tc::nodes::Expression>();
+    g.rename(b, "other");
+    REQUIRE(a.setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
+    REQUIRE(b.setSource("param vec2 size = vec2(2.0, 3.0);\nparam vec3 tint = vec3(1.0);\nparam colorspace cs;\nout = vec4(size, 0.0, 1.0);").empty());
+    tc::app::KnobsWidget k;
+    k.setNode(&a);
+    const QStringList words = k.expressionCompletions();
+    for (const char* w : {"sin", "atan2", "pi", "frame", "other.size", "other.size.x", "other.size.y", "other.tint.z"})
+        CHECK(words.contains(w));
+    CHECK(words.contains(QString::fromStdString(a.name() + ".gain")));
+    CHECK_FALSE(words.contains("other.size.z"));  // two components
+    CHECK_FALSE(words.contains("other.tint.w"));
+    CHECK_FALSE(words.contains("other.cs"));      // text knobs aren't numbers
+}
+
 TEST_CASE("Knobs: hidden params, tooltips, and colour swatches with a display-referred picker", "[app][knobs][color]") {
     // The app tests run with the built-in config: display values are the sRGB curve.
     tc::graph::Graph g;

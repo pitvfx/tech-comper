@@ -17,6 +17,8 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QLineEdit>
+#include <QCompleter>
+#include <QDialog>
 #include <QInputDialog>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -30,6 +32,7 @@
 #include <limits>
 
 #include "tc/expr/camera.h"
+#include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
 #include "tc/nodes/expression.h"
 
@@ -675,10 +678,18 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos, int component) {
     if (!chosen) return;
     const QString name = QString::fromStdString(k.name());
     if (chosen == setExpr) {
-        bool ok = false;
-        const QString text = QInputDialog::getText(this, "Expression", QString("%1 (component %2), e.g. other.%1 * 2 + frame * 0.1:").arg(name).arg(component),
-                                                   QLineEdit::Normal, QString::fromStdString(k.expression(component)), &ok);
-        if (!ok) return;
+        const QStringList words = expressionCompletions();
+        QInputDialog dlg(this);
+        dlg.setWindowTitle("Expression");
+        dlg.setLabelText(QString("%1 (component %2), e.g. other.%1 * 2 + frame * 0.1:").arg(name).arg(component));
+        dlg.setTextValue(QString::fromStdString(k.expression(component)));
+        if (auto* edit = dlg.findChild<QLineEdit*>()) {
+            auto* completer = new QCompleter(words, edit);
+            completer->setCaseSensitivity(Qt::CaseInsensitive);
+            edit->setCompleter(completer);
+        }
+        if (dlg.exec() != QDialog::Accepted) return;
+        const QString text = dlg.textValue();
         if (const QString err = setExpression(name, component, text); !err.isEmpty()) QMessageBox::warning(this, "Expression", err);
         return;
     }
@@ -698,6 +709,29 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos, int component) {
     }
     node_->notifyChanged();
     updateValues();
+}
+
+QStringList KnobsWidget::expressionCompletions() const {
+    QStringList words;
+    for (const char* f : {"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt", "exp", "log", "pow", "abs", "floor",
+                          "ceil", "round", "fract", "sign", "min", "max", "clamp", "lerp", "mix", "mod", "pi", "frame"})
+        words << f;
+    if (node_ && node_->graph()) {
+        for (const graph::Node* n : node_->graph()->nodes()) {
+            const auto* e = dynamic_cast<const nodes::Expression*>(n);
+            if (!e) continue;
+            for (const auto& kn : e->knobs()) {
+                if (kn->kind() == graph::KnobKind::Text || kn->kind() == graph::KnobKind::Path) continue;
+                const QString base = QString::fromStdString(n->name() + "." + kn->name());
+                words << base;
+                if (kn->components() > 1 && kn->components() <= 4)
+                    for (int c = 0; c < kn->components(); ++c) words << base + "." + QChar("xyzw"[c]);
+            }
+        }
+    }
+    words.removeDuplicates();
+    words.sort(Qt::CaseInsensitive);
+    return words;
 }
 
 QString KnobsWidget::setExpression(const QString& knob, int i, const QString& text) {

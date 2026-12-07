@@ -54,6 +54,9 @@ public:
     double shown(const QString& knob, int i) const;
     // A knob expression on component i ("" removes it), as the field's menu does: an error, or "".
     QString setExpression(const QString& knob, int i, const QString& text);
+    // What the Set expression dialog completes: the knob-expression functions, pi, frame, and
+    // every numeric param of the graph's Expression nodes as Node.param (vectors: also .x .y .z .w).
+    QStringList expressionCompletions() const;
     // "constant", "animated" or "key" (at the current frame).
     QString state(const QString& knob) const;
     // Shows a knob's row (the script editor's go to): scrolls the enclosing scroll area to it,
