@@ -31,8 +31,8 @@ ShapePoints reversedShape(const ShapePoints& s);
 // handles follow.
 ShapePoints transformedShape(const ShapePoints& s, double tx, double ty, double sx, double sy, double rotation, double cx, double cy);
 
-// SVG path data ("M 10 10 L 90 10 C ... Z"): M L H V C S Q T Z, absolute and relative; arcs (A)
-// aren't supported. Each subpath is a shape (closed by Z; a closing point equal to the first
+// SVG path data ("M 10 10 L 90 10 C ... Z"): M L H V C S Q T A Z, absolute and relative (arcs
+// become cubics). Each subpath is a shape (closed by Z; a closing point equal to the first
 // merges into it). With flipHeight > 0, y becomes flipHeight - y (SVG is y-down). Errors: a
 // message, nothing returned.
 std::vector<ShapePoints> svgShapes(std::string_view d, double flipHeight, std::string& error);

@@ -57,6 +57,11 @@ public:
     // What the Set expression dialog completes: the knob-expression functions, pi, frame, and
     // every numeric param of the graph's Expression nodes as Node.param (vectors: also .x .y .z .w).
     QStringList expressionCompletions() const;
+    // Replaces path param `knob`'s points with the shapes of an SVG file: <path> (M L H V C S Q T
+    // A Z), <rect>, <circle>, <ellipse>, <polygon>, <polyline>, <line>, one shape per subpath, in
+    // the viewBox's units with y flipped (SVG is y-down). Elements under a `transform` are skipped
+    // (*note says how many). One undo step. Returns an error message, empty on success.
+    QString importSvg(const QString& knob, const QString& file, QString* note = nullptr);
     // "constant", "animated" or "key" (at the current frame).
     QString state(const QString& knob) const;
     // Shows a knob's row (the script editor's go to): scrolls the enclosing scroll area to it,

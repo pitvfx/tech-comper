@@ -6,6 +6,8 @@
 #include <QLabel>
 #include <QToolButton>
 #include <QImage>
+#include <QFile>
+#include <QTemporaryDir>
 
 #include <cmath>
 
@@ -267,6 +269,56 @@ TEST_CASE("Knobs: the expression dialog completes functions and the graph's para
     CHECK_FALSE(words.contains("other.size.z"));  // two components
     CHECK_FALSE(words.contains("other.tint.w"));
     CHECK_FALSE(words.contains("other.cs"));      // text knobs aren't numbers
+}
+
+TEST_CASE("Knobs: a path imports an SVG file's shapes, y flipped by the viewBox, transformed ones skipped", "[app][knobs][path]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(tc::core::Box2i{0, 0, 100, 100});
+    REQUIRE(e.setSource("param path p;\nout = vec4(fill(p));").empty());
+    tc::app::KnobsWidget k;
+    k.setNode(&e);
+    QTemporaryDir dir;
+    const QString file = dir.filePath("shapes.svg");
+    {
+        QFile f(file);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(R"svg(<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200px" height="200px" viewBox="0 0 100 50">
+  <rect x="10" y="5" width="20" height="10"/>
+  <path d="M 0 0 L 10 0 L 10 10 Z M 50 10 L 60 10"/>
+  <circle cx="70" cy="20" r="5"/>
+  <polyline points="1,2 3,4 5,6"/>
+  <g transform="translate(5 5)"><circle cx="1" cy="1" r="1"/></g>
+</svg>)svg");
+    }
+    QString note;
+    REQUIRE(k.importSvg("p", file, &note) == "");
+    CHECK(note.contains("1 shape under a transform skipped"));
+    const tc::graph::Knob& kn = *e.knob("p");
+    // rect (4 points), triangle (3, closed), open line (2), circle (4), polyline (3).
+    const std::vector<tc::graph::PathShape> want{{4, true}, {3, true}, {2, false}, {4, true}, {3, false}};
+    CHECK(kn.shapes() == want);
+    std::vector<double> v(std::size_t(kn.components()));
+    kn.values(1.0, v);
+    auto pt = [&](int i) { return std::pair{v[std::size_t(i) * 8], v[std::size_t(i) * 8 + 1]}; };
+    // The rect's lower-left corner: y = 50 - 5 - 10 = 35 (viewBox height 50, not the 200px height).
+    CHECK(pt(0) == std::pair{10.0, 35.0});
+    // The path's first point (0, 0) flips to (0, 50); the open line starts at (50, 40).
+    CHECK(pt(4) == std::pair{0.0, 50.0});
+    CHECK(pt(7) == std::pair{50.0, 40.0});
+    // The polyline's first point (1, 2) -> (1, 48).
+    CHECK(pt(13) == std::pair{1.0, 48.0});
+    // Errors: not a path param, a missing file, bad path data.
+    CHECK(k.importSvg("nope", file) != "");
+    CHECK(k.importSvg("p", dir.filePath("missing.svg")).startsWith("can't read"));
+    {
+        QFile f(dir.filePath("bad.svg"));
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(R"(<svg xmlns="http://www.w3.org/2000/svg"><path d="M 0 0 X 3"/></svg>)");
+    }
+    CHECK(k.importSvg("p", dir.filePath("bad.svg")).startsWith("a path's data"));
+    CHECK(kn.shapes() == want);  // unchanged by the failed import
 }
 
 TEST_CASE("Knobs: hidden params, tooltips, and colour swatches with a display-referred picker", "[app][knobs][color]") {
