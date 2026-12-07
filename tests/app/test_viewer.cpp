@@ -287,7 +287,7 @@ TEST_CASE("Viewer prefetch: fills the range from the playhead, wraps, follows ed
         return o;
     };
     CHECK(batches(order) == std::vector<int>{4, 5, 6, 1, 2});
-    CHECK_FALSE(v.isPrefetching());
+    REQUIRE(until([&] { return !v.isPrefetching(); }));  // then the neighbouring steps of the region
     // Those frames show from the display cache, with the right pixels.
     v.setFrame(5);
     CHECK(v.fromCache());
