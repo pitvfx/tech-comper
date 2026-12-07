@@ -210,8 +210,10 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-26: Python bindings (`tech_comper`, nanobind). Done 2026-11-27: Python inside
   the app (Script Editor dock, Script > Run file, startup script, tc.app); long scripts keep
   the app responsive with a Cancel bar, and tc.app.add_menu registers menu entries. Later
-  there: callbacks on graph events, completion in the Script Editor (renders cancel from the bar
-  since 2026-11-29). Done 2026-12-04: type
+  there: completion in the Script Editor (renders cancel from the bar since 2026-11-29). Done
+  2026-12-07: `Graph.on_event(fn)` calls fn(event, node) for added, removed, changed, connection
+  and moved nodes (a Subscription with cancel(); the graph stays alive while one is active, so
+  cancel what you no longer need). Later there: a before-change event, knob callbacks. Done 2026-12-04: type
   stubs (`tech_comper/*.pyi`, from `nanobind_add_stub` in the build: `tech_comper_stub`; tests check
   they name every public name). Later: wheels/packaging, knob callbacks or custom nodes written in
   Python (never per pixel).

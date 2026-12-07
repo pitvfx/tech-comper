@@ -58,6 +58,40 @@ Box toTuple(const core::Box2i& b) { return {b.x1, b.y1, b.x2, b.y2}; }
 core::Box2i toBox(const Box& t) { return {std::get<0>(t), std::get<1>(t), std::get<2>(t), std::get<3>(t)}; }
 
 class History;
+struct GraphHandle;
+using GraphPtr = std::shared_ptr<GraphHandle>;
+
+// One Graph.on_event callable. cancel() deactivates it (the listener skips it from then on).
+struct EventSub {
+    nb::callable fn;
+    bool active = true;
+    std::weak_ptr<GraphHandle> graph;  // to release the listener's hold when the last one is cancelled
+};
+
+struct EventSubscription {
+    std::shared_ptr<EventSub> sub;
+};
+
+// The Python subscribers of a graph: one listener, which calls the active subscribers with the
+// event's name and the node. Subscribers can be added or cancelled from a callback (the call
+// works on a copy of the list). While one is active the listener holds the graph (self): a node
+// handle needs the shared graph, which nanobind only shares while a call holds it. So a graph
+// with active subscriptions lives until they are cancelled (cancel() is the way to let it go).
+class PyEvents final : public graph::GraphListener {
+public:
+    GraphPtr self;
+    std::vector<std::shared_ptr<EventSub>> subs;
+    void emit(const char* event, graph::Node& node);
+    void releaseIfIdle() {
+        const bool any = std::any_of(subs.begin(), subs.end(), [](const auto& s) { return s->active; });
+        if (!any) self.reset();
+    }
+    void nodeAdded(graph::Node& n) override { emit("added", n); }
+    void nodeRemoved(graph::Node& n) override { emit("removed", n); }
+    void nodeChanged(graph::Node& n) override { emit("changed", n); }
+    void connectionChanged(graph::Node& n, int) override { emit("connection", n); }
+    void nodeMoved(graph::Node& n) override { emit("moved", n); }
+};
 
 // A Python Graph: the graph plus what the bindings track about it.
 struct GraphHandle {
@@ -65,6 +99,7 @@ struct GraphHandle {
     graph::Graph* external = nullptr;     // the app's open graph (tc.app.graph()): not owned
     std::atomic<int> rendering{0};        // renders running on it (from other Python threads)
     History* history = nullptr;           // the History bound to it, if any
+    std::unique_ptr<PyEvents> events;     // made by the first on_event; listens to the graph
     GraphHandle() : owned(std::make_unique<graph::Graph>()) {
         // A render reads the nodes: edits wait for none to run (they raise instead).
         owned->setEditGuard([this] {
@@ -75,6 +110,10 @@ struct GraphHandle {
     // The app's graph: it keeps its own edit guard (the viewer stops rendering before edits).
     explicit GraphHandle(graph::Graph& g) : external(&g) {}
     ~GraphHandle() {
+        if (events) {
+            if (owned) owned->removeListener(events.get());
+            else if (external) external->removeListener(events.get());
+        }
         if (owned) owned->setEditGuard({});
     }
     graph::Graph& graph() {
@@ -84,7 +123,6 @@ struct GraphHandle {
     }
     void edited();  // after each Python edit: one undo step (outside History.step())
 };
-using GraphPtr = std::shared_ptr<GraphHandle>;
 
 struct RenderScope {
     GraphHandle& g;
@@ -172,6 +210,22 @@ struct ExpressionRef : NodeRef {};
 struct ReadRef : NodeRef {};
 struct WriteRef : NodeRef {};
 #endif
+
+nb::object wrap(const GraphPtr& g, graph::Node* n);
+
+void PyEvents::emit(const char* event, graph::Node& node) {
+    if (!self || subs.empty()) return;
+    const auto copy = subs;  // a subscriber may subscribe or cancel
+    nb::gil_scoped_acquire gil;  // edits may come from C++ too (the app, outside a script)
+    for (const auto& s : copy) {
+        if (!s->active) continue;
+        try {
+            s->fn(event, wrap(self, &node));
+        } catch (nb::python_error& e) {
+            e.discard_as_unraisable("tc.Graph.on_event callback");
+        }
+    }
+}
 
 nb::object wrap(const GraphPtr& g, graph::Node* n) {
     if (!n) return nb::none();
@@ -370,7 +424,10 @@ App* app() { return currentApp(); }
 void forgetGraph(graph::Graph* graph) {
     auto& m = appGraphs();
     if (auto it = m.find(graph); it != m.end()) {
-        if (GraphPtr p = it->second.lock()) p->external = nullptr;
+        if (GraphPtr p = it->second.lock()) {
+            if (p->events) graph->removeListener(p->events.get());  // the window's graph is going
+            p->external = nullptr;
+        }
         m.erase(it);
     }
 }
@@ -747,6 +804,15 @@ NB_MODULE(tech_comper, m) {
 #endif
 
     // --- Graphs and scenes ---
+    nb::class_<EventSubscription>(m, "Subscription", "A Graph.on_event subscription")
+        .def("cancel", [](EventSubscription& s) {
+            if (!s.sub || !s.sub->active) return;
+            s.sub->active = false;
+            s.sub->fn = nb::callable();  // releases the callable (and whatever it refers to)
+            if (GraphPtr g = s.sub->graph.lock(); g && g->events) g->events->releaseIfIdle();
+        }, "Stops the calls; the last one cancelled also lets the graph go")
+        .def_prop_ro("active", [](const EventSubscription& s) { return s.sub && s.sub->active; });
+
     nb::class_<GraphHandle>(m, "Graph", "Nodes and their connections")
         .def(nb::init<>())
         .def(
@@ -794,6 +860,27 @@ NB_MODULE(tech_comper, m) {
         .def("__len__", [](const GraphPtr& g) { return g->graph().size(); })
         .def("find", [](const GraphPtr& g, const std::string& name) { return wrap(g, g->graph().find(name)); }, "name"_a, "A node by name, or None")
         .def("find_id", [](const GraphPtr& g, std::uint64_t id) { return wrap(g, g->graph().findById(id)); }, "id"_a, "A node by id, or None")
+        .def(
+            "on_event",
+            [](const GraphPtr& g, nb::callable fn) {
+                if (!g->events) {
+                    g->events = std::make_unique<PyEvents>();
+                    g->graph().addListener(g->events.get());
+                }
+                PyEvents& ev = *g->events;
+                ev.self = g;
+                // Cancelled subscribers are dropped here (not while one is being called).
+                std::erase_if(ev.subs, [](const auto& s) { return !s->active; });
+                auto sub = std::make_shared<EventSub>();
+                sub->fn = std::move(fn);
+                sub->graph = g;
+                ev.subs.push_back(sub);
+                return EventSubscription{sub};
+            },
+            "fn"_a,
+            "Calls fn(event, node) after each change of the graph: event is 'added', 'removed' (the node is still there), "
+            "'changed' (settings, knobs, errors), 'connection' (an input changed) or 'moved'. Returns a Subscription; keep it or "
+            "call cancel(). An exception in fn is printed, not raised into the edit.")
         .def(
             "remove",
             [](const GraphPtr& g, NodeRef& n) {
