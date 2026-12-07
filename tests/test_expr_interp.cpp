@@ -866,6 +866,18 @@ TEST_CASE("Hoisting: per-iteration uniform work in a frame loop runs once per ca
     REQUIRE(r3.ok());
     CHECK(r3.program->function.hoisted.size() == 1);
     (void)fx.run(many, Box2i{0, 0, 3, 2}, 10, {10}, h, u);
+    // Steps other than +-1: by 3 up, by 2 down (from an odd start), and a bound the counter
+    // steps over (`!=` would never stop, so `<`).
+    for (const char* loop : {"for (int i = 1; i < 2 * n + 1; i += 3)", "for (int i = 2 * n + 1; i >= 0; i -= 2)",
+                             "for (int i = -n; i < n; i = i + 7)"}) {
+        const std::string stepped = std::string("dvec3 acc = dvec3(0.0);\n") + loop +
+                                    " acc += rotation(angles[i + n]) * dvec3(double(x), 1.0, double(y));\n"
+                                    "out = vec4(vec3(acc * 1e-3), 1.0);";
+        const CompileResult rs = compile(stepped, h);
+        REQUIRE(rs.ok());
+        CHECK(rs.program->function.hoisted.size() == 1);
+        (void)fx.run(stepped, Box2i{0, 0, 16, 5}, 10, {10}, h, u);
+    }
     // Cheap per-iteration work isn't worth a table.
     const CompileResult cheap = compile("float s = 0.0;\nfor (int i = 0; i < n; i++) s += float(i) * 2.0 + float(x);\nout = vec4(s);", h);
     REQUIRE(cheap.ok());

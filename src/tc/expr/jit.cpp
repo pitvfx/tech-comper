@@ -2124,13 +2124,17 @@ private:
         b.CreateRetVoid();
         b.SetInsertPoint(cont);
     }
-    // A root's value at this iteration: its row is (counter - init) * step.
+    // A root's value at this iteration: its row is (counter - init) / step (exact: the counter
+    // is init + row * step, and |row * step| < 2^31, so the wrapping subtraction gives it).
     std::vector<llvm::Value*> loadHoisted(ir::ValueId v, const Hoisted& h) {
         const ir::HoistedLoop& L = f_.hoisted[h.loop];
         const HoistTable& t = tables_[h.loop];
         llvm::Value* c = vals_[L.counter][0];
         llvm::Value* init = vals_[L.init][0];
-        llvm::Value* idx = b.CreateSExt(L.step > 0 ? b.CreateSub(c, init) : b.CreateSub(init, c), i64);
+        llvm::Value* idx = L.step == 1 ? b.CreateSub(c, init)
+                           : L.step == -1 ? b.CreateSub(init, c)
+                                          : b.CreateExactSDiv(b.CreateSub(c, init), b.getInt32(L.step));
+        idx = b.CreateSExt(idx, i64);
         llvm::Value* row = b.CreateMul(idx, b.getInt64(t.rowSlots));
         llvm::Value* first = b.CreateBitCast(t.table, ptrTo(i64));
         std::vector<llvm::Value*> out;
