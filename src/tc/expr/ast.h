@@ -197,7 +197,7 @@ struct InputDecl {
     // stop the node rendering.
     bool optional = false;
     // `input plates[];`: an input array, grown by the node as inputs are connected (its length
-    // is HostInterface::inputArrayLength); at most one, declared last.
+    // is HostInterface::inputArrayLengths[name]); any number, anywhere among the inputs.
     bool array = false;
     // `input plate max 20;` / `input plate max r;` (an int param): reads of this input reach at
     // most that many pixels from the pixel on each axis (filtered reads: from its centre); farther

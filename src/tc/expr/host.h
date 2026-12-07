@@ -1,6 +1,7 @@
 #pragma once
 
 #include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,9 +34,10 @@ struct HostInterface {
     // these (the Expression node declares none itself: its inputs are exactly the script's).
     std::vector<std::string> inputs;
     int numInputs() const { return static_cast<int>(inputs.size()); }
-    // The length of the script's input array (`input plates[];`): compile() appends plates[0] ..
-    // plates[n - 1] to the inputs. The Expression node sets it from its connections.
-    int inputArrayLength = 0;
+    // The lengths of the script's input arrays (`input plates[];`), by name (missing: 0): compile()
+    // puts plates[0] .. plates[n - 1] among the inputs where the array is declared. The Expression
+    // node sets them from its connections.
+    std::map<std::string, int> inputArrayLengths;
     std::vector<UniformDecl> uniforms;
 };
 

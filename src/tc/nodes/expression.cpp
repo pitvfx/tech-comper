@@ -92,9 +92,9 @@ void Expression::setInput(int i, const graph::Node* node) {
     syncArrayLength();
 }
 
-int Expression::arrayElement(std::string_view label) const {
-    if (!program_ || !program_->inputArray) return -1;
-    const std::string& name = program_->inputArray->name;
+namespace {
+// "plates[3]" as an element of array `name` -> 3, else -1.
+int elementOf(std::string_view label, std::string_view name) {
     if (label.size() < name.size() + 3 || label.substr(0, name.size()) != name || label[name.size()] != '[' || label.back() != ']')
         return -1;
     const std::string_view digits = label.substr(name.size() + 1, label.size() - name.size() - 2);
@@ -102,31 +102,44 @@ int Expression::arrayElement(std::string_view label) const {
         return -1;
     return std::stoi(std::string(digits));
 }
+}  // namespace
 
-bool Expression::resizeArray(int length) {
+std::optional<std::pair<std::string, int>> Expression::arrayElement(std::string_view label) const {
+    if (!program_) return std::nullopt;
+    for (const expr::Program::InputArray& a : program_->inputArrays)
+        if (const int k = elementOf(label, a.name); k >= 0) return std::pair{a.name, k};
+    return std::nullopt;
+}
+
+bool Expression::resizeArrays(const std::map<std::string, int>& lengths) {
     aboutToChange();
-    if (!program_ || !program_->inputArray || length == host_.inputArrayLength) return false;
-    host_.inputArrayLength = length;
-    fixedArrayLength_ = true;  // this length, even before its last element is connected
+    if (!program_ || program_->inputArrays.empty() || lengths == host_.inputArrayLengths) return false;
+    host_.inputArrayLengths = lengths;
+    fixedArrayLength_ = true;  // these lengths, even before an array's last element is connected
     recompile();               // keeps connections by name
     fixedArrayLength_ = false;
     return true;
 }
 
-// The array's length: up to the last element connected.
+// Each array's length: up to its last element connected.
 void Expression::syncArrayLength() {
-    if (!program_ || !program_->inputArray) return;
-    int length = 0;
+    if (!program_ || program_->inputArrays.empty()) return;
+    std::map<std::string, int> lengths;
+    for (const expr::Program::InputArray& a : program_->inputArrays) lengths[a.name] = 0;
     for (const Slot& s : slots_)
-        if (s.node && arrayElement(s.name) >= 0) length = std::max(length, arrayElement(s.name) + 1);
-    resizeArray(length);
+        if (s.node)
+            if (const auto e = arrayElement(s.name)) lengths[e->first] = std::max(lengths[e->first], e->second + 1);
+    resizeArrays(lengths);
 }
 
 int Expression::inputIndex(std::string_view label) {
     if (const int i = ViewNode::inputIndex(label); i >= 0) return i;
-    const int k = arrayElement(label);
-    if (k < 0 || k + 1 <= host_.inputArrayLength) return -1;
-    resizeArray(k + 1);  // plates[k] exists now (its connection decides whether it stays)
+    const auto e = arrayElement(label);
+    if (!e || e->second + 1 <= program_->inputArray(e->first)->length) return -1;
+    std::map<std::string, int> lengths;
+    for (const expr::Program::InputArray& a : program_->inputArrays) lengths[a.name] = a.length;
+    lengths[e->first] = e->second + 1;  // plates[k] exists now (its connection decides whether it stays)
+    resizeArrays(lengths);
     return ViewNode::inputIndex(label);
 }
 
@@ -135,8 +148,8 @@ std::vector<std::string> Expression::missingInputs() const {
     if (!program_) return out;
     for (int i = 0; i < programInputs() && i < inputCount(); ++i)
         if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) out.push_back(inputLabel(i));
-    if (program_->inputArray && !program_->inputArray->optional && program_->inputArray->length == 0)
-        out.push_back(program_->inputArray->name + "[]");
+    for (const expr::Program::InputArray& a : program_->inputArrays)
+        if (!a.optional && a.length == 0) out.push_back(a.name + "[]");
     return out;
 }
 
@@ -144,7 +157,8 @@ bool Expression::hasMissingInputs() const {
     if (!program_) return false;
     for (int i = 0; i < programInputs() && i < inputCount(); ++i)
         if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) return true;
-    return program_->inputArray && !program_->inputArray->optional && program_->inputArray->length == 0;
+    return std::any_of(program_->inputArrays.begin(), program_->inputArrays.end(),
+                       [](const expr::Program::InputArray& a) { return !a.optional && a.length == 0; });
 }
 
 std::string Expression::inputLabel(int i) const {
@@ -155,7 +169,7 @@ void Expression::setInput(std::string_view name, const graph::Node* node) {
     aboutToChange();
     for (std::size_t i = 0; i < slots_.size(); ++i)
         if (slots_[i].name == name) return setInput(static_cast<int>(i), node);
-    if (node && arrayElement(name) >= 0) {  // plates[k] past the end: grow to it
+    if (node && arrayElement(name)) {  // plates[k] past the end: grow to it
         if (const int i = inputIndex(name); i >= 0) return setInput(i, node);
     }
     if (!program_) {  // no script yet: remembered until one declares the input
@@ -172,8 +186,8 @@ void Expression::rebuildInputs() {
     // Connections follow the input's name: reordering keeps them, renaming drops them.
     std::vector<Slot> next;
     std::vector<std::string> names = program_->host.inputs;
-    if (program_->inputArray)  // the free slot: connecting it adds the next element
-        names.push_back(program_->inputArray->name + "[" + std::to_string(program_->inputArray->length) + "]");
+    // Each array's free slot, after the program's inputs: connecting it adds the next element.
+    for (const expr::Program::InputArray& a : program_->inputArrays) names.push_back(a.name + "[" + std::to_string(a.length) + "]");
     for (const std::string& name : names) {
         Slot s{name, nullptr};
         for (const auto& [n, node] : pending_)
@@ -442,23 +456,22 @@ void Expression::rebuildKnobs() {
 void Expression::recompileImpl() {
     expr::CompileResult r = expr::compile(source_, host_);
     // An input array: as long as the connections by its elements' names need (they survive edits).
-    if (r.program && r.program->inputArray && !fixedArrayLength_) {
-        const std::string prefix = r.program->inputArray->name + "[";
-        int length = 0;
+    if (r.program && !r.program->inputArrays.empty() && !fixedArrayLength_) {
+        std::map<std::string, int> lengths;
+        for (const expr::Program::InputArray& a : r.program->inputArrays) lengths[a.name] = 0;
         auto need = [&](const std::string& label, const graph::Node* node) {
-            if (!node || label.rfind(prefix, 0) != 0 || label.back() != ']') return;
-            const std::string digits = label.substr(prefix.size(), label.size() - prefix.size() - 1);
-            if (!digits.empty() && digits.size() <= 5 && std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; }))
-                length = std::max(length, std::stoi(digits) + 1);
+            if (!node) return;
+            for (auto& [name, length] : lengths)
+                if (const int k = elementOf(label, name); k >= 0) length = std::max(length, k + 1);
         };
         for (const Slot& s : slots_) need(s.name, s.node);
         for (const auto& [n, node] : pending_) need(n, node);
-        if (length != host_.inputArrayLength) {
-            host_.inputArrayLength = length;
+        if (lengths != host_.inputArrayLengths) {
+            host_.inputArrayLengths = lengths;
             r = expr::compile(source_, host_);
         }
-    } else if (r.program && !r.program->inputArray) {
-        host_.inputArrayLength = 0;
+    } else if (r.program && r.program->inputArrays.empty()) {
+        host_.inputArrayLengths.clear();
     }
     program_ = std::move(r.program);
     diags_ = std::move(r.diagnostics);

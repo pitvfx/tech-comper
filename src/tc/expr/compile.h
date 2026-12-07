@@ -84,14 +84,19 @@ struct Program {
     // Per input: may it stay unconnected? The script's `optional input`s, array elements and the
     // host's own inputs; plain `input`s are required.
     std::vector<bool> inputOptional;
-    // The script's input array (`input plates[];`): its elements are inputs first .. first + length - 1
-    // (named "plates[0]", ...); `optional` = it may be empty.
+    // The script's input arrays (`input plates[];`), in declaration order: an array's elements are
+    // inputs first .. first + length - 1 (named "plates[0]", ...); `optional` = it may be empty.
     struct InputArray {
         std::string name;
         int first = 0, length = 0;
         bool optional = false;
     };
-    std::optional<InputArray> inputArray;
+    std::vector<InputArray> inputArrays;
+    const InputArray* inputArray(std::string_view name) const {
+        for (const InputArray& a : inputArrays)
+            if (a.name == name) return &a;
+        return nullptr;
+    }
     // connected(...) reads: the host fills uniform `uniform` (int) with 1 where input first + k is
     // connected. An array's uniform has length + 2 elements, 0 at both ends (indices clamp, so
     // connected(plates[i]) for i out of range reads 0): element k + 1 is input first + k.

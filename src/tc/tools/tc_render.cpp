@@ -360,8 +360,8 @@ int main(int argc, char** argv) {
             if (n == name) read.setColorspace(space);
         try {
             // An input array's name adds the next element: --input plates=a.exr --input plates=b.exr.
-            const auto* array = expr.program() && expr.program()->inputArray ? &*expr.program()->inputArray : nullptr;
-            if (array && name == array->name) expr.setInput(name + "[" + std::to_string(array->length) + "]", &read);
+            const auto* array = expr.program() ? expr.program()->inputArray(name) : nullptr;
+            if (array) expr.setInput(name + "[" + std::to_string(array->length) + "]", &read);
             else expr.setInput(name, &read);
         } catch (const std::exception& e) {
             std::fprintf(stderr, "tc-render: %s\n", e.what());

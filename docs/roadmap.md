@@ -122,8 +122,9 @@ The sections below hold everything open, in no fixed order.
   (noise at seeds seed, seed + 1, seed + 2), so it has zero divergence. 2D results unchanged.
 - Done 2026-11-25: optional inputs (`optional input matte;`, `connected(matte)`; plain inputs are
   required) and input arrays (`input plates[];`, `plates[i](x, y)`, `plates.length`; a port per
-  connection). Later: several input arrays, or one not declared last; an array element's own
-  default when unconnected.
+  connection). Done 2026-12-07: several input arrays, anywhere among the inputs (`input fg[]; input
+  bg; optional input mattes[];`), each growing on its own; their free slots come after the
+  program's inputs. Later: an array element's own default when unconnected.
 - Done 2026-11-26: colour functions (color_transform, color_display, `param colorspace`, the
   rgb_to_* / *_to_rgb shorthands for HSV, HSL, HSI, CMY, XYZ, Yxy, Lab, LCh, Luv, LChuv, Oklab,
   OkLCh, YCbCr, YPbPr, YIQ, YUV); 2026-11-27 `param display`, `color_look`, `color_cdl`;
