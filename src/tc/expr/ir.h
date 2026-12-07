@@ -40,6 +40,8 @@ enum class Op : std::uint8_t {
     Call,                     // imm = BuiltinFn
     Splat,                    // [px, py, weight (double), z (double), one double per Function::outputs channel],
                               // imm = Filter | kSplatDepth (depth-tested): a side effect
+    Load,                     // [index]: element index (clamped) of local array imm (Function::arrays)
+    Store,                    // [index, value]: sets element index (clamped) of local array imm: a side effect
     Phi,                      // one operand per predecessor of the block, in Block::preds order
     Br,                       // -> target[0]
     CondBr,                   // [cond] -> target[0] if true, target[1] if false
@@ -136,7 +138,14 @@ struct HoistedLoop {
     std::vector<ValueId> insts, roots;
 };
 
+// A local array (`float v[9];`): per pixel storage the code loads and stores elements of.
+struct LocalArray {
+    Type type;  // the element's
+    int length = 0;
+};
+
 struct Function {
+    std::vector<LocalArray> arrays;    // Op::Load / Op::Store imm
     std::vector<HoistedLoop> hoisted;  // analyzeHoisting
     std::vector<Inst> insts;
     std::vector<Block> blocks;  // blocks[0] is the entry; after lowering, in reverse post-order

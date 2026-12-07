@@ -133,9 +133,11 @@ The sections below hold everything open, in no fixed order.
 - User functions: `out` / `inout` parameters done 2026-11-27. Done 2026-12-07: array parameters
   (`float sum(float v[4])`): the argument is a uniform array (a param or host uniform array) or the
   caller's array parameter, same length and element type, read-only and `in` only; `v[i]` reads
-  the argument's uniform (lowering's alias frames), so nested calls work. Later: local arrays
-  (an argument that is a local), array parameters of input arrays. Done 2026-12-07: `v.length` (also
-  of a param or uniform array).
+  the argument's uniform (lowering's alias frames), so nested calls work. Later: array parameters of
+  input arrays. Done 2026-12-07: `v.length` (also of a param or uniform array). Done 2026-12-07: local
+  arrays (`float v[9];`, `float v[] = {...};`, up to 256 elements, computed indices clamp, elements as
+  out arguments, passed to array parameters; per pixel stack memory in the JIT, Load / Store ops in
+  the IR; a 3x3 median at 1080p 15.7 ms on 12 threads). Later there: structs, arrays of more than 256.
 - Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
   renames followed). Done 2026-12-04: a bare `gain` in a knob expression is the node's own param
   (no node name, so renames leave it alone; a component goes with a node: `size.x`, not the

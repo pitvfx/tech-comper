@@ -2,6 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <bit>
+#include <chrono>
+#include <map>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -251,4 +253,36 @@ TEST_CASE("worley and curl messages", "[expr][random]") {
     CHECK(firstError("vec3 c = curl(vec3(1.0));").empty());
     CHECK(firstError("vec3 c = curl(vec2(1.0));") == "the initial value of 'c' needs a vec3, found a vec2");
     CHECK(firstError("vec2 c = curl(vec3(1.0));") == "the initial value of 'c' needs a vec2, found a vec3");
+}
+
+TEST_CASE("Local arrays: 3x3 median cost at 1080p", "[!benchmark][expr][arrays]") {
+    constexpr Box2i hd{0, 0, 1920, 1080};
+    tc::graph::Graph g;
+    const std::string taps = "param float k = 1.0;\nfloat v[9];\n"
+                             "for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) v[(j + 1) * 3 + i + 1] = random(x + i, y + j) * k;\n";
+    const std::map<std::string, std::string> scripts{
+        {"mean of the 9 taps", "param float k = 1.0;\nfloat s = 0.0;\n"
+                               "for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) s += random(x + i, y + j) * k;\nout = vec4(s / 9.0);"},
+        {"median, insertion sort", taps + "for (int i = 1; i < 9; ++i) for (int m = i; m > 0 && v[m - 1] > v[m]; --m) "
+                                          "{ float t = v[m]; v[m] = v[m - 1]; v[m - 1] = t; }\nout = vec4(v[4]);"},
+        {"median, fixed-count sort", taps + "for (int i = 0; i < 8; ++i) for (int m = 0; m < 8 - i; ++m) "
+                                            "{ float a = v[m]; float b = v[m + 1]; v[m] = min(a, b); v[m + 1] = max(a, b); }\nout = vec4(v[4]);"},
+    };
+    for (const auto& [name, src] : scripts) {
+        const auto t0 = std::chrono::steady_clock::now();
+        auto& e = g.create<Expression>();
+        e.setFormat(hd);
+        REQUIRE(e.setSource(src).empty());
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        WARN(name << ": compile " << ms << " ms");
+        double v = 1.0;
+        for (const int threads : {0, 1}) {
+            tc::render::TileCache cache(1ull << 30);
+            tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
+            BENCHMARK(name + (threads == 0 ? "" : ", 1 thread")) {
+                e.setParam("k", {v += 1e-6});
+                return ev.readRegion(&e, RenderContext{1.0}, hd).at(0, 10, 10);
+            };
+        }
+    }
 }

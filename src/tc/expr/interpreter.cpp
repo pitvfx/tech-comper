@@ -302,6 +302,11 @@ InterpCode prepareInterpreter(const ir::Function& f, const HostInterface& host) 
         slot[v] = c.numSlots;
         if (!f[v].type.isVoid()) c.numSlots += static_cast<std::uint32_t>(f[v].type.components());
     }
+    for (const ir::LocalArray& a : f.arrays) {
+        const auto comps = static_cast<std::uint32_t>(a.type.components());
+        c.arrays.push_back({c.numSlots, static_cast<std::uint32_t>(a.length), comps});
+        c.numSlots += static_cast<std::uint32_t>(a.length) * comps;
+    }
 
     auto addInstr = [&](ir::ValueId v) {
         const ir::Inst& I = f[v];
@@ -646,6 +651,16 @@ private:
             Slot tmp[16];
             byKind(op(in, 0).kind, [&](auto t) { call<decltype(t)>(static_cast<BuiltinFn>(in.imm), tmp, args, n, argComps); });
             std::memcpy(d, tmp, static_cast<std::size_t>(n) * sizeof(Slot));
+            return;
+        }
+        case Op::Load:
+        case Op::Store: {
+            const InterpCode::Array& a = c_.arrays[static_cast<std::size_t>(in.imm)];
+            const std::int32_t i = reg(op(in, 0))->i;
+            const std::uint32_t k = i < 0 ? 0u : static_cast<std::uint32_t>(i) >= a.length ? a.length - 1 : static_cast<std::uint32_t>(i);
+            Slot* e = &regs_[a.base + k * a.comps];
+            if (in.op == Op::Load) std::memcpy(d, e, a.comps * sizeof(Slot));
+            else std::memcpy(e, reg(op(in, 1)), a.comps * sizeof(Slot));
             return;
         }
         case Op::Splat: {

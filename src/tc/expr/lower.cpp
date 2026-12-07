@@ -68,9 +68,11 @@ private:
         i.op = op;
         i.type = type;
         i.operands = std::move(operands);
+        for (ValueId& o : i.operands) o = liveValue(o);
         i.loc = loc;
         f_.insts.push_back(std::move(i));
         dead_.push_back(false);
+        replacedBy_.push_back(kNone);
         return static_cast<ValueId>(f_.insts.size() - 1);
     }
 
@@ -173,8 +175,15 @@ private:
 
     void writeVar(int var, BlockId b, ValueId v) { defs_[b][var] = v; }
 
+    // A value removed by tryRemoveTrivialPhi stands for what replaced it (ids held across reads
+    // and seals may have gone since).
+    ValueId liveValue(ValueId v) const {
+        while (v != kNone && v < dead_.size() && dead_[v] && replacedBy_[v] != kNone) v = replacedBy_[v];
+        return v;
+    }
+
     ValueId readVar(int var, BlockId b) {
-        if (auto it = defs_[b].find(var); it != defs_[b].end()) return it->second;
+        if (auto it = defs_[b].find(var); it != defs_[b].end()) return liveValue(it->second);
         return readVarRecursive(var, b);
     }
 
@@ -233,7 +242,9 @@ private:
         replaceAllUses(phi, same);
         for (ValueId u : users)
             if (f_[u].op == Op::Phi && !dead_[u]) tryRemoveTrivialPhi(u);
-        return same;
+        // `same` may itself have gone just now: a phi that used `phi` (a cycle through a loop)
+        // became trivial once `phi` was replaced by it. What replaced it is the value.
+        return liveValue(same);
     }
 
     void replaceAllUses(ValueId from, ValueId to) {
@@ -249,6 +260,7 @@ private:
             for (auto& [var, v] : list)
                 if (v == from) v = to;
         dead_[from] = true;
+        replacedBy_[from] = to;
         auto& insts = f_.blocks[f_[from].block].insts;
         insts.erase(std::remove(insts.begin(), insts.end(), from), insts.end());
     }
@@ -272,15 +284,48 @@ private:
         int returnVar;
     };
     std::vector<CallTarget> calls_;  // inlined user functions being lowered, innermost last
-    // Per inlined call, innermost last: the uniform array each array parameter names.
-    std::vector<std::vector<int>> arrayAliases_;
+    // Per inlined call, innermost last: the array each array parameter names, a uniform array
+    // (localLength 0: id is the uniform) or a local one (id is its first variable).
+    struct ArrayAlias {
+        int id = -1;
+        int localLength = 0;
+    };
+    std::vector<std::vector<ArrayAlias>> arrayAliases_;
+
+    // ---- local arrays: per pixel storage (Op::Load / Op::Store, indices clamp) ----------------
+
+    // The array (Function::arrays) a declaration's variable id stands for, per lowering of the
+    // declaration (an inlined function's array is a new one at each call).
+    std::unordered_map<int, std::int32_t> arrayOf_;
+
+    ValueId readElement(int var, ValueId idx, Type t, SourceLoc loc) {
+        return emit(Op::Load, t, {idx}, loc, arrayOf_.at(var));
+    }
+    // Writes v to element idx or, with component >= 0, to that component of it.
+    void writeElement(int var, ValueId idx, ValueId v, int component, Type t, SourceLoc loc) {
+        const std::int32_t a = arrayOf_.at(var);
+        if (component >= 0) v = emit(Op::Insert, t, {emit(Op::Load, t, {idx}, loc, a), v}, loc, component);
+        emit(Op::Store, Type::voidType(), {idx, v}, loc, a);
+    }
 
     void stmt(const Stmt* s) {
         switch (s->kind) {
         case StmtKind::Block:
             for (const Stmt* c : s->body) stmt(c);
             return;
-        case StmtKind::VarDecl: writeVar(s->varId, cur_, expr(s->init)); return;
+        case StmtKind::VarDecl:
+            if (s->arrayLength > 0) {  // a new array; every element its value from the list, or 0
+                std::vector<ValueId> vals;
+                for (int k = 0; k < s->arrayLength; ++k)
+                    vals.push_back(s->inits.empty() ? constZero(s->declType) : expr(s->inits[static_cast<std::size_t>(k)]));
+                arrayOf_[s->varId] = static_cast<std::int32_t>(f_.arrays.size());
+                f_.arrays.push_back(ir::LocalArray{s->declType, s->arrayLength});
+                for (int k = 0; k < s->arrayLength; ++k)
+                    emit(Op::Store, Type::voidType(), {constant(Type::intType(), {double(k)}), vals[static_cast<std::size_t>(k)]}, s->loc, arrayOf_[s->varId]);
+                return;
+            }
+            writeVar(s->varId, cur_, expr(s->init));
+            return;
         case StmtKind::Assign: {
             const ValueId v = expr(s->value);
             assignTo(s->target, v, s->loc);
@@ -435,9 +480,12 @@ private:
         case ExprKind::Member:
             return emit(Op::Extract, e->type, {expr(e->operands[0])}, e->loc, packSwizzle(e->components));
         case ExprKind::Index: {
-            // An array parameter reads the uniform its call passed.
-            const int u = e->ref == NameRef::ArrayParam ? arrayAliases_.back()[static_cast<std::size_t>(e->refIndex)] : e->refIndex;
-            return emit(Op::Uniform, e->type, {expr(e->operands[1])}, e->loc, u);
+            // An array parameter reads the array its call passed.
+            const ValueId idx = expr(e->operands[1]);
+            if (e->ref == NameRef::Local) return readElement(e->refIndex, idx, e->type, e->loc);
+            const ArrayAlias a = e->ref == NameRef::ArrayParam ? arrayAliases_.back()[static_cast<std::size_t>(e->refIndex)] : ArrayAlias{e->refIndex, 0};
+            if (a.localLength > 0) return readElement(a.id, idx, e->type, e->loc);
+            return emit(Op::Uniform, e->type, {idx}, e->loc, a.id);
         }
         case ExprKind::Convert: {
             const ValueId v = expr(e->operands[0]);
@@ -478,8 +526,14 @@ private:
     // a block after the body with the result in the function's return variable. No recursion
     // (sema), so a function is never inside its own inlining.
     // An assignment's target (a local, one component of a local vector, output channels) gets v.
-    void assignTo(const Expr* t, ValueId v, SourceLoc loc) {
-        if (t->kind == ExprKind::Output) {
+    // An element of a local array (or one component of one) takes the index `index` when given (an
+    // out argument's, computed before the call's body), else evaluates it.
+    void assignTo(const Expr* t, ValueId v, SourceLoc loc, ValueId index = kNone) {
+        const Expr* element = t->kind == ExprKind::Index ? t : t->kind == ExprKind::Member && t->operands[0]->kind == ExprKind::Index ? t->operands[0] : nullptr;
+        if (element) {
+            const ValueId idx = index != kNone ? index : expr(element->operands[1]);
+            writeElement(element->refIndex, idx, v, element == t ? -1 : t->components[0], element->type, loc);
+        } else if (t->kind == ExprKind::Output) {
             writeOutputs(t->components, v, loc);
         } else if (t->kind == ExprKind::Name) {
             writeVar(t->refIndex, cur_, v);
@@ -497,11 +551,18 @@ private:
         for (std::size_t i = 0; i < f.params.size(); ++i)
             writeVar(f.params[i].varId, cur_, f.params[i].mode == FuncDecl::Mode::Out ? constZero(f.params[i].type) : args[i]);
         // Array parameters: the uniform each argument names (through the caller's own aliases).
-        std::vector<int> aliases(f.params.size(), -1);
+        std::vector<ArrayAlias> aliases(f.params.size());
+        std::vector<ValueId> outIndex(f.params.size(), kNone);  // out / inout array elements: their index, fixed before the body
         for (std::size_t i = 0; i < f.params.size(); ++i) {
-            if (f.params[i].arrayLength == 0) continue;
             const Expr* a = e->operands[i];
-            aliases[i] = a->ref == NameRef::ArrayParam ? arrayAliases_.back()[static_cast<std::size_t>(a->refIndex)] : a->refIndex;
+            if (f.params[i].mode != FuncDecl::Mode::In) {
+                const Expr* el = a->kind == ExprKind::Index ? a : a->kind == ExprKind::Member && a->operands[0]->kind == ExprKind::Index ? a->operands[0] : nullptr;
+                if (el) outIndex[i] = expr(el->operands[1]);
+            }
+            if (f.params[i].arrayLength == 0) continue;
+            aliases[i] = a->ref == NameRef::ArrayParam ? arrayAliases_.back()[static_cast<std::size_t>(a->refIndex)]
+                         : a->ref == NameRef::Local    ? ArrayAlias{a->refIndex, a->arrayLength}
+                                                       : ArrayAlias{a->refIndex, 0};
         }
         arrayAliases_.push_back(std::move(aliases));
         const BlockId exit = newBlock();
@@ -514,7 +575,7 @@ private:
         cur_ = exit;
         const ValueId result = f.returnVar >= 0 ? readVar(f.returnVar, exit) : kNone;
         for (std::size_t i = 0; i < f.params.size(); ++i)
-            if (f.params[i].mode != FuncDecl::Mode::In) assignTo(e->operands[i], readVar(f.params[i].varId, cur_), e->loc);
+            if (f.params[i].mode != FuncDecl::Mode::In) assignTo(e->operands[i], readVar(f.params[i].varId, cur_), e->loc, outIndex[i]);
         return result;
     }
 
@@ -798,7 +859,7 @@ private:
             // merge's preds: [block that evaluated a, block that ended evaluating b]
             const ValueId shortCut = constant(Type::boolType(), {isAnd ? 0.0 : 1.0});
             const ValueId phi = newPhi(merge, Type::boolType());
-            f_[phi].operands = {shortCut, b};
+            f_[phi].operands = {shortCut, liveValue(b)};
             return phi;
         }
         const ValueId a = expr(e->operands[0]);
@@ -920,7 +981,7 @@ private:
         std::vector<ValueId> work;
         for (BlockId b : order)
             for (ValueId v : f_.blocks[b].insts)
-                if (isTerminator(f_[v].op) || f_[v].op == Op::Splat) {  // effects are roots
+                if (isTerminator(f_[v].op) || f_[v].op == Op::Splat || f_[v].op == Op::Store) {  // effects are roots
                     live[v] = true;
                     work.push_back(v);
                 }
@@ -950,6 +1011,7 @@ private:
                     out.samples.push_back(f_.samples[static_cast<std::size_t>(f_[v].imm)]);
                 }
         out.uniformNames = f_.uniformNames;
+        out.arrays = f_.arrays;
         out.inputNames = f_.inputNames;
         out.outputs = f_.outputs;
         std::vector<ValueId> newId(f_.insts.size(), kNone);
@@ -986,6 +1048,7 @@ private:
     std::vector<bool> sealed_;
     std::vector<std::vector<std::pair<int, ValueId>>> incomplete_;  // per block: (variable, phi)
     std::vector<bool> dead_;
+    std::vector<ValueId> replacedBy_;  // per removed phi, the value that replaced it
     std::vector<bool> reachable_;
     std::vector<ValueId> entryPrefix_;
     std::map<std::vector<double>, ValueId> pool_;

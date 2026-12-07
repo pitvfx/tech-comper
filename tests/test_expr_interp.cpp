@@ -920,3 +920,71 @@ TEST_CASE("Hoisting 1080p: rotation(angles@(f)) in a frame loop vs a host-derive
         return ev.readRegion(knob, {10.0}, hd).byteSize();
     };
 }
+
+TEST_CASE("Local arrays: computed indices read and write elements, clamped; both backends", "[expr][interp][arrays]") {
+    Fixture fx;
+    // A sort with computed indices, clamped reads, a counter array, vector elements, an out
+    // argument and an array parameter fed a local array.
+    const std::string src =
+        "float sum(float a[5]) { float s = 0.0; for (int i = 0; i < a.length; ++i) s += a[i]; return s; }\n"
+        "void put(out float r, float v) { r = v; }\n"
+        "float v[5] = {float(x), 3.0, float(y), 1.0, 2.0};\n"
+        "for (int i = 1; i < v.length; ++i)\n"
+        "    for (int j = i; j > 0 && v[j - 1] > v[j]; --j) { float t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }\n"
+        "int c[4];\n"
+        "c[x % 4] += 1; c[x % 4]++;\n"
+        "float w[] = {10.0, 20.0, 30.0};\n"
+        "w[x - 10] = w[x - 10] + 1.0;\n"     // x < 10: clamps to w[0]
+        "vec3 cs[2];\n"
+        "cs[y % 2].y = 5.0;\n"
+        "float o[2];\n"
+        "put(o[y % 2], 7.0);\n"
+        "out = vec4(v[2] + v[0] * 100.0 + v[4] * 10000.0,\n"
+        "           float(c[x % 4] * 10 + c[(x + 1) % 4]) + w[0] * 100.0 + w[-5] + w[x + 100] * 1000.0,\n"
+        "           cs[y % 2].y + cs[(y + 1) % 2].y * 10.0 + o[y % 2] * 100.0 + o[(y + 1) % 2] * 1000.0,\n"
+        "           sum(v) + float(w.length));\n";
+    const auto out = fx.run(src, Box2i{0, 0, 7, 6});  // run() checks the JIT gives the same bits
+    for (int y = 0; y < 6; ++y)
+        for (int x = 0; x < 7; ++x) {
+            std::vector<float> v{float(x), 3.0f, float(y), 1.0f, 2.0f};
+            std::sort(v.begin(), v.end());
+            CHECK(out.at(0, x, y) == v[2] + v[0] * 100.0f + v[4] * 10000.0f);
+            CHECK(out.at(1, x, y) == 20.0f + 1100.0f + 11.0f + 30000.0f);
+            CHECK(out.at(2, x, y) == 5.0f + 700.0f);
+            CHECK(out.at(3, x, y) == float(x) + 3.0f + float(y) + 1.0f + 2.0f + 3.0f);
+        }
+}
+
+TEST_CASE("Lowering: a loop whose condition uses && inside another loop (phi cycles), both backends", "[expr][interp]") {
+    // Lowering used to assert ("use of a dropped value"): a phi removed as trivial was still
+    // returned as the variable's value when a cycle of phis through the loops collapsed.
+    Fixture fx;
+    const auto out = fx.run("float a = float(x);\n"
+                            "for (int i = 1; i < 5; ++i) { while (a > 0.5 && a < 9.0) { a = a - 0.1; } }\n"
+                            "for (int i = 1; i < 3; ++i) for (int j = i; j > 0 && a > 0.0; --j) a -= 0.25;\n"
+                            "out = vec4(a);",
+                            Box2i{0, 0, 6, 2});
+    for (int x = 0; x < 6; ++x) {
+        float a = float(x);
+        for (int i = 1; i < 5; ++i)
+            while (a > 0.5f && a < 9.0f) a = a - 0.1f;
+        for (int i = 1; i < 3; ++i)
+            for (int j = i; j > 0 && a > 0.0f; --j) a -= 0.25f;
+        CHECK(out.at(0, x, 0) == a);
+    }
+}
+
+TEST_CASE("Local arrays: reads at offsets from a table stay proven (ROIs and windows)", "[expr][interp][arrays]") {
+    // An element's range is the union of what is stored into the array: offsets -2..2 here.
+    const std::string src = "int dx[5] = {-2, -1, 0, 1, 2};\n"
+                            "vec4 s = vec4(0.0);\n"
+                            "for (int i = 0; i < dx.length; ++i) s += A(x + dx[i], y + dx[4 - i]);\n"
+                            "return s / 5.0;";
+    const CompileResult r = compile(src, HostInterface{.inputs = {"A"}, .uniforms = {}}, {.jit = false});
+    REQUIRE(r.ok());
+    bool bounded = false;
+    for (const ir::SampleRef& s : r.program->function.samples) bounded = bounded || s.bounded();
+    CHECK(bounded);
+    Fixture fx;
+    (void)fx.run(src, Box2i{-20, -12, 18, 10});  // across the ramp's edge: both backends, bit for bit
+}

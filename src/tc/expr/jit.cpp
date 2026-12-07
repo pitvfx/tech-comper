@@ -523,6 +523,26 @@ private:
         case Op::Splat:
             splat(I);
             return {};
+        case Op::Load:
+        case Op::Store: {
+            // One stack array per component, in the entry block (SROA keeps constant indices in
+            // registers); the index clamps as the interpreter's.
+            const ir::LocalArray& a = f_.arrays[static_cast<std::size_t>(I.imm)];
+            std::vector<llvm::AllocaInst*>& mem = arrayMem(I.imm);
+            llvm::Value* i = operand(I, 0)[0];
+            i = b.CreateSelect(b.CreateICmpSLT(i, b.getInt32(0)), b.getInt32(0), i);
+            i = b.CreateSelect(b.CreateICmpSGT(i, b.getInt32(a.length - 1)), b.getInt32(a.length - 1), i);
+            llvm::Value* i64v = b.CreateZExt(i, i64);
+            llvm::Type* t = scalarType(a.type.scalar);
+            llvm::Type* arr = llvm::ArrayType::get(t, static_cast<std::uint64_t>(a.length));
+            if (I.op == Op::Store) {
+                const Comps& v = operand(I, 1);
+                for (std::size_t c = 0; c < mem.size(); ++c) b.CreateStore(v[c], b.CreateInBoundsGEP(arr, mem[c], {b.getInt64(0), i64v}));
+                return {};
+            }
+            for (std::size_t c = 0; c < mem.size(); ++c) r[c] = b.CreateLoad(t, b.CreateInBoundsGEP(arr, mem[c], {b.getInt64(0), i64v}));
+            return r;
+        }
         case Op::Phi:
         case Op::Br:
         case Op::CondBr:
@@ -1111,6 +1131,19 @@ private:
         Comps r;
         for (int c = 0; c < n; ++c) r.push_back(b.CreateLoad(t, b.CreateInBoundsGEP(t, dst, b.getInt64(c))));  // written by the call: not invariant
         return r;
+    }
+
+    // A local array's stack memory, one array per component, allocated once in the entry block.
+    std::vector<llvm::AllocaInst*>& arrayMem(std::int32_t id) {
+        if (arrays_.size() < f_.arrays.size()) arrays_.resize(f_.arrays.size());
+        std::vector<llvm::AllocaInst*>& mem = arrays_[static_cast<std::size_t>(id)];
+        if (mem.empty()) {
+            const ir::LocalArray& a = f_.arrays[static_cast<std::size_t>(id)];
+            llvm::IRBuilder<> eb(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+            llvm::Type* arr = llvm::ArrayType::get(scalarType(a.type.scalar), static_cast<std::uint64_t>(a.length));
+            for (int c = 0; c < a.type.components(); ++c) mem.push_back(eb.CreateAlloca(arr));
+        }
+        return mem;
     }
 
     // Four doubles of stack, allocated once in the entry block.
@@ -1776,7 +1809,7 @@ private:
     void findSplits(const std::vector<bool>& inPrologue) {
         splits_.clear();
         for (const ir::Inst& I : f_.insts)
-            if (I.op == Op::Splat) return;  // scatters: per pixel
+            if (I.op == Op::Splat || I.op == Op::Store) return;  // scatters and local arrays (one per pixel): per pixel
         const auto nb = static_cast<ir::BlockId>(f_.blocks.size());
         for (ir::BlockId bi = 0; bi < nb; ++bi) {
             bool checked = false, ok = false;
@@ -2160,6 +2193,7 @@ private:
     llvm::Value* args_;
     llvm::GlobalVariable* zeros_ = nullptr;
     llvm::AllocaInst* scratch_ = nullptr;
+    std::vector<std::vector<llvm::AllocaInst*>> arrays_;  // per local array, per component
     std::vector<Comps> vals_;
     bool windowsOnly_ = false;
     llvm::MDNode* accessGroup_ = nullptr;  // windows-only version: window loads and output stores

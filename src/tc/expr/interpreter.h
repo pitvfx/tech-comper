@@ -58,6 +58,11 @@ struct InterpCode {
     std::vector<std::string> outputs;  // gather kernels: the channels written, in Ret order
     std::vector<UniformDecl> uniforms;
     std::vector<double> constants;
+    // Local arrays: each a block of register slots (length x comps), clamped indices.
+    struct Array {
+        std::uint32_t base, length, comps;
+    };
+    std::vector<Array> arrays;
 };
 
 InterpCode prepareInterpreter(const ir::Function& f, const HostInterface& host);

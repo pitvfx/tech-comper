@@ -110,6 +110,11 @@ struct Stmt {
 
     // VarDecl initialiser.
     Expr* init = nullptr;
+    // VarDecl of a local array (2026-12-07): `float v[9];` (zeros) or `float v[3] = {a, b, c};`
+    // (`float v[] = {...}` takes the list's length; the parser leaves -1 for sema). varId names
+    // the array (its type: the element's); lowering gives it per pixel storage (Op::Load / Store).
+    int arrayLength = 0;
+    std::vector<Expr*> inits;
 
     // If: thenStmt / elseStmt (null if none). For: initStmt, stepStmt (nullable), loopBody.
     // While: loopBody.

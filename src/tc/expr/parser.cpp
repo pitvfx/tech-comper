@@ -49,6 +49,9 @@ public:
 
 private:
     static constexpr int kMaxDepth = 200;
+    // A local array's elements are variables, and an index computed at run time picks one through
+    // a chain of selects: a small limit keeps that (and compile time) in check.
+    static constexpr long long kMaxLocalArray = 256;
     static constexpr long long kMaxParamArray = 65536;  // nesting limit, so absurd input can't overflow the stack
 
     const Token& cur() const { return toks_[pos_]; }
@@ -529,6 +532,35 @@ private:
         s->name = cur().text;
         s->nameLoc = cur().loc;
         ++pos_;
+        if (at(Tok::LBracket)) {  // a local array: `float v[9];`, `float v[3] = {a, b, c};`, `float v[] = {...};`
+            if (isLet) error(cur().loc, "an array is declared with its type: 'float " + std::string(s->name) + "[4];'");
+            ++pos_;
+            s->arrayLength = -1;
+            if (at(Tok::IntLit)) {
+                const Token& n = cur();
+                long long v = 0;
+                const auto [ptr, ec] = std::from_chars(n.text.data(), n.text.data() + n.text.size(), v);
+                if (ec != std::errc() || ptr != n.text.data() + n.text.size() || v < 1 || v > kMaxLocalArray)
+                    error(n.loc, "a local array has 1 to " + std::to_string(kMaxLocalArray) + " elements");
+                s->arrayLength = static_cast<int>(v);
+                ++pos_;
+            } else if (!at(Tok::RBracket)) {
+                error(cur().loc, "an array's length is a number, like 'float v[9];', found " + found());
+            }
+            expect(Tok::RBracket, "to close the array length");
+            if (!accept(Tok::Assign)) {
+                if (s->arrayLength < 0)
+                    error(cur().loc, "'" + std::string(s->name) + "[]' takes its length from a list: 'float " + std::string(s->name) + "[] = {1.0, 2.0};'");
+                return s;  // zeros
+            }
+            if (!at(Tok::LBrace)) error(cur().loc, "an array's initial values are a list in braces, like '{1.0, 2.0, 3.0}', found " + found());
+            ++pos_;
+            do {
+                s->inits.push_back(expression());
+            } while (accept(Tok::Comma) && !at(Tok::RBrace));
+            expect(Tok::RBrace, "to close the list");
+            return s;
+        }
         if (!at(Tok::Assign)) {
             const std::string example = isLet ? "let " + std::string(s->name) + " = ...;"
                                               : typeName(type) + " " + std::string(s->name) + " = ...;";
