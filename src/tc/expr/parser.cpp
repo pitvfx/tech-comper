@@ -53,9 +53,8 @@ public:
 
 private:
     static constexpr int kMaxDepth = 200;
-    // A local array's elements are variables, and an index computed at run time picks one through
-    // a chain of selects: a small limit keeps that (and compile time) in check.
-    static constexpr long long kMaxLocalArray = 256;
+    // A local array is per-pixel stack memory; compile() also caps the total (256 KB per pixel).
+    static constexpr long long kMaxLocalArray = 65536;
     static constexpr long long kMaxParamArray = 65536;  // nesting limit, so absurd input can't overflow the stack
 
     const Token& cur() const { return toks_[pos_]; }

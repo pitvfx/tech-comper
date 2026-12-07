@@ -438,6 +438,30 @@ private:
             writeElement(et.element->refIndex + et.offset + static_cast<int>(k), idx, v[k], -1, leaves[k], loc);
     }
 
+    // Arrays longer than this without a list are filled by a loop (one store per element took
+    // ~0.5 s to compile at 16384 elements), shorter ones by a store each (constant indices that
+    // LLVM's SROA keeps in registers).
+    static constexpr int kUnrolledFill = 64;
+    // for (i = 0; i < n; ++i) array[i] = v, built directly (the counter is no source variable).
+    void fillArray(std::int32_t array, int n, ValueId v, SourceLoc loc) {
+        const Type it = Type::intType();
+        const ValueId zero = constant(it, {0.0}), one = constant(it, {1.0}), count = constant(it, {double(n)});
+        const BlockId header = newBlock(), body = newBlock(), exit = newBlock();
+        emitBr(header);
+        cur_ = header;
+        const ValueId i = newPhi(header, it);
+        emitCondBr(emit(Op::Lt, Type::boolType(), {i, count}, loc), body, exit);
+        seal(body);
+        cur_ = body;
+        emit(Op::Store, Type::voidType(), {i, v}, loc, array);
+        const ValueId next = emit(Op::Add, it, {i, one}, loc);
+        emitBr(header);
+        f_[i].operands = {zero, next};  // Block::preds order: the entry, then the body
+        seal(header);
+        seal(exit);
+        cur_ = exit;
+    }
+
     ValueId readElement(int var, ValueId idx, Type t, SourceLoc loc) {
         return emit(Op::Load, t, {idx}, loc, arrayOf_.at(var));
     }
@@ -467,6 +491,10 @@ private:
                     const int var = s->varId + static_cast<int>(l);
                     arrayOf_[var] = static_cast<std::int32_t>(f_.arrays.size());
                     f_.arrays.push_back(ir::LocalArray{leaves[l], s->arrayLength});
+                    if (s->inits.empty() && s->arrayLength > kUnrolledFill) {  // a loop: compile time stays flat
+                        fillArray(arrayOf_[var], s->arrayLength, vals[0][l], s->loc);
+                        continue;
+                    }
                     for (int k = 0; k < s->arrayLength; ++k)
                         emit(Op::Store, Type::voidType(), {constant(Type::intType(), {double(k)}), vals[static_cast<std::size_t>(k)][l]}, s->loc, arrayOf_[var]);
                 }

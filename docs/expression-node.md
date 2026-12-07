@@ -375,7 +375,9 @@ for (int i = 1; i < v.length; i++)       // an insertion sort: the median is v[4
 out = vec4(vec3(v[4]), 1.0);
 ```
 
-- 1 to 256 elements of any type, per pixel. `v.length` is the count; a bare `v` is an error.
+- 1 to 65536 elements of any type, per pixel, and at most 256 KB of arrays per pixel in all
+  (`vec4 v[16384]`; a function's arrays count once per call). `v.length` is the count; a bare
+  `v` is an error.
 - Indices computed at run time clamp to the array, as everywhere in the language.
 - An element can be an `out` argument (`polar(p, r[i], a[i])`), and a local array can be passed
   to an array parameter (`float sum(float v[9])`).

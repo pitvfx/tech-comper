@@ -1091,6 +1091,37 @@ TEST_CASE("Structs: arrays of structs (lists, computed indices, field writes, ou
         }
 }
 
+TEST_CASE("Local arrays: long arrays are zero-filled by a loop; the memory per pixel is capped; both backends", "[expr][interp][arrays]") {
+    Fixture fx;
+    // A histogram of 1000 bins, filled afresh at every pixel (and in every loop iteration).
+    const std::string src = "float total = 0.0;\n"
+                            "for (int r = 0; r < 2; ++r) {\n"
+                            "    float h[1000];\n"
+                            "    for (int i = 0; i <= x; ++i) h[(i * 37 + y) % h.length] += 1.0;\n"
+                            "    h[999] += float(r);\n"
+                            "    for (int i = 0; i < h.length; ++i) total += h[i] * float(i);\n"
+                            "}\n"
+                            "out = vec4(total);";
+    const auto out = fx.run(src, Box2i{0, 0, 5, 3});  // run() checks the JIT gives the same bits
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 5; ++x) {
+            float total = 0.0f;
+            for (int r = 0; r < 2; ++r) {
+                std::vector<float> h(1000, 0.0f);
+                for (int i = 0; i <= x; ++i) h[static_cast<std::size_t>((i * 37 + y) % 1000)] += 1.0f;
+                h[999] += float(r);
+                for (int i = 0; i < 1000; ++i) total += h[static_cast<std::size_t>(i)] * float(i);
+            }
+            CHECK(out.at(0, x, y) == total);
+        }
+    const HostInterface host{.inputs = {"A"}, .uniforms = {}};
+    CHECK(compile("vec4 v[16384]; out = v[x];", host, {.jit = false}).diagnostics.errorCount() == 0);  // 256 KB
+    const CompileResult big = compile("vec4 v[16384];\nfloat w[10]; out = v[x] + w[y];", host, {.jit = false});
+    REQUIRE(big.diagnostics.errorCount() == 1);
+    CHECK(big.diagnostics[0].message == "local arrays need 257 KB per pixel (every call of a function holding one has its own); at most 256 KB");
+    CHECK(big.diagnostics[0].line == 1);
+}
+
 TEST_CASE("Lowering: a loop whose condition uses && inside another loop (phi cycles), both backends", "[expr][interp]") {
     // Lowering used to assert ("use of a dropped value"): a phi removed as trivial was still
     // returned as the variable's value when a cycle of phis through the loops collapsed.

@@ -141,7 +141,8 @@ The sections below hold everything open, in no fixed order.
   the IR; a 3x3 median at 1080p 15.7 ms on 12 threads). Done 2026-12-07: structs (`struct Hit { vec3 p; float d; };`,
   constructors, copies, struct parameters and returns, `?:`; one variable per field, nothing in
   the IR). Done 2026-12-07: struct fields that are structs, and arrays of structs
-  (an array per field). Later there: arrays of more than 256, struct fields that are arrays.
+  (an array per field). Done 2026-12-07: local arrays up to 65536 elements (256 KB per pixel in all; long ones zero-filled by a
+  loop, so compile time stays flat). Later there: struct fields that are arrays.
 - Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
   renames followed). Done 2026-12-04: a bare `gain` in a knob expression is the node's own param
   (no node name, so renames leave it alone; a component goes with a node: `size.x`, not the
