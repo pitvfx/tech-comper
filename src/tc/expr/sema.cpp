@@ -12,6 +12,7 @@
 #include <cctype>
 #include <array>
 #include <optional>
+#include <utility>
 #include <string>
 #include <unordered_map>
 
@@ -187,6 +188,8 @@ private:
     }
     // ---- structs ---------------------------------------------------------------------------
 
+    static constexpr long long kMaxStructValues = 65536;
+
     // The struct named n (or nullopt).
     std::optional<Type> structNamed(std::string_view n) const {
         for (std::size_t i = 0; i < ast_.structs.size(); ++i)
@@ -226,6 +229,17 @@ private:
             else if (builtinFn(d.name) || d.name == "write" || isColorFunction(d.name) || d.name == "connected") clash = "a built-in function";
             else if (parseFilter(d.name)) clash = "a filter";
             if (!clash.empty()) d_.error(d.nameLoc, quoted(d.name) + " is " + clash + "; pick another name");
+            long long values = 0;  // leaves, capped so offsets stay ints
+            for (StructDecl::Field& f : d.fields) {
+                const long long n = (f.type.isStruct() && f.type.structIndex() < static_cast<int>(i) ? ast_.leafCount(f.type) : 1) * std::max(f.arrayLength, 1);
+                if (values + n > kMaxStructValues) {
+                    d_.error(f.loc, quoted(d.name) + " holds more than " + std::to_string(kMaxStructValues) + " values with " + quoted(f.name) + "; a struct holds at most " +
+                                        std::to_string(kMaxStructValues));
+                    f.arrayLength = std::min(f.arrayLength, 1);
+                    continue;
+                }
+                values += n;
+            }
             for (std::size_t k = 0; k < d.fields.size(); ++k) {
                 const StructDecl::Field& f = d.fields[k];
                 if (f.type.isStruct() && f.type.structIndex() >= static_cast<int>(i))  // only earlier structs: no cycles
@@ -241,23 +255,36 @@ private:
 
     // Hit(p, d): every field, in order, converted like assignments.
     void structConstruct(Expr* e, Type t) {
-        for (Expr*& a : e->operands) expr(a);
+        const StructDecl& d = structOf(t);
+        for (std::size_t k = 0; k < e->operands.size(); ++k) {
+            if (e->operands.size() == d.fields.size() && d.fields[k].arrayLength > 0) arrayArgument(e->operands[k], "field " + quoted(d.fields[k].name) + " of " + quoted(d.name) + " is an array: pass");
+            else expr(e->operands[k]);
+        }
         for (Expr* a : e->operands)
             if (isError(a->type)) {
                 e->type = kError;
                 return;
             }
-        const StructDecl& d = structOf(t);
         if (e->operands.size() != d.fields.size()) {
             std::string list;
-            for (const StructDecl::Field& f : d.fields) list += (list.empty() ? "" : ", ") + typeName(f.type) + " " + std::string(f.name);
+            for (const StructDecl::Field& f : d.fields)
+                list += (list.empty() ? "" : ", ") + typeName(f.type) + " " + std::string(f.name) + (f.arrayLength > 0 ? "[" + std::to_string(f.arrayLength) + "]" : "");
             fail(e, e->loc, quoted(d.name) + " takes " + std::to_string(d.fields.size()) + " value" + (d.fields.size() == 1 ? "" : "s") + " (" + list +
                                 "), got " + std::to_string(e->operands.size()));
             return;
         }
         bool ok = true;
-        for (std::size_t k = 0; k < d.fields.size(); ++k)
-            ok = assignable(e->operands[k], d.fields[k].type, e->operands[k]->loc, "field " + quoted(d.fields[k].name) + " of " + quoted(d.name)) && ok;
+        for (std::size_t k = 0; k < d.fields.size(); ++k) {
+            const StructDecl::Field& f = d.fields[k];
+            Expr* a = e->operands[k];
+            if (f.arrayLength == 0) {
+                ok = assignable(a, f.type, a->loc, "field " + quoted(f.name) + " of " + quoted(d.name)) && ok;
+            } else if (a->arrayLength != f.arrayLength || a->type != f.type) {
+                d_.error(a->loc, "field " + quoted(f.name) + " of " + quoted(d.name) + " is " + typeName(f.type) + "[" + std::to_string(f.arrayLength) +
+                                     "]; pass an array of that type and length");
+                ok = false;
+            }
+        }
         if (!ok) {
             e->type = kError;
             return;
@@ -268,7 +295,7 @@ private:
 
     // obj.name where obj is a struct: a variable's field becomes that field's variable, other
     // values' (calls, constructors, ?:) a StructField read.
-    void structMember(Expr* e, Expr* obj) {
+    void structMember(Expr* e, Expr* obj, bool arrayOk) {
         const StructDecl& d = structOf(obj->type);
         int k = -1;
         for (std::size_t i = 0; i < d.fields.size(); ++i)
@@ -280,7 +307,15 @@ private:
             return;
         }
         const Type ft = d.fields[static_cast<std::size_t>(k)].type;
-        if (obj->kind == ExprKind::Name && obj->ref == NameRef::Local) {
+        const int length = d.fields[static_cast<std::size_t>(k)].arrayLength;
+        if (length > 0 && !arrayOk) {
+            fail(e, e->loc, quoted(e->name) + " is an array field; pick an element like ." + std::string(e->name) + "[i] (." + std::string(e->name) +
+                                ".length is how many there are)");
+            return;
+        }
+        // A variable's field is its own variable, unless the struct holds arrays: lowering keeps
+        // those in arrays and finds every field from the variable (a StructField chain).
+        if (obj->kind == ExprKind::Name && obj->ref == NameRef::Local && !ast_.hasArrays(obj->type)) {
             e->kind = ExprKind::Name;
             e->ref = NameRef::Local;
             e->refIndex = obj->refIndex + ast_.fieldOffset(obj->type, k);
@@ -290,7 +325,22 @@ private:
         }
         e->ref = NameRef::StructField;
         e->refIndex = k;
+        e->arrayLength = length;
         e->type = ft;
+    }
+    // A struct's array field (s.pts, hs[i].pts) after structMember.
+    static bool fieldArray(const Expr* x) { return x->kind == ExprKind::Member && x->ref == NameRef::StructField && x->arrayLength > 0; }
+    // A place in a local variable: the variable, or struct fields and elements of local arrays and
+    // array fields under it (s.pts[i], hs[k].a.w). steps: whether there is at least one.
+    static bool localPlace(const Expr* x, bool needStep) {
+        bool step = false;
+        for (;;) {
+            if (x->kind == ExprKind::Member && x->ref == NameRef::StructField) x = x->operands[0];
+            else if (x->kind == ExprKind::Index && (x->ref == NameRef::Local || x->ref == NameRef::StructField)) x = x->operands[0];
+            else break;
+            step = true;
+        }
+        return (step || !needStep) && x->kind == ExprKind::Name && x->ref == NameRef::Local;
     }
 
     int findUniform(std::string_view name) const {
@@ -478,10 +528,11 @@ private:
                 d_.error(s->inits.size() > static_cast<std::size_t>(s->arrayLength) ? s->inits[static_cast<std::size_t>(s->arrayLength)]->loc : s->nameLoc,
                          quoted(s->name) + " has " + std::to_string(s->arrayLength) + " element" + (s->arrayLength == 1 ? "" : "s") + ", and the list has " +
                              std::to_string(s->inits.size()) + " value" + (s->inits.size() == 1 ? "" : "s"));
-        } else {
+        } else if (s->init) {
             expr(s->init);
         }
-        if (s->arrayLength != 0) {
+        if (s->arrayLength != 0 || !s->init) {
+            t = s->declType;  // an array, or a struct starting at zeros
         } else if (s->isLet) {
             finish(s->init);
             t = s->init->type;  // kError after an error: later uses stay quiet
@@ -507,6 +558,9 @@ private:
         } else if (scopes_.back().count(s->name)) {
             d_.error(s->nameLoc, quoted(s->name) + " is already declared here");
         }
+        if (s->arrayLength > 0 && t.isStruct() && static_cast<long long>(s->arrayLength) * ast_.leafCount(t) > kMaxStructValues)
+            d_.error(s->nameLoc, quoted(s->name) + " holds " + std::to_string(static_cast<long long>(s->arrayLength) * ast_.leafCount(t)) + " values; a local array holds at most " +
+                                     std::to_string(kMaxStructValues));
         s->varId = newVar(t);  // an array: the element's type (lowering gives it storage, an array per leaf of a struct); a struct: its leaves
         if (s->arrayLength > 0) localArrays_[s->varId] = s->arrayLength;
         scopes_.back()[s->name] = s->varId;
@@ -785,6 +839,23 @@ private:
             d_.error(e->loc, "can't assign to " + quoted(e->operands[0]->name) + "[...]: it's an array parameter (read-only)");
             return false;
         }
+        bool viaArrayField = false;  // s.pts[i], hs[k].pts[i].x: an element of an array field somewhere on the way
+        for (const Expr* x = base; x->kind == ExprKind::Member || x->kind == ExprKind::Index; x = x->operands[0])
+            if (x->kind == ExprKind::Index && x->operands[0]->kind == ExprKind::Member) viaArrayField = true;
+        if (viaArrayField) {
+            expr(e);
+            if (isError(e->type)) return false;
+            const Expr* place = e->kind == ExprKind::Member && e->ref != NameRef::StructField ? e->operands[0] : e;
+            if (!localPlace(place, true)) {
+                d_.error(e->loc, "can only assign to a variable, an element of a local array, or one component of one");
+                return false;
+            }
+            if (place != e && e->components.size() != 1) {
+                d_.error(e->loc, "assign one component at a time, e.g. 'v[i].x = ...;'");
+                return false;
+            }
+            return true;
+        }
         const Expr* elem = base;  // hs[i].p.x: the element under struct fields
         while (elem->kind == ExprKind::Member) elem = elem->operands[0];
         if (elem->kind == ExprKind::Index && elem->operands[0]->kind == ExprKind::Name && localArray(elem->operands[0]->name).second > 0) {
@@ -800,9 +871,9 @@ private:
         const Expr* root = base;
         while (root->kind == ExprKind::Member) root = root->operands[0];
         if (base->kind == ExprKind::Member && root->kind == ExprKind::Name && findLocal(root->name) >= 0 && varType(findLocal(root->name)).isStruct()) {
-            expr(e);  // h.p.x, o.a.p.x: one component of a struct variable's field (h.p becomes the field's variable)
+            expr(e);  // h.p.x, o.a.p.x: one component of a struct variable's field (h.p becomes the field's variable), or a field (s.n)
             if (isError(e->type)) return false;
-            if (e->kind == ExprKind::Member && e->components.size() != 1) {
+            if (e->kind == ExprKind::Member && e->ref != NameRef::StructField && e->components.size() != 1) {
                 d_.error(e->loc, "assign one component at a time, e.g. 'v.x = ...;'");
                 return false;
             }
@@ -822,9 +893,9 @@ private:
             d_.error(base->loc, "can't assign to " + quoted(base->name) + ": " + what);
             return false;
         }
-        expr(e);
+        expr(e);  // a variable, one component of one, or a field of a struct holding arrays (s.n: a StructField)
         if (isError(e->type)) return false;
-        if (e->kind == ExprKind::Member && e->components.size() != 1) {
+        if (e->kind == ExprKind::Member && e->ref != NameRef::StructField && e->components.size() != 1) {
             d_.error(e->loc, "assign one component at a time, e.g. 'v.x = ...;'");
             return false;
         }
@@ -1173,6 +1244,24 @@ private:
     void index(Expr* e) {
         Expr* base = e->operands[0];
         expr(e->operands[1]);
+        if (base->kind == ExprKind::Member) {  // an array field's element: s.pts[i], hs[k].pts[i]
+            arrayOk_ = true;
+            expr(e->operands[0]);
+            arrayOk_ = false;
+            base = e->operands[0];
+            if (isError(base->type)) return void(e->type = kError);
+            if (!fieldArray(base)) return void(fail(e, e->loc, "only arrays can be indexed with [...]"));
+            e->ref = NameRef::StructField;
+            e->arrayLength = base->arrayLength;
+            if (isError(e->operands[1]->type)) return void(e->type = kError);
+            if (e->operands[1]->type != Type::intType()) {
+                finish(e->operands[1]);
+                fail(e, e->operands[1]->loc, "an array index must be an int, found " + typeName(e->operands[1]->type) + "; use int(...)");
+                return;
+            }
+            e->type = base->type;
+            return;
+        }
         if (base->kind == ExprKind::Name) {
             if (const auto [id, length] = localArray(base->name); length > 0) {  // a local array's element
                 const Type t = varType(id);
@@ -1379,6 +1468,7 @@ private:
     }
 
     void member(Expr* e) {
+        const bool arrayOk = std::exchange(arrayOk_, false);  // an array field is wanted here (s.pts[i], arguments)
         Expr* obj = e->operands[0];
         if (obj->kind == ExprKind::Name && findLocal(obj->name) < 0) {
             if (const int k = inputParamIndex(obj->name); k >= 0 && func_->params[static_cast<std::size_t>(k)].inputArray) {
@@ -1477,13 +1567,22 @@ private:
                                 std::string(e->name) + ".Z");
             return;
         }
+        if (e->name == "length" && obj->kind == ExprKind::Member) arrayOk_ = true;  // s.pts.length
         expr(e->operands[0]);
+        arrayOk_ = false;
         const Type t = e->operands[0]->type;
         if (isError(t)) {
             e->type = kError;
             return;
         }
-        if (t.isStruct()) return structMember(e, e->operands[0]);
+        if (fieldArray(e->operands[0])) {  // only .length gets here
+            e->kind = ExprKind::IntLit;
+            e->intValue = e->operands[0]->arrayLength;
+            e->operands.clear();
+            e->type = Type::intType();
+            return;
+        }
+        if (t.isStruct()) return structMember(e, e->operands[0], arrayOk);
         if (!t.isVector()) {
             fail(e, e->loc, "'." + std::string(e->name) + "' needs a vector, found " + typeName(t));
             return;
@@ -2463,7 +2562,15 @@ private:
 
     // An argument for an array parameter: a uniform array (a param or a host uniform) or the
     // current function's array parameter. Typed as its element; arrayLength is its length.
-    void arrayArgument(Expr* a) {
+    void arrayArgument(Expr* a, const std::string& what = "an array parameter takes an array:") {
+        if (a->kind == ExprKind::Member) {  // a struct's array field: s.pts
+            arrayOk_ = true;
+            expr(a);
+            arrayOk_ = false;
+            if (isError(a->type) || fieldArray(a)) return;
+            fail(a, a->loc, what + " a local array, an array field (s.pts), a param or uniform array (e.g. `gains`), or an array parameter");
+            return;
+        }
         if (a->kind == ExprKind::Name) {
             if (const auto [id, length] = localArray(a->name); length > 0) {  // a local array (read through its variables)
                 a->ref = NameRef::Local;
@@ -2493,7 +2600,7 @@ private:
         }
         expr(a);
         if (!isError(a->type)) {
-            fail(a, a->loc, "an array parameter takes an array: a local array, a param or uniform array (e.g. `gains`), or an array parameter");
+            fail(a, a->loc, what + " a local array, an array field (s.pts), a param or uniform array (e.g. `gains`), or an array parameter");
             return;
         }
     }
@@ -2587,10 +2694,7 @@ private:
             // out / inout: something the call can write back to, of exactly the parameter's type.
             const Expr* a = e->operands[i];
             const char* mode = f.params[i].mode == FuncDecl::Mode::Out ? "an out" : "an inout";
-            auto element = [](const Expr* x) {  // a local array's element, or a struct field of one (hs[i].p)
-                while (x->kind == ExprKind::Member && x->ref == NameRef::StructField) x = x->operands[0];
-                return x->kind == ExprKind::Index && x->ref == NameRef::Local && x->arrayLength > 0;
-            };
+            auto element = [](const Expr* x) { return localPlace(x, true); };  // hs[i].p, s.pts[j], s.n
             const bool component = a->kind == ExprKind::Member && a->ref != NameRef::StructField && a->components.size() == 1 &&
                                    ((a->operands[0]->kind == ExprKind::Name && a->operands[0]->ref == NameRef::Local) || element(a->operands[0]));
             const bool local = (a->kind == ExprKind::Name && a->ref == NameRef::Local) || element(a);
@@ -2918,6 +3022,7 @@ private:
     std::vector<std::unordered_map<std::string_view, int>> scopes_;
     std::unordered_map<int, int> localArrays_;  // first variable id -> length
     std::unordered_map<int, Type> structVars_;  // first variable id -> struct type
+    bool arrayOk_ = false;                      // the next member() may be an array field (index(), arrayArgument, .length)
     int loops_ = 0;
     // User functions defined so far (callable), the one being checked, and whether the call being
     // typed may be void (a call on its own line).
