@@ -213,12 +213,13 @@ TEST_CASE("Parser: user functions at the top level", "[expr][parse][functions]")
     CHECK(dump(*ast.root->body[0]) == "(func 0)");
     CHECK(dump(*ast.functions[0].body).starts_with("(block (return (call dot c (call vec3 0.2126"));
 
-    // Not inside blocks; parameters need types; no arrays.
+    // Not inside blocks; parameters need types; arrays are read-only and sized.
     CHECK(errors("if (x > 0) { float f(float a) { return a; } }")[0].message ==
           "functions are defined at the top level of the script, not inside a block or another function");
     CHECK(errors("float f(a) { return a; }")[0].message == "unknown type 'a'");
     CHECK(errors("float f(float) { return 1.0; }")[0].message == "expected the parameter's name after its type, found ')'");
-    CHECK(errors("float f(float a[3]) { return a; }")[0].message == "array parameters aren't supported");
+    CHECK(errors("float f(float a[0]) { return a; }")[0].message == "an array parameter has 1 to 65536 elements");
+    CHECK(errors("float f(out float a[3]) { return 1.0; }")[0].message == "an array parameter is read-only: it can't be out or inout");
     CHECK(errors("float f(void a) { return 1.0; }")[0].message == "a parameter can't be void");
     // A variable called like a type-and-name is still a declaration.
     CHECK(parsed("float a = 1.0;") == "(decl float a 1.0)");

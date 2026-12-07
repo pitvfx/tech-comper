@@ -257,7 +257,8 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     for (const FuncDecl& f : ast.functions) {
         std::string sig = typeName(f.returnType) + " " + std::string(f.name) + "(";
         for (std::size_t i = 0; i < f.params.size(); ++i)
-            sig += (i ? ", " : "") + typeName(f.params[i].type) + " " + std::string(f.params[i].name);
+            sig += (i ? ", " : "") + typeName(f.params[i].type) + " " + std::string(f.params[i].name) +
+                   (f.params[i].arrayLength > 0 ? "[" + std::to_string(f.params[i].arrayLength) + "]" : std::string());
         p->functions.emplace_back(std::string(f.name), sig + ")");
     }
     p->function = lower(ast, full);

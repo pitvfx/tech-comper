@@ -483,3 +483,15 @@ TEST_CASE("Params: UI hints (range, label) reach the knobs", "[expr][params]") {
     CHECK(h.rows == 3);
     CHECK(h.cols == 1);
 }
+
+TEST_CASE("Params: a param array passed to a user function's array parameter", "[expr][params][functions]") {
+    const auto r = compileGather(
+        "param float t[4] \"Taps\";\n"
+        "float first(float v[4]) { return v[0] + v[3]; }\n"
+        "out = vec4(first(t));");
+    INFO(firstError(r));
+    REQUIRE(r.ok());
+    REQUIRE(r.program->params.size() == 1);
+    CHECK(r.program->params[0].arrayLength == 4);
+    CHECK(r.program->functions[0].second == "float first(float v[4])");
+}

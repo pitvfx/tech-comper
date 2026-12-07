@@ -197,6 +197,16 @@ TEST_CASE("Sema: user functions", "[expr][sema][functions]") {
           "argument 1 of 'two' (a) is an out parameter of type float, found an int; out and inout arguments need exactly the parameter's type");
     CHECK(firstError("void two(inout float a) { a = 1.0; }\ntwo(gain);").find("is an inout parameter: pass a variable") != std::string::npos);
     CHECK(firstError("float f(out float a) { a = 1.0; return 2.0; }\nfloat b = 0.0;\nf(b);") == "<no error>");  // results through out
+    // Array parameters: a uniform array of the same type and length, read-only.
+    CHECK(firstError("float s(float v[4]) { return v[0]; }\nfloat a = s(gain);").find("takes an array") != std::string::npos);
+    CHECK(firstError("float s(float v[4]) { return v[0]; }\nfloat a = s(camPos);").find("pass an array of that type and length") != std::string::npos);
+    CHECK(firstError("float s(float v[5]) { return v[0]; }\nfloat a = s(camR);").find("pass an array of that type and length") != std::string::npos);
+    CHECK(firstError("float s(float v[4]) { return v[0]; }\nfloat a = s(camR);").find("pass an array of that type and length") != std::string::npos);
+    CHECK(firstError("float s(float v[4]) { return v; }\nfloat a = s(camR);").find("pick an element") != std::string::npos);
+    CHECK(firstError("float s(float v[4]) { v[0] = 1.0; return 0.0; }\nfloat a = s(camR);").find("read-only") != std::string::npos);
+    CHECK(firstError("float s(out float v[4]) { return 0.0; }").find("can't be out or inout") != std::string::npos);
+    CHECK(firstError("float s(float v[4], float w[4]) { return v[0] + w[1]; }\nfloat a = s(camPos, camPos);").find("pass an array") != std::string::npos);
+    CHECK(firstError("float s(float v[4]) { return v[0]; }\nfloat t(float w[4]) { return s(w); }\nfloat a = t(gain);").find("takes an array") != std::string::npos);
     // mat4 / dmat4 and inverse.
     CHECK(firstError("mat4 m = mat4(1.0);") == "mat4 needs 16 numbers or 4 rows (vec4)");
     CHECK(firstError("mat4 m = mat4(vec3(1.0), vec3(1.0), vec3(1.0));") == "mat4 needs 16 numbers or 4 rows (vec4)");

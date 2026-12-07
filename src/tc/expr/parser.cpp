@@ -170,7 +170,19 @@ private:
                     if (!at(Tok::Ident)) error(cur().loc, "expected the parameter's name after its type, found " + found());
                     p.name = cur().text;
                     ++pos_;
-                    if (at(Tok::LBracket)) error(cur().loc, "array parameters aren't supported");
+                    if (at(Tok::LBracket)) {  // `float v[4]`: an array parameter
+                        ++pos_;
+                        const Token& n = cur();
+                        long long v = 0;
+                        if (!at(Tok::IntLit)) error(n.loc, "an array parameter needs its number of elements, found " + found());
+                        const auto [ptr, ec] = std::from_chars(n.text.data(), n.text.data() + n.text.size(), v);
+                        if (ec != std::errc() || ptr != n.text.data() + n.text.size() || v < 1 || v > kMaxParamArray)
+                            error(n.loc, "an array parameter has 1 to " + std::to_string(kMaxParamArray) + " elements");
+                        if (p.mode != FuncDecl::Mode::In) error(p.loc, "an array parameter is read-only: it can't be out or inout");
+                        p.arrayLength = static_cast<int>(v);
+                        ++pos_;
+                        expect(Tok::RBracket, "to close the array length");
+                    }
                     f.params.push_back(p);
                 } while (accept(Tok::Comma));
             }

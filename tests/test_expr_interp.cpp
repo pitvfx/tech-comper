@@ -773,6 +773,28 @@ TEST_CASE("User functions: out and inout parameters (copied back left to right, 
     CHECK(fx.at("void grey(out vec3 c) { c = vec3(0.5); }\ngrey(out.rgb);", 3, 4, 1) == 0.5f);
 }
 
+TEST_CASE("User functions: array parameters read the uniform array each call passes (both backends)", "[expr][interp][functions]") {
+    Fixture fx;
+    HostInterface h{.inputs = {"A"}, .uniforms = {}};
+    h.uniforms = {{"gains", Type::floatType(), 4}};
+    const UniformValues u{{1.0, 2.0, 3.0, 4.0}};
+    // Arrays are read-only; a call passes a uniform array or the caller's array parameter, which
+    // is how nested calls see the same uniform. The index may vary per pixel.
+    const std::string src =
+        "float total(float v[4]) { float s = 0.0; for (int i = 0; i < 4; i++) s += v[i]; return s; }\n"
+        "float second(float v[4]) { return v[1]; }\n"
+        "float nested(float v[4]) { return total(v) + second(v); }\n"
+        "float pick(float v[4], int i) { return v[i]; }\n"
+        "out = vec4(total(gains), nested(gains), pick(gains, x), second(gains) * 10.0);";
+    const auto out = fx.run(src, Box2i{0, 0, 4, 1}, 10, {10}, h, u);
+    for (int x = 0; x < 4; ++x) {
+        CHECK(out.at(0, x, 0) == 10.0f);
+        CHECK(out.at(1, x, 0) == 12.0f);
+        CHECK(out.at(2, x, 0) == float(x + 1));
+        CHECK(out.at(3, x, 0) == 20.0f);
+    }
+}
+
 TEST_CASE("mat4 and dmat4: constructors, products, transpose, inverse (both backends)", "[expr][interp]") {
     Fixture fx;
     const std::string m = "mat4 m = mat4(2.0, 0.0, 0.0, 1.0,  0.0, 3.0, 0.0, 2.0,  0.0, 0.0, 4.0, 3.0,  0.0, 0.0, 0.0, 1.0);\n"
