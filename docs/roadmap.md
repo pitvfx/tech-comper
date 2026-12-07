@@ -94,7 +94,10 @@ joins, taper, feathered fills, box selection, Ctrl+A, arrow nudges, a transform 
 scale, rotate), Width / Feather fields; then several shapes per param (fill rules, shape
 indices, p.shapes, N in the viewer), Python shape helpers (tc.path, SVG path data), the curve
 editor's tree by point, feathers drawn as offset curves and dragged in the viewer. Done 2026-12-07: SVG arcs (A, converted to cubics; the flags may run together). Later
-there: importing SVG files in the app, per-shape transforms as knobs, a feather falloff choice.
+there: per-shape transforms as knobs, a feather falloff choice. Done 2026-12-07: importing SVG files in
+the app (the path row's SVG... button, `KnobsWidget::importSvg`: path, rect, circle, ellipse, polygon,
+polyline and line elements, y flipped by the viewBox; elements under a transform are skipped and
+counted). Later: SVG transforms.
 
 The sections below hold everything open, in no fixed order.
 

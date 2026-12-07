@@ -18,6 +18,10 @@
 #include <QMessageBox>
 #include <QLineEdit>
 #include <QCompleter>
+#include <QFile>
+#include <QRegularExpression>
+#include <QFileDialog>
+#include <QXmlStreamReader>
 #include <QDialog>
 #include <QInputDialog>
 #include <QSignalBlocker>
@@ -34,6 +38,7 @@
 #include "tc/expr/camera.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
+#include "tc/graph/path_shapes.h"
 #include "tc/nodes/expression.h"
 
 namespace tc::app {
@@ -246,6 +251,12 @@ void KnobsWidget::rebuild() {
             row.feather->setDecimals(2);
             row.feather->setToolTip("Feather of the selected points (all without a selection), in pixels: fill fades out "
                                     "over it (inward when negative)");
+            auto* svg = new QToolButton;
+            svg->setObjectName("importSvg");
+            svg->setText("SVG...");
+            svg->setToolTip("Replace the points with the shapes of an SVG file (paths, rects, circles, ellipses, polygons, "
+                            "lines), in the file's units, y up");
+            l->addWidget(svg);
             l->addWidget(new QLabel("W"));
             l->addWidget(row.width);
             l->addWidget(new QLabel("F"));
@@ -266,6 +277,15 @@ void KnobsWidget::rebuild() {
                 if (sh >= 0) rr->knob->setClosed(sh, on);
                 else rr->knob->setClosed(on);
                 node_->notifyChanged();
+            });
+            QObject::connect(svg, &QToolButton::clicked, this, [this, name] {
+                const QString file = QFileDialog::getOpenFileName(this, "Import SVG", {}, "SVG files (*.svg);;All files (*)");
+                if (file.isEmpty()) return;
+                QString note;
+                if (const QString err = importSvg(QString::fromStdString(name), file, &note); !err.isEmpty())
+                    QMessageBox::warning(this, "Import SVG", err);
+                else if (!note.isEmpty())
+                    QMessageBox::information(this, "Import SVG", note);
             });
             QObject::connect(row.edit, &QToolButton::toggled, this, [this, name](bool on) {
                 const QString n = QString::fromStdString(name);
@@ -709,6 +729,107 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos, int component) {
     }
     node_->notifyChanged();
     updateValues();
+}
+
+namespace {
+// SVG lengths and number lists: "12", "12.5px", "1e2"; units other than px are taken as user units.
+double svgNumber(const QString& text, bool* ok = nullptr) {
+    QString t = text.trimmed();
+    if (t.endsWith("px")) t.chop(2);
+    return t.toDouble(ok);
+}
+std::vector<double> svgNumbers(const QString& text) {
+    std::vector<double> out;
+    static const QRegularExpression number(R"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)");
+    for (auto it = number.globalMatch(text); it.hasNext();) out.push_back(it.next().captured(0).toDouble());
+    return out;
+}
+}  // namespace
+
+QString KnobsWidget::importSvg(const QString& knob, const QString& file, QString* note) {
+    if (!node_) return "no node";
+    const graph::Knob* k = node_->knob(knob.toStdString());
+    if (!k || k->kind() != graph::KnobKind::Path) return QString("'%1' is not a path param").arg(knob);
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly)) return QString("can't read %1: %2").arg(file, f.errorString());
+    QXmlStreamReader xml(&f);
+    double height = 0.0;  // y flips to height - y (the viewBox's bottom edge, or the height)
+    std::vector<graph::ShapePoints> shapes;
+    std::vector<bool> transformed;  // per open element: it or an ancestor has a transform
+    int skipped = 0;
+    QString error;
+    auto flipY = [&](double y) { return height > 0.0 ? height - y : y; };
+    while (!xml.atEnd() && error.isEmpty()) {
+        const auto token = xml.readNext();
+        if (token == QXmlStreamReader::EndElement) {
+            if (!transformed.empty()) transformed.pop_back();
+            continue;
+        }
+        if (token != QXmlStreamReader::StartElement) continue;
+        const auto a = xml.attributes();
+        const bool under = (!transformed.empty() && transformed.back()) || a.hasAttribute("transform");
+        transformed.push_back(under);
+        const QStringView tag = xml.name();
+        if (tag == u"svg" && transformed.size() == 1) {
+            const std::vector<double> vb = svgNumbers(a.value("viewBox").toString());
+            if (vb.size() == 4) height = vb[1] + vb[3];
+            else if (bool ok = false; a.hasAttribute("height")) {
+                const double h = svgNumber(a.value("height").toString(), &ok);
+                if (ok) height = h;
+            }
+            continue;
+        }
+        const bool shapeTag = tag == u"path" || tag == u"rect" || tag == u"circle" || tag == u"ellipse" || tag == u"polygon" ||
+                              tag == u"polyline" || tag == u"line";
+        if (!shapeTag) continue;
+        if (under) {
+            ++skipped;
+            continue;
+        }
+        auto num = [&](const char* name) { return svgNumber(a.value(QLatin1String(name)).toString()); };
+        if (tag == u"path") {
+            std::string err;
+            auto got = graph::svgShapes(a.value("d").toString().toStdString(), height, err);
+            if (!err.empty()) error = QString("a path's data: %1").arg(QString::fromStdString(err));
+            for (auto& sh : got) shapes.push_back(std::move(sh));
+        } else if (tag == u"rect") {
+            const double w = num("width"), h = num("height");
+            if (w <= 0.0 || h <= 0.0) continue;
+            const double r = a.hasAttribute("rx") ? num("rx") : a.hasAttribute("ry") ? num("ry") : 0.0;
+            shapes.push_back(graph::rectShape(num("x"), height > 0.0 ? height - num("y") - h : num("y"), w, h, r));
+        } else if (tag == u"circle") {
+            shapes.push_back(graph::ellipseShape(num("cx"), flipY(num("cy")), num("r"), num("r")));
+        } else if (tag == u"ellipse") {
+            shapes.push_back(graph::ellipseShape(num("cx"), flipY(num("cy")), num("rx"), num("ry")));
+        } else {  // polygon, polyline, line
+            std::vector<double> xy = tag == u"line" ? std::vector<double>{num("x1"), num("y1"), num("x2"), num("y2")}
+                                                     : svgNumbers(a.value("points").toString());
+            if (xy.size() % 2) xy.pop_back();
+            if (xy.size() < 4) continue;
+            for (std::size_t i = 1; i < xy.size(); i += 2) xy[i] = flipY(xy[i]);
+            shapes.push_back(graph::polygonShape(xy, tag == u"polygon"));
+        }
+    }
+    if (error.isEmpty() && xml.hasError()) error = QString("%1 isn't valid SVG: %2").arg(file, xml.errorString());
+    if (!error.isEmpty()) return error;
+    std::vector<double> points;
+    std::vector<graph::PathShape> list;
+    for (const auto& sh : shapes) {
+        if (sh.count() == 0) continue;
+        points.insert(points.end(), sh.points.begin(), sh.points.end());
+        list.push_back({sh.count(), sh.closed});
+    }
+    if (list.empty()) return QString("%1 has no shapes to import%2").arg(file, skipped ? " (only transformed ones)" : "");
+    try {
+        node_->setParamPath(knob.toStdString(), points, std::nullopt, &list);
+    } catch (const std::exception& e) {
+        return QString::fromStdString(e.what());
+    }
+    if (note)
+        *note = skipped ? QString("%1 shape%2 under a transform skipped (transforms aren't read)").arg(skipped).arg(skipped == 1 ? "" : "s")
+                        : QString();
+    refresh();
+    return {};
 }
 
 QStringList KnobsWidget::expressionCompletions() const {
