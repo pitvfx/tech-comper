@@ -417,13 +417,7 @@ private:
             }
             if (d.array) {
                 const int n = elements(d.name);
-                if (array_) {
-                    d_.error(d.loc, "a script has at most one input array ('" + array_->name + "' is one)");
-                } else {
-                    if (k + 1 != ast_.inputs.size())
-                        d_.error(d.loc, "an input array grows as inputs are connected, so it is the last input declared");
-                    array_ = ArrayInput{std::string(d.name), slot, n};
-                }
+                if (!findArray(d.name)) arrays_.push_back(ArrayInput{std::string(d.name), slot, n});  // a repeat is reported below
                 slot += n;
             } else {
                 ++slot;
@@ -485,7 +479,12 @@ private:
         std::string name;
         int first = 0, length = 0;
     };
-    bool isInputArray(std::string_view n) const { return array_ && array_->name == n && findLocal(n) < 0; }
+    const ArrayInput* findArray(std::string_view n) const {
+        for (const ArrayInput& a : arrays_)
+            if (a.name == n) return &a;
+        return nullptr;
+    }
+    bool isInputArray(std::string_view n) const { return findArray(n) && findLocal(n) < 0; }
 
     Expr* uniformRead(int u, SourceLoc loc) {
         Expr* r = ast_.newExpr(ExprKind::Name, loc);
@@ -524,7 +523,7 @@ private:
                 fail(e, ix->loc, "an input array's index must be an int, found " + typeName(ix->type));
                 return;
             }
-            const int u = findUniform(array_->name + "@connected");
+            const int u = findUniform(findArray(a->operands[0]->name)->name + "@connected");
             Expr* idx = ast_.newExpr(ExprKind::Binary, ix->loc);
             idx->binaryOp = BinaryOp::Add;
             idx->operands = {ix, intLit(1, ix->loc)};
@@ -1149,12 +1148,13 @@ private:
     void member(Expr* e) {
         Expr* obj = e->operands[0];
         if (obj->kind == ExprKind::Name && isInputArray(obj->name)) {
+            const ArrayInput& array = *findArray(obj->name);
             if (e->name != "length") {
-                fail(e, e->loc, "an input array has '.length' (how many there are); read an element as " + array_->name + "[i](x, y)");
+                fail(e, e->loc, "an input array has '.length' (how many there are); read an element as " + array.name + "[i](x, y)");
                 return;
             }
             e->kind = ExprKind::IntLit;  // a constant: the node recompiles when the count changes
-            e->intValue = array_->length;
+            e->intValue = array.length;
             e->operands.clear();
             e->type = Type::intType();
             return;
@@ -1257,6 +1257,7 @@ private:
     void sample(Expr* e, Expr* c, std::vector<std::string> channels) {
         int in = findInput(c->name);
         Expr* arrayIndex = c->arrayIndex;
+        const ArrayInput* array = arrayIndex ? findArray(c->name) : nullptr;
         if (arrayIndex) {  // plates[i](...): a constant index in range reads that input; others pick at run time
             expr(arrayIndex);
             if (isError(arrayIndex->type)) {
@@ -1268,9 +1269,9 @@ private:
                 fail(e, arrayIndex->loc, "an input array's index must be an int, found " + typeName(arrayIndex->type));
                 return;
             }
-            in = array_->first;
-            if (arrayIndex->kind == ExprKind::IntLit && arrayIndex->intValue >= 0 && arrayIndex->intValue < array_->length) {
-                in = array_->first + static_cast<int>(arrayIndex->intValue);
+            in = array->first;
+            if (arrayIndex->kind == ExprKind::IntLit && arrayIndex->intValue >= 0 && arrayIndex->intValue < array->length) {
+                in = array->first + static_cast<int>(arrayIndex->intValue);
                 arrayIndex = nullptr;
             }
         }
@@ -1282,7 +1283,7 @@ private:
         e->channels = std::move(channels);
         e->builtin = static_cast<int>(Filter::None);
         e->arrayIndex = arrayIndex;
-        e->arrayLength = arrayIndex ? array_->length : 0;
+        e->arrayLength = arrayIndex ? array->length : 0;
         const std::size_t n = e->channels.size();
         const std::string name(c->name);
         // A trailing filter name: only recognised as the last argument, after a position.
@@ -2537,7 +2538,7 @@ private:
     std::unordered_map<std::string_view, int> functions_;
     FuncDecl* func_ = nullptr;
     bool voidCallOk_ = false;
-    std::optional<ArrayInput> array_;  // the script's input array, if any
+    std::vector<ArrayInput> arrays_;  // the script's input arrays, in declaration order
 };
 
 }  // namespace

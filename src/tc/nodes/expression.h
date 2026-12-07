@@ -2,6 +2,7 @@
 
 #include <array>
 #include <memory>
+#include <map>
 #include <optional>
 #include <utility>
 #include <span>
@@ -254,12 +255,12 @@ private:
     // The compiled program's inputs (the node's slots, less an input array's free slot).
     int programInputs() const { return program_ ? program_->host.numInputs() : 0; }
     bool hasMissingInputs() const;
-    // An input array element's label -> its index ("plates[3]" -> 3), or -1.
-    int arrayElement(std::string_view label) const;
-    // Sets the array's length (recompiling) when connections need another one; true if it changed.
-    bool resizeArray(int length);
+    // An input array element's label -> its array's name and index ("plates[3]" -> ("plates", 3)).
+    std::optional<std::pair<std::string, int>> arrayElement(std::string_view label) const;
+    // Sets the arrays' lengths (recompiling once) when connections need others; true if they changed.
+    bool resizeArrays(const std::map<std::string, int>& lengths);
     void syncArrayLength();
-    bool fixedArrayLength_ = false;  // resizeArray: compile with host_.inputArrayLength as it is
+    bool fixedArrayLength_ = false;  // resizeArrays: compile with host_.inputArrayLengths as they are
     void recompile();
     void recompileImpl();
     void rebuildKnobs();

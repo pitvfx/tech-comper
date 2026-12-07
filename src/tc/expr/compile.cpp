@@ -144,7 +144,7 @@ namespace {
 std::string kernelKey(std::string_view source, const HostInterface& host) {
     std::string key = "v3|inputs=";  // the kind and the script's own inputs follow from the source
     for (const std::string& in : host.inputs) key += in + ",";
-    key += "|array=" + std::to_string(host.inputArrayLength);
+    for (const auto& [name, length] : host.inputArrayLengths) key += "|array " + name + "=" + std::to_string(length);
     for (const UniformDecl& u : host.uniforms)
         key += "|" + u.name + ":" + typeName(u.type) + "[" + std::to_string(u.arrayLength) + "]";
     key += "|";
@@ -164,14 +164,16 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     HostInterface full = host;
     full.kind = callsWrite(ast, ast.root) ? KernelKind::Splat : KernelKind::Gather;
     std::vector<bool> optional(host.inputs.size(), true);  // the host's own inputs: its business
-    std::optional<Program::InputArray> array;
+    std::vector<Program::InputArray> arrays;
     for (const InputDecl& d : ast.inputs) {
         if (!d.array) {
             full.inputs.emplace_back(d.name);
             optional.push_back(d.optional);
             continue;
         }
-        array = Program::InputArray{std::string(d.name), full.numInputs(), std::max(host.inputArrayLength, 0), d.optional};
+        const auto len = host.inputArrayLengths.find(std::string(d.name));
+        const int length = len == host.inputArrayLengths.end() ? 0 : std::max(len->second, 0);
+        const auto* array = &arrays.emplace_back(Program::InputArray{std::string(d.name), full.numInputs(), length, d.optional});
         for (int k = 0; k < array->length; ++k) {
             full.inputs.push_back(std::string(d.name) + "[" + std::to_string(k) + "]");
             optional.push_back(true);  // holes read 0; an empty required array is reported by the node
@@ -214,7 +216,8 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         const std::string slot = name == "in" ? (full.inputs.empty() ? std::string() : full.inputs[0]) : name;
         const std::string uname = slot + "@connected";
         if (std::any_of(full.uniforms.begin(), full.uniforms.end(), [&](const UniformDecl& u) { return u.name == uname; })) continue;
-        if (isArray && array && name == array->name) {
+        const auto array = std::find_if(arrays.begin(), arrays.end(), [&](const Program::InputArray& x) { return x.name == name; });
+        if (isArray && array != arrays.end()) {
             connected.push_back({static_cast<int>(full.uniforms.size()), array->first, array->length, true});
             full.uniforms.push_back({uname, Type::intType(), array->length + 2, false});
             continue;
@@ -233,7 +236,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->host = full;
     p->params = std::move(params);
     p->inputOptional = std::move(optional);
-    p->inputArray = std::move(array);
+    p->inputArrays = std::move(arrays);
     p->connected = std::move(connected);
     p->colorSites = ast.colorSites;
     p->paths = ast.pathSites;

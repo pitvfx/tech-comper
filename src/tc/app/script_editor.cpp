@@ -381,7 +381,7 @@ void ScriptEditor::checkNow() {
     if (r.ok()) {
         for (const std::string& in : r.program->function.inputNames)
             if (in.find('[') == std::string::npos) inputs_.insert(QString::fromStdString(in));
-        if (r.program->inputArray) inputs_.insert(QString::fromStdString(r.program->inputArray->name));
+        for (const auto& a : r.program->inputArrays) inputs_.insert(QString::fromStdString(a.name));
         for (const expr::ParamInfo& p : r.program->params) params_.insert(QString::fromStdString(p.name));
         functions_.clear();
         for (const auto& [name, sig] : r.program->functions) functions_.insert(QString::fromStdString(name), QString::fromStdString(sig));

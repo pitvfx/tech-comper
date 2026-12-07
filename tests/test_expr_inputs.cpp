@@ -21,7 +21,7 @@ namespace {
 
 std::string firstError(const std::string& src, int arrayLength = 0) {
     HostInterface h;
-    h.inputArrayLength = arrayLength;
+    if (arrayLength) h.inputArrayLengths["plates"] = arrayLength;
     const CompileResult r = compile(src, h, {.jit = false});
     for (const Diagnostic& d : r.diagnostics.items())
         if (d.severity == Diagnostic::Severity::Error) return d.message;
@@ -115,6 +115,74 @@ out = vec4(sum.r, plates[k](x, y).r, float(plates.length), connected(plates[k]) 
     CHECK(p.at(e, 0, 0) == 10.0f);
 }
 
+TEST_CASE("Several input arrays, one declared before a named input: each grows on its own", "[expr][inputs]") {
+    Plates p;
+    Expression& e = p.script(R"(
+input fg[];
+input bg;
+optional input mattes[];
+vec4 f = vec4(0.0);
+for (int i = 0; i < fg.length; i++) f += fg[i](x, y);
+float m = 0.0;
+for (int i = 0; i < mattes.length; i++) m += mattes[i](x, y).r;
+out = vec4(f.r, bg(x, y).r, float(fg.length * 10 + mattes.length), m);
+)");
+    auto slot = [&](const std::string& name) {
+        const auto names = e.inputNames();
+        const auto it = std::find(names.begin(), names.end(), name);
+        REQUIRE(it != names.end());
+        return static_cast<int>(it - names.begin());
+    };
+    // The program's inputs (just bg), then each array's free slot, in declaration order.
+    CHECK(e.inputNames() == std::vector<std::string>{"bg", "fg[0]", "mattes[0]"});
+    CHECK(e.missingInputs() == std::vector<std::string>{"bg", "fg[]"});  // mattes is optional
+    REQUIRE(p.g.connect(e, slot("bg"), p.c[3]));      // 4
+    REQUIRE(p.g.connect(e, slot("fg[0]"), p.c[0]));   // 1
+    CHECK(e.inputNames() == std::vector<std::string>{"fg[0]", "bg", "fg[1]", "mattes[0]"});
+    REQUIRE(p.g.connect(e, slot("fg[1]"), p.c[1]));   // 2
+    REQUIRE(p.g.connect(e, slot("mattes[0]"), p.c[2]));  // 3
+    CHECK(e.inputNames() == std::vector<std::string>{"fg[0]", "fg[1]", "bg", "mattes[0]", "fg[2]", "mattes[1]"});
+    CHECK(e.missingInputs().empty());
+    CHECK(p.at(e, 3, 3) == 3.0f);
+    CHECK(p.at(e, 3, 3, "rgba.green") == 4.0f);
+    CHECK(p.at(e, 3, 3, "rgba.blue") == 21.0f);
+    CHECK(p.at(e, 3, 3, "rgba.alpha") == 3.0f);
+    // Disconnecting fg's last element shrinks fg only; bg and the mattes keep their connections.
+    REQUIRE(p.g.connect(e, slot("fg[1]"), nullptr));
+    CHECK(e.inputNames() == std::vector<std::string>{"fg[0]", "bg", "mattes[0]", "fg[1]", "mattes[1]"});
+    CHECK(p.at(e, 3, 3) == 1.0f);
+    CHECK(p.at(e, 3, 3, "rgba.green") == 4.0f);
+    CHECK(p.at(e, 3, 3, "rgba.blue") == 11.0f);
+    CHECK(p.at(e, 3, 3, "rgba.alpha") == 3.0f);
+}
+
+TEST_CASE("Several input arrays: scene files keep each array's elements and holes", "[expr][inputs][scene]") {
+    tc::graph::Graph g;
+    auto& a = g.create<Expression>();
+    a.setFormat(kBox);
+    REQUIRE(a.setSource("out = vec4(2.0);").empty());
+    auto& e = g.create<Expression>();
+    REQUIRE(e.setSource("input fg[];\ninput bg;\noptional input mattes[];\nout = bg(x, y);").empty());
+    e.setInput("fg[1]", &a);  // fg[0] stays a hole
+    e.setInput("bg", &a);
+    e.setInput("mattes[0]", &a);
+    CHECK(e.inputNames() == std::vector<std::string>{"fg[0]", "fg[1]", "bg", "mattes[0]", "fg[2]", "mattes[1]"});
+    const std::string text = tc::scene::save(g);
+    tc::graph::Graph h;
+    const auto r = tc::scene::load(text, h);
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    auto* f = dynamic_cast<Expression*>(h.find(e.name()));
+    REQUIRE(f);
+    CHECK(f->inputNames() == e.inputNames());
+    CHECK_FALSE(f->input(0));
+    for (int i : {1, 2, 3}) {
+        REQUIRE(f->input(i));
+        CHECK(f->input(i)->name() == a.name());
+    }
+    CHECK(tc::scene::save(h) == text);
+}
+
 TEST_CASE("Input arrays: each element keeps its own read site and region of interest", "[expr][inputs]") {
     Plates p;
     Expression& e = p.script("input plates[];\nint i = y % 2;\nout = plates[i](x + 3, y);");
@@ -154,15 +222,12 @@ TEST_CASE("Input arrays and optional inputs: scene files and the empty optional 
 
 TEST_CASE("Optional inputs and input arrays: messages", "[expr][inputs]") {
     CHECK(firstError("input plates[4];").find("an input array grows as inputs are connected, so it has no length") == 0);
-    CHECK(firstError("input a[];\ninput b;") == "an input array grows as inputs are connected, so it is the last input declared");
-    CHECK(firstError("input a[];\ninput b[];").find("an input array grows as inputs are connected, so it is the last") == 0);
-    CHECK(firstError("input a[], b[];", 0).empty() == false);
-    {
-        HostInterface h;
-        const CompileResult r = compile("input a[], b[];", h, {.jit = false});
-        REQUIRE(r.diagnostics.items().size() >= 2);
-        CHECK(r.diagnostics.items()[1].message.find("a script has at most one input array ('a' is one)") == 0);
-    }
+    // Several arrays, anywhere among the inputs.
+    CHECK(firstError("input a[];\ninput b;").empty());
+    CHECK(firstError("input a[];\ninput b[];").empty());
+    CHECK(firstError("input a[], b[];").empty());
+    CHECK(firstError("input a[], a[];") == "'a' is already an input");
+    CHECK(firstError("input a[];\ninput a;") == "'a' is already an input");
     CHECK(firstError("input plates[];\nvec4 v = plates(x, y);").find("'plates' is an array of inputs: read one as plates[i](x, y)") == 0);
     CHECK(firstError("input plates[];\nint n = plates.size;").find("an input array has '.length'") == 0);
     CHECK(firstError("input plates[];\nfloat plates = 1.0;") == "'plates' is an input; pick another name");
