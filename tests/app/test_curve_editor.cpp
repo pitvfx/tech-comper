@@ -328,18 +328,19 @@ TEST_CASE("Curve editor: copy and paste keys (Ctrl+C, Ctrl+V) onto the same curv
     CHECK(keysOf(*f.e.knob("gain")) == std::vector<std::pair<double, double>>{{1, 0}, {11, 10}, {30, 0}, {40, 10}});
 }
 
-TEST_CASE("Curve editor: lists the graph's animated nodes too, without open panels", "[app][curves]") {
+TEST_CASE("Curve editor: lists the graph's nodes, animated or not, without open panels", "[app][curves]") {
     tc::app::MainWindow w;
     while (w.graph().size()) w.graph().remove(*w.graph().nodes().front());  // the start graph has panels
     auto& e = w.graph().create<tc::nodes::Expression>();
     REQUIRE(e.setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
-    // Not animated yet: not listed.
-    CHECK(w.curveEditor()->tree()->topLevelItemCount() == 0);
-    // Animated: listed under its name, with no panel open.
+    // Not animated yet: listed under its name (its param a flat line, to animate from here).
+    REQUIRE(w.curveEditor()->tree()->topLevelItemCount() == 1);
+    CHECK(w.curveEditor()->tree()->topLevelItem(0)->text(0).toStdString() == e.name());
+    CHECK(w.curveEditor()->shown().empty());
+    // Animated: still listed once, with no panel open.
     e.setParamKey("gain", 1.0, {0.5});
     e.setParamKey("gain", 20.0, {2.0});
     REQUIRE(w.curveEditor()->tree()->topLevelItemCount() == 1);
-    CHECK(w.curveEditor()->tree()->topLevelItem(0)->text(0).toStdString() == e.name());
     // Its curves are not shown until checked (no panel opened, so no auto-show).
     CHECK(w.curveEditor()->shown().empty());
     w.curveEditor()->showOnly(&e, "gain");
