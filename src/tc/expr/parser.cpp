@@ -147,8 +147,8 @@ private:
         return std::nullopt;
     }
 
-    // `struct Name { type field; ... };` (the ';' after '}' optional). Fields are values (no
-    // arrays, no structs yet: sema reports those); sema checks names.
+    // `struct Name { type field; ... };` (the ';' after '}' optional). Fields are values, earlier
+    // structs, or fixed arrays of either (`vec2 pts[8];`); sema checks names.
     void structOrRecover() {
         try {
             StructDecl d;
@@ -172,7 +172,20 @@ private:
                     f.name = cur().text;
                     f.loc = cur().loc;
                     ++pos_;
-                    if (at(Tok::LBracket)) error(cur().loc, "a struct field can't be an array yet");
+                    f.arrayLength = 0;
+                    if (accept(Tok::LBracket)) {  // an array field: `vec2 pts[8];`
+                        long long v = 0;
+                        if (at(Tok::IntLit)) {
+                            const Token& n = cur();
+                            const auto [ptr, ec] = std::from_chars(n.text.data(), n.text.data() + n.text.size(), v);
+                            if (ec != std::errc() || ptr != n.text.data() + n.text.size()) v = 0;
+                        }
+                        if (v < 1 || v > kMaxLocalArray)
+                            error(cur().loc, "an array field has a length of 1 to " + std::to_string(kMaxLocalArray) + ", like 'vec2 pts[8];'");
+                        f.arrayLength = static_cast<int>(v);
+                        ++pos_;
+                        expect(Tok::RBracket, "to close the array length");
+                    }
                     d.fields.push_back(f);
                 } while (accept(Tok::Comma));
                 expect(Tok::Semi, "after a field");
@@ -396,7 +409,11 @@ private:
                     error(cur().loc, "a colorspace param's default is a colorspace's name in quotes, e.g. = \"ACEScg\", found " + found());
                 p.init = primary();
             }
-            if (accept(Tok::Assign)) p.init = expression();
+            if (accept(Tok::Assign)) {
+                inParamDefault_ = true;  // `= v.x [0, 4]`: the range, not an index
+                p.init = expression();
+                inParamDefault_ = false;
+            }
             if (at(Tok::LBracket)) {
                 if (p.camera) error(cur().loc, "a camera param has no range");
                 if (p.path) error(cur().loc, "a path param has no range");
@@ -630,6 +647,7 @@ private:
             expect(Tok::RBrace, "to close the list");
             return s;
         }
+        if (!at(Tok::Assign) && !isLet && type.isStruct()) return s;  // a struct starts at zeros: `Poly p;`
         if (!at(Tok::Assign)) {
             const std::string example = isLet ? "let " + std::string(s->name) + " = ...;"
                                               : typeName(type) + " " + std::string(s->name) + " = ...;";
@@ -764,8 +782,8 @@ private:
                 a->operands = {expression()};
                 expect(Tok::RParen, "to close the frame");
                 e = a;
-            } else if (at(Tok::LBracket) && e->kind == ExprKind::Name) {  // only arrays (names) take an index, so
-                ++pos_;                                                     // `= 1.0 [0, 4]` leaves a param's range alone
+            } else if (at(Tok::LBracket) && (e->kind == ExprKind::Name || (e->kind == ExprKind::Member && !inParamDefault_))) {
+                ++pos_;  // only arrays (names, array fields: s.pts[i]) take an index, so `= 1.0 [0, 4]` leaves a param's range alone
                 Expr* ix = ast_.newExpr(ExprKind::Index, loc);
                 ix->operands = {e, expression()};
                 expect(Tok::RBracket, "to close the index");
@@ -775,6 +793,8 @@ private:
             }
         }
     }
+
+    bool inParamDefault_ = false;
 
     Expr* primary() {
         const Token& t = cur();

@@ -457,7 +457,20 @@ TEST_CASE("Sema: structs", "[expr][sema][structs]") {
     CHECK(firstError("struct S { float a; };\nstruct T { S inner; };\nT t = T(S(1.0));\nT u = t;\nu.inner.a = 2.0;\nu.inner = S(3.0);\nout = vec4(t.inner.a);") == "<no error>");
     CHECK(firstError("struct S { S again; };") == "unknown type 'S'");  // its name is known after its fields
     CHECK(firstError("struct S { float a; };\nstruct T { S inner; };\nT t = T(1.0);") == "field 'inner' of 'T' needs a S, found a float");
-    CHECK(firstError("struct S { float a[2]; };") == "a struct field can't be an array yet");
+    // Array fields.
+    const std::string arr = "struct S { float w[4]; int n; };\n";
+    CHECK(firstError(arr + "S s; s.w[1] = 2.0; s.n = s.w.length; float v[4]; S t = S(v, 3); t.w[t.n] += s.w[1];\nout = vec4(t.w[3]);") == "<no error>");
+    CHECK(firstError("struct S { float w[0]; };") == "an array field has a length of 1 to 65536, like 'vec2 pts[8];'");
+    CHECK(firstError(arr + "S s; float a = s.w;") == "'w' is an array field; pick an element like .w[i] (.w.length is how many there are)");
+    CHECK(firstError(arr + "S s; S t; t.w = s.w;") == "'w' is an array field; pick an element like .w[i] (.w.length is how many there are)");
+    CHECK(firstError(arr + "float v[3]; S s = S(v, 1);") == "field 'w' of 'S' is float[4]; pass an array of that type and length");
+    CHECK(firstError(arr + "S s = S(1.0, 1);").find("field 'w' of 'S' is an array: pass a local array") == 0);
+    CHECK(firstError(arr + "S s = S(1);") == "'S' takes 2 values (float w[4], int n), got 1");
+    CHECK(firstError(arr + "S s; float a = s.n[0];") == "only arrays can be indexed with [...]");
+    CHECK(firstError(arr + "S s; s.w[1].x = 1.0;").find("needs a vector") != std::string::npos);
+    CHECK(firstError("struct S { float a[65536]; float b; };") == "'S' holds more than 65536 values with 'b'; a struct holds at most 65536");
+    CHECK(firstError("struct S { float a[300]; };\nS v[300];") == "'v' holds 90000 values; a local array holds at most 65536");
+    CHECK(firstError("struct P { vec2 pts[3]; };\nstruct Box { P ps[2]; };\nBox b; b.ps[1].pts[2].y = 1.0; b.ps[0] = b.ps[1];\nout = vec4(b.ps[0].pts[2].y + float(b.ps.length + b.ps[1].pts.length));") == "<no error>");
     CHECK(firstError("struct S { };") == "a struct needs at least one field");
     CHECK(firstError("struct S { float a; };\nstruct S { float b; };") == "'S' is already a type");
     CHECK(firstError("struct sin { float a; };") == "'sin' is a built-in function; pick another name");

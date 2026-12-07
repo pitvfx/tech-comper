@@ -402,10 +402,17 @@ out = vec4(closer(h, g).p, 1.0);
 ```
 
 - Declare a struct at the top level, before its uses. Fields are values (scalars, vectors,
-  matrices) or earlier structs (`struct Seg { Hit a; Hit b; };`, then `s.a.p.x`); array fields
-  aren't supported yet.
+  matrices), earlier structs (`struct Seg { Hit a; Hit b; };`, then `s.a.p.x`), or fixed arrays
+  of either (`struct Poly { vec2 pts[8]; int n; };`, then `p.pts[i].x`, `p.pts.length`,
+  `bag.polys[k].pts[i]`). A struct holds at most 65536 values.
 - `Hit(...)` takes every field in order, converted like assignments (a struct field takes a
-  struct: `Seg(Hit(...), h)`).
+  struct: `Seg(Hit(...), h)`; an array field an array of its type and length: a local array,
+  another struct's array field or a uniform array, `Poly(corners, 4)`).
+- `Hit h;` without a value starts with every field at 0 (only structs: other variables need a
+  value).
+- An array field is read and written an element at a time (`p.pts[i] = v;`, as out arguments) and
+  can be passed to array parameters (`float sum(vec2 v[8])`, `sum(p.pts)`); a bare `p.pts` is an
+  error. Copies of long array fields (over 64 elements) run as loops, so they compile quickly.
 - Struct values are copies: assigning, passing (`in`) and returning copy every field. `out` and
   `inout` struct parameters work as for other types.
 - `?:` picks between two values of the same struct. There is no arithmetic or comparison on

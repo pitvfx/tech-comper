@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <string>
@@ -172,8 +173,8 @@ struct FuncDecl {
 };
 
 // `struct Hit { vec3 p; float d; };` at the top level, before its uses: a value of several named
-// fields (a field may be an earlier struct; no array fields yet). Hit(p, d) constructs one (every
-// field, in order).
+// fields (a field may be an earlier struct, and a fixed array: `vec2 pts[8];`). Hit(p, d)
+// constructs one (every field, in order; an array field takes an array of its type and length).
 struct StructDecl {
     std::string_view name;
     SourceLoc loc, nameLoc;
@@ -181,6 +182,7 @@ struct StructDecl {
         Type type;
         std::string_view name;
         SourceLoc loc;
+        int arrayLength = 0;  // > 0: an array field of that many elements
     };
     std::vector<Field> fields;
 };
@@ -280,25 +282,82 @@ struct Ast {
         return n;
     }
     // A struct value is its leaves, the non-struct values of its fields, depth first (a struct
-    // field's own leaves in place). A struct variable is a variable per leaf, consecutive.
+    // field's own leaves in place; an array field's elements one after another). A struct variable
+    // is a variable per leaf, consecutive (lowering keeps array fields in arrays, see Layout).
     void structLeaves(Type t, std::vector<Type>& out) const {
         if (!t.isStruct()) {
             out.push_back(t);
             return;
         }
-        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields) structLeaves(f.type, out);
+        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields)
+            for (int j = 0; j < std::max(f.arrayLength, 1); ++j) structLeaves(f.type, out);
     }
     int leafCount(Type t) const {
         if (!t.isStruct()) return 1;
         int n = 0;
-        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields) n += leafCount(f.type);
+        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields) n += fieldLeaves(f);
         return n;
     }
+    int fieldLeaves(const StructDecl::Field& f) const { return leafCount(f.type) * std::max(f.arrayLength, 1); }
     // The first leaf of field k of struct t, counted from the struct's first.
     int fieldOffset(Type t, int k) const {
         int n = 0;
         const auto& fields = structs[static_cast<std::size_t>(t.structIndex())].fields;
-        for (int i = 0; i < k; ++i) n += leafCount(fields[static_cast<std::size_t>(i)].type);
+        for (int i = 0; i < k; ++i) n += fieldLeaves(fields[static_cast<std::size_t>(i)]);
+        return n;
+    }
+    const StructDecl::Field& field(Type t, int k) const {
+        return structs[static_cast<std::size_t>(t.structIndex())].fields[static_cast<std::size_t>(k)];
+    }
+    // Whether a value of type t holds an array field (at any depth).
+    bool hasArrays(Type t) const {
+        if (!t.isStruct()) return false;
+        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields)
+            if (f.arrayLength > 0 || hasArrays(f.type)) return true;
+        return false;
+    }
+    // Storage of a struct type for lowering: its slots are its leaves with the array dimensions
+    // folded, one per path of fields to a value (s.pts[j].x is slot "pts" at element j), each
+    // `count` elements (the product of the arrays on its path, 1 without); `leaves` gives, per
+    // leaf (structLeaves order), its slot and element. A slot with an array on its path (`arrayed`)
+    // is an IR array; the others are variables. A value type has one slot and one leaf.
+    struct Layout {
+        struct Slot {
+            Type type;
+            int count = 1;
+            bool arrayed = false;
+        };
+        std::vector<Slot> slots;
+        std::vector<std::pair<int, int>> leaves;  // slot, element
+    };
+    Layout layout(Type t) const {
+        Layout l;
+        if (!t.isStruct()) {
+            l.slots.push_back({t, 1, false});
+            l.leaves.push_back({0, 0});
+            return l;
+        }
+        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields) {
+            const Layout sub = layout(f.type);
+            const int base = static_cast<int>(l.slots.size()), m = std::max(f.arrayLength, 1);
+            for (const Layout::Slot& s : sub.slots) l.slots.push_back({s.type, s.count * m, s.arrayed || f.arrayLength > 0});
+            for (int j = 0; j < m; ++j)
+                for (const auto& [slot, element] : sub.leaves)
+                    l.leaves.push_back({base + slot, j * sub.slots[static_cast<std::size_t>(slot)].count + element});
+        }
+        return l;
+    }
+    int slotCount(Type t) const {
+        if (!t.isStruct()) return 1;
+        int n = 0;
+        for (const StructDecl::Field& f : structs[static_cast<std::size_t>(t.structIndex())].fields) n += slotCount(f.type);
+        return n;
+    }
+    // The first slot of field k of struct t.
+    int slotOffset(Type t, int k) const {
+        int n = 0;
+        const auto& fields = structs[static_cast<std::size_t>(t.structIndex())].fields;
+        for (int i = 0; i < k; ++i) n += slotCount(fields[static_cast<std::size_t>(i)].type);
         return n;
     }
     std::deque<Expr> exprs;  // deque: stable addresses

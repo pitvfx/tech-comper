@@ -1091,6 +1091,102 @@ TEST_CASE("Structs: arrays of structs (lists, computed indices, field writes, ou
         }
 }
 
+TEST_CASE("Structs: array fields (constructors, zeros, computed and nested indices, copies, functions, ?:); both backends", "[expr][interp][structs]") {
+    Fixture fx;
+    const std::string src =
+        "struct Poly { vec2 pts[4]; int n; };\n"
+        "struct Bag { Poly polys[2]; float w[3]; };\n"
+        "float area(Poly p) { float a = 0.0; for (int i = 0; i < p.n; ++i) { vec2 u = p.pts[i]; vec2 v = p.pts[(i + 1) % p.n]; a += u.x * v.y - v.x * u.y; } return a * 0.5; }\n"
+        "void scale(inout Poly p, float s) { for (int i = 0; i < p.pts.length; ++i) p.pts[i] *= s; }\n"
+        "float sum3(float v[3]) { return v[0] + v[1] + v[2]; }\n"
+        "vec2 sq[4] = {vec2(0.0), vec2(1.0, 0.0), vec2(1.0), vec2(0.0, 1.0)};\n"
+        "Poly p = Poly(sq, 4);\n"
+        "Poly q;\n"                                  // zeros
+        "q.n = 3;\n"
+        "q.pts[1] = vec2(float(x), 0.0);\n"
+        "q.pts[2].y = float(y) + 1.0;\n"
+        "scale(p, 2.0);\n"
+        "Bag b;\n"
+        "b.polys[x % 2] = q;\n"
+        "b.polys[1 - x % 2] = p;\n"
+        "b.w[y % 3] = 5.0;\n"
+        "b.polys[0].pts[3].x += 7.0;\n"              // two indices
+        "Bag c = b;\n"                               // a copy: c changes alone
+        "c.w[0] = -1.0;\n"
+        "int k = x % 4;\n"
+        "Poly r = x > 2 ? p : q;\n"
+        "out = vec4(area(p) + area(q) * 10.0, b.polys[x % 2].pts[k].x + c.polys[0].pts[3].x * 100.0, sum3(b.w) + sum3(c.w) * 10.0,\n"
+        "           float(r.n) + r.pts[k].y * 10.0 + float(b.polys.length * 100 + b.polys[0].pts.length * 1000));\n";
+    const auto out = fx.run(src, Box2i{0, 0, 6, 4});  // run() checks the JIT gives the same bits
+    struct V2 { float x = 0, y = 0; };
+    struct Poly { V2 pts[4]; int n = 0; };
+    auto area = [](const Poly& p) {
+        float a = 0.0f;
+        for (int i = 0; i < p.n; ++i) {
+            const V2 u = p.pts[i], v = p.pts[(i + 1) % p.n];
+            a += u.x * v.y - v.x * u.y;
+        }
+        return a * 0.5f;
+    };
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 6; ++x) {
+            INFO(x << ", " << y);
+            Poly p{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}, 4};
+            Poly q;
+            q.n = 3;
+            q.pts[1] = {float(x), 0.0f};
+            q.pts[2].y = float(y) + 1.0f;
+            for (V2& v : p.pts) v.x *= 2.0f, v.y *= 2.0f;
+            Poly polys[2];
+            float w[3] = {0, 0, 0};
+            polys[x % 2] = q;
+            polys[1 - x % 2] = p;
+            w[y % 3] = 5.0f;
+            polys[0].pts[3].x += 7.0f;
+            float cw[3] = {-1.0f, w[1], w[2]};
+            const int k = x % 4;
+            const Poly& r = x > 2 ? p : q;
+            CHECK(out.at(0, x, y) == area(p) + area(q) * 10.0f);
+            CHECK(out.at(1, x, y) == polys[x % 2].pts[k].x + polys[0].pts[3].x * 100.0f);
+            CHECK(out.at(2, x, y) == (w[0] + w[1] + w[2]) + (cw[0] + cw[1] + cw[2]) * 10.0f);
+            CHECK(out.at(3, x, y) == float(r.n) + r.pts[k].y * 10.0f + 4200.0f);
+        }
+}
+
+TEST_CASE("Structs: long array fields are zeroed and copied by loops (declarations, copies, elements, out and in parameters); both backends", "[expr][interp][structs]") {
+    Fixture fx;
+    const std::string src =
+        "struct Hist { float bins[100]; int total; };\n"
+        "void put(out Hist o, float v) { o.bins[3] = v; o.total = 2; }\n"
+        "float sumBins(Hist h) { float s = 0.0; for (int i = 0; i < h.bins.length; ++i) s += h.bins[i]; return s; }\n"
+        "Hist h;\n"
+        "for (int i = 0; i < 10; ++i) h.bins[(x + i * 7) % 100] += 1.0;\n"
+        "Hist g = h;\n"
+        "g.bins[x % 100] = 50.0;\n"
+        "Hist hs[3];\n"
+        "hs[y % 3] = g;\n"
+        "put(hs[0], 9.0);\n"
+        "out = vec4(h.bins[x % 100] + g.bins[(x + 7) % 100] * 10.0 + hs[y % 3].bins[x % 100] + hs[(y + 1) % 3].bins[x % 100] * 1000.0,\n"
+        "           hs[0].bins[3] + float(hs[0].total) + hs[0].bins[x % 100] * 100.0, sumBins(g), sumBins(hs[1]));\n";
+    const auto out = fx.run(src, Box2i{0, 0, 8, 4});  // run() checks the JIT gives the same bits
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 8; ++x) {
+            INFO(x << ", " << y);
+            float h[100] = {}, g[100], hs[3][100] = {};
+            for (int i = 0; i < 10; ++i) h[(x + i * 7) % 100] += 1.0f;
+            std::copy(h, h + 100, g);
+            g[x % 100] = 50.0f;
+            std::copy(g, g + 100, hs[y % 3]);
+            std::fill(hs[0], hs[0] + 100, 0.0f);
+            hs[0][3] = 9.0f;
+            auto sum = [](const float* v) { float s = 0.0f; for (int i = 0; i < 100; ++i) s += v[i]; return s; };
+            CHECK(out.at(0, x, y) == h[x % 100] + g[(x + 7) % 100] * 10.0f + hs[y % 3][x % 100] + hs[(y + 1) % 3][x % 100] * 1000.0f);
+            CHECK(out.at(1, x, y) == hs[0][3] + 2.0f + hs[0][x % 100] * 100.0f);
+            CHECK(out.at(2, x, y) == sum(g));
+            CHECK(out.at(3, x, y) == sum(hs[1]));
+        }
+}
+
 TEST_CASE("Local arrays: long arrays are zero-filled by a loop; the memory per pixel is capped; both backends", "[expr][interp][arrays]") {
     Fixture fx;
     // A histogram of 1000 bins, filled afresh at every pixel (and in every loop iteration).
