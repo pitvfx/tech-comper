@@ -878,6 +878,28 @@ TEST_CASE("Hoisting: per-iteration uniform work in a frame loop runs once per ca
         CHECK(rs.program->function.hoisted.size() == 1);
         (void)fx.run(stepped, Box2i{0, 0, 16, 5}, 10, {10}, h, u);
     }
+    // Nested loops (2026-12-07): work in an inner loop that depends only on the outer counter goes
+    // into the outer loop's table, work on the inner counter into the inner's; an inner bound from
+    // the outer counter (no inner table), a varying break and continue.
+    const std::string nested =
+        "dvec3 acc = dvec3(0.0);\n"
+        "for (int f = 0; f < n; f++) {\n"
+        "    for (int s = 0; s < 3; s++) {\n"
+        "        if (s == 1) continue;\n"
+        "        dmat3 R = rotation(angles[f], xzy);\n"
+        "        dmat3 Q = rotation(angles[s + 20]);\n"
+        "        acc += (R * Q) * dvec3(double(x), double(s), double(y));\n"
+        "    }\n"
+        "    for (int t = 0; t < f % 3 + 1; t++) {\n"
+        "        if (x + t > 12) break;\n"
+        "        acc += rotation(angles[f + 30]) * dvec3(1.0, double(t), double(x));\n"
+        "    }\n"
+        "}\n"
+        "out = vec4(vec3(acc * 1e-3), 1.0);";
+    const CompileResult rn = compile(nested, h);
+    REQUIRE(rn.ok());
+    CHECK(rn.program->function.hoisted.size() == 2);  // f (with the inner loops' f-only work) and s
+    (void)fx.run(nested, Box2i{0, 0, 16, 5}, 10, {10}, h, u);
     // Cheap per-iteration work isn't worth a table.
     const CompileResult cheap = compile("float s = 0.0;\nfor (int i = 0; i < n; i++) s += float(i) * 2.0 + float(x);\nout = vec4(s);", h);
     REQUIRE(cheap.ok());
@@ -894,13 +916,17 @@ TEST_CASE("Hoisting 1080p: rotation(angles@(f)) in a frame loop vs a host-derive
     tc::render::TileCache cache(1ull << 30);
     tc::render::Evaluator ev(cache);
     const Box2i hd{0, 0, 1920, 1080};
-    auto make = [&](const std::string& rot) {
+    // nested: the rotation is computed in a loop over 4 samples inside the frame loop (it depends
+    // only on the frame: hoisted into the frame loop's table all the same).
+    auto make = [&](const std::string& rot, bool nested = false) {
         auto& e = g.create<tc::nodes::Expression>();
         e.setFormat(hd);
         e.setFrameWindow(-10, 10);
+        const std::string body = nested ? "    for (int s = 0; s < 4; s++) {\n        dmat3 R = " + rot + ";\n"
+                                          "        acc += R * dvec3(double(x) + double(s) * 0.25, double(y), 1.0);\n    }\n"
+                                        : "    dmat3 R = " + rot + ";\n    acc += R * dvec3(double(x), double(y), 1.0);\n";
         REQUIRE(e.setSource("param dvec3 rot;\nparam camera cam;\nparam int gen;\ndvec3 acc = dvec3(0.0);\n"
-                            "for (int f = frame - 10; f <= frame + 10; f++) {\n    dmat3 R = " + rot + ";\n"
-                            "    acc += R * dvec3(double(x), double(y), 1.0);\n}\nout.rgb = vec3(acc * 1e-4);").empty());
+                            "for (int f = frame - 10; f <= frame + 10; f++) {\n" + body + "}\nout.rgb = vec3(acc * 1e-4);").empty());
         for (int f : {0, 20}) {
             e.setParamKey("rot", f, {10.0 + f, 20.0 + f, 30.0 + f}, tc::graph::Interp::Linear);
             e.setParamKey("cam", f, {0, 0, 0, 10.0 + f, 20.0 + f, 30.0 + f, 50, 24.576, 1}, tc::graph::Interp::Linear);
@@ -910,7 +936,12 @@ TEST_CASE("Hoisting 1080p: rotation(angles@(f)) in a frame loop vs a host-derive
     };
     tc::nodes::Expression* lit = make("rotation(rot@(f), xzy)");
     tc::nodes::Expression* knob = make("cam@(f).rotation");
+    tc::nodes::Expression* nested = make("rotation(rot@(f), xzy)", true);
     int gen = 0;
+    BENCHMARK("rotation(rot@(f)) in a nested sample loop, all threads") {
+        nested->setParam("gen", {double(++gen)});
+        return ev.readRegion(nested, {10.0}, hd).byteSize();
+    };
     BENCHMARK("rotation(rot@(f)) in the loop, all threads") {
         lit->setParam("gen", {double(++gen)});
         return ev.readRegion(lit, {10.0}, hd).byteSize();
