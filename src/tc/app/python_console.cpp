@@ -1,6 +1,10 @@
 #include "tc/app/python_console.h"
 
+#include <QAbstractItemView>
+#include <QCompleter>
 #include <QFontDatabase>
+#include <QStringListModel>
+#include <QTextBlock>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -67,6 +71,7 @@ void start() {
 
 // The run's control (one run at a time, on the UI thread).
 const PythonRuntime::Control* control_ = nullptr;
+int running_ = 0;  // runs and calls in progress (completion waits for them)
 std::chrono::steady_clock::time_point lastPump_, lastRaise_;
 bool raised_ = false;
 
@@ -137,11 +142,13 @@ bool PythonRuntime::call(const std::function<bool()>& body, python::App* app, co
     start();
     const PyGILState_STATE gil = PyGILState_Ensure();
     python::setApp(app);
+    ++running_;
     bool ok;
     {
         const Traced traced(control);
         ok = body();
     }
+    --running_;
     PyErr_Clear();
     PyGILState_Release(gil);
     return ok;
@@ -157,6 +164,7 @@ bool PythonRuntime::run(const QString& code, const QString& filename, python::Ap
     start();
     const PyGILState_STATE gil = PyGILState_Ensure();
     python::setApp(app);
+    ++running_;
     std::optional<Traced> traced;
     traced.emplace(control);
     const QByteArray src = code.toUtf8(), name = filename.toUtf8();
@@ -195,6 +203,7 @@ bool PythonRuntime::run(const QString& code, const QString& filename, python::Ap
     }
     if (filename.endsWith(".py")) PyDict_DelItemString(mainDict, "__file__");
     traced.reset();  // with the GIL
+    --running_;
     PyErr_Clear();
     PyGILState_Release(gil);
     return ok;
@@ -205,7 +214,47 @@ bool PythonRuntime::run(const QString& code, const QString& filename, python::Ap
 #endif
 }
 
+QStringList PythonRuntime::completions(const QString& text) {
+    QStringList out;
+#if defined(TC_HAVE_PYTHON)
+    if (running_ > 0 || text.isEmpty()) return out;
+    start();
+    const PyGILState_STATE gil = PyGILState_Ensure();
+    // rlcompleter imports readline (libedit here) to install itself; the app has no terminal
+    // prompt, so that import is blocked while it loads (a None in sys.modules fails it).
+    PyObject* modules = PyImport_GetModuleDict();  // borrowed
+    const bool block = !PyDict_GetItemString(modules, "rlcompleter") && !PyDict_GetItemString(modules, "readline");
+    if (block) PyDict_SetItemString(modules, "readline", Py_None);
+    PyObject* mod = PyImport_ImportModule("rlcompleter");
+    if (block) PyDict_DelItemString(modules, "readline");
+    PyObject* cls = mod ? PyObject_GetAttrString(mod, "Completer") : nullptr;
+    PyObject* completer = cls ? PyObject_CallOneArg(cls, mainDict) : nullptr;
+    const QByteArray t = text.toUtf8();
+    for (int state = 0; completer && state < 1000; ++state) {
+        PyObject* r = PyObject_CallMethod(completer, "complete", "si", t.constData(), state);
+        if (!r || r == Py_None) {
+            Py_XDECREF(r);
+            break;
+        }
+        QString c = QString::fromUtf8(PyUnicode_AsUTF8(r));
+        Py_DECREF(r);
+        while (c.endsWith('(') || c.endsWith(' ') || c.endsWith(':')) c.chop(1);  // callables, keywords
+        if (!c.isEmpty() && !out.contains(c)) out << c;
+    }
+    Py_XDECREF(completer);
+    Py_XDECREF(cls);
+    Py_XDECREF(mod);
+    PyErr_Clear();
+    PyGILState_Release(gil);
+#else
+    (void)text;
+#endif
+    return out;
+}
+
 namespace {
+
+bool isIdent(QChar c) { return c.isLetterOrNumber() || c == '_'; }
 
 // Python colouring: keywords, builtins, strings, numbers, comments, decorators.
 class PythonHighlighter final : public QSyntaxHighlighter {
@@ -259,13 +308,12 @@ ScriptEditorPanel::ScriptEditorPanel(QWidget* parent) : QWidget(parent) {
     output_->setReadOnly(true);
     output_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     output_->setMaximumBlockCount(20000);
-    input_ = new QPlainTextEdit;
-    input_->setObjectName("scriptInput");
-    input_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    input_->setTabStopDistance(4 * QFontMetricsF(input_->font()).horizontalAdvance(' '));
-    input_->setPlaceholderText("import tech_comper as tc\ng = tc.app.graph()\n...   (Ctrl+Enter runs; the selection if there is one)");
-    input_->installEventFilter(this);
-    new PythonHighlighter(input_->document());
+    input_ = new PythonInput;
+    input_->setPlaceholderText("import tech_comper as tc\ng = tc.app.graph()\n...   (Ctrl+Enter runs; the selection if there is one;\n"
+                               "Ctrl+Space completes)");
+    connect(input_, &PythonInput::runRequested, this, [this] {
+        if (PythonRuntime::available()) Q_EMIT runRequested(code());
+    });
     split->addWidget(output_);
     split->addWidget(input_);
     split->setStretchFactor(0, 1);
@@ -288,19 +336,125 @@ ScriptEditorPanel::ScriptEditorPanel(QWidget* parent) : QWidget(parent) {
     connect(run, &QPushButton::clicked, this, [this] { Q_EMIT runRequested(code()); });
 }
 
-bool ScriptEditorPanel::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == input_ && event->type() == QEvent::KeyPress) {
-        auto* k = static_cast<QKeyEvent*>(event);
-        if ((k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) && (k->modifiers() & Qt::ControlModifier)) {
-            if (PythonRuntime::available()) Q_EMIT runRequested(code());
-            return true;
-        }
-        if (k->key() == Qt::Key_Tab && !(k->modifiers() & Qt::ControlModifier)) {  // four spaces
-            input_->insertPlainText("    ");
-            return true;
+PythonInput::PythonInput(QWidget* parent) : QPlainTextEdit(parent) {
+    setObjectName("scriptInput");
+    setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    setTabStopDistance(4 * QFontMetricsF(font()).horizontalAdvance(' '));
+    new PythonHighlighter(document());
+    model_ = new QStringListModel(this);
+    completer_ = new QCompleter(model_, this);
+    completer_->setWidget(this);
+    completer_->setCompletionMode(QCompleter::PopupCompletion);
+    completer_->setCaseSensitivity(Qt::CaseSensitive);
+    completer_->setModelSorting(QCompleter::CaseSensitivelySortedModel);
+    completer_->setMaxVisibleItems(12);
+    completer_->popup()->setObjectName("pythonCompletions");
+    connect(completer_, qOverload<const QString&>(&QCompleter::activated), this, &PythonInput::insertCompletion);
+}
+
+QString PythonInput::expressionBeforeCursor() const {
+    const QTextCursor c = textCursor();
+    const QString line = c.block().text();
+    int i = c.positionInBlock();
+    const int end = i;
+    while (i > 0 && (isIdent(line[i - 1]) || line[i - 1] == '.')) --i;
+    if (i < end && line[i] == '.') return {};  // f().x, a[0].x, "s".x: an attribute of something Python must run first
+    while (i < end && line[i].isDigit()) ++i;  // 3.5: no name starts there
+    while (i < end && line[i] == '.') ++i;
+    return line.mid(i, end - i);
+}
+
+void PythonInput::updateCompleter(bool force) {
+    QAbstractItemView* popup = completer_->popup();
+    const QString expr = expressionBeforeCursor();
+    const int dot = int(expr.lastIndexOf('.'));
+    const QString word = expr.mid(dot + 1);
+    if (expr.isEmpty() || (!force && dot < 0 && word.size() < 2)) {
+        popup->hide();
+        return;
+    }
+    // Python's names for the expression (the namespace as the last run left it), then, for a plain
+    // name, the text's own identifiers (code not run yet).
+    QStringList names;
+    for (const QString& c : PythonRuntime::completions(expr)) names << c.mid(dot + 1);
+    if (dot < 0) {
+        static const QRegularExpression ident("[A-Za-z_][A-Za-z0-9_]*");
+        auto it = ident.globalMatch(toPlainText());
+        while (it.hasNext()) {
+            const QString n = it.next().captured();
+            if (n.startsWith(word) && n != word && !names.contains(n)) names << n;
         }
     }
-    return QWidget::eventFilter(watched, event);
+    names.removeAll(word);
+    if (names.isEmpty()) {
+        popup->hide();
+        return;
+    }
+    names.sort(Qt::CaseSensitive);
+    model_->setStringList(names);
+    completer_->setCompletionPrefix(word);
+    if (completer_->completionCount() == 0) {
+        popup->hide();
+        return;
+    }
+    popup->setCurrentIndex(completer_->completionModel()->index(0, 0));
+    QRect r = cursorRect();
+    r.setWidth(popup->sizeHintForColumn(0) + popup->verticalScrollBar()->sizeHint().width());
+    completer_->complete(r);
+}
+
+void PythonInput::insertCompletion(const QString& name) {
+    const QString expr = expressionBeforeCursor();
+    const QString word = expr.mid(expr.lastIndexOf('.') + 1);
+    if (!name.startsWith(word)) return;
+    QTextCursor c = textCursor();
+    c.insertText(name.mid(word.size()));
+    setTextCursor(c);
+    completer_->popup()->hide();
+}
+
+void PythonInput::keyPressEvent(QKeyEvent* e) {
+    QAbstractItemView* popup = completer_->popup();
+    const bool ctrl = e->modifiers() & Qt::ControlModifier;
+    if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && ctrl) {
+        popup->hide();
+        e->accept();
+        Q_EMIT runRequested();
+        return;
+    }
+    if (popup->isVisible()) {
+        switch (e->key()) {
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+        case Qt::Key_Tab: {
+            const QModelIndex i = popup->currentIndex();
+            if (i.isValid()) insertCompletion(i.data(Qt::DisplayRole).toString());
+            else popup->hide();
+            e->accept();
+            return;
+        }
+        case Qt::Key_Escape:
+            popup->hide();
+            e->accept();
+            return;
+        default: break;
+        }
+    }
+    if (e->key() == Qt::Key_Space && ctrl) {
+        updateCompleter(true);
+        e->accept();
+        return;
+    }
+    if (e->key() == Qt::Key_Tab && !ctrl) {  // four spaces
+        insertPlainText("    ");
+        e->accept();
+        return;
+    }
+    QPlainTextEdit::keyPressEvent(e);
+    const QString t = e->text();
+    if (!t.isEmpty() && !ctrl && (isIdent(t[0]) || t[0] == '.')) updateCompleter(t[0] == '.');
+    else if (popup->isVisible() && e->key() == Qt::Key_Backspace) updateCompleter(false);
+    else if (!t.isEmpty()) popup->hide();
 }
 
 QString ScriptEditorPanel::code() const {
