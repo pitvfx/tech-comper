@@ -485,6 +485,19 @@ class GraphEventsTest(unittest.TestCase):
         self.assertIn("changed", events)
         sub.cancel()
 
+    def test_about_to_change_comes_before_the_change(self):
+        g = tc.Graph()
+        e = g.expression("param float gain = 1.0;\nout = vec4(gain);", name="a")
+        events = []
+        sub = g.on_event(lambda event, node: events.append((event, node.name if node is not None else None)))
+        del events[:]
+        e.set("gain", 2.0)
+        names = [ev for ev, _ in events]
+        self.assertIn("about_to_change", names)
+        self.assertIn("changed", names)
+        self.assertLess(names.index("about_to_change"), names.index("changed"))
+        sub.cancel()
+
     def test_a_raising_callback_is_reported_and_the_edit_still_happens(self):
         g = tc.Graph()
 

@@ -214,7 +214,8 @@ The sections below hold everything open, in no fixed order.
   there: completion in the Script Editor (renders cancel from the bar since 2026-11-29). Done
   2026-12-07: `Graph.on_event(fn)` calls fn(event, node) for added, removed, changed, connection
   and moved nodes (a Subscription with cancel(); the graph stays alive while one is active, so
-  cancel what you no longer need). Later there: a before-change event, knob callbacks. Done 2026-12-04: type
+  cancel what you no longer need). Done 2026-12-07: an 'about_to_change' event before each change.
+  Later there: knob callbacks. Done 2026-12-04: type
   stubs (`tech_comper/*.pyi`, from `nanobind_add_stub` in the build: `tech_comper_stub`; tests check
   they name every public name). Later: wheels/packaging, knob callbacks or custom nodes written in
   Python (never per pixel).

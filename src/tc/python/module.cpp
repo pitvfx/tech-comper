@@ -86,6 +86,7 @@ public:
         const bool any = std::any_of(subs.begin(), subs.end(), [](const auto& s) { return s->active; });
         if (!any) self.reset();
     }
+    void nodeAboutToChange(graph::Node& n) override { emit("about_to_change", n); }
     void nodeAdded(graph::Node& n) override { emit("added", n); }
     void nodeRemoved(graph::Node& n) override { emit("removed", n); }
     void nodeChanged(graph::Node& n) override { emit("changed", n); }
@@ -885,9 +886,10 @@ NB_MODULE(tech_comper, m) {
                 return EventSubscription{sub};
             },
             "fn"_a,
-            "Calls fn(event, node) after each change of the graph: event is 'added', 'removed' (the node is still there), "
-            "'changed' (settings, knobs, errors), 'connection' (an input changed) or 'moved'. Returns a Subscription; keep it or "
-            "call cancel(). An exception in fn is printed, not raised into the edit.")
+            "Calls fn(event, node) for changes of the graph: 'about_to_change' (before a node's settings, inputs, name, position "
+            "or removal change; may come several times per edit; don't edit the graph from it), 'added', 'removed' (the node is "
+            "still there), 'changed' (settings, knobs, errors), 'connection' (an input changed) or 'moved'. Returns a Subscription; "
+            "keep it or call cancel(). An exception in fn is printed, not raised into the edit.")
         .def(
             "remove",
             [](const GraphPtr& g, NodeRef& n) {
