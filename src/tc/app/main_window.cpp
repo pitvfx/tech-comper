@@ -367,12 +367,12 @@ void MainWindow::refreshCurveNodes() {
     for (PropertiesPanel* panel : properties_->panels())
         if (auto* e = dynamic_cast<nodes::Expression*>(panel->node())) list.push_back(e);
     const std::size_t opened = list.size();
+    // Every Expression of the graph: a node with nothing animated yet shows its params as flat
+    // lines, and Ctrl+click on a curve animates one.
     for (graph::Node* n : graph_->nodes()) {
         auto* e = dynamic_cast<nodes::Expression*>(n);
         if (!e || e == curveRemoving_ || std::find(list.begin(), list.end(), e) != list.end()) continue;
-        const auto knobs = e->knobs();
-        const bool animated = std::any_of(knobs.begin(), knobs.end(), [](const auto& k) { return k->animated(); });
-        if (animated) list.push_back(e);
+        list.push_back(e);
     }
     if (list == curveNodes_ && opened == curveOpened_) return;
     curveNodes_ = list;
