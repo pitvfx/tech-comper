@@ -93,8 +93,8 @@ in the viewer). Done 2026-11-30: per-point width and feather (8 numbers per poin
 joins, taper, feathered fills, box selection, Ctrl+A, arrow nudges, a transform box (move,
 scale, rotate), Width / Feather fields; then several shapes per param (fill rules, shape
 indices, p.shapes, N in the viewer), Python shape helpers (tc.path, SVG path data), the curve
-editor's tree by point, feathers drawn as offset curves and dragged in the viewer. Later there:
-SVG arcs, importing SVG files in the app, per-shape transforms as knobs, a feather falloff choice.
+editor's tree by point, feathers drawn as offset curves and dragged in the viewer. Done 2026-12-07: SVG arcs (A, converted to cubics; the flags may run together). Later
+there: importing SVG files in the app, per-shape transforms as knobs, a feather falloff choice.
 
 The sections below hold everything open, in no fixed order.
 
