@@ -139,18 +139,20 @@ void CurveEditor::rebuildTree() {
         ni->setFlags(ni->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate);
         bool any = false;
         for (const auto& k : node->knobs()) {
-            if (!k->animated() || k->hints().arrayLength > 0) continue;  // only animated params (arrays: too many)
+            // Every param of a listed node (a constant one draws as a flat line, and a key added with
+            // Ctrl+click animates it); arrays and paths only when animated (too many curves).
+            const bool path = k->kind() == graph::KnobKind::Path;
+            if (k->hints().arrayLength > 0 || (path && !k->animated())) continue;
             const QString label = QString::fromStdString(k->hints().label.empty() ? k->name() : k->hints().label);
             auto* ki = new QTreeWidgetItem(ni, {label});
             ki->setFlags(ki->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate);
             const QStringList comps = componentNames(*k);
             // A path: its curves under one item per point ("point 3", or "shape 2, point 1" with
             // several shapes), collapsed.
-            const bool path = k->kind() == graph::KnobKind::Path;
             QTreeWidgetItem* pointItem = nullptr;
             int pointOf = -1;
             for (int i = 0; i < k->components(); ++i) {
-                if (!k->animated(i)) continue;
+                if (path && !k->animated(i)) continue;
                 QTreeWidgetItem* parent = ki;
                 if (path) {
                     const int pt = i / graph::kPathComponents;
@@ -186,7 +188,7 @@ void CurveEditor::rebuildTree() {
             any = true;
         }
         if (!any) {
-            auto* none = new QTreeWidgetItem(ni, {"(no animated params)"});
+            auto* none = new QTreeWidgetItem(ni, {"(no params)"});
             none->setFlags(Qt::NoItemFlags);
         }
         ni->setExpanded(n == 0);

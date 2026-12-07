@@ -59,11 +59,12 @@ TEST_CASE("Curve editor: lists animated params and components, shows the top nod
     REQUIRE(tree->topLevelItemCount() == 1);
     QTreeWidgetItem* node = tree->topLevelItem(0);
     CHECK(node->text(0).toStdString() == f.e.name());
-    REQUIRE(node->childCount() == 2);  // gain and tint; flat isn't animated
+    REQUIRE(node->childCount() == 3);  // gain, tint and flat: every param (constant ones draw flat)
     CHECK(node->child(0)->text(0) == "gain");
     CHECK(node->child(1)->text(0) == "tint");
-    REQUIRE(node->child(1)->childCount() == 1);  // only y is animated
-    CHECK(node->child(1)->child(0)->text(0) == "y");
+    CHECK(node->child(2)->text(0) == "flat");
+    REQUIRE(node->child(1)->childCount() == 3);  // x, y, z
+    CHECK(node->child(1)->child(1)->text(0) == "y");
     REQUIRE(f.editor.shown().size() == 2);
     CHECK(f.editor.shown()[0].knob == "gain");
     CHECK(f.editor.shown()[1].component == 1);
@@ -74,7 +75,7 @@ TEST_CASE("Curve editor: lists animated params and components, shows the top nod
     CHECK(r.top() < 0.0);
     CHECK(r.bottom() > 10.0);
     // Unchecking a component hides its curve.
-    node->child(1)->child(0)->setCheckState(0, Qt::Unchecked);
+    node->child(1)->child(1)->setCheckState(0, Qt::Unchecked);  // y
     CHECK(f.editor.shown().size() == 1);
 }
 
