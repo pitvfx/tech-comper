@@ -145,6 +145,30 @@ bool KnobsWidget::setColorFromDisplay(const QString& knob, const QColor& display
     return true;
 }
 
+void KnobsWidget::setColorPicking(const QString& knob) {
+    colorPicking_ = knob;
+    for (Row& r : rows_)
+        if (r.dropper) {
+            const QSignalBlocker block(r.dropper);
+            r.dropper->setChecked(QString::fromStdString(r.knob->name()) == knob);
+        }
+}
+
+bool KnobsWidget::setPickedColor(const QString& knob, double r, double g, double b) {
+    Row* row = rowFor(knob);
+    if (!row || !row->swatch) return false;
+    graph::Knob& k = *row->knob;
+    const double rgb[3] = {r, g, b};
+    node_->aboutToChange();  // one edit for the three components
+    for (int c = 0; c < 3; ++c) {
+        if (k.animated()) k.setKey(frame_, c, rgb[c]);
+        else k.setValue(c, rgb[c]);
+    }
+    node_->notifyChanged();
+    updateValues();
+    return true;
+}
+
 void KnobsWidget::setShowHidden(bool on) {
     if (showHidden_ == on) return;
     showHidden_ = on;
@@ -473,6 +497,17 @@ void KnobsWidget::rebuild() {
                 const QColor picked = QColorDialog::getColor(rr->swatch->property("swatch").value<QColor>(), this,
                                                              "Colour of " + QString::fromStdString(rr->knob->hints().label.empty() ? rr->knob->name() : rr->knob->hints().label));
                 if (picked.isValid()) setColorFromDisplay(name, picked);
+            });
+            row.dropper = new QToolButton;
+            row.dropper->setObjectName("eyedropper");
+            row.dropper->setText("Pick");
+            row.dropper->setCheckable(true);
+            row.dropper->setChecked(QString::fromStdString(k.name()) == colorPicking_);
+            row.dropper->setToolTip("Pick the colour in the viewer: click a pixel, or drag a box for its average (scene-linear values); Escape stops");
+            if (auto* g = qobject_cast<QGridLayout*>(editors->layout())) g->addWidget(row.dropper, 0, g->columnCount());
+            connect(row.dropper, &QToolButton::toggled, this, [this, name = QString::fromStdString(k.name())](bool on) {
+                setColorPicking(on ? name : QString());
+                Q_EMIT colorPickToggled(name, on);
             });
         }
         if (!h.tooltip.empty())

@@ -54,6 +54,8 @@ Q_SIGNALS:
     void panelsChanged();
     // A path row's Edit button in the node's panel (KnobsWidget::pathEditToggled).
     void pathEditToggled(tc::graph::Node* node, const QString& knob, bool on);
+    // A colour row's eyedropper in the node's panel (KnobsWidget::colorPickToggled).
+    void colorPickToggled(tc::graph::Node* node, const QString& knob, bool on);
 
 private:
     struct Entry {

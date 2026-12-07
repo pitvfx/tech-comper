@@ -1171,6 +1171,7 @@ void ViewerWidget::paintEvent(QPaintEvent*) {
     };
     if (!roi_.empty()) drawRoi(QRectF(toWidget(QPointF(roi_.x1, roi_.y2)), toWidget(QPointF(roi_.x2, roi_.y1))), QColor(240, 170, 60));
     if (roiDragging_) drawRoi(QRectF(roiStart_, roiEnd_).normalized(), QColor(240, 200, 120));
+    if (pickDragging_ && QRectF(pickStart_, pickEnd_).normalized().width() >= 3) drawRoi(QRectF(pickStart_, pickEnd_).normalized(), QColor(120, 220, 160));
     if (paths_) paths_->paint(p);
     if ((rendering_ || (withB && b_->rendering_)) && renderClock_.isValid() && renderClock_.elapsed() >= kIndicatorMs) {
         p.setPen(QColor(150, 190, 240));
@@ -1206,6 +1207,12 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
         update();
         return;
     }
+    if (picking_ && event->button() == Qt::LeftButton) {
+        pickDragging_ = true;
+        pickStart_ = pickEnd_ = event->position();
+        pickAt(pickStart_, pickEnd_);
+        return;
+    }
     if (paths_ && paths_->active() && paths_->press(event)) return;  // editing a path: clicks are its
     if (event->button() == Qt::LeftButton && isWipe() && compareNode()) {
         draggingWipe_ = true;
@@ -1214,7 +1221,12 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
 }
 
 void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
-    if (paths_ && paths_->move(event)) return;
+    if (pickDragging_) {
+        pickEnd_ = event->position();
+        pickAt(pickStart_, pickEnd_);
+        update();
+    }
+    if (paths_ && !picking_ && paths_->move(event)) return;
     if (panning_) {
         pan_ += event->pos() - lastMouse_;
         lastMouse_ = event->pos();
@@ -1250,6 +1262,11 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void ViewerWidget::mouseReleaseEvent(QMouseEvent* event) {
+    if (pickDragging_) {
+        pickDragging_ = false;
+        update();
+        return;
+    }
     if (paths_ && paths_->release(event)) return;
     if (panning_) {
         panning_ = false;
@@ -1283,6 +1300,55 @@ void ViewerWidget::endPathEdit() {
 
 void ViewerWidget::forgetNode(const graph::Node* node) { paths_->forget(node); }
 
+void ViewerWidget::setColorPick(bool on) {
+    if (picking_ == on) return;
+    picking_ = on;
+    pickDragging_ = false;
+    if (on) setCursor(Qt::CrossCursor);
+    else unsetCursor();
+    update();
+}
+
+std::optional<std::array<double, 4>> ViewerWidget::pickColor(const core::Box2i& box) {
+    if (!node_) return std::nullopt;
+    const graph::RenderContext ctx{frame_};
+    const core::Box2i b = box.intersect(node_->getRegionOfDefinition(ctx));
+    if (b.empty()) return std::nullopt;
+    static const char* const kRgba[] = {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+    const image::ChannelSet has = node_->getChannels(ctx);
+    image::ChannelSet want;
+    for (const char* c : kRgba)
+        if (has.contains(c)) want.insert(c);
+    if (want.empty()) return std::nullopt;
+    const image::ImageBuffer img = evaluator_.readRegion(node_, ctx, b, want);
+    std::array<double, 4> sum{};
+    for (int k = 0; k < 4; ++k) {
+        const int c = img.channels().indexOf(kRgba[k]);
+        if (c < 0) continue;
+        for (int y = b.y1; y < b.y2; ++y)
+            for (int x = b.x1; x < b.x2; ++x) sum[static_cast<std::size_t>(k)] += double(img.at(c, x, y));
+    }
+    const double n = double(b.width()) * double(b.height());
+    for (double& v : sum) v /= n;
+    return sum;
+}
+
+void ViewerWidget::pickAt(QPointF a, QPointF b) {
+    core::Box2i box;
+    if (std::abs(a.x() - b.x()) < 3 && std::abs(a.y() - b.y()) < 3) {  // a click: the pixel under it
+        const QPointF p = toImage(b);
+        const int x = int(std::floor(p.x())), y = int(std::floor(p.y()));
+        box = core::Box2i{x, y, x + 1, y + 1};
+    } else {
+        box = boxFromWidget(a, b);
+    }
+    try {
+        if (const auto c = pickColor(box)) Q_EMIT colorPicked((*c)[0], (*c)[1], (*c)[2], (*c)[3]);
+    } catch (const std::exception&) {
+        // a render error: nothing picked
+    }
+}
+
 bool ViewerWidget::event(QEvent* event) {
     // While a path is edited, its keys (arrows, Delete, Ctrl+A, N) come before window shortcuts
     // (the timeline's Left / Right).
@@ -1312,6 +1378,11 @@ bool ViewerWidget::event(QEvent* event) {
 }
 
 void ViewerWidget::keyPressEvent(QKeyEvent* event) {
+    if (picking_ && event->key() == Qt::Key_Escape) {
+        setColorPick(false);
+        Q_EMIT colorPickEnded();
+        return;
+    }
     if (paths_ && paths_->key(event)) return;
     const auto mods = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier);
     if ((event->key() == Qt::Key_Equal || event->key() == Qt::Key_Plus) && (mods & Qt::ControlModifier)) return zoomBy(2.0);

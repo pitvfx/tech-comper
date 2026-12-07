@@ -218,6 +218,14 @@ public:
     PathEditor* pathEditor() const { return paths_.get(); }
     void endPathEdit();  // the editor's Escape: emits pathEditEnded
     void forgetNode(const graph::Node* node);  // a node going away: no path of it is edited or drawn
+    // Eyedropper (2026-12-07): while on, a left click picks the viewed node's rgba at that pixel
+    // and a drag the average over the box (scene-linear values, the frame shown, full resolution),
+    // emitting colorPicked as it goes; Escape ends it (colorPickEnded).
+    void setColorPick(bool on);
+    bool colorPicking() const { return picking_; }
+    // The average rgba of the viewed node over `box` (clipped to its RoD; missing channels 0), at
+    // the frame shown. Nothing without a node or pixels there.
+    std::optional<std::array<double, 4>> pickColor(const core::Box2i& box);
     double frame() const { return frame_; }
 
     // Image coordinates (continuous, y up) <-> widget coordinates.
@@ -233,6 +241,8 @@ Q_SIGNALS:
     void prefetched(int frame);         // a frame's image went into the display cache in the background
     void viewMoved();                   // zoom or pan changed (the zoom readout)
     void pathEditEnded();               // Escape while editing a path
+    void colorPicked(double r, double g, double b, double a);  // the eyedropper's pick (scene-linear)
+    void colorPickEnded();              // Escape while picking
     void displayChanged();              // the OCIO display or view changed (setDisplayView)
 
 protected:
@@ -330,6 +340,9 @@ private:
     core::Box2i roi_;
     bool roiDragging_ = false;
     QPointF roiStart_, roiEnd_;
+    bool picking_ = false, pickDragging_ = false;
+    QPointF pickStart_, pickEnd_;
+    void pickAt(QPointF a, QPointF b);  // picks the pixels under the widget rectangle a..b (a point: one pixel)
 
     render::Evaluator& evaluator_;
     graph::Node* node_ = nullptr;

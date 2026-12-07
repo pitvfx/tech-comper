@@ -113,8 +113,8 @@ The sections below hold everything open, in no fixed order.
   source pixel; `out.motion.u = ...; write(px, py);`). Later: a weight per layer (today one
   write.weight normalises every channel).
 - Done 2026-11-30: param hints `color` (a swatch and a display-referred picker), `hidden` and
-  `tooltip "..."`. Later: an eyedropper from the viewer, colour wheels for grades, hints on
-  input declarations.
+  `tooltip "..."`. Done 2026-12-07: an eyedropper from the viewer (a click picks a pixel, a drag a
+  box's average). Later: colour wheels for grades, hints on input declarations.
 - Done 2026-11-25: `random(...)`, `noise(p[, seed])`, `fbm(p, octaves[, seed])` (deterministic
   everywhere); 2026-11-29 noise and fbm inline in the JIT. Done 2026-12-04: `worley(p[, seed])`
   (F1 cellular noise) and `curl(p[, seed])` (2D, from noise), both expanded by lowering. Done

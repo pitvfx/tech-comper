@@ -87,6 +87,13 @@ public:
     // rgb from display values; alpha stays). False without such a colour row.
     QColor swatchColor(const QString& knob) const;
     bool setColorFromDisplay(const QString& knob, const QColor& display);
+    // The eyedropper: a colour row's picker button (objectName "eyedropper") toggles picking from
+    // the viewer (colorPickToggled); the knob whose button is on ("" = none), and setting it.
+    QString colorPicking() const { return colorPicking_; }
+    void setColorPicking(const QString& knob);
+    // A picked colour (scene-linear, as the viewer's inspector): the first three components, keyed
+    // at the frame when animated (one edit). False without such a colour row.
+    bool setPickedColor(const QString& knob, double r, double g, double b);
     // Hidden params (`hidden`) get rows only while this is on (the "Show N hidden" button).
     void setShowHidden(bool on);
     bool showHidden() const { return showHidden_; }
@@ -94,6 +101,8 @@ public:
 Q_SIGNALS:
     // A path row's Edit button: edit that path in the viewer (on), or stop (off).
     void pathEditToggled(const QString& knob, bool on);
+    // A colour row's eyedropper: pick from the viewer (on), or stop (off).
+    void colorPickToggled(const QString& knob, bool on);
 
 private:
     struct Row {
@@ -109,11 +118,13 @@ private:
         QWidget* closed = nullptr;       // a path: its Closed checkbox
         QToolButton* edit = nullptr;     // a path: edit it in the viewer
         QToolButton* swatch = nullptr;      // a colour param: its colour, click to pick
+        QToolButton* dropper = nullptr;     // a colour param: pick it from the viewer
         QDoubleSpinBox* width = nullptr;    // a path: the width factor of the selected points
         QDoubleSpinBox* feather = nullptr;  // a path: their feather
         double sliderLo = 0.0, sliderHi = 1.0;
     };
     QString pathEditing_;
+    QString colorPicking_;
     bool showHidden_ = false;
     QToolButton* hiddenButton_ = nullptr;
     void updateSwatch(Row& row);
