@@ -449,10 +449,14 @@ TEST_CASE("Sema: structs", "[expr][sema][structs]") {
     CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2.0); float k = float(h);") == "float(...) can't take a Hit; pick one of its fields");
     CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2.0); Hit g = h + h;").find("Hit") != std::string::npos);
     CHECK(firstError(hit + "Hit h = Hit(vec3(1.0), 2.0); h += h;").find("Hit") != std::string::npos);
-    CHECK(firstError(hit + "Hit v[2];") == "an array of structs isn't supported yet");
+    CHECK(firstError(hit + "Hit v[2]; v[1].p.x = 1.0; v[0] = v[1]; float k = v[0].d + v.length;") == "<no error>");
+    CHECK(firstError(hit + "Hit v[2]; v[1].p.xy = vec2(1.0);") == "assign one component at a time, e.g. 'v[i].x = ...;'");
+    CHECK(firstError(hit + "Hit v[] = {Hit(vec3(1.0), 2.0), 3.0};") == "element 1 of 'v' needs a Hit, found a float");
     CHECK(firstError(hit + "float Hit = 1.0;") == "'Hit' is a type; pick another name");
     CHECK(firstError("struct S { float a; float a; };") == "'S' already has a field 'a'");
-    CHECK(firstError("struct S { float a; };\nstruct T { S inner; };") == "a struct field can't be a struct yet ('inner' in 'T')");
+    CHECK(firstError("struct S { float a; };\nstruct T { S inner; };\nT t = T(S(1.0));\nT u = t;\nu.inner.a = 2.0;\nu.inner = S(3.0);\nout = vec4(t.inner.a);") == "<no error>");
+    CHECK(firstError("struct S { S again; };") == "unknown type 'S'");  // its name is known after its fields
+    CHECK(firstError("struct S { float a; };\nstruct T { S inner; };\nT t = T(1.0);") == "field 'inner' of 'T' needs a S, found a float");
     CHECK(firstError("struct S { float a[2]; };") == "a struct field can't be an array yet");
     CHECK(firstError("struct S { };") == "a struct needs at least one field");
     CHECK(firstError("struct S { float a; };\nstruct S { float b; };") == "'S' is already a type");

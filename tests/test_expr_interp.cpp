@@ -1021,6 +1021,76 @@ TEST_CASE("Structs: fields, constructors, copies, functions (in, out, inout, ret
         }
 }
 
+TEST_CASE("Structs: struct fields (nested), copies, ?:, functions, field writes; both backends", "[expr][interp][structs]") {
+    Fixture fx;
+    const std::string src =
+        "struct P { vec2 at; float w; };\n"
+        "struct Seg { P a; P b; int id; };\n"
+        "Seg make(float t) { return Seg(P(vec2(t, 1.0), 2.0), P(vec2(3.0, t), 4.0), 5); }\n"
+        "void bump(inout P p, float by) { p.at.y += by; p.w *= by; }\n"
+        "Seg s = make(float(x));\n"
+        "Seg c = s;\n"
+        "c.b = P(vec2(-1.0), float(y));\n"     // a whole nested field
+        "c.a.at.x = 10.0;\n"                   // one component three levels down
+        "bump(c.a, 2.0);\n"                    // a nested field as an inout argument
+        "P q = (x > 2 ? s : c).b;\n"           // a field of a ?: of structs
+        "out = vec4(s.a.at.x + s.b.at.y * 10.0, c.a.at.x + c.a.at.y * 10.0 + c.a.w * 100.0,\n"
+        "           c.b.w + float(c.id) * 10.0, q.w + make(7.0).b.at.y * 10.0);\n";
+    const auto out = fx.run(src, Box2i{0, 0, 6, 3});  // run() checks the JIT gives the same bits
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 6; ++x) {
+            INFO(x << ", " << y);
+            const float t = float(x);
+            CHECK(out.at(0, x, y) == t + t * 10.0f);
+            CHECK(out.at(1, x, y) == 10.0f + 3.0f * 10.0f + 4.0f * 100.0f);
+            CHECK(out.at(2, x, y) == float(y) + 50.0f);
+            CHECK(out.at(3, x, y) == (x > 2 ? 4.0f : float(y)) + 70.0f);
+        }
+}
+
+TEST_CASE("Structs: arrays of structs (lists, computed indices, field writes, out arguments, array parameters); both backends", "[expr][interp][structs]") {
+    Fixture fx;
+    const std::string src =
+        "struct P { vec2 at; float w; };\n"
+        "struct Seg { P a; int id; };\n"
+        "float total(Seg s[3]) { float t = 0.0; for (int i = 0; i < s.length; ++i) t += s[i].a.w * float(s[i].id); return t; }\n"
+        "void grow(out P p, float by) { p = P(vec2(by), by * 2.0); }\n"
+        "Seg segs[3] = {Seg(P(vec2(1.0, 2.0), 3.0), 1), Seg(P(vec2(4.0), 5.0), 2), Seg(P(vec2(float(x)), 6.0), 3)};\n"
+        "P ps[4];\n"                               // zeros
+        "for (int i = 0; i < ps.length; ++i) ps[i] = P(vec2(float(i), float(y)), float(i * i));\n"
+        "int k = x % 3;\n"
+        "segs[k].a.w += 10.0;\n"                   // a field of a computed element
+        "segs[k].a.at.y = 100.0;\n"                // one component two fields down
+        "grow(ps[k + 1], float(x));\n"             // an element as an out argument
+        "Seg s0 = segs[k];\n"                      // a copy of an element
+        "segs[0] = segs[2];\n"
+        "out = vec4(total(segs), s0.a.at.y + s0.a.w * 10.0, ps[(k + 1) % 4].w + ps[3].at.y * 10.0, segs[0].a.at.x + float(segs[0].id) * 10.0);\n";
+    const auto out = fx.run(src, Box2i{0, 0, 7, 3});  // run() checks the JIT gives the same bits
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 7; ++x) {
+            INFO(x << ", " << y);
+            float w[3] = {3.0f, 5.0f, 6.0f};
+            float aty[3] = {2.0f, 4.0f, float(x)};
+            float atx[3] = {1.0f, 4.0f, float(x)};
+            int id[3] = {1, 2, 3};
+            float pw[4] = {0.0f, 1.0f, 4.0f, 9.0f};
+            float pty[4] = {float(y), float(y), float(y), float(y)};
+            const int k = x % 3;
+            w[k] += 10.0f;
+            aty[k] = 100.0f;
+            pw[k + 1] = float(x) * 2.0f;
+            pty[k + 1] = float(x);
+            const float s0 = aty[k] + w[k] * 10.0f;
+            w[0] = w[2], aty[0] = aty[2], atx[0] = atx[2], id[0] = id[2];
+            float t = 0.0f;
+            for (int i = 0; i < 3; ++i) t += w[i] * float(id[i]);
+            CHECK(out.at(0, x, y) == t);
+            CHECK(out.at(1, x, y) == s0);
+            CHECK(out.at(2, x, y) == pw[(k + 1) % 4] + pty[3] * 10.0f);
+            CHECK(out.at(3, x, y) == atx[0] + float(id[0]) * 10.0f);
+        }
+}
+
 TEST_CASE("Lowering: a loop whose condition uses && inside another loop (phi cycles), both backends", "[expr][interp]") {
     // Lowering used to assert ("use of a dropped value"): a phi removed as trivial was still
     // returned as the variable's value when a cycle of phis through the loops collapsed.
