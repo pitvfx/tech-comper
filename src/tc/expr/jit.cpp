@@ -182,11 +182,10 @@ class Codegen {
 public:
     // windowsOnly: the version for calls where every proven exact read has its window and the step
     // is 1 (the dispatcher checks): those reads are plain loads, with no branch to the view path.
-    // hoistFallback: the name of a version without hoisting, called when a hoisted loop runs more
-    // iterations than its table holds (empty: no hoisting in this version).
+    // hoist: compute the hoisted loops' values (ir::HoistedLoop) once per call into tables.
     Codegen(llvm::LLVMContext& ctx, llvm::Module& m, const ir::Function& f, const std::string& name, bool windowsOnly = false,
-            bool internal = false, std::string hoistFallback = {})
-        : C(ctx), M(m), b(ctx), f_(f), windowsOnly_(windowsOnly), hoistFallback_(std::move(hoistFallback)) {
+            bool internal = false, bool hoist = false)
+        : C(ctx), M(m), b(ctx), f_(f), windowsOnly_(windowsOnly), hoist_(hoist) {
         i1 = b.getInt1Ty();
         i8 = b.getInt8Ty();
         i32 = b.getInt32Ty();
@@ -225,7 +224,7 @@ public:
             }
         }
         // Hoisted loops (ir::HoistedLoop): their per-iteration uniform values, once per call.
-        if (!hoistFallback_.empty()) emitHoistTables();
+        if (hoist_ && !f_.hoisted.empty()) emitHoistTables();
         // The output column of x1 (sample units), once per call.
         llvm::Value* col0 = b.CreateSExt(b.CreateSDiv(b.CreateSub(x1_, outX1_), step_), i64);
         llvm::BasicBlock* before = b.GetInsertBlock();
@@ -2081,13 +2080,14 @@ private:
     struct HoistTable {
         llvm::Value* table = nullptr;  // [cap * rowSlots] x i64
         int rowSlots = 0;
+        int cap = 0;                 // iterations it holds
+        llvm::Value* fits = nullptr;  // i1: this call's loop fits in it (else its uses compute in place)
     };
     // Prologue: per hoisted loop, run its counter's sequence (init, init + step, ... while the
     // header's test holds) and compute its hoisted instructions for each value, storing the roots.
-    // More iterations than the table holds: the version without hoisting does the call.
+    // Iterations past what the table holds compute their values where they are used (loadHoisted).
     void emitHoistTables() {
         static constexpr int kTableSlots = 8192;  // 64 KB of stack per hoisted loop at most
-        llvm::BasicBlock* fallback = llvm::BasicBlock::Create(C, "hoist.fallback", fn_);
         tables_.resize(f_.hoisted.size());
         for (std::size_t li = 0; li < f_.hoisted.size(); ++li) {
             const ir::HoistedLoop& L = f_.hoisted[li];
@@ -2098,7 +2098,7 @@ private:
             }
             for (ir::ValueId v : L.insts)
                 if (!hoistedAt_.count(v)) hoistedAt_[v] = {false, li, 0};
-            const int cap = std::max(1, kTableSlots / std::max(1, t.rowSlots));
+            const int cap = t.cap = std::max(1, kTableSlots / std::max(1, t.rowSlots));
             {
                 llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
                 t.table = entry.CreateAlloca(llvm::ArrayType::get(i64, static_cast<std::uint64_t>(cap) * static_cast<std::uint64_t>(t.rowSlots)));
@@ -2133,9 +2133,13 @@ private:
             vals_[L.counter] = {c};
             llvm::Value* pass = emit(test)[0];
             if (!L.stayOn) pass = b.CreateNot(pass);
+            llvm::BasicBlock* tested = b.GetInsertBlock();
             b.CreateCondBr(pass, check, done);
             b.SetInsertPoint(check);
-            b.CreateCondBr(b.CreateICmpSLT(i, b.getInt64(cap)), body, fallback);
+            auto* full = llvm::BasicBlock::Create(C, "hoist.full", fn_);
+            b.CreateCondBr(b.CreateICmpSLT(i, b.getInt64(cap)), body, full);
+            b.SetInsertPoint(full);
+            b.CreateBr(done);
             b.SetInsertPoint(body);
             for (ir::ValueId v : L.insts) vals_[v] = emit(f_[v]);
             llvm::Value* row = b.CreateMul(i, b.getInt64(t.rowSlots));
@@ -2150,16 +2154,13 @@ private:
             i->addIncoming(b.CreateAdd(i, b.getInt64(1)), b.GetInsertBlock());
             b.CreateBr(head);
             b.SetInsertPoint(done);
+            llvm::PHINode* fits = b.CreatePHI(i1, 2, "hoist.fits");
+            fits->addIncoming(b.getTrue(), tested);
+            fits->addIncoming(b.getFalse(), full);
+            t.fits = fits;
             vals_[L.counter] = saved;
             for (ir::ValueId v : L.insts) vals_[v].clear();
         }
-        // The fallback: the version without hoisting does this call.
-        llvm::BasicBlock* cont = b.GetInsertBlock();
-        b.SetInsertPoint(fallback);
-        llvm::Function* general = M.getFunction(hoistFallback_);
-        b.CreateCall(general, {args_});
-        b.CreateRetVoid();
-        b.SetInsertPoint(cont);
     }
     // A root's value at this iteration: its row is (counter - init) / step (exact: the counter
     // is init + row * step, and |row * step| < 2^31, so the wrapping subtraction gives it).
@@ -2172,18 +2173,69 @@ private:
                            : L.step == -1 ? b.CreateSub(init, c)
                                           : b.CreateExactSDiv(b.CreateSub(c, init), b.getInt32(L.step));
         idx = b.CreateSExt(idx, i64);
+        // Rows past the table's: computed here (the same operations, so the same bits).
+        auto* load = llvm::BasicBlock::Create(C, "hoist.load", fn_);
+        auto* calc = llvm::BasicBlock::Create(C, "hoist.calc", fn_);
+        auto* join = llvm::BasicBlock::Create(C, "hoist.join", fn_);
+        b.CreateCondBr(t.fits, load, calc);  // the same every iteration and pixel of the call
+        b.SetInsertPoint(load);
         llvm::Value* row = b.CreateMul(idx, b.getInt64(t.rowSlots));
         llvm::Value* first = b.CreateBitCast(t.table, ptrTo(i64));
-        std::vector<llvm::Value*> out;
+        std::vector<llvm::Value*> loaded;
         const ir::Inst& I = f_[v];
         llvm::Type* ty = scalarType(I.type.scalar);
         for (int k = 0; k < I.type.components(); ++k) {
             llvm::Value* slot = b.CreateGEP(i64, first, b.CreateAdd(row, b.getInt64(h.offset + k)));
-            out.push_back(b.CreateLoad(ty, b.CreateBitCast(slot, ptrTo(ty))));
+            loaded.push_back(b.CreateLoad(ty, b.CreateBitCast(slot, ptrTo(ty))));
+        }
+        llvm::BasicBlock* loadEnd = b.GetInsertBlock();
+        b.CreateBr(join);
+        b.SetInsertPoint(calc);
+        const std::vector<llvm::Value*> computed = computeHoisted(v, h.loop);
+        llvm::BasicBlock* calcEnd = b.GetInsertBlock();
+        b.CreateBr(join);
+        b.SetInsertPoint(join);
+        std::vector<llvm::Value*> out;
+        for (std::size_t k = 0; k < loaded.size(); ++k) {
+            llvm::PHINode* phi = b.CreatePHI(loaded[k]->getType(), 2);
+            phi->addIncoming(loaded[k], loadEnd);
+            phi->addIncoming(computed[k], calcEnd);
+            out.push_back(phi);
         }
         return out;
     }
-    std::string hoistFallback_;
+    // Hoisted instruction v of loop li computed at this iteration: the hoisted instructions it
+    // depends on, in order (roots of other loops from their tables); vals_ left as it was.
+    std::vector<llvm::Value*> computeHoisted(ir::ValueId v, std::size_t li) {
+        std::vector<ir::ValueId> order;
+        std::unordered_map<ir::ValueId, bool> seen;
+        std::function<void(ir::ValueId)> visit = [&](ir::ValueId x) {
+            if (seen[x]) return;
+            seen[x] = true;
+            for (ir::ValueId o : f_[x].operands) {
+                const auto h = hoistedAt_.find(o);
+                if (h != hoistedAt_.end() && h->second.loop == li) visit(o);
+            }
+            order.push_back(x);
+        };
+        visit(v);
+        std::vector<std::pair<ir::ValueId, std::vector<llvm::Value*>>> saved;
+        auto set = [&](ir::ValueId x, std::vector<llvm::Value*> val) {
+            saved.emplace_back(x, vals_[x]);
+            vals_[x] = std::move(val);
+        };
+        for (ir::ValueId x : order) {
+            for (ir::ValueId o : f_[x].operands) {
+                const auto h = hoistedAt_.find(o);
+                if (h != hoistedAt_.end() && h->second.loop != li) set(o, loadHoisted(o, h->second));  // another loop's root
+            }
+            set(x, emit(f_[x]));
+        }
+        std::vector<llvm::Value*> result = vals_[v];
+        for (auto it = saved.rbegin(); it != saved.rend(); ++it) vals_[it->first] = std::move(it->second);
+        return result;
+    }
+    bool hoist_ = false;
     std::unordered_map<ir::ValueId, Hoisted> hoistedAt_;
     std::vector<HoistTable> tables_;
 
@@ -2240,10 +2292,9 @@ std::unique_ptr<llvm::Module> generate(llvm::LLVMContext& ctx, const ir::Functio
     for (std::size_t s = 0; s < f.samples.size(); ++s)
         if (f.samples[s].bounded() && f.samples[s].filter == Filter::None) proven.push_back(static_cast<int>(s));
     if (!f.hoisted.empty()) {
-        // Hoisted loops: this version computes their tables once per call; the general one runs
-        // a call whose loop would overflow a table.
-        Codegen(ctx, *m, f, name + ".general", false, true).run();
-        Codegen(ctx, *m, f, name, false, false, name + ".general").run();
+        // Hoisted loops: their tables once per call (one version: rows past a table's compute
+        // in place).
+        Codegen(ctx, *m, f, name, false, false, true).run();
     } else if (proven.empty() || !kWindowsOnlyVersion) {
         Codegen(ctx, *m, f, name).run();
     } else {
