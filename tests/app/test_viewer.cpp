@@ -338,7 +338,9 @@ TEST_CASE("Viewer region prefetch: idle, the rest of the image goes into the til
     const auto channels = ViewerWidget::fetchChannels(ViewerWidget::kRgb, e.getChannels({1.0}));
     CHECK(ev.cached(&e, {1.0}, v.renderedBox(), channels));
     CHECK_FALSE(ev.cached(&e, {1.0}, rod, channels));
-    REQUIRE(until([&] { return v.regionsPrefetched() == 1; }));
+    // The rest at step 1, then the whole image at step 2 (a zoom out); no finer step than 1.
+    REQUIRE(until([&] { return v.regionsPrefetched() == 2; }));
+    CHECK(v.regionSteps() == std::vector<int>{1, 2});
     CHECK_FALSE(v.isPrefetching());
     CHECK(ev.cached(&e, {1.0}, rod, channels));
     // A pan to the far corner views cached tiles: the right pixels.
@@ -350,25 +352,33 @@ TEST_CASE("Viewer region prefetch: idle, the rest of the image goes into the til
     QElapsedTimer t;
     t.start();
     while (t.elapsed() < 2 * ViewerWidget::kPrefetchIdleMs) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    CHECK(v.regionsPrefetched() == 1);
+    CHECK(v.regionsPrefetched() == 2);
     e.setParam("k", {0.5});
     v.refresh();
     settle(v);
-    REQUIRE(until([&] { return v.regionsPrefetched() == 2; }));
+    REQUIRE(until([&] { return v.regionsPrefetched() == 4; }));
     CHECK(ev.cached(&e, {1.0}, rod, channels));
-    // Zoomed out (step 2: tiles of samples) it prefetches that step's samples.
+    // Zoomed out (step 2: tiles of samples): that step's samples (the step-2 image is in already),
+    // step 4, and the shown part at step 1 for a zoom in.
     v.setView(0.5, QPointF(400, 200));
     settle(v);
     REQUIRE(v.step() == 2);
-    REQUIRE(until([&] { return v.regionsPrefetched() == 3; }));
+    REQUIRE(until([&] { return v.regionsPrefetched() == 6; }));
+    CHECK(v.regionSteps() == std::vector<int>{1, 2, 1, 2, 4, 1});
+    // A zoom out to step 2's neighbour views prefetched samples: the right pixels.
+    v.setView(0.25, QPointF(1000, 500));
+    settle(v);
+    REQUIRE(v.step() == 4);
+    CHECK(qGreen(shown(v, 1000, 500)) == srgb8(0.5));
     // Off: nothing.
     v.setRegionPrefetch(false);
+    const int before = v.regionsPrefetched();
     e.setParam("k", {0.25});
     v.refresh();
     settle(v);
     t.restart();
     while (t.elapsed() < 2 * ViewerWidget::kPrefetchIdleMs) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    CHECK(v.regionsPrefetched() == 3);
+    CHECK(v.regionsPrefetched() == before);
     CHECK_FALSE(v.isPrefetching());
 }
 
