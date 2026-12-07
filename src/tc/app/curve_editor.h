@@ -43,8 +43,11 @@ public:
     explicit CurveEditor(QWidget* parent = nullptr);
 
     // The nodes listed (properties panels' order, top first; only Expressions have knobs). The
-    // first one's curves are shown when it is new to the list or moved to the top.
-    void setNodes(const std::vector<nodes::Expression*>& nodes);
+    // first `opened` are nodes with open panels; the others are nodes of the graph with animated
+    // params. The first one's curves are shown when it is new to the list or moved to the top,
+    // and only when it has an open panel.
+    void setNodes(const std::vector<nodes::Expression*>& nodes, std::size_t opened);
+    void setNodes(const std::vector<nodes::Expression*>& nodes) { setNodes(nodes, nodes.size()); }
     // A node changed (keys, a recompile): the tree and the curves follow.
     void nodeUpdated(const nodes::Expression* node);
     void setFrame(double frame);

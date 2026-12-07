@@ -93,11 +93,12 @@ CurveEditor::CurveEditor(QWidget* parent) : QWidget(parent) {
     });
 }
 
-void CurveEditor::setNodes(const std::vector<nodes::Expression*>& nodes) {
+void CurveEditor::setNodes(const std::vector<nodes::Expression*>& nodes, std::size_t opened) {
     const nodes::Expression* oldTop = nodes_.empty() ? nullptr : nodes_.front();
     nodes_ = nodes;
     // The node on top (opened or raised last): all its curves shown.
-    if (!nodes_.empty() && nodes_.front() != oldTop) {
+    const bool shownTop = !nodes_.empty() && nodes_.front() != oldTop && opened > 0;
+    if (shownTop) {
         nodes::Expression* top = nodes_.front();
         for (const auto& k : top->knobs())
             for (int i = 0; i < k->components(); ++i)
@@ -108,7 +109,7 @@ void CurveEditor::setNodes(const std::vector<nodes::Expression*>& nodes) {
     }
     rebuildTree();
     collectShown();
-    if (!nodes_.empty() && nodes_.front() != oldTop) view_->frameAll(false);
+    if (shownTop) view_->frameAll(false);
 }
 
 void CurveEditor::nodeUpdated(const nodes::Expression* node) {
