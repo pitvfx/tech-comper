@@ -367,7 +367,7 @@ core::Box2i ViewerWidget::boxFromWidget(QPointF a, QPointF b) const {
 int ViewerWidget::wantedStep() const {
     const double screen = zoom_ * devicePixelRatioF();  // screen pixels per image pixel
     int s = 1;
-    while (s < 64 && 2.0 * s * screen <= 1.0) s *= 2;
+    while (s < kMaxStep && 2.0 * s * screen <= 1.0) s *= 2;
     return s;
 }
 
@@ -818,22 +818,40 @@ void ViewerWidget::startPrefetch() {
 
 bool ViewerWidget::startRegionPrefetch() {
     if (!regionPrefetch_ || playing_) return false;
+    // The rest of the image (or the ROI) at the step shown, then at the next coarser step (a zoom
+    // out), then the part around the view at the next finer one (a zoom in), one job each.
     core::Box2i region = box_;
     if (!roi_.empty()) region = region.intersect(roi_);
-    if (region.empty() || shown_.intersect(region) == region) return false;  // all of it is on screen (so cached)
-    core::Hash key = 0;
-    try {
-        key = cacheKey(frame_, step_, region);
-    } catch (const std::exception&) {
-        return false;
+    if (region.empty()) return false;
+    struct Candidate {
+        int step;
+        core::Box2i box;
+    };
+    std::vector<Candidate> candidates;
+    if (shown_.intersect(region) != region) candidates.push_back({step_, region});  // else all of it is on screen (so cached)
+    if (step_ * 2 <= kMaxStep) candidates.push_back({step_ * 2, region});
+    if (step_ > 1 && !shown_.intersect(region).empty()) candidates.push_back({step_ / 2, shown_.intersect(region)});
+    if (regionDone_.size() > 256) regionDone_.clear();
+    for (const Candidate& c : candidates) {
+        core::Hash key = 0;
+        try {
+            key = cacheKey(frame_, c.step, c.box);
+        } catch (const std::exception&) {
+            return false;
+        }
+        if (regionDone_.count(key) || prefetchFailed_.count(key)) continue;
+        startRegionJob(c.step, c.box, key);
+        return true;
     }
-    if (key == regionDone_ || prefetchFailed_.count(key)) return false;
+    return false;
+}
+
+void ViewerWidget::startRegionJob(int step, const core::Box2i& region, core::Hash key) {
     prefetchInFlight_ = regionInFlight_ = true;
     prefetchKeys_.clear();
     const std::uint64_t job = ++prefetchJob_;
     const graph::Node* node = node_;
     const double frame = frame_;
-    const int step = step_;
     const QString channel = look().channel;
     render::Evaluator& evaluator = evaluator_;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
@@ -849,19 +867,20 @@ bool ViewerWidget::startRegionPrefetch() {
         }
         QMetaObject::invokeMethod(
             this,
-            [this, job, key, ok] {
+            [this, job, key, ok, step] {
                 if (job != prefetchJob_ || !regionInFlight_) return;  // cancelled meanwhile
                 prefetchInFlight_ = regionInFlight_ = false;
                 if (!ok) {
                     prefetchFailed_.insert(key);
                     return;
                 }
-                regionDone_ = key;
+                regionDone_.insert(key);
                 ++regionsPrefetched_;
+                regionSteps_.push_back(step);
+                schedulePrefetch(0);  // the next step, if any
             },
             Qt::QueuedConnection);
     });
-    return true;
 }
 
 void ViewerWidget::setRegionPrefetch(bool on) {

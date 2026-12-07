@@ -176,6 +176,8 @@ public:
     void setRegionPrefetch(bool on);
     bool regionPrefetch() const { return regionPrefetch_; }
     int regionsPrefetched() const { return regionsPrefetched_; }
+    // The steps of the regions prefetched, in order (tests).
+    const std::vector<int>& regionSteps() const { return regionSteps_; }
     void clearCache();
     const QString& message() const { return message_; }
     double renderMs() const { return renderMs_; }
@@ -401,9 +403,12 @@ private:
     bool regionPrefetch_ = true;
     bool regionInFlight_ = false;   // the running prefetch job is a region's
     std::uint64_t prefetchJob_ = 0;  // region jobs, so a stale one's completion is ignored
-    core::Hash regionDone_ = 0;      // the last region prefetched (cacheKey of it)
+    std::unordered_set<core::Hash> regionDone_;  // regions prefetched (cacheKey of each)
     int regionsPrefetched_ = 0;
+    std::vector<int> regionSteps_;
     bool startRegionPrefetch();
+    void startRegionJob(int step, const core::Box2i& region, core::Hash key);
+    static constexpr int kMaxStep = 64;  // the coarsest step the viewer renders at
     QElapsedTimer renderClock_;
     bool rendered_ = false;  // shown_ / step_ are valid for the node and frame
     bool fromCache_ = false;  // image_ came from the display cache: view_ is empty
