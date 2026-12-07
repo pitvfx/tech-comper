@@ -206,13 +206,27 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         }
     }
     // connected(name) / connected(plates[i]): a hidden int uniform per input asked about.
+    // A name that is no script input (a function's input parameter) asks about every input.
     std::vector<Program::ConnectedUniform> connected;
+    std::vector<std::pair<std::string, bool>> asked;  // name, with an index
     for (const Expr& e : ast.exprs) {
         if (e.kind != ExprKind::Call || e.name != "connected" || e.operands.size() != 1) continue;
         const Expr* a = e.operands[0];
         const bool isArray = a->kind == ExprKind::Index && a->operands[0]->kind == ExprKind::Name;
         const std::string name(isArray ? a->operands[0]->name : a->kind == ExprKind::Name ? a->name : std::string_view());
         if (name.empty() || name.find('@') != std::string::npos) continue;
+        const bool known = name == "in" || std::find(full.inputs.begin(), full.inputs.end(), name) != full.inputs.end() ||
+                           std::any_of(arrays.begin(), arrays.end(), [&](const Program::InputArray& x) { return x.name == name; });
+        if (known) {
+            asked.emplace_back(name, isArray);
+            continue;
+        }
+        for (std::size_t i = 0; i < full.inputs.size(); ++i)
+            if (std::none_of(arrays.begin(), arrays.end(), [&](const Program::InputArray& x) { return int(i) >= x.first && int(i) < x.first + x.length; }))
+                asked.emplace_back(full.inputs[i], false);
+        for (const Program::InputArray& x : arrays) asked.emplace_back(x.name, true);
+    }
+    for (const auto& [name, isArray] : asked) {
         const std::string slot = name == "in" ? (full.inputs.empty() ? std::string() : full.inputs[0]) : name;
         const std::string uname = slot + "@connected";
         if (std::any_of(full.uniforms.begin(), full.uniforms.end(), [&](const UniformDecl& u) { return u.name == uname; })) continue;
@@ -260,8 +274,10 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     for (const FuncDecl& f : ast.functions) {
         std::string sig = typeName(f.returnType) + " " + std::string(f.name) + "(";
         for (std::size_t i = 0; i < f.params.size(); ++i)
-            sig += (i ? ", " : "") + typeName(f.params[i].type) + " " + std::string(f.params[i].name) +
-                   (f.params[i].arrayLength > 0 ? "[" + std::to_string(f.params[i].arrayLength) + "]" : std::string());
+            sig += (i ? ", " : "") + (f.params[i].input ? std::string("input") : typeName(f.params[i].type)) + " " + std::string(f.params[i].name) +
+                   (f.params[i].arrayLength > 0 ? "[" + std::to_string(f.params[i].arrayLength) + "]"
+                    : f.params[i].inputArray    ? std::string("[]")
+                                                : std::string());
         p->functions.emplace_back(std::string(f.name), sig + ")");
     }
     p->function = lower(ast, full);

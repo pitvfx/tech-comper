@@ -164,6 +164,23 @@ private:
                         p.mode = cur().text == "out" ? FuncDecl::Mode::Out : cur().text == "inout" ? FuncDecl::Mode::InOut : FuncDecl::Mode::In;
                         ++pos_;
                     }
+                    if (at(Tok::Input)) {  // `input src` / `input p[]`
+                        if (p.mode != FuncDecl::Mode::In) error(p.loc, "an input parameter is read-only: it can't be out or inout");
+                        ++pos_;
+                        p.input = true;
+                        p.type = Type::voidType();
+                        if (!at(Tok::Ident)) error(cur().loc, "expected the input parameter's name, found " + found());
+                        p.name = cur().text;
+                        ++pos_;
+                        if (accept(Tok::LBracket)) {
+                            if (!at(Tok::RBracket))
+                                error(cur().loc, "an input array parameter has no length ('input " + std::string(p.name) + "[]'): it takes the length of the array passed, found " + found());
+                            ++pos_;
+                            p.inputArray = true;
+                        }
+                        f.params.push_back(p);
+                        continue;
+                    }
                     if (!at(Tok::Ident)) error(cur().loc, "expected a parameter's type, found " + found());
                     if (cur().text == "void") error(cur().loc, "a parameter can't be void");
                     const auto t = parseTypeName(cur().text);

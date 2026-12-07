@@ -335,6 +335,31 @@ out = vec4(vec3(luma(tap(1, 0).rgb)), 1.0) * (0.5 + 0.5 * sin(a * 6.0 + r * 0.05
   scatter.
 - Calls cost nothing: they are inlined, and reads inside them are analysed like reads anywhere
   else.
+- Input parameters: `input src` takes an input, `input p[]` an input array, so one helper reads
+  whichever input the call passes. Inside, read them like inputs (`src(x + 1, y).rgb`,
+  `p[i](x, y)`, `p.length`, `connected(src)`, `connected(p[i])`). The argument for `input src` is
+  an input, `in`, an element of an input array (`plates[i]`, any index, picked when the call
+  starts), or the caller's own input parameter; `input p[]` takes a whole input array. Each input
+  still gets exactly the region its reads need.
+
+```tcx
+input fg;
+input bg;
+input plates[];
+
+vec4 blur3(input src) {           // a 3x3 box of whichever input is passed
+    vec4 s = vec4(0.0);
+    for (int j = -1; j <= 1; j++)
+        for (int i = -1; i <= 1; i++) s += src(x + i, y + j);
+    return s / 9.0;
+}
+float coverage(input p[]) {       // how many of the array's inputs are connected
+    int n = 0;
+    for (int i = 0; i < p.length; i++) if (connected(p[i])) n++;
+    return float(n);
+}
+out = mix(blur3(bg), blur3(fg), fg(x, y).a) * coverage(plates);
+```
 
 ---
 
