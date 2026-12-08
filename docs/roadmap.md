@@ -256,8 +256,10 @@ The sections below hold everything open, in no fixed order.
   Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
   Done 2026-11-26: a baked 129^3 LUT for heavy display transforms (ACES 1.0 SDR at 960x540:
-  12 -> 3 ms; Exact checkbox). Later: a GPU viewer (OCIO's GPU shaders: exact and fast), a
-  smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error); a per-scene config.
+  12 -> 3 ms; Exact checkbox). Tried 2026-12-08, not kept: the 129^3 lattice as 16-bit codes
+  (12.9 MB instead of 25, the same accuracy): no faster (ACES SDR 960x540 / 1080p 3.2 / 12.3 ->
+  3.3 / 12.9 ms, A/B), so the apply isn't bound by the LUT's size; a smaller lattice won't help
+  either. Later: a GPU viewer (OCIO's GPU shaders: exact and fast); a per-scene config.
   Done 2026-12-08: un-premultiplying before colour conversions of images with alpha (Read's and
   Write's Premultiplied checkbox, off by default: rgb divided by alpha where it isn't 0, converted,
   multiplied back; `premultiplied` in scenes and Python).
