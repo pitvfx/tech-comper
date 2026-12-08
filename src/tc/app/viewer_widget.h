@@ -9,6 +9,7 @@
 #include <QWidget>
 
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <list>
 #include <unordered_map>
@@ -114,7 +115,14 @@ public:
     void setExactDisplay(bool exact);
     bool exactDisplay() const { return exact_; }
     // The display transform in use is the baked LUT.
-    bool displayBaked() const { return ocio_ && !exact_ && baked_.isBaked(); }
+    bool displayBaked() const { return !displayOnGpu() && ocio_ && !exact_ && baked_.isBaked(); }
+    // The display transform runs on the GPU (OCIO's shader; 2026-12-08): an OCIO view that isn't a
+    // no-op, Exact off, OpenGL available (GpuDisplay), and the GPU timed faster than OCIO's exact
+    // CPU processor when the view was chosen. Exact uses OCIO's CPU processor.
+    bool displayOnGpu() const;
+    // How the display transform runs now, for tooltips: "on the GPU (...)", "through the baked
+    // ... LUT", "with OCIO's exact CPU processor".
+    QString displayPath() const;
     // When a baked LUT is used: Auto (the default) times it against the exact processor when a
     // view is chosen and keeps the faster (a Debug build's LUT code is slower than OCIO's
     // optimised library); Always (tests) uses it whenever OCIO's transform isn't a no-op.
@@ -294,6 +302,7 @@ private:
         color::Processor transform;  // the display transform; no-op with the built-in config (in the lut)
         bool ocio = false;           // the lut is gamma only, after `transform`
         std::array<std::uint8_t, 4097> lut{};
+        bool gpu = false;            // `transform` on the GPU (GpuDisplay), the CPU if that fails
     };
     // One render of `want` at `step` and its display image (on the render thread).
     // With `other` (linear difference), B's values at otherFrame are subtracted before the display.
@@ -309,6 +318,11 @@ private:
     void startPrefetch();
     void clearShown();
     QString scriptMessage() const;  // "The script has errors ..." for a broken Expression, else empty
+    // The GPU path (2026-12-08): row(r, R, G, B) writes image row r's scene-linear rgb (exposure
+    // applied), gathered in parallel bands into planes reused per thread, then converted at once
+    // on the GPU. False: the caller converts on the CPU.
+    static bool gpuImage(render::Evaluator& evaluator, int w, int h, const Look& look,
+                         const std::function<void(int r, float* R, float* G, float* B)>& row, QImage& image);
     // view -> a display image with the given settings, in parallel bands.
     static QImage displayImage(render::Evaluator& evaluator, const image::TileView& view,
                                const core::Box2i& sampleBox, int step, const Look& look);
@@ -370,6 +384,9 @@ private:
     color::Processor baked_;      // transform_ as a 3D LUT (OCIO configs)
     static inline LutChoice lutChoice_ = LutChoice::Auto;
     bool exact_ = false;
+    bool gpu_ = false;            // GpuDisplay::instance() was there when this viewer was made
+    bool gpuFaster_ = false;      // the display view is faster on the GPU (see setDisplayView)
+    bool gpuBeatsCpu(const color::Processor& t);
     bool ocio_ = false;           // transform_ is OCIO's (else the built-in sRGB curve, in lut_)
     std::string configId_;
 

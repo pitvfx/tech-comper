@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "tc/app/gpu_display.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/color/color.h"
 #include "tc/graph/graph.h"
@@ -519,17 +520,20 @@ TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmar
         const char* display;
         const char* view;
         bool exact;
+        bool gpuOff = false;  // GpuDisplay turned off: the CPU's LUT or exact processor (A/B)
     };
     std::vector<Case> cases{{"built-in sRGB", tc::color::Config::builtinSrgb(), "sRGB", "Standard", false}};
     if (cg) {
-        cases.push_back({"Un-tone-mapped LUT", cg, "sRGB - Display", "Un-tone-mapped", false});
+        cases.push_back({"Un-tone-mapped", cg, "sRGB - Display", "Un-tone-mapped", false});
         cases.push_back({"Un-tone-mapped exact", cg, "sRGB - Display", "Un-tone-mapped", true});
-        cases.push_back({"ACES 1.0 SDR LUT", cg, "sRGB - Display", "ACES 1.0 - SDR Video", false});
+        cases.push_back({"ACES 1.0 SDR", cg, "sRGB - Display", "ACES 1.0 - SDR Video", false});
         cases.push_back({"ACES 1.0 SDR exact", cg, "sRGB - Display", "ACES 1.0 - SDR Video", true});
+        cases.push_back({"ACES 1.0 SDR, GPU off", cg, "sRGB - Display", "ACES 1.0 - SDR Video", false, true});
     }
     for (const Case& c : cases)
         for (const auto& [w, h] : {std::pair{960, 540}, std::pair{1920, 1080}}) {
             tc::color::Config::setCurrent(c.config);
+            tc::app::GpuDisplay::setEnabled(!c.gpuOff);
             tc::app::ViewerWidget viewer(ev);
             viewer.resize(w, h);
             viewer.setExactDisplay(c.exact);
@@ -548,9 +552,11 @@ TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmar
                 viewer.setExposure(0.01 * (i + 1));
                 ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             }
-            std::printf("display %-20s %4dx%-4d viewer, step %d (%dx%d shown): %6.2f ms   (choosing the view: %.1f ms)\n", c.name, w, h, viewer.step(),
-                        viewer.image().width(), viewer.image().height(), median(ms), bakeMs);
+            const char* path = viewer.displayOnGpu() ? "GPU" : viewer.displayBaked() ? "LUT" : "CPU";
+            std::printf("display %-20s %s %4dx%-4d viewer, step %d (%dx%d shown): %6.2f ms   (choosing the view: %.1f ms)\n", c.name, path, w, h,
+                        viewer.step(), viewer.image().width(), viewer.image().height(), median(ms), bakeMs);
         }
+    tc::app::GpuDisplay::setEnabled(true);
     tc::color::Config::setCurrent(tc::color::Config::builtinSrgb());
 }
 #endif

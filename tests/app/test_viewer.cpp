@@ -514,9 +514,12 @@ TEST_CASE("Viewer with OCIO's built-in config: Display and View menus, pixels fr
             if (std::abs(a[k] - b[k]) > steps) return false;
         return true;
     };
-    // By default the baked LUT: close to the exact result (this colour: a few steps at most).
-    CHECK(v.displayBaked());
-    CHECK(near(shownRgb(), expected("ACES 1.0 - SDR Video"), 3));
+    // By default the GPU (OCIO's shader: within a step) when there is one and it is faster, else
+    // the baked LUT: close to the exact result (this colour: a few steps at most).
+    CHECK((v.displayOnGpu() || v.displayBaked()));
+    CHECK(near(shownRgb(), expected("ACES 1.0 - SDR Video"), v.displayOnGpu() ? 1 : 3));
+    // The Exact checkbox's tooltip says which.
+    CHECK(panel.findChild<QCheckBox*>("exact")->toolTip().contains(v.displayOnGpu() ? "on the GPU" : "baked"));
     // Exact: OCIO's processor.
     auto* exact = panel.findChild<QCheckBox*>("exact");
     REQUIRE(exact);
@@ -524,6 +527,8 @@ TEST_CASE("Viewer with OCIO's built-in config: Display and View menus, pixels fr
     exact->setChecked(true);
     CHECK(v.exactDisplay());
     CHECK_FALSE(v.displayBaked());
+    CHECK_FALSE(v.displayOnGpu());
+    CHECK(exact->toolTip().contains("OCIO's exact CPU processor"));
     const auto aces = shownRgb();
     CHECK(near(aces, expected("ACES 1.0 - SDR Video")));
     // Another view: re-displayed from the same pixels (no render), different values.

@@ -5,6 +5,7 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 add_library(tc_app_ui STATIC
   curve_editor.cpp
   edge_item.cpp
+  gpu_display.cpp
   history_panel.cpp
   knobs_widget.cpp
   main_window.cpp
