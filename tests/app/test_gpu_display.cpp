@@ -121,7 +121,9 @@ TEST_CASE("Viewer's OpenGL canvas: a shown viewer paints through OpenGL, the sam
         v.setView(zoom, QPointF(80, 45));
         QCoreApplication::processEvents();
         REQUIRE(v.waitForRender());
+        const int drawsBefore = v.textureDraws();
         const QImage gl = v.canvasGrab().convertToFormat(QImage::Format_RGB32);
+        CHECK(v.textureDraws() > drawsBefore);  // the render job's texture, not an upload here
         const QImage raster = v.grab().toImage().convertToFormat(QImage::Format_RGB32);
         REQUIRE(gl.size() == raster.size());
         // Pixel for pixel, but for the dashed RoD outline and the edges of magnified blocks
@@ -132,6 +134,29 @@ TEST_CASE("Viewer's OpenGL canvas: a shown viewer paints through OpenGL, the sam
         const double share = double(same) / (gl.width() * gl.height());
         INFO("same " << share * 100 << "%");
         std::printf("canvas vs raster, zoom %.1f: %.2f%% of pixels the same\n", zoom, share * 100);
+        CHECK(share > 0.97);
+    }
+    // Compare modes: B drawn from its own job's texture, clipped by the wipe; Difference draws
+    // the images with Qt (its composition mode).
+    auto& b = g.create<tc::nodes::Expression>();
+    b.setFormat(tc::core::Box2i{0, 0, 160, 90});
+    REQUIRE(b.setSource("out = vec4(0.2, float(x % 4) / 4.0, 0.7, 1.0);").empty());
+    v.setView(2.0, QPointF(80, 45));
+    v.setCompareNode(&b);
+    using Compare = tc::app::ViewerWidget::Compare;
+    for (Compare mode : {Compare::Wipe, Compare::WipeHorizontal, Compare::SideBySide, Compare::Difference}) {
+        INFO("compare mode " << int(mode));
+        v.setCompare(mode);
+        QCoreApplication::processEvents();
+        REQUIRE(v.waitForRender());
+        REQUIRE(v.compareViewer()->waitForRender());
+        const QImage gl = v.canvasGrab().convertToFormat(QImage::Format_RGB32);
+        const QImage raster = v.grab().toImage().convertToFormat(QImage::Format_RGB32);
+        int same = 0;
+        for (int y = 0; y < gl.height(); ++y)
+            for (int x = 0; x < gl.width(); ++x) same += gl.pixel(x, y) == raster.pixel(x, y);
+        const double share = double(same) / (gl.width() * gl.height());
+        std::printf("canvas vs raster, compare mode %d: %.2f%% of pixels the same\n", int(mode), share * 100);
         CHECK(share > 0.97);
     }
 }

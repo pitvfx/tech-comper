@@ -268,8 +268,11 @@ The sections below hold everything open, in no fixed order.
   own context, painting the same scene with a QPainter on OpenGL): repaints of a shown image
   (pans, zooms, wipe/ROI drags, path edits) 1080p 5.5 -> 0.6 ms on the UI thread. The display
   images stay read back (the display cache and prefetch keep CPU images); a new 1080p image costs
-  about what it did (~3-4 ms, its texture upload). Later there: that upload off the UI thread (or
-  the GPU display's texture shown directly for interactive frames); a per-scene config.
+  about what it did (~3-4 ms, its texture upload). Done 2026-12-08: that upload off the UI thread
+  (the render job uploads its display image as a texture through the GPU display's shared
+  context, 1080p ~2 ms there; the canvas draws it natively): a new 1080p image 4.8 -> 1.1 ms on
+  the UI thread. Later there: the GPU display's texture shown directly (no read back) for
+  interactive frames; a per-scene config.
   Done 2026-12-08: un-premultiplying before colour conversions of images with alpha (Read's and
   Write's Premultiplied checkbox, off by default: rgb divided by alpha where it isn't 0, converted,
   multiplied back; `premultiplied` in scenes and Python).

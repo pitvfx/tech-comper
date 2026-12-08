@@ -12,6 +12,14 @@
 
 namespace tc::app {
 
+// A texture made by GpuDisplay::upload, in the OpenGL contexts' share group (the viewer's canvas
+// draws it). Deleted on the GPU thread when the last reference goes.
+struct GpuTexture {
+    unsigned id = 0;  // GLuint
+    int width = 0, height = 0;
+};
+using GpuTextureRef = std::shared_ptr<const GpuTexture>;
+
 // The viewer's display transform on the GPU (2026-12-08): OCIO's shader for the transform, then
 // gamma and 8 bits through the viewer's 4097-entry lut, on an OpenGL context owned by a thread of
 // its own (callers on any thread block until their image is back; the GPU is one, so conversions
@@ -23,6 +31,10 @@ namespace tc::app {
 // baked LUT, within an 8-bit step of the CPU's values (0.04% of values one step off).
 class GpuDisplay {
 public:
+    // Before the QApplication exists (main): every OpenGL context shares textures
+    // (Qt::AA_ShareOpenGLContexts) and uses OpenGL 4.1 core without waiting for vsync.
+    static void prepareApplication();
+
     // The one instance; the first call must come from the GUI thread (it makes the offscreen
     // surface). Null when OpenGL can't be used. The first call on another thread returns null.
     static GpuDisplay* instance();
@@ -48,6 +60,10 @@ public:
     using Fill = std::function<void(float* R, float* G, float* B)>;
     bool convert(const color::Processor& transform, int w, int h, const Fill& fill, const std::array<std::uint8_t, 4097>& lut,
                  QImage& image, const ParallelFor& parallel = {});
+    // image (RGB32) as a texture of the share group, uploaded on the GPU thread (the caller waits:
+    // render jobs call it, so the UI thread doesn't upload: ~2.4 ms for 1080p). Null when there
+    // is no share group (prepareApplication wasn't called) or OpenGL failed.
+    GpuTextureRef upload(const QImage& image);
     // "AMD RENOIR ..., OpenGL 4.6", for the viewer's tooltip and tests.
     QString renderer() const;
     QString lastError() const;

@@ -3,10 +3,13 @@
 
 #include <QApplication>
 
+#include "tc/app/gpu_display.h"
+
 #include "tc/color/color.h"
 
 int main(int argc, char** argv) {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
+    tc::app::GpuDisplay::prepareApplication();  // shared OpenGL contexts, before the application
     QApplication app(argc, argv);
     // Settings of their own: tests never read or write the user's (Script Editor text, ...).
     QApplication::setOrganizationName("tech-comper-tests");

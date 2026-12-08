@@ -93,6 +93,7 @@ struct GpuDisplay::Impl {
     std::deque<std::function<void()>> jobs;
     bool quit = false;
     std::promise<bool> ready;
+    bool shared = false;  // in the global share group: upload() works
 
     // GL objects (worker thread only).
     GLuint vao = 0, fbo = 0, target = 0, planes[3] = {0, 0, 0}, lutTex = 0, pbo = 0, upbo = 0;
@@ -110,6 +111,10 @@ struct GpuDisplay::Impl {
     void loop() {
         context = std::make_unique<QOpenGLContext>();
         context->setFormat(surface.format());
+        if (QOpenGLContext* share = QOpenGLContext::globalShareContext()) {
+            context->setShareContext(share);
+            shared = true;
+        }
         bool ok = context->create() && context->makeCurrent(&surface);
         if (ok) {
             gl = context->extraFunctions();
@@ -420,6 +425,57 @@ GpuDisplay::~GpuDisplay() {
         impl_->wake.notify_one();
         impl_->worker->wait();
     }
+}
+
+void GpuDisplay::prepareApplication() {
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+    QSurfaceFormat f = QSurfaceFormat::defaultFormat();
+    f.setRenderableType(QSurfaceFormat::OpenGL);
+    f.setVersion(4, 1);
+    f.setProfile(QSurfaceFormat::CoreProfile);
+    f.setSwapInterval(0);
+    QSurfaceFormat::setDefaultFormat(f);
+}
+
+GpuTextureRef GpuDisplay::upload(const QImage& image) {
+    if (!impl_->shared || image.isNull() || image.format() != QImage::Format_RGB32) return nullptr;
+    const unsigned id = impl_->run([&]() -> unsigned {
+        QOpenGLExtraFunctions* gl = impl_->gl;
+        if (image.width() > impl_->maxSize || image.height() > impl_->maxSize) return 0;
+        GLuint tex = 0;
+        gl->glGenTextures(1, &tex);
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, tex);
+        Impl::params(gl);
+        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, GLint(image.bytesPerLine() / 4));
+        // QImage RGB32 is B G R A in memory.
+        gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width(), image.height(), 0, GL_BGRA, GL_UNSIGNED_BYTE, image.constBits());
+        gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        gl->glFinish();  // complete before another context draws it
+        if (gl->glGetError() != GL_NO_ERROR) {
+            gl->glDeleteTextures(1, &tex);
+            return 0;
+        }
+        return tex;
+    });
+    if (!id) return nullptr;
+    Impl* impl = impl_.get();
+    return GpuTextureRef(new GpuTexture{id, image.width(), image.height()}, [impl](const GpuTexture* t) {
+        // On the GPU thread, without waiting; the instance lives until the application goes,
+        // after the viewers (and their textures).
+        const GLuint tid = t->id;
+        delete t;
+        std::lock_guard lock(gInstanceMutex);
+        if (gInstance && gInstance->impl_.get() == impl) {
+            {
+                std::lock_guard q(impl->mutex);
+                impl->jobs.emplace_back([impl, tid] { impl->gl->glDeleteTextures(1, &tid); });
+            }
+            impl->wake.notify_one();
+        }
+    });
 }
 
 void GpuDisplay::setEnabled(bool on) { gEnabled = on; }

@@ -17,6 +17,7 @@
 #include <optional>
 #include <vector>
 
+#include "tc/app/gpu_display.h"
 #include "tc/color/color.h"
 #include "tc/core/box.h"
 #include "tc/core/hash.h"
@@ -142,6 +143,8 @@ public:
     // Repaints at once (the canvas or the widget): benchmarks.
     void repaintNow();
     int canvasPaints() const { return canvasPaints_; }  // canvas renders (tests, benchmarks)
+    double canvasMs() const { return canvasMs_; }        // the last canvas render's time on the UI thread
+    int textureDraws() const { return textureDraws_; }   // images drawn from the jobs' textures (tests)
     QImage canvasGrab();  // the canvas's scene painted by OpenGL (tests); null without a canvas
 
     // Renders (the node, frame, channel or display changed): starts a background render, or shows
@@ -301,6 +304,7 @@ private:
         int step = 1;
         QStringList channels;
         QImage image;
+        GpuTextureRef texture;  // image as a texture (the canvas draws it), if uploaded
         QString channel;  // the display settings the image was made with
         double exposure = 0.0, gamma = 1.0;
         QString display, displayView;
@@ -374,7 +378,12 @@ private:
     ViewerCanvas* canvasWindow_ = nullptr;  // the canvas window, owned by canvas_
     friend class ViewerCanvas;
     int canvasPaints_ = 0;
-    static inline bool glCanvas_ = true;  // w's image as w maps it, clipped to its RoD
+    double canvasMs_ = 0.0;
+    int textureDraws_ = 0;
+    ViewerCanvas* drawingCanvas_ = nullptr;  // set while the canvas paints (drawLayer's textures)
+    static inline bool glCanvas_ = true;
+    // image as a texture for the canvas (render jobs: off the UI thread); null without OpenGL.
+    static GpuTextureRef uploadTexture(const QImage& image);  // w's image as w maps it, clipped to its RoD
     core::Box2i boxFromWidget(QPointF a, QPointF b) const;     // image pixels under a widget rectangle
 
     std::unique_ptr<ViewerWidget> b_;
@@ -458,12 +467,14 @@ private:
         core::Box2i shown, sampleBox;
         int step = 1;
         std::list<core::Hash>::iterator lru;
+        GpuTextureRef texture;
     };
     std::unordered_map<core::Hash, CacheEntry> cache_;
     std::list<core::Hash> lru_;  // most recent first
     std::size_t cacheBytes_ = 0;
     QStringList channels_;
     QImage image_;
+    GpuTextureRef texture_;  // image_ on the GPU (null: the canvas uploads image_ itself)
     QString message_;
     double renderMs_ = 0.0;
 
