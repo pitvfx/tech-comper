@@ -212,16 +212,15 @@ The sections below hold everything open, in no fixed order.
   to a full record looked up only when needed): 2K translate bilinear, 12 threads, 1.16 -> 1.06 s
   over five interleaved rounds.
 - Done 2026-12-08 (the user's choice): an SPMD vector body for math-heavy gathers (8 lanes, one
-  x chunk per iteration, uniform values scalar; branches run vector while all lanes agree, a
-  chunk whose lanes split reruns in the scalar body; row ends masked). A cost model picks it
-  (noise, fbm, worley, curl, divisions, matrix work vs reads, libm calls and lane-by-lane ops);
-  `TC_SPMD=off|always`, `jitSetSpmd`. Bits unchanged (libm per lane). 1080p, 1 / 12 threads:
-  fbm(vec3, 5) 338 -> 108 / 68 -> 21.5 ms, noise(vec3) 58 -> 18 / 11.7 -> 3.8, curl 745 -> 177
-  / 185 -> 38, worley 87 -> 25 / 18 -> 4.9, fbm in a branch 108 -> 43 / 22.6 -> 9.1; reads,
-  grades, sin/cos and random stay scalar (no gain). Next, if wanted: vector reads (windows,
-  filter weights), local arrays in the vector body, a masked path for loops whose trip count
-  varies per lane (now scalar), own vectorised sin/cos/exp (would change last bits: the user's
-  call; 8-wide sin 0.86 ns vs libm sinf 3.0 ns).
+  x chunk per iteration, uniform values scalar; row ends masked); kernels with varying branches
+  run a masked body (blocks linearised under lane masks, skipped when no lane reaches them,
+  loops while any lane goes round, values used after a divergent loop captured per lane). A cost
+  model picks it; `TC_SPMD=off|always`, `jitSetSpmd`. Bits unchanged (libm per lane). 1080p,
+  1 / 12 threads: fbm(vec3, 5) 318 -> 102 / 61 -> 19 ms, curl 711 -> 167 / 169 -> 35, worley
+  84 -> 25 / 17 -> 4.6, mandelbrot 134 -> 39 / 18 -> 6.5, sphere tracing 711 -> 220 / 118 -> 43,
+  early returns 223 -> 83 / 46 -> 17; reads, grades, paths and colour calls stay scalar. Next:
+  local arrays in the vector body, vector reads (windows, filter weights), own vectorised
+  sin/cos/exp (would change last bits: the user's call; 8-wide sin 0.86 ns vs libm sinf 3.0 ns).
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version

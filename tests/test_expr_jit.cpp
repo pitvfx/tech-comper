@@ -144,6 +144,25 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
         // reads (per lane), exact and filtered, and calls
         "input A; vec4 a = A(x + 1, y - 2); vec4 f = A(float(x) * 0.7 + 0.25, float(y) * 1.3, cubic);\n"
         "return vec4(a.r + f.g, atan2(f.b, a.g + 1.0), tan(a.r * 0.1), pow(abs(f.r) + 1.0, 1.5));",
+        // the masked body: a uniform counter used after a varying break, a phi after the loop
+        "input A; int i = 0; float z = 0.0;\n"
+        "for (; i < 20; ++i) { z = z * 0.9 + float(x % 7) * 0.3; if (z > float(y % 9)) break; }\n"
+        "float w = i < 20 ? z : -1.0; return vec4(float(i), z, w, 1.0);",
+        // nested loops: the inner one's result used in the outer, varying breaks in both, a return in the inner
+        "input A; float acc = 0.0; int n = 0;\n"
+        "for (int j = 0; j < 6; ++j) { float s = 0.0;\n"
+        "  for (int k = 0; k < (x + j) % 5; ++k) { s += float(k * j) * 0.25; if (s > float(y)) break; if (x * j == 77) return vec4(9.0); }\n"
+        "  acc += s; ++n; if (acc > float(x % 13)) break; }\n"
+        "return vec4(acc, float(n), 0.0, 1.0);",
+        // while with a varying continue (back edges from two places), different steps
+        "input A; int i = 0; float s = 0.0;\n"
+        "while (i < 30) { if ((i + x) % 3 == 0) { i += 2; s += 1.0; continue; } i += 1; s += sin(float(i)); if (s > float(y % 6)) break; }\n"
+        "return vec4(s, float(i), 0.0, 1.0);",
+        // a uniform loop inside a varying branch, a varying loop after it; reads in the loop
+        "input A; vec4 c = vec4(0.0);\n"
+        "if (x % 3 != 1) { for (int k = 0; k < 4; ++k) c += A(x + k, y) * 0.25; } else { c = vec4(noise(vec2(float(x), float(y)) * 0.2)); }\n"
+        "int t = 0; while (c.r < 2.0 && t < 12) { c.r += 0.3 + float(x % 4) * 0.1; ++t; }\n"
+        "out = c; out.a = float(t);",
     };
     tc::graph::Graph g;
     auto& src = g.create<tc::nodes::Expression>();
