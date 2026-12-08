@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -35,7 +36,25 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
                                       "if (length(fract(p * 0.25) - 0.5) < 0.3) out = vec4(fbm(vec3(p, 0.5), 5)); else out = vec4(0.1);"},
         {"sin/cos pattern", "param float k = 1.0; float a = float(x) * 0.01 * k; float b = float(y) * 0.013;\n"
                             "out = vec4(sin(a) * cos(b) + sin(a * 2.1 + b) * 0.5 + cos(a - b * 3.0) * sin(b * 1.7));"},
+        // Loops whose trip count varies per pixel (lanes leave at different iterations).
+        {"mandelbrot (64 iterations)", "param float k = 1.0; vec2 c = vec2(float(x) / 1920.0 * 3.0 - 2.2, float(y) / 1080.0 * 2.0 - 1.0) * k;\n"
+                                       "vec2 z = vec2(0.0); int i = 0;\n"
+                                       "for (; i < 64; ++i) { if (dot(z, z) > 4.0) break; z = vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c; }\n"
+                                       "out = vec4(float(i) / 64.0);"},
+        {"sphere tracing (noise SDF)", "param float k = 1.0; vec3 ro = vec3(0.0, 0.0, -3.0);\n"
+                                       "vec3 rd = normalize(vec3((float(x) - 960.0) / 1080.0, (float(y) - 540.0) / 1080.0, 1.0));\n"
+                                       "float t = 0.0; float hit = 0.0;\n"
+                                       "for (int i = 0; i < 48; ++i) { vec3 p = ro + rd * t;\n"
+                                       "  float d = length(p) - 1.0 + 0.15 * noise(p * 3.0 * k);\n"
+                                       "  if (d < 0.001) { hit = 1.0; break; } t += d; if (t > 8.0) break; }\n"
+                                       "out = vec4(hit * exp(-t * 0.3));"},
+        {"early returns", "param float k = 1.0; vec2 p = vec2(float(x), float(y)) * 0.004 * k;\n"
+                          "float n = noise(p * 2.0); if (n < -0.2) return vec4(0.0);\n"
+                          "float m = noise(vec3(p, n) * 4.0); if (m > 0.3) return vec4(m);\n"
+                          "out = vec4(fbm(vec3(p, m), 4));"},
     };
+    const char* modeEnv = std::getenv("TC_SPMD_BENCH");  // "always": the SPMD column forces the vector body
+    const tc::expr::SpmdMode onMode = modeEnv && std::string(modeEnv) == "always" ? tc::expr::SpmdMode::Always : tc::expr::SpmdMode::Auto;
     double v = 1.0;
     for (int threads : {0, 1}) {
         tc::render::TileCache cache(std::size_t{2} << 30);
@@ -49,7 +68,7 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
             double ms[2] = {0, 0}, compile[2] = {0, 0};
             tc::nodes::Expression* nodes[2];
             for (int on : {0, 1}) {
-                tc::expr::jitSetSpmd(on ? tc::expr::SpmdMode::Auto : tc::expr::SpmdMode::Off);
+                tc::expr::jitSetSpmd(on ? onMode : tc::expr::SpmdMode::Off);
                 auto& e = g.create<tc::nodes::Expression>();
                 e.setFormat(hd);
                 REQUIRE(e.setSource(c.script).empty());

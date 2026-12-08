@@ -359,16 +359,13 @@ public:
     // and branches in loops are uniform (a varying exit or branch in a loop makes lanes disagree
     // in nearly every chunk, which then runs twice). Weights are rough scalar costs per pixel;
     // work in loops counts 4 times per level.
-    bool spmdEligible() const {
+    bool spmdEligible() {
         if (windowsOnly_ || !f_.hoisted.empty() || f_.outputs.empty()) return false;
         const std::size_t nb = f_.blocks.size();
+        findLoops();
         std::vector<int> depth(nb, 0);
-        for (std::size_t bi = 0; bi < nb; ++bi) {
-            const ir::Inst& t = f_[f_.blocks[bi].insts.back()];
-            for (ir::BlockId to : t.target)
-                if (to != ir::kNone && to <= bi)  // a back edge (blocks are in RPO): a loop [to, bi]
-                    for (std::size_t k = to; k <= bi; ++k) ++depth[k];
-        }
+        for (const MLoop& l : mloops_)
+            for (std::size_t bi = 0; bi < nb; ++bi) depth[bi] += l.body[bi] ? 1 : 0;
         double gain = 0.0, cost = 0.0;
         for (std::size_t bi = 0; bi < nb; ++bi) {
             const double weight = std::pow(4.0, std::min(depth[bi], 3));
@@ -376,14 +373,13 @@ public:
                 const ir::Inst& I = f_[v];
                 if (I.op == Op::Splat || I.op == Op::Load || I.op == Op::Store) return false;
                 if (I.uniform) continue;
-                if (I.op == Op::CondBr && depth[bi] > 0 && spmdMode_ != SpmdMode::Always) return false;
                 const double n = I.type.components();
                 switch (I.op) {
                 case Op::Phi: case Op::Br: case Op::CondBr: case Op::Ret: case Op::Construct: case Op::Extract:
                 case Op::Insert: case Op::Builtin: break;
                 case Op::Sample: {
                     const ir::SampleRef& ref = f_.samples[std::size_t(I.imm)];
-                    cost += weight * (ref.filter == Filter::None ? 8.0 + 2.0 * n : 40.0 + 8.0 * n);
+                    cost += weight * (ref.filter == Filter::None ? 12.0 + 3.0 * n : 48.0 + 10.0 * n);
                     break;
                 }
                 case Op::Uniform: cost += weight * 4.0 * n; break;
@@ -409,7 +405,7 @@ public:
                 }
             }
         }
-        return spmdMode_ == SpmdMode::Always || (gain >= 40.0 && gain >= 2.0 * cost);
+        return spmdMode_ == SpmdMode::Always || (gain >= 12.0 && gain >= 2.0 * cost);
     }
     bool vectorizable(const ir::Inst& I) const {
         switch (I.op) {
@@ -451,23 +447,407 @@ public:
         for (auto& [o, c] : saved) vals_[o] = std::move(c);
         return out;
     }
+    // ---- the masked vector body (2026-12-08) ---------------------------------------------------
+    // Kernels with varying branches run linearised: every block runs in a loop-contiguous
+    // topological order under a mask of the lanes that reach it (blocks no lane reaches are
+    // skipped), loops repeat while any lane goes round, phis are selects by the edges' masks, and
+    // each output is selected into place at the lane's return. Values crossing blocks live in
+    // stack slots (SROA makes them SSA again), so a skipped block leaves defined values. Lanes a
+    // block doesn't run compute garbage from defined values (no trap: int division is guarded,
+    // reads clamp), never stored. A loop whose lanes may leave at different iterations (a varying
+    // branch inside) keeps each value used after it as it was at each lane's exit (captured at the
+    // end of every iteration under the mask of lanes that left in it).
+    struct MLoop {
+        ir::BlockId header = 0;
+        std::vector<bool> body;
+        int parent = -1;
+        bool capture = false;
+        std::vector<ir::ValueId> liveOuts;  // defined in it, used after it (capture only)
+    };
+    struct MItem {
+        bool loop = false;
+        int id = 0;  // block or loop
+        std::vector<MItem> items;
+    };
+    std::vector<MLoop> mloops_;
+    std::vector<int> loopOf_;                       // innermost loop per block (-1: none)
+    std::vector<bool> inV_, crossUsed_, prologue_;  // vector values; used in another block; in the prologue
+    std::vector<Comps> defSlot_, phiSlot_;          // per value: its slots (crossUsed), phis' incoming
+    std::vector<llvm::Value*> maskSlot_;            // per block: the lanes that reach it (accumulated)
+    std::vector<llvm::Value*> exitIter_;            // per loop: the lanes leaving it this iteration
+    std::vector<std::map<ir::ValueId, Comps>> lo_;  // per loop: captured live-outs
+    Comps outSlot_;
+    llvm::Type* maskTy_ = nullptr;
+    std::vector<std::pair<llvm::Value*, llvm::Type*>> slotInit_;
+
+    bool loopHas(int L, ir::BlockId bk) const { return mloops_[std::size_t(L)].body[bk]; }
+    // The loop whose capture a use in block `use` of a value defined in block `def` reads: the
+    // outermost capturing loop holding def but not use (-1: the value's own slot).
+    int captureFor(ir::BlockId def, ir::BlockId use) const {
+        int best = -1;
+        for (int L = loopOf_[def]; L >= 0; L = mloops_[std::size_t(L)].parent)
+            if (mloops_[std::size_t(L)].capture && !loopHas(L, use)) best = L;
+        return best;
+    }
+
+    // Natural loops (merged by header), their nesting, each block's innermost loop.
+    void findLoops() {
+        const std::size_t nb = f_.blocks.size();
+        mloops_.clear();
+        for (ir::BlockId p = 0; p < nb; ++p) {
+            const ir::Inst& t = f_[f_.blocks[p].insts.back()];
+            for (ir::BlockId h : t.target) {
+                if (h == ir::kNone || h > p) continue;  // back edges: to a block at or before (RPO)
+                auto it = std::find_if(mloops_.begin(), mloops_.end(), [&](const MLoop& l) { return l.header == h; });
+                if (it == mloops_.end()) {
+                    mloops_.push_back({h, std::vector<bool>(nb, false), -1, false, {}});
+                    it = mloops_.end() - 1;
+                    it->body[h] = true;
+                }
+                std::vector<ir::BlockId> stack;
+                if (!it->body[p]) {
+                    it->body[p] = true;
+                    stack.push_back(p);
+                }
+                while (!stack.empty()) {
+                    const ir::BlockId x = stack.back();
+                    stack.pop_back();
+                    for (ir::BlockId q : f_.blocks[x].preds)
+                        if (!it->body[q]) {
+                            it->body[q] = true;
+                            stack.push_back(q);
+                        }
+                }
+            }
+        }
+        auto size = [&](const MLoop& l) { return std::count(l.body.begin(), l.body.end(), true); };
+        for (std::size_t a = 0; a < mloops_.size(); ++a) {
+            int best = -1;
+            for (std::size_t c = 0; c < mloops_.size(); ++c)
+                if (c != a && mloops_[c].body[mloops_[a].header] && (best < 0 || size(mloops_[c]) < size(mloops_[std::size_t(best)])))
+                    best = int(c);
+            mloops_[a].parent = best;
+        }
+        loopOf_.assign(nb, -1);
+        for (ir::BlockId bk = 0; bk < nb; ++bk)
+            for (std::size_t l = 0; l < mloops_.size(); ++l)
+                if (mloops_[l].body[bk] && (loopOf_[bk] < 0 || size(mloops_[l]) < size(mloops_[std::size_t(loopOf_[bk])]))) loopOf_[bk] = int(l);
+    }
+
+    void analyseMasked() {
+        const std::size_t nb = f_.blocks.size();
+        findLoops();
+        for (MLoop& l : mloops_)
+            for (ir::BlockId bk = 0; bk < nb; ++bk) {
+                const ir::Inst& t = f_[f_.blocks[bk].insts.back()];
+                if (l.body[bk] && t.op == Op::CondBr && !t.uniform) l.capture = true;
+            }
+
+        // Uses: (value, the block it is used in; a phi's incoming is used at the end of its pred).
+        auto forUses = [&](auto&& fn) {
+            for (ir::BlockId bk = 0; bk < nb; ++bk)
+                for (ir::ValueId u : f_.blocks[bk].insts) {
+                    const ir::Inst& I = f_[u];
+                    for (std::size_t i = 0; i < I.operands.size(); ++i)
+                        fn(u, I.operands[i], I.op == Op::Phi ? f_.blocks[bk].preds[i] : bk);
+                }
+        };
+        crossUsed_.assign(f_.insts.size(), false);
+        forUses([&](ir::ValueId, ir::ValueId o, ir::BlockId use) {
+            if (!prologue_[o] && f_[o].block != use) crossUsed_[o] = true;
+        });
+        for (std::size_t l = 0; l < mloops_.size(); ++l) {
+            if (!mloops_[l].capture) continue;
+            std::vector<bool> seen(f_.insts.size(), false);
+            forUses([&](ir::ValueId, ir::ValueId o, ir::BlockId use) {
+                if (!prologue_[o] && !seen[o] && mloops_[l].body[f_[o].block] && !mloops_[l].body[use]) {
+                    seen[o] = true;
+                    mloops_[l].liveOuts.push_back(o);
+                }
+            });
+        }
+        // Vector values: the varying ones; header phis whose back edges bring different values in
+        // a loop with a varying branch (lanes may come round different ways); then everything
+        // using a vector or a capture.
+        inV_.assign(f_.insts.size(), false);
+        for (ir::ValueId v = 0; v < f_.insts.size(); ++v) {
+            const ir::Inst& I = f_[v];
+            if (prologue_[v] || ir::isTerminator(I.op)) continue;
+            inV_[v] = !I.uniform;
+            if (I.op == Op::Phi)  // values from a loop whose lanes leave at different iterations
+                for (ir::BlockId p : f_.blocks[I.block].preds)
+                    for (int L = loopOf_[p]; L >= 0; L = mloops_[std::size_t(L)].parent)
+                        if (mloops_[std::size_t(L)].capture && !loopHas(L, I.block)) inV_[v] = true;
+            const int L = loopOf_[I.block];
+            if (I.op == Op::Phi && L >= 0 && mloops_[std::size_t(L)].header == I.block && mloops_[std::size_t(L)].capture) {
+                const auto& preds = f_.blocks[I.block].preds;
+                ir::ValueId back = ir::kNone;
+                for (std::size_t i = 0; i < preds.size(); ++i)
+                    if (loopHas(L, preds[i])) {
+                        if (back != ir::kNone && back != I.operands[i]) inV_[v] = true;
+                        back = I.operands[i];
+                    }
+            }
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            forUses([&](ir::ValueId u, ir::ValueId o, ir::BlockId use) {
+                if (inV_[u] || prologue_[u] || ir::isTerminator(f_[u].op) || prologue_[o]) return;
+                if (inV_[o] || captureFor(f_[o].block, use) >= 0) {
+                    inV_[u] = true;
+                    changed = true;
+                }
+            });
+        }
+    }
+
+    // Blocks in RPO with each loop's blocks together at its header's place (a topological order
+    // of the graph without back edges, every loop contiguous).
+    void placeItems(int L, std::vector<MItem>& out, std::vector<bool>& placed) {
+        for (ir::BlockId bk = 0; bk < f_.blocks.size(); ++bk) {
+            if (placed[bk] || (L >= 0 && !loopHas(L, bk))) continue;
+            int child = loopOf_[bk];  // the loop directly inside L that holds bk, if any
+            if (child == L)
+                child = -1;
+            else
+                while (child >= 0 && mloops_[std::size_t(child)].parent != L) child = mloops_[std::size_t(child)].parent;
+            if (child >= 0) {
+                MItem it{true, child, {}};
+                placeItems(child, it.items, placed);
+                out.push_back(std::move(it));
+            } else {
+                placed[bk] = true;
+                out.push_back({false, int(bk), {}});
+            }
+        }
+    }
+
+    llvm::Value* slot(llvm::Type* ty, const char* name) {
+        llvm::IRBuilder<> eb(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+        llvm::AllocaInst* a = eb.CreateAlloca(ty, nullptr, name);
+        slotInit_.emplace_back(a, ty);
+        return a;
+    }
+    Comps slots(ir::ValueId v, bool vec, const char* name) {
+        Comps r;
+        for (int c = 0; c < f_[v].type.components(); ++c) {
+            lanes_ = vec ? kLanes : 0;
+            llvm::Type* t = scalarType(f_[v].type.scalar);
+            lanes_ = 0;
+            r.push_back(slot(t, name));
+        }
+        return r;
+    }
+    llvm::Value* loadSlot(llvm::Value* s) { return b.CreateLoad(llvm::cast<llvm::AllocaInst>(s)->getAllocatedType(), s); }
+    void storeSlot(llvm::Value* v, llvm::Value* s) {
+        if (llvm::cast<llvm::AllocaInst>(s)->getAllocatedType()->isVectorTy() && !v->getType()->isVectorTy()) v = b.CreateVectorSplat(kLanes, v);
+        b.CreateStore(v, s);
+    }
+    Comps loadSlots(const Comps& s) {
+        Comps r;
+        for (llvm::Value* x : s) r.push_back(loadSlot(x));
+        return r;
+    }
+    // Operand o as seen from block `use`.
+    Comps view(ir::ValueId o, ir::BlockId use) {
+        if (prologue_[o]) return vals_[o];
+        const int L = captureFor(f_[o].block, use);
+        return loadSlots(L >= 0 ? lo_[std::size_t(L)].at(o) : defSlot_[o]);
+    }
+    llvm::Value* splatMask(llvm::Value* m) { return m->getType()->isVectorTy() ? m : b.CreateVectorSplat(kLanes, m); }
+
+    void emitMasked(llvm::BasicBlock* vLatch) {
+        const std::size_t nb = f_.blocks.size();
+        maskTy_ = llvm::FixedVectorType::get(i1, kLanes);
+        slotInit_.clear();
+        defSlot_.assign(f_.insts.size(), {});
+        phiSlot_.assign(f_.insts.size(), {});
+        for (ir::ValueId v = 0; v < f_.insts.size(); ++v) {
+            if (prologue_[v] || ir::isTerminator(f_[v].op)) continue;
+            if (crossUsed_[v]) defSlot_[v] = slots(v, inV_[v], "val");
+            if (f_[v].op == Op::Phi) phiSlot_[v] = slots(v, inV_[v], "phi");
+        }
+        maskSlot_.assign(nb, nullptr);
+        for (std::size_t bk = 0; bk < nb; ++bk) maskSlot_[bk] = slot(maskTy_, "mask");
+        exitIter_.assign(mloops_.size(), nullptr);
+        lo_.assign(mloops_.size(), {});
+        for (std::size_t l = 0; l < mloops_.size(); ++l) {
+            if (!mloops_[l].capture) continue;
+            exitIter_[l] = slot(maskTy_, "exits");
+            for (ir::ValueId v : mloops_[l].liveOuts) lo_[l][v] = slots(v, true, "live");
+        }
+        outSlot_.clear();
+        for (std::size_t k = 0; k < f_.outputs.size(); ++k) outSlot_.push_back(slot(llvm::FixedVectorType::get(f32, kLanes), "out"));
+        // Every slot starts at zero in each chunk (no undefined lanes); the entry block's mask all lanes.
+        for (const auto& [s, ty] : slotInit_) b.CreateStore(llvm::Constant::getNullValue(ty), s);
+        b.CreateStore(llvm::Constant::getAllOnesValue(maskTy_), maskSlot_[0]);
+
+        std::vector<MItem> items;
+        std::vector<bool> placed(nb, false);
+        placeItems(-1, items, placed);
+        emitItems(items);
+
+        // The chunk's outputs.
+        llvm::Value* o = b.CreateAdd(rowOff_, col_);
+        auto* vecTy = llvm::FixedVectorType::get(f32, kLanes);
+        std::vector<std::pair<llvm::Value*, llvm::Value*>> stores;
+        for (std::size_t k = 0; k < f_.outputs.size(); ++k)
+            stores.emplace_back(loadSlot(outSlot_[k]), b.CreateBitCast(elementPtr(f32, out_[k], o), ptrTo(vecTy)));
+        auto* whole = llvm::BasicBlock::Create(C, "m.store", fn_);
+        auto* part = llvm::BasicBlock::Create(C, "m.storepart", fn_);
+        b.CreateCondBr(full_, whole, part);
+        b.SetInsertPoint(whole);
+        for (const auto& [v, ptr] : stores) b.CreateAlignedStore(v, ptr, llvm::Align(4));
+        b.CreateBr(vLatch);
+        b.SetInsertPoint(part);
+        for (const auto& [v, ptr] : stores) b.CreateMaskedStore(v, ptr, llvm::Align(4), mask_);
+        b.CreateBr(vLatch);
+    }
+
+    void emitItems(const std::vector<MItem>& items) {
+        for (const MItem& it : items) {
+            if (!it.loop) {
+                emitMaskedBlock(ir::BlockId(it.id), true);
+                continue;
+            }
+            const MLoop& L = mloops_[std::size_t(it.id)];
+            auto* check = llvm::BasicBlock::Create(C, "m.loop", fn_);
+            auto* iter = llvm::BasicBlock::Create(C, "m.iter", fn_);
+            auto* after = llvm::BasicBlock::Create(C, "m.after", fn_);
+            b.CreateBr(check);
+            b.SetInsertPoint(check);
+            b.CreateCondBr(b.CreateOrReduce(loadSlot(maskSlot_[L.header])), iter, after);
+            b.SetInsertPoint(iter);
+            if (L.capture) b.CreateStore(llvm::Constant::getNullValue(maskTy_), exitIter_[std::size_t(it.id)]);
+            if (it.items.empty() || it.items[0].loop || ir::BlockId(it.items[0].id) != L.header) throw std::logic_error("JIT: loop order");
+            emitMaskedBlock(L.header, false);
+            emitItems(std::vector<MItem>(it.items.begin() + 1, it.items.end()));
+            if (L.capture) {  // the lanes that left in this iteration keep its values
+                llvm::Value* left = loadSlot(exitIter_[std::size_t(it.id)]);
+                for (ir::ValueId v : L.liveOuts) {
+                    const Comps now = view(v, L.header);
+                    const Comps& s = lo_[std::size_t(it.id)].at(v);
+                    for (std::size_t c = 0; c < s.size(); ++c) {
+                        llvm::Value* x = now[c];
+                        if (!x->getType()->isVectorTy()) x = b.CreateVectorSplat(kLanes, x);
+                        b.CreateStore(b.CreateSelect(left, x, loadSlot(s[c])), s[c]);
+                    }
+                }
+            }
+            b.CreateBr(check);
+            b.SetInsertPoint(after);
+        }
+    }
+
+    void emitMaskedBlock(ir::BlockId bk, bool guard) {
+        llvm::Value* m = loadSlot(maskSlot_[bk]);
+        b.CreateStore(llvm::Constant::getNullValue(maskTy_), maskSlot_[bk]);
+        llvm::BasicBlock* next = nullptr;
+        if (guard) {
+            auto* body = llvm::BasicBlock::Create(C, "m.b" + std::to_string(bk), fn_);
+            next = llvm::BasicBlock::Create(C, "m.n" + std::to_string(bk), fn_);
+            b.CreateCondBr(b.CreateOrReduce(m), body, next);
+            b.SetInsertPoint(body);
+        }
+        for (ir::ValueId v : f_.blocks[bk].insts) {
+            const ir::Inst& I = f_[v];
+            if (prologue_[v]) continue;
+            if (I.op == Op::Phi) {
+                vals_[v] = loadSlots(phiSlot_[v]);
+            } else if (I.op == Op::Br) {
+                edge(bk, I.target[0], m);
+            } else if (I.op == Op::CondBr) {
+                llvm::Value* c = (f_[I.operands[0]].block == bk || prologue_[I.operands[0]]) ? vals_[I.operands[0]][0] : view(I.operands[0], bk)[0];
+                if (I.target[0] == I.target[1]) {
+                    edge(bk, I.target[0], m);
+                } else {
+                    llvm::Value* none = llvm::Constant::getNullValue(maskTy_);
+                    llvm::Value *e0, *e1;
+                    if (c->getType()->isVectorTy()) {
+                        e0 = b.CreateAnd(m, c);
+                        e1 = b.CreateAnd(m, b.CreateNot(c));
+                    } else {
+                        e0 = b.CreateSelect(c, m, none);
+                        e1 = b.CreateSelect(c, none, m);
+                    }
+                    edge(bk, I.target[0], e0);
+                    edge(bk, I.target[1], e1);
+                }
+            } else if (I.op == Op::Ret) {
+                for (std::size_t k = 0; k < I.operands.size(); ++k) {
+                    const ir::ValueId o = I.operands[k];
+                    llvm::Value* x = (f_[o].block == bk || prologue_[o]) ? vals_[o][0] : view(o, bk)[0];
+                    if (!x->getType()->isVectorTy()) x = b.CreateVectorSplat(kLanes, x);
+                    b.CreateStore(b.CreateSelect(m, x, loadSlot(outSlot_[k])), outSlot_[k]);
+                }
+            } else {
+                for (ir::ValueId o : I.operands)
+                    if (!prologue_[o] && f_[o].block != bk) vals_[o] = view(o, bk);
+                if (!inV_[v]) {
+                    vals_[v] = emit(I);
+                } else if (vectorizable(I)) {
+                    lanes_ = kLanes;
+                    vals_[v] = emit(I);
+                    lanes_ = 0;
+                } else {
+                    vals_[v] = scalarized(I);
+                }
+            }
+            if (crossUsed_[v] && !ir::isTerminator(I.op))
+                for (std::size_t c = 0; c < defSlot_[v].size(); ++c) storeSlot(vals_[v][c], defSlot_[v][c]);
+        }
+        if (guard) {
+            b.CreateBr(next);
+            b.SetInsertPoint(next);
+        }
+    }
+
+    // Lanes e go from block p to s: s's mask, its phis' incoming values, the exits of loops it leaves.
+    void edge(ir::BlockId p, ir::BlockId s, llvm::Value* e) {
+        b.CreateStore(b.CreateOr(loadSlot(maskSlot_[s]), e), maskSlot_[s]);
+        const auto& preds = f_.blocks[s].preds;
+        llvm::Value* any = nullptr;
+        for (ir::ValueId v : f_.blocks[s].insts) {
+            const ir::Inst& I = f_[v];
+            if (I.op != Op::Phi) break;
+            std::size_t i = 0;
+            while (i < preds.size() && preds[i] != p) ++i;
+            const ir::ValueId o = I.operands[i];
+            const Comps in = (prologue_[o] || f_[o].block == p) ? vals_[o] : view(o, p);
+            for (std::size_t c = 0; c < phiSlot_[v].size(); ++c) {
+                llvm::Value* old = loadSlot(phiSlot_[v][c]);
+                llvm::Value* x = in[c];
+                if (inV_[v]) {
+                    if (!x->getType()->isVectorTy()) x = b.CreateVectorSplat(kLanes, x);
+                    b.CreateStore(b.CreateSelect(e, x, old), phiSlot_[v][c]);
+                } else {
+                    if (!any) any = b.CreateOrReduce(e);
+                    b.CreateStore(b.CreateSelect(any, x, old), phiSlot_[v][c]);
+                }
+            }
+        }
+        for (int L = loopOf_[p]; L >= 0; L = mloops_[std::size_t(L)].parent)
+            if (!loopHas(L, s) && mloops_[std::size_t(L)].capture)
+                b.CreateStore(b.CreateOr(loadSlot(exitIter_[std::size_t(L)]), e), exitIter_[std::size_t(L)]);
+    }
+
     void runSpmd(llvm::BasicBlock* yHead, llvm::BasicBlock* yLatch, llvm::BasicBlock* exit, llvm::BasicBlock* before, llvm::Value* col0,
                  const std::vector<bool>& inPrologue) {
         auto block = [&](const char* n) { return llvm::BasicBlock::Create(C, n, fn_); };
-        auto *xHead = block("x.head"), *chunk = block("v.chunk"), *vLatch = block("v.latch"), *toScalar = block("v.scalar");
-        auto *laneHead = block("l.head"), *laneLatch = block("l.latch"), *laneDone = block("l.done");
+        auto *xHead = block("x.head"), *chunk = block("v.chunk"), *vLatch = block("v.latch");
         std::vector<llvm::BasicBlock*> scalarBB = bb_, vecBB(f_.blocks.size());
-        bool diverges = false;  // a varying branch: the chunk may need the scalar body
+        bool diverges = false;  // a varying branch: the masked body
         for (const ir::Inst& I : f_.insts) diverges = diverges || (I.op == Op::CondBr && !I.uniform);
-        for (std::size_t i = 0; i < vecBB.size(); ++i) vecBB[i] = llvm::BasicBlock::Create(C, "v" + std::to_string(i), fn_);
+        if (!diverges)
+            for (std::size_t i = 0; i < vecBB.size(); ++i) vecBB[i] = llvm::BasicBlock::Create(C, "v" + std::to_string(i), fn_);
         b.SetInsertPoint(yHead);
         y_ = b.CreatePHI(i32, 2, "y");
         y_->addIncoming(y1_, before);
         rowOff_ = b.CreateMul(b.CreateSExt(b.CreateSDiv(b.CreateSub(y_, outY1_), step_), i64), outStride_);
         b.CreateCondBr(b.CreateICmpSLT(y_, y2_), xHead, exit);
         b.SetInsertPoint(xHead);
-        llvm::PHINode* xc = b.CreatePHI(i32, 3, "xc");
-        llvm::PHINode* cc = b.CreatePHI(i64, 3, "colc");
+        llvm::PHINode* xc = b.CreatePHI(i32, 2, "xc");
+        llvm::PHINode* cc = b.CreatePHI(i64, 2, "colc");
         xc->addIncoming(x1_, yHead);
         cc->addIncoming(col0, yHead);
         b.CreateCondBr(b.CreateICmpSLT(xc, x2_), chunk, yLatch);
@@ -483,55 +863,23 @@ public:
         llvm::Value* lastLane = b.CreateSelect(full_, b.getInt32(kLanes - 1), b.CreateSub(count, b.getInt32(1)));
         llvm::Value* laneUsed = b.CreateSelect(mask_, lanes, b.CreateVectorSplat(kLanes, lastLane));
         xv_ = b.CreateAdd(b.CreateVectorSplat(kLanes, xc), b.CreateMul(laneUsed, b.CreateVectorSplat(kLanes, step_)));
-        b.CreateBr(vecBB[0]);
-
-        bb_ = vecBB;
         x_ = xc;
         col_ = cc;
         xLatch_ = vLatch;
-        toScalar_ = toScalar;
-        emitBody(inPrologue, true);
+        if (diverges) {
+            prologue_ = inPrologue;
+            analyseMasked();
+            emitMasked(vLatch);
+        } else {
+            b.CreateBr(vecBB[0]);
+            bb_ = vecBB;
+            emitBody(inPrologue, true);
+        }
         b.SetInsertPoint(vLatch);
         xc->addIncoming(b.CreateNSWAdd(xc, b.CreateNSWMul(step_, b.getInt32(kLanes))), vLatch);
         cc->addIncoming(b.CreateNSWAdd(cc, b.getInt64(kLanes)), vLatch);
         b.CreateBr(xHead);
-
-        // The chunk pixel by pixel when lanes disagreed on a branch (only kernels with varying
-        // branches have this scalar body).
-        b.SetInsertPoint(toScalar);
-        if (!diverges) {
-            b.CreateUnreachable();
-        } else {
-            b.CreateBr(laneHead);
-            b.SetInsertPoint(laneHead);
-            llvm::PHINode* lx = b.CreatePHI(i32, 2, "x");
-            llvm::PHINode* lc = b.CreatePHI(i64, 2, "col");
-            llvm::PHINode* lk = b.CreatePHI(i32, 2, "lane");
-            lx->addIncoming(xc, toScalar);
-            lc->addIncoming(cc, toScalar);
-            lk->addIncoming(b.getInt32(0), toScalar);
-            b.CreateCondBr(b.CreateAnd(b.CreateICmpSLT(lk, b.getInt32(kLanes)), b.CreateICmpSLT(lx, x2_)), scalarBB[0], laneDone);
-            b.SetInsertPoint(laneDone);
-            xc->addIncoming(lx, laneDone);
-            cc->addIncoming(lc, laneDone);
-            b.CreateBr(xHead);
-            bb_ = scalarBB;
-            x_ = lx;
-            col_ = lc;
-            xLatch_ = laneLatch;
-            emitBody(inPrologue, false);
-            b.SetInsertPoint(laneLatch);
-            lx->addIncoming(b.CreateNSWAdd(lx, step_), laneLatch);
-            lc->addIncoming(b.CreateNSWAdd(lc, b.getInt64(1)), laneLatch);
-            lk->addIncoming(b.CreateAdd(lk, b.getInt32(1)), laneLatch);
-            b.CreateBr(laneHead);
-        }
-        if (!diverges) {  // unused blocks
-            for (llvm::BasicBlock* bb : scalarBB) bb->eraseFromParent();
-            laneHead->eraseFromParent();
-            laneLatch->eraseFromParent();
-            laneDone->eraseFromParent();
-        }
+        for (llvm::BasicBlock* bb : scalarBB) bb->eraseFromParent();  // run()'s blocks, unused
 
         b.SetInsertPoint(yLatch);
         y_->addIncoming(b.CreateAdd(y_, step_), yLatch);
@@ -2004,17 +2352,7 @@ private:
             llvm::BasicBlock* t0 = target(0, I.target[0]);
             llvm::BasicBlock* t1 = target(1, I.target[1]);
             llvm::Value* cond = vals_[I.operands[0]][0];
-            if (cond->getType()->isVectorTy()) {
-                // The vector body: all lanes one way branch; lanes that disagree run the chunk
-                // in scalar code. One block with both edges, as the scalar branch (phis).
-                llvm::Value* all = b.CreateAndReduce(cond);
-                llvm::Value* any = b.CreateOrReduce(cond);
-                llvm::Value* which = b.CreateSelect(all, b.getInt32(0), b.CreateSelect(any, b.getInt32(2), b.getInt32(1)));
-                llvm::SwitchInst* sw = b.CreateSwitch(which, toScalar_, 2);
-                sw->addCase(b.getInt32(0), t0);
-                sw->addCase(b.getInt32(1), t1);
-                return;
-            }
+            if (cond->getType()->isVectorTy()) throw std::logic_error("JIT: a varying branch in the vector body");  // (the masked body)
             b.CreateCondBr(cond, t0, t1);
             return;
         }
@@ -2724,7 +3062,6 @@ private:
     llvm::Value* xv_ = nullptr;               // the chunk's x per lane
     llvm::Value* full_ = nullptr;             // the chunk has kLanes pixels (else a row's end)
     llvm::Value* mask_ = nullptr;             // its lanes that are pixels
-    llvm::BasicBlock* toScalar_ = nullptr;    // the chunk in scalar code (lanes disagreed)
     llvm::MDNode* accessGroup_ = nullptr;  // windows-only version: window loads and output stores
     std::vector<llvm::BasicBlock*> bb_, endBB_;
     llvm::BasicBlock* xLatch_ = nullptr;
