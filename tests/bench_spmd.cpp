@@ -36,6 +36,11 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
                                       "if (length(fract(p * 0.25) - 0.5) < 0.3) out = vec4(fbm(vec3(p, 0.5), 5)); else out = vec4(0.1);"},
         {"sin/cos pattern", "param float k = 1.0; float a = float(x) * 0.01 * k; float b = float(y) * 0.013;\n"
                             "out = vec4(sin(a) * cos(b) + sin(a * 2.1 + b) * 0.5 + cos(a - b * 3.0) * sin(b * 1.7));"},
+        {"pow gamma + exp/log grade", "input s; param float k = 1.0; vec3 c = max(s(x, y).rgb * k, vec3(0.0));\n"
+                                      "c = pow(c, vec3(1.0 / 2.2)); c = log(1.0 + exp(c * 3.0)) * 0.3; out.rgb = c;"},
+        {"polar warp (atan2, tan)", "param float k = 1.0; vec2 p = vec2(float(x) - 960.0, float(y) - 540.0) * 0.01 * k;\n"
+                                    "float a = atan2(p.y, p.x); float r = length(p);\n"
+                                    "out = vec4(sin(a * 5.0 + r), cos(r * 3.0), tan(a * 0.3), 1.0);"},
         // Loops whose trip count varies per pixel (lanes leave at different iterations).
         {"mandelbrot (64 iterations)", "param float k = 1.0; vec2 c = vec2(float(x) / 1920.0 * 3.0 - 2.2, float(y) / 1080.0 * 2.0 - 1.0) * k;\n"
                                        "vec2 z = vec2(0.0); int i = 0;\n"

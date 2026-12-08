@@ -220,8 +220,11 @@ The sections below hold everything open, in no fixed order.
   84 -> 25 / 17 -> 4.6, mandelbrot 134 -> 39 / 18 -> 6.5, sphere tracing 711 -> 220 / 118 -> 43,
   early returns 223 -> 83 / 46 -> 17; reads, grades, paths and colour calls stay scalar. Local
   arrays in it too (elements of 8 lanes; gathers / scatters for varying indices): a noise sum
-  weighted from a table 242 -> 56 ms on 1 thread. Next: vector reads (windows, filter weights), own vectorised
-  sin/cos/exp (would change last bits: the user's call; 8-wide sin 0.86 ns vs libm sinf 3.0 ns).
+  weighted from a table 242 -> 56 ms on 1 thread. Own float math (the user's choice, last bits
+  changed once): sin cos tan exp log pow atan2 in both backends, within 1 ulp, the same bits on
+  every platform, 8 wide in SPMD bodies: 1080p sin/cos pattern 25 -> 18 ms, pow grade 115 -> 78,
+  polar warp 88 -> 28 on 1 thread (scalar calls ~2x libm's; the cost model sends such kernels
+  to SPMD). Next: vector reads (windows, filter weights; little on 12 threads), own double math.
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version

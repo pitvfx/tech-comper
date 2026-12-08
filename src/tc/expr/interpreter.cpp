@@ -13,6 +13,7 @@
 #include "tc/expr/color_math.h"
 #include "tc/expr/matrix.h"
 #include "tc/expr/noise.h"
+#include "tc/expr/own_math.h"
 #include "tc/expr/path.h"
 
 namespace tc::expr {
@@ -20,6 +21,22 @@ namespace tc::expr {
 using ir::Op;
 
 namespace {
+
+// Floats: the DSL's own math (own_math.h, as the JIT); doubles: libm.
+inline float mathSin(float x) { return ownSinF(x); }
+inline float mathCos(float x) { return ownCosF(x); }
+inline float mathTan(float x) { return ownTanF(x); }
+inline float mathExp(float x) { return ownExpF(x); }
+inline float mathLog(float x) { return ownLogF(x); }
+inline float mathPow(float x, float y) { return ownPowF(x, y); }
+inline float mathAtan2(float y, float x) { return ownAtan2F(y, x); }
+inline double mathSin(double x) { return std::sin(x); }
+inline double mathCos(double x) { return std::cos(x); }
+inline double mathTan(double x) { return std::tan(x); }
+inline double mathExp(double x) { return std::exp(x); }
+inline double mathLog(double x) { return std::log(x); }
+inline double mathPow(double x, double y) { return std::pow(x, y); }
+inline double mathAtan2(double y, double x) { return std::atan2(y, x); }
 
 // One component of a value. Floats stay floats (float math is done in float, never promoted).
 union Slot {
@@ -213,17 +230,17 @@ void call(BuiltinFn fn, Slot* d, const Slot* const* args, int n, int argComps) {
             }
         } else {
             switch (fn) {
-            case BuiltinFn::Sin: r = std::sin(x); break;
-            case BuiltinFn::Cos: r = std::cos(x); break;
-            case BuiltinFn::Tan: r = std::tan(x); break;
+            case BuiltinFn::Sin: r = mathSin(x); break;
+            case BuiltinFn::Cos: r = mathCos(x); break;
+            case BuiltinFn::Tan: r = mathTan(x); break;
             case BuiltinFn::Sqrt: r = std::sqrt(x); break;
-            case BuiltinFn::Exp: r = std::exp(x); break;
-            case BuiltinFn::Log: r = std::log(x); break;
+            case BuiltinFn::Exp: r = mathExp(x); break;
+            case BuiltinFn::Log: r = mathLog(x); break;
             case BuiltinFn::Floor: r = std::floor(x); break;
             case BuiltinFn::Ceil: r = std::ceil(x); break;
             case BuiltinFn::Abs: r = std::fabs(x); break;
-            case BuiltinFn::Atan2: r = std::atan2(x, get<T>(b[i])); break;
-            case BuiltinFn::Pow: r = std::pow(x, get<T>(b[i])); break;
+            case BuiltinFn::Atan2: r = mathAtan2(x, get<T>(b[i])); break;
+            case BuiltinFn::Pow: r = mathPow(x, get<T>(b[i])); break;
             // GLSL semantics: min(x, y) = y < x ? y : x, clamp = min(max(x, lo), hi).
             case BuiltinFn::Min: r = get<T>(b[i]) < x ? get<T>(b[i]) : x; break;
             case BuiltinFn::Max: r = x < get<T>(b[i]) ? get<T>(b[i]) : x; break;
