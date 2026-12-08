@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -31,6 +32,12 @@ struct EvaluatorOptions {
     // Threads that render tiles: 0 = all logical CPUs, 1 = serial (results are identical; the
     // order work happens in is not). Without TC_HAS_THREADS the evaluator is always serial.
     int threads = 0;
+    // Interleaving and fusion: an input a node reads only at its own pixels, not cached, renders
+    // strip by strip inside the node's strips, so the node reads it from the CPU's caches instead
+    // of memory: cheap inputs (ViewNode::fusable) into small buffers, not cached, unless the node
+    // is being edited; the others into their tiles, cached after. Off (or env TC_INTERLEAVE=off):
+    // for A/B and tests (the same pixels).
+    bool interleave = true;
 };
 
 // Pull-based, ROI-driven, tiled evaluator. Missing tiles render in parallel (oneTBB): a request
@@ -115,6 +122,44 @@ private:
     std::vector<TileView> inputViews(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
                                      const image::ChannelSet& channels);
 
+    // An input of a tile render: a view of its cached tiles, or (interleaved) an upstream tile
+    // that isn't cached, rendered strip by strip inside the reader's strips into its own tile
+    // buffer (the reader then reads each strip while it is still in the CPU's caches), cached after.
+    // Fused (ViewNode::fusable, the reader not being edited): rendered per strip into a small buffer,
+    // not cached (`buffer` null, `channels` what it renders).
+    struct Source {
+        TileView view;  // of the cached tiles, or of `buffer`
+        const graph::ViewNode* node = nullptr;  // interleaved: the node, its context, key and tile
+        graph::RenderContext ctx;
+        core::Hash key = 0;
+        image::TileCoord tile{};
+        std::shared_ptr<image::ImageBuffer> buffer;
+        image::ChannelSet channels;
+        std::vector<Source> inputs;
+    };
+    // inputViews, with the inputs `node` reads only at its own pixels interleaved when they render
+    // by strips, have the same tile box and aren't cached there; recursively (up to kMaxInterleaved).
+    static constexpr int kMaxInterleaved = 16;
+    std::vector<Source> inputSources(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
+                                     const image::ChannelSet& channels, int depth);
+    // Renders `strip` of the interleaved and fused sources (their inputs first); views: the
+    // sources' views for the strip (fused ones: their strip buffers).
+    static void renderStrip(const std::vector<Source>& sources, const core::Box2i& strip, std::vector<TileView>& views);
+    // Edits: the last key of each (node, frame) rendered and when it last changed. A node edited
+    // within kEditedSeconds keeps its inputs in the cache (they aren't fused), so the next edit
+    // reads them instead of computing them again.
+    static constexpr double kEditedSeconds = 2.0;
+    void noteKey(core::Hash owner, core::Hash key);
+    bool recentlyEdited(core::Hash owner);
+    struct KeySeen {
+        core::Hash key = 0;
+        std::chrono::steady_clock::time_point changed{};
+    };
+    std::mutex keysMutex_;
+    std::unordered_map<core::Hash, KeySeen> keys_;
+    // Puts the interleaved sources' tiles into the cache.
+    void cacheSources(std::vector<Source>& sources);
+
     // inputViews for a sampled render (full: the full-resolution box the samples span): inputs the
     // node reads only at its samples (ViewNode::readsAtSamples) are rendered sampled when they
     // aren't cached (a strided view of their samples), the others as views over their ROIs.
@@ -139,6 +184,7 @@ private:
 
     TileCache& cache_;
     std::unique_ptr<detail::Arena> arena_;
+    bool interleave_ = true;
     // Renders in progress, by render unit (a tile, a row of tiles or the whole image) and channels.
     std::mutex inFlightMutex_;
     std::unordered_map<core::Hash, std::shared_ptr<InFlight>> inFlight_;

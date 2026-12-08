@@ -178,6 +178,12 @@ The sections below hold everything open, in no fixed order.
   blurs gained (r4 152 -> 140, within the baseline's spread). If copies matter again: a sliding
   window per tile (each strip copies only its new rows, strips of a tile in order), which trades
   load balance within tiles.
+- Done 2026-12-08 (the user's choice): fused pointwise chains. Inputs read only at their reader's
+  pixels render strip by strip inside the reader's strips: cheap ones fused (not cached) unless the
+  reader is being edited, others interleaved into their cached tiles. 1080p, five grades, 12
+  threads: the chain re-rendered 20 -> 9.6 ms, every node 22.7 -> 10.6, the last node's edit
+  unchanged. Later: fusing into sampled (zoomed-out) renders; one kernel for a fused chain (the
+  per-node kernel loops and strip buffers remain; on 1 thread the chain stays compute-bound).
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at

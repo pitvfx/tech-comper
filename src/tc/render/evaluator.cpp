@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
+#include <string_view>
 #include <memory>
 #include <optional>
 #include <span>
@@ -84,7 +86,9 @@ struct Evaluator::InFlight {
 };
 
 Evaluator::Evaluator(TileCache& cache, EvaluatorOptions options)
-    : cache_(cache), arena_(std::make_unique<detail::Arena>(options.threads)) {}
+    : cache_(cache), arena_(std::make_unique<detail::Arena>(options.threads)), interleave_(options.interleave) {
+    if (const char* v = std::getenv("TC_INTERLEAVE"); v && std::string_view(v) == "off") interleave_ = false;  // A/B
+}
 
 Evaluator::~Evaluator() = default;
 
@@ -239,6 +243,7 @@ void Evaluator::getPlanes(const graph::Node& node, const graph::RenderContext& c
     };
     image::ChannelSet missing = lookup();
     if (missing.empty()) return;
+    if (step == 1) noteKey(ownerKey(node, ctx), nodeKey);
 
     // The unit a miss renders: the tile, its row of tiles across the RoD, or the whole RoD; and
     // the channels: what the node renders together with the missing ones (within its channels).
@@ -364,6 +369,117 @@ std::vector<TileView> Evaluator::inputViews(const graph::Node& node, const graph
         views[static_cast<std::size_t>(k)] = viewIn(node.input(input), atFrame(ctx, frame), roi, in < needed.size() ? &needed[in] : &kNone);
     });
     return views;
+}
+
+std::vector<Evaluator::Source> Evaluator::inputSources(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
+                                                       const image::ChannelSet& channels, int depth) {
+    const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
+    const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
+    const InputFrames frames(node, ctx);
+    std::vector<std::pair<int, double>> reads;  // (input, frame)
+    for (int i = 0; i < node.inputCount(); ++i)
+        for (double f : frames(i)) reads.emplace_back(i, f);
+    std::vector<Source> sources(reads.size());
+    static const image::ChannelSet kNone;
+    const auto* reader = node.inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(&node) : nullptr;
+    const image::TileCoord tile{image::floorDiv(box.x1, image::kTileSize), image::floorDiv(box.y1, image::kTileSize)};
+    const bool oneTile = !box.empty() && image::floorDiv(box.x2 - 1, image::kTileSize) == tile.tx &&
+                         image::floorDiv(box.y2 - 1, image::kTileSize) == tile.ty;
+    detail::parallelFor(static_cast<int>(reads.size()), [&](int k) {
+        const auto [input, frame] = reads[static_cast<std::size_t>(k)];
+        const std::size_t in = static_cast<std::size_t>(input);
+        const graph::RenderContext fctx = atFrame(ctx, frame);
+        const image::ChannelSet& want = in < needed.size() ? needed[in] : kNone;
+        Source& s = sources[static_cast<std::size_t>(k)];
+        const graph::Node* src = resolveIdentity(node.input(input), fctx);
+        const auto* srcView = src && src->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(src) : nullptr;
+        // Interleaved: a node this one reads only at its own pixels, rendering by strips, whose
+        // tile box is this one's (so its strips are this one's) and that isn't cached there.
+        if (interleave_ && reader && oneTile && depth < kMaxInterleaved && srcView && !want.empty() && reader->readsAtSamples(ctx, input) &&
+            !srcView->rendersWholeImage() && !srcView->rendersTileRows() &&
+            image::tileBox(tile).intersect(src->getRegionOfDefinition(fctx)) == box && !cached(src, fctx, box, want)) {
+            const image::ChannelSet missing = channelsFor(*src, fctx, &want);
+            if (!missing.empty()) {
+                image::ChannelSet render = srcView->channelsToRender(fctx, missing);
+                for (const std::string& c : missing) render.insert(c);
+                s.node = srcView;
+                s.ctx = fctx;
+                s.inputs = inputSources(*srcView, fctx, box, render, depth + 1);
+                // Cheap and this node isn't being edited: fused (per strip, not cached). Else into
+                // its tile, cached after (an edited node's next render reads it from the cache).
+                if (srcView->fusable(fctx) && srcView->writesEveryPixel(fctx) && !recentlyEdited(ownerKey(node, ctx))) {
+                    s.channels = std::move(render);
+                    return;
+                }
+                s.key = nodeHash(*src, fctx);
+                s.tile = tile;
+                s.buffer = outputBuffer(*srcView, fctx, box, render);
+                s.view = TileView(box, render, std::vector<TilePtr>(render.size(), s.buffer));
+                return;
+            }
+        }
+        const core::Box2i roi = in < rois.size() ? rois[in] : core::Box2i{};
+        s.view = viewIn(node.input(input), fctx, roi, &want);
+    });
+    return sources;
+}
+
+void Evaluator::renderStrip(const std::vector<Source>& sources, const core::Box2i& strip, std::vector<TileView>& views) {
+    views.resize(sources.size());
+    for (std::size_t k = 0; k < sources.size(); ++k) {
+        const Source& s = sources[k];
+        if (!s.node) {
+            views[k] = s.view;
+            continue;
+        }
+        std::vector<TileView> inner;
+        renderStrip(s.inputs, strip, inner);
+        if (s.buffer) {  // interleaved: the strip of its tile
+            s.node->renderTileViews(s.ctx, inner, *s.buffer, strip);
+            views[k] = s.view;
+            continue;
+        }
+        // Fused: the strip's pixels of every channel in one small buffer, every channel's plane
+        // pointing into it.
+        auto buf = std::make_shared<image::ImageBuffer>(strip, s.channels, image::ImageBuffer::Uninitialized{});
+        s.node->renderTileViews(s.ctx, inner, *buf, strip);
+        views[k] = TileView(strip, s.channels, std::vector<TilePtr>(s.channels.size(), buf));
+    }
+}
+
+void Evaluator::noteKey(core::Hash owner, core::Hash key) {
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(keysMutex_);
+    if (keys_.size() > 4096)  // forget nodes not edited lately
+        for (auto it = keys_.begin(); it != keys_.end();)
+            it = now - it->second.changed > std::chrono::duration<double>(kEditedSeconds) ? keys_.erase(it) : std::next(it);
+    KeySeen& k = keys_[owner];
+    if (k.key == key) return;
+    if (k.key != 0) k.changed = now;
+    k.key = key;
+}
+
+bool Evaluator::recentlyEdited(core::Hash owner) {
+    std::lock_guard lock(keysMutex_);
+    const auto it = keys_.find(owner);
+    return it != keys_.end() && it->second.changed != std::chrono::steady_clock::time_point{} &&
+           std::chrono::steady_clock::now() - it->second.changed < std::chrono::duration<double>(kEditedSeconds);
+}
+
+void Evaluator::cacheSources(std::vector<Source>& sources) {
+    for (Source& s : sources) {
+        if (!s.node) continue;
+        cacheSources(s.inputs);
+        if (!s.buffer) continue;  // fused
+        s.view = {};  // the buffer's last user: its planes move into the cache
+        const image::ChannelSet channels = s.buffer->channels();
+        std::vector<std::pair<core::Hash, TilePtr>> entries;
+        for (int c = 0; c < static_cast<int>(channels.size()); ++c)
+            entries.emplace_back(planeKey(s.key, s.tile, channels[static_cast<std::size_t>(c)]),
+                                 std::make_shared<image::ImageBuffer>(s.buffer->takeChannel(c)));
+        cache_.insertAll(entries, ownerKey(*s.node, s.ctx), s.key);
+        s.buffer.reset();
+    }
 }
 
 core::Box2i Evaluator::sampleBox(const core::Box2i& box, int step) {
@@ -616,7 +732,29 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
     // Inputs first, then the output buffer: allocating in this order lets the allocator reuse the
     // previous tile's (already faulted-in) input memory; the reverse order made cold renders ~1.6x slower.
     std::shared_ptr<image::ImageBuffer> out;
-    if (node.inputAccess() == graph::InputAccess::Views) {
+    if (node.inputAccess() == graph::InputAccess::Views && !node.rendersWholeImage() && !node.rendersTileRows()) {
+        // Strips of rows, in parallel, sharing the tile's views and output buffer: heavy kernels
+        // (reprojection, warps) would leave threads idle with whole tiles (720p is 15 tiles for
+        // 12 threads). Interleaved inputs render each strip just before this node's.
+        std::vector<Source> sources = inputSources(node, ctx, box, channels, 0);
+        out = outputBuffer(node, ctx, box, channels);
+        const auto& viewNode = static_cast<const graph::ViewNode&>(node);
+        const bool interleaved = std::any_of(sources.begin(), sources.end(), [](const Source& s) { return s.node != nullptr; });
+        std::vector<TileView> shared;
+        if (!interleaved)
+            for (const Source& s : sources) shared.push_back(s.view);
+        const int strips = (box.height() + kStripRows - 1) / kStripRows;
+        detail::parallelFor(strips, [&](int i) {
+            ctx.throwIfCancelled();
+            const int y1 = box.y1 + i * kStripRows;
+            const core::Box2i strip{box.x1, y1, box.x2, std::min(y1 + kStripRows, box.y2)};
+            if (!interleaved) return viewNode.renderTileViews(ctx, shared, *out, strip);
+            std::vector<TileView> views;
+            renderStrip(sources, strip, views);
+            viewNode.renderTileViews(ctx, views, *out, strip);
+        });
+        if (interleaved) cacheSources(sources);
+    } else if (node.inputAccess() == graph::InputAccess::Views) {
         const std::vector<TileView> views = inputViews(node, ctx, box, channels);
         out = outputBuffer(node, ctx, box, channels);
         const auto& viewNode = static_cast<const graph::ViewNode&>(node);
