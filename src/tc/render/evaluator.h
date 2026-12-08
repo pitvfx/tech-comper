@@ -145,7 +145,18 @@ private:
     // Renders `strip` of the interleaved and fused sources (their inputs first); views: the
     // sources' views for the strip (fused ones: their strip buffers).
     static void renderStrip(const std::vector<Source>& sources, const core::Box2i& strip, std::vector<TileView>& views);
-    // Edits: the last key of each (node, frame) rendered and when it last changed. A node edited
+    // Sampled renders (step > 1, full: the full-resolution box the samples span): views of every
+    // (input, frame), inputs read only at the samples rendered sampled when they aren't cached (a
+    // strided view of their samples), and cheap ones of those fused (their samples rendered per strip, not
+    // cached) unless the reader is being edited.
+    std::vector<Source> sampledSources(const graph::ViewNode& node, const graph::RenderContext& ctx, const core::Box2i& full, int step,
+                                       const image::ChannelSet& channels, int depth);
+    // The views of `sources` for the strip `strip` (sample units), rendering the fused ones' samples
+    // there, laid out as stridedSamples does.
+    static void renderSampledStrip(const std::vector<Source>& sources, const core::Box2i& strip, int step, std::vector<TileView>& views);
+
+    // Edits: the last hash of each (node, frame)'s own settings (type, frame, hashParams; not its
+    // inputs, whose edits change every key downstream) and when it last changed. A node edited
     // within kEditedSeconds keeps its inputs in the cache (they aren't fused), so the next edit
     // reads them instead of computing them again.
     static constexpr double kEditedSeconds = 2.0;
@@ -160,12 +171,7 @@ private:
     // Puts the interleaved sources' tiles into the cache.
     void cacheSources(std::vector<Source>& sources);
 
-    // inputViews for a sampled render (full: the full-resolution box the samples span): inputs the
-    // node reads only at its samples (ViewNode::readsAtSamples) are rendered sampled when they
-    // aren't cached (a strided view of their samples), the others as views over their ROIs.
-    std::vector<TileView> sampledInputViews(const graph::ViewNode& node, const graph::RenderContext& ctx, const core::Box2i& full,
-                                            int step, const image::ChannelSet& channels);
-    // `node` sampled at step over full (on the step grid) as a view of its samples (see sampledInputViews).
+    // `node` sampled at step over full (on the step grid) as a view of its samples (see sampledSources).
     TileView stridedSamples(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& full, int step,
                          const image::ChannelSet& want);
 
