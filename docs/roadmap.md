@@ -51,7 +51,9 @@ work started.
 1. Done 2026-11-29 (JIT only: OCIO's row apply gives its per-pixel bits). Colour calls batched
    per row: top-level OCIO calls split the JIT kernel, chunks of 64 pixels converted at once.
    1080p, 12 threads: color_display ACES 87-96 -> 60-63 ms, color_transform 17 -> 14 ms.
-   Later: calls inside branches (a mask per chunk) and loops; scatters.
+   Done 2026-12-08: calls inside branches and after early returns (the takers packed per chunk,
+   the others carried round; ACES display in a branch over half the pixels 39.1 -> 28.4 ms).
+   Later: calls in loops; scatters.
 2. Done 2026-11-29 (3 per job for light comps). Several prefetch frames in flight: a job renders
    3 frames in parallel while the last full render took under 25 ms; prefetch after an edit
    9.8 -> 8.1 ms per frame (1080p fitted, 3x3 blur and grade). Interactive playback of uncached frames

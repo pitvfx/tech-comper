@@ -376,10 +376,16 @@ TEST_CASE("Colour calls batched per chunk of a row (JIT) give the interpreter's 
         {colours + "dvec4 dc = dvec4(dvec3(c) * 1.1d, double(y) * 0.25d);\ndvec4 r = color_transform(dc, \"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");\n"
                    "dvec3 same = color_transform(dvec3(c) / 3.0d, \"ACEScg\", \"ACEScg\");\n"
                    "out.rgb = vec3(r.rgb * 0.5d + same);\nout.a = float(r.a);", 2},
-        // Not batched: in a branch, in a loop, after an early return (per pixel, the same bits).
-        {colours + "if (x % 3 == 0) c = color_display(c, " + disp + ");\nout.rgb = c;", 0},
+        // In a branch, after an early return (2026-12-08: batched; pixels around the call carry on).
+        {colours + "if (x % 3 == 0) c = color_display(c, " + disp + ");\nout.rgb = c;", 1},
+        {colours + "if (x == 5) return vec4(1.0);\nout.rgb = color_display(c, " + disp + ");", 1},
+        // A branch with values only on one side, an early return in the other, then a call every
+        // remaining pixel makes; and calls in both arms of an if (only the first batches).
+        {colours + "float w = 0.5;\nif (x % 4 == 1) {\n  float h = float(y) * 0.1;\n  c = color_transform(c * h, \"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");\n"
+                   "  w = h;\n} else if (x % 4 == 2) {\n  return vec4(c, 7.0);\n}\nout.rgb = color_display(c * w, " + disp + ");\nout.a = w;", 2},
+        {colours + "if (y % 2 == 0) c = color_display(c, " + disp + ");\nelse c = color_transform(c, \"ACEScg\", \"ACEScct\");\nout.rgb = c;", 1},
+        // Not batched: in a loop (per pixel, the same bits).
         {colours + "for (int i = 0; i < 2; ++i) c = color_transform(c, \"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");\nout.rgb = c;", 0},
-        {colours + "if (x == 5) return vec4(1.0);\nout.rgb = color_display(c, " + disp + ");", 0},
     };
     for (const Case& k : cases) {
         INFO(k.src);
@@ -387,13 +393,14 @@ TEST_CASE("Colour calls batched per chunk of a row (JIT) give the interpreter's 
         // Chunks of 64 pixels: rows of 337 (5 full chunks and a part), from x = -37, two tile columns.
         (void)render(k.src, Box2i{-37, -3, 300, 9});
     }
-    // Sampled (step 3): chunks of 64 samples.
-    if (kJitAvailable) {
+    // Sampled (step 3): chunks of 64 samples; a conditional split too.
+    if (kJitAvailable) for (const std::size_t which : {std::size_t{1}, std::size_t{5}}) {
+        INFO(cases[which].src);
         tc::graph::Graph g;
         auto& e = g.create<Expression>();
         const Box2i box{-37, -3, 400, 20};
         e.setFormat(box);
-        REQUIRE(e.setSource(cases[1].src).empty());
+        REQUIRE(e.setSource(cases[which].src).empty());
         tc::render::TileCache c1(64ull << 20), c2(64ull << 20);
         tc::render::Evaluator ev1(c1), ev2(c2);
         e.setBackend(Backend::Interpreter);
@@ -427,6 +434,9 @@ TEST_CASE("Colour functions cost at 1080p", "[!benchmark][expr][color]") {
                                               "\"ACEScg\", \"sRGB Encoded Rec.709 (sRGB)\");"},
         {"color_display ACES SDR", "param float k = 1.0;\nout.rgb = color_display(vec3(float(x) / 1920.0 * k, float(y) / 1080.0, 0.25), "
                                     "\"sRGB - Display\", \"ACES 1.0 - SDR Video\", forward);"},
+        {"color_display ACES SDR, half the pixels in a branch",
+         "param float k = 1.0;\nvec3 c = vec3(float(x) / 1920.0 * k, float(y) / 1080.0, 0.25);\n"
+         "if ((x / 16 + y) % 2 == 0) c = color_display(c, \"sRGB - Display\", \"ACES 1.0 - SDR Video\", forward);\nout.rgb = c;"},
     };
     double v = 1.0;
     for (const auto& [name, src] : scripts) {
