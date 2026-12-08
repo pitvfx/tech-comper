@@ -126,6 +126,17 @@ class ExpressionTest(unittest.TestCase):
         self.assertEqual(e.expressions("gain"), [""])
         e.set("gain", 3.0)  # a constant again
         self.assertEqual(e.keys("gain"), [[]])
+        # A colorspace param links to another node's: get gives the linked value.
+        c1 = g.expression("param colorspace src;\nout = vec4(1.0);", name="c1")
+        c2 = g.expression("param colorspace src;\nout = vec4(1.0);", name="c2")
+        c1.set("src", "sRGB")
+        c2.set_expression("src", "c1.src")
+        self.assertEqual(c2.expressions("src"), ["c1.src"])
+        self.assertEqual(c2.get("src"), "sRGB")
+        with self.assertRaises(ValueError):
+            c2.set_expression("src", "other.gain")
+        c2.set_expression("src", "")
+        self.assertEqual(c2.expressions("src"), [""])
         e.format = (0, 0, 64, 32)
         self.assertEqual(e.format, (0, 0, 64, 32))
         self.assertIsNone(e.frame_window)

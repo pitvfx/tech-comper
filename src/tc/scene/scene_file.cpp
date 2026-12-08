@@ -72,6 +72,11 @@ Json knobJson(const graph::Knob& k) {
     Json j = Json::object();
     if (k.kind() == graph::KnobKind::Text) {  // a colorspace param
         j.set("text", k.text());
+        if (!k.textLink().empty()) {  // a link to another text param: "Node.param"
+            Json e = Json::array();
+            e.push(k.textLink());
+            j.set("expr", std::move(e));
+        }
         return j;
     }
     if (k.kind() == graph::KnobKind::Path) {  // a path: closed, a smooth flag per point; then its numbers as any knob's
@@ -245,6 +250,14 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
                     if (!changed) e->aboutToChange();
                     changed = true;
                     k->setText(pj["text"].asString());
+                }
+                const Json::Array& link = pj["expr"].asArray();
+                const std::string want = link.empty() ? std::string() : link[0].asString();
+                if (want != k->textLink()) {
+                    if (!changed) e->aboutToChange();
+                    changed = true;
+                    if (std::string error = k->setTextLink(want); !error.empty())
+                        warnings.push_back(label + ": param '" + name + "': " + error + "; no link");
                 }
                 continue;
             }

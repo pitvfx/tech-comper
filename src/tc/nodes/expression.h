@@ -265,6 +265,7 @@ private:
     void recompileImpl();
     void rebuildKnobs();
     void rebuildInputs();
+    std::string setTextLink(graph::Knob& k, const std::string& text);
     graph::Knob& knobOrThrow(std::string_view name);
     // Frames (absolute) each input is read at, in the order the evaluator passes views.
     // The declared frame radius of input `input` at ctx (`frames r`), or -1.

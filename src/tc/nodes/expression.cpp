@@ -292,6 +292,10 @@ const graph::Knob* Expression::knob(std::string_view name) const {
 }
 
 bool Expression::referencesNode(std::string_view node) const {
+    for (const auto& k : knobs_) {
+        const std::string& link = k->textLink();
+        if (const auto dot = link.find('.'); dot != std::string::npos && std::string_view(link).substr(0, dot) == node) return true;
+    }
     for (const auto& k : knobs_)
         for (int i = 0; i < k->components(); ++i)
             if (const graph::KnobExpr* e = k->parsedExpression(i))
@@ -307,7 +311,7 @@ void Expression::renameReferences(std::string_view from, std::string_view to) {
 std::string Expression::setParamExpression(std::string_view name, int component, const std::string& text) {
     graph::Knob* k = knob(name);
     if (!k) return "no param '" + std::string(name) + "'";
-    if (k->kind() == graph::KnobKind::Text) return "'" + std::string(name) + "' is text (a colorspace or display): it has no expression";
+    if (k->kind() == graph::KnobKind::Text) return setTextLink(*k, text);
     if (component >= k->components()) return "'" + std::string(name) + "' has no component " + std::to_string(component);
     const int c0 = component < 0 ? 0 : component, c1 = component < 0 ? k->components() : component + 1;
     if (!text.empty() && text.find_first_not_of(" \t\n") != std::string::npos) {
@@ -356,6 +360,43 @@ std::string Expression::setParamExpression(std::string_view name, int component,
     }
     aboutToChange();
     for (int c = c0; c < c1; ++c) k->setExpression(c, text);
+    notifyChanged();
+    return {};
+}
+
+// A text param (colorspace, display) links to another of the same kind: `Node.param` or `param`.
+std::string Expression::setTextLink(graph::Knob& k, const std::string& text) {
+    graph::Knob probe(k.name(), graph::KnobKind::Text, {});
+    if (std::string error = probe.setTextLink(text); !error.empty()) return error;
+    if (!probe.textLink().empty()) {
+        const std::string& link = probe.textLink();
+        const auto dot = link.find('.');
+        const std::string node = dot == std::string::npos ? std::string() : link.substr(0, dot);
+        const std::string param = dot == std::string::npos ? link : link.substr(dot + 1);
+        const graph::Graph* g = graph();
+        const graph::Node* n = node.empty() ? this : (g ? g->find(node) : nullptr);
+        if (!n) return "no node '" + node + "'";
+        const graph::Knob* target = n->findKnob(param);
+        const std::string what = node.empty() ? "this node's '" + param + "'" : "'" + link + "'";
+        if (!target) return (node.empty() ? std::string("this node ") : "'" + node + "' ") + "has no param '" + param + "'";
+        if (target->kind() != graph::KnobKind::Text || target->hints().typeName != k.hints().typeName)
+            return what + " isn't " + (k.hints().typeName == "display" ? std::string("a display") : std::string("a colorspace")) + " param like '" + k.name() + "'";
+        // No cycle: following links never comes back to this knob.
+        const graph::Knob* at = target;
+        const graph::Node* atNode = n;
+        for (int guard = 0; at; ++guard) {
+            if (at == &k) return "this makes a cycle: '" + k.name() + "' would depend on itself";
+            if (guard > 1000) return "the links it follows are too deeply chained";
+            const std::string& l = at->textLink();
+            if (l.empty()) break;
+            const auto d = l.find('.');
+            const graph::Node* nn = d == std::string::npos ? atNode : (g ? g->find(l.substr(0, d)) : nullptr);
+            at = nn ? nn->findKnob(d == std::string::npos ? l : l.substr(d + 1)) : nullptr;
+            atNode = nn;
+        }
+    }
+    aboutToChange();
+    (void)k.setTextLink(text);
     notifyChanged();
     return {};
 }
@@ -622,7 +663,7 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
     for (const auto& k : knobs_) {
         h.add(std::string_view(k->name())).add(k->components());
         for (int i = 0; i < k->components(); ++i) h.add(k->value(ctx.frame, i));
-        if (k->kind() == graph::KnobKind::Text) h.add(std::string_view(k->text()));
+        if (k->kind() == graph::KnobKind::Text) h.add(std::string_view(k->textValue()));  // a link's: the linked param's
         if (k->kind() == graph::KnobKind::Path) {  // the points are its components, hashed above; then the shapes
             h.add(static_cast<std::uint64_t>(k->shapes().size()));
             for (const graph::PathShape& sh : k->shapes()) h.add(sh.points).add(sh.closed);
@@ -762,7 +803,7 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
 
 std::pair<std::string, std::string> Expression::displayOf(int param) const {
     const std::size_t k = static_cast<std::size_t>(param);
-    const std::string s = k < knobs_.size() ? knobs_[k]->text() : std::string();
+    const std::string s = k < knobs_.size() ? knobs_[k]->textValue() : std::string();
     const auto config = color::Config::current();
     const std::size_t nl = s.find('\n');
     std::string display = nl == std::string::npos ? std::string() : s.substr(0, nl);
@@ -774,7 +815,7 @@ std::pair<std::string, std::string> Expression::displayOf(int param) const {
 
 std::string Expression::colorspaceOf(int param) const {
     const std::size_t k = static_cast<std::size_t>(param);
-    std::string s = k < knobs_.size() ? knobs_[k]->text() : std::string();
+    std::string s = k < knobs_.size() ? knobs_[k]->textValue() : std::string();
     if (s.empty() && program_ && k < program_->params.size()) s = program_->params[k].defaultText;
     return s.empty() ? color::Config::current()->workingSpace() : s;
 }

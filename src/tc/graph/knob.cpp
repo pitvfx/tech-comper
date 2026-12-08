@@ -3,6 +3,7 @@
 #include "tc/graph/graph.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <stdexcept>
 
@@ -138,12 +139,52 @@ std::string Knob::setExpression(int i, const std::string& text) {
     return {};
 }
 
+namespace {
+thread_local int exprDepth = 0;  // references followed (a cycle the checks missed ends here)
+}
+
 bool Knob::hasExpression() const {
-    return std::any_of(expr_.begin(), expr_.end(), [](const auto& e) { return e != nullptr; });
+    return !linkText_.empty() || std::any_of(expr_.begin(), expr_.end(), [](const auto& e) { return e != nullptr; });
+}
+
+std::string Knob::setTextLink(const std::string& text) {
+    if (kind_ != KnobKind::Text) return "'" + name_ + "' isn't text: its expressions are per component";
+    const auto b = text.find_first_not_of(" \t\n");
+    if (b == std::string::npos) {
+        linkText_.clear(), linkNode_.clear(), linkKnob_.clear();
+        return {};
+    }
+    const std::string t = text.substr(b, text.find_last_not_of(" \t\n") - b + 1);
+    auto ident = [](const std::string& s) {
+        if (s.empty() || !(std::isalpha(static_cast<unsigned char>(s[0])) || s[0] == '_')) return false;
+        return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+    };
+    const auto dot = t.find('.');
+    const std::string node = dot == std::string::npos ? std::string() : t.substr(0, dot);
+    const std::string knob = dot == std::string::npos ? t : t.substr(dot + 1);
+    if ((dot != std::string::npos && !ident(node)) || !ident(knob))
+        return "a text param links to another one by name: 'Node.param' (or 'param' on this node)";
+    linkText_ = t, linkNode_ = node, linkKnob_ = knob;
+    return {};
+}
+
+std::string Knob::textValue() const {
+    if (linkText_.empty() || !owner_ || !owner_->graph() || exprDepth > 32) return text_;
+    const Node* n = linkNode_.empty() ? owner_ : owner_->graph()->find(linkNode_);
+    const Knob* k = n ? n->findKnob(linkKnob_) : nullptr;
+    if (!k || k->kind() != KnobKind::Text || k == this) return text_;  // doesn't resolve: its own text
+    ++exprDepth;
+    std::string v = k->textValue();
+    --exprDepth;
+    return v.empty() ? k->defaultText() : v;  // empty: that param's default
 }
 
 bool Knob::renameNode(const std::string& from, const std::string& to) {
     bool changed = false;
+    if (!linkNode_.empty() && linkNode_ == from) {
+        setTextLink(to + "." + linkKnob_);
+        changed = true;
+    }
     for (std::size_t k = 0; k < exprText_.size(); ++k) {
         if (!expr_[k]) continue;
         const auto& refs = expr_[k]->refs();
@@ -154,9 +195,6 @@ bool Knob::renameNode(const std::string& from, const std::string& to) {
     return changed;
 }
 
-namespace {
-thread_local int exprDepth = 0;  // references followed (a cycle the checks missed ends here)
-}
 
 double Knob::raw(double frame, int i) const {
     const Curve& c = curves_[static_cast<std::size_t>(i)];
@@ -219,6 +257,7 @@ bool Knob::removeKey(double frame, int i) { return curves_.at(static_cast<std::s
 
 void Knob::reset() {
     text_ = defaultText_;
+    linkText_.clear(), linkNode_.clear(), linkKnob_.clear();
     constants_ = defaults_;
     curves_.assign(defaults_.size(), Curve{});
     exprText_.assign(defaults_.size(), std::string{});

@@ -149,7 +149,9 @@ The sections below hold everything open, in no fixed order.
   (no node name, so renames leave it alone; a component goes with a node: `size.x`, not the
   node's own `size.x`). Done 2026-12-07: completion in the Set expression dialog (the functions,
   `pi`, `frame` and every numeric param of the graph's Expressions as `Node.param`, vectors also
-  `.x` to `.w`; `KnobsWidget::expressionCompletions`). Later: expressions on text knobs.
+  `.x` to `.w`; `KnobsWidget::expressionCompletions`). Done 2026-12-08: links on text knobs (a
+  colorspace or display param shows another of its kind: `grade.src`; renames followed, cycles
+  refused; right-click > Set link... in the panel, choosing a value replaces the link).
 
 ## Speed
 - Done 2026-11-24: release app build, parallel viewer display, plane memory pool (huge pages,
