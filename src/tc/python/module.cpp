@@ -489,6 +489,15 @@ NB_MODULE(tech_comper, m) {
                 return out;
             },
             "Input names (an input array shows its elements and one free slot)")
+        .def_prop_ro(
+            "input_hints",
+            [](const NodeRef& r) {
+                std::vector<std::tuple<std::string, std::string>> out;
+                graph::Node& n = r.node();
+                for (int i = 0; i < n.inputCount(); ++i) out.emplace_back(n.inputTitle(i), n.inputTooltip(i));
+                return out;
+            },
+            "Per input, (title, tooltip): an Expression's `input plate \"Plate\" tooltip \"...\";`, else the name and ''")
         .def(
             "input",
             [](const NodeRef& r, const std::variant<int, std::string>& input) {
@@ -776,6 +785,13 @@ NB_MODULE(tech_comper, m) {
                 r.g->edited();
             },
             "The files' colorspace; empty: automatic (float files the working space, 8/16-bit sRGB)")
+        .def_prop_rw(
+            "premultiplied", [](const ReadRef& r) { return r.as<io::Read>().premultiplied(); },
+            [](ReadRef& r, bool on) {
+                r.as<io::Read>().setPremultiplied(on);
+                r.g->edited();
+            },
+            "rgb is premultiplied by alpha: divided by it before the colour conversion and multiplied back after")
         .def("resolved_colorspace", [](const ReadRef& r, double frame) { return r.as<io::Read>().resolvedColorspace(frame); }, "frame"_a = 1.0)
         .def("reload", [](ReadRef& r) { r.as<io::Read>().reload(); }, "Look at the files on disk again")
         .def(
@@ -854,7 +870,14 @@ NB_MODULE(tech_comper, m) {
                 r.as<io::Write>().setColorspace(c);
                 r.g->edited();
             },
-            "The colorspace to write; empty: automatic (as it is for EXR/TIFF, sRGB for 8/16-bit)");
+            "The colorspace to write; empty: automatic (as it is for EXR/TIFF, sRGB for 8/16-bit)")
+        .def_prop_rw(
+            "premultiplied", [](const WriteRef& r) { return r.as<io::Write>().premultiplied(); },
+            [](WriteRef& r, bool on) {
+                r.as<io::Write>().setPremultiplied(on);
+                r.g->edited();
+            },
+            "rgb is premultiplied by alpha: divided by it before the colour conversion and multiplied back after");
 #endif
 
     // --- Graphs and scenes ---

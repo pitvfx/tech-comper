@@ -288,7 +288,7 @@ private:
     }
 
     // input name [, name ...] ';'
-    // ['optional'] input name['[' ']'] ['max' (N | param)] {',' ...} ';'
+    // ['optional'] input name['[' ']'] {'max' (N | param) | 'frames' (N | param) | "Label" | 'tooltip' "text"} {',' ...} ';'
     void inputOrRecover(bool optional) {
         const std::size_t start = pos_;
         try {
@@ -305,8 +305,30 @@ private:
                     ++pos_;
                     d.array = true;
                 }
-                // Read radii, in either order: max 20 / max r (pixels), frames 2 / frames r.
-                while (at(Tok::Ident) && ((cur().text == "max" && !d.hasRadius) || (cur().text == "frames" && !d.hasFrames))) {
+                // Read radii and UI hints, in any order: max 20 / max r (pixels), frames 2 / frames r,
+                // "Label", tooltip "text".
+                auto text = [&] {
+                    std::string out;
+                    const std::string_view q = cur().text.substr(1, cur().text.size() - 2);
+                    for (std::size_t i = 0; i < q.size(); ++i) out += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
+                    ++pos_;
+                    return out;
+                };
+                bool labelled = false;
+                for (;;) {
+                    if (at(Tok::StringLit)) {
+                        if (labelled) error(cur().loc, "this input already has a label; a tooltip goes after `tooltip`: tooltip \"...\"");
+                        d.label = text();
+                        labelled = true;
+                        continue;
+                    }
+                    if (at(Tok::Ident) && cur().text == "tooltip") {
+                        ++pos_;
+                        if (!at(Tok::StringLit)) error(cur().loc, "`tooltip` takes its text in quotes: tooltip \"The background\", found " + found());
+                        d.tooltip = text();
+                        continue;
+                    }
+                    if (!(at(Tok::Ident) && ((cur().text == "max" && !d.hasRadius) || (cur().text == "frames" && !d.hasFrames)))) break;
                     const bool frames = cur().text == "frames";
                     ++pos_;
                     (frames ? d.hasFrames : d.hasRadius) = true;

@@ -101,6 +101,8 @@ private:
     QLabel* readInfo_;
     QComboBox* readColorspace_;
     QComboBox* writeColorspace_;
+    QCheckBox* readPremult_;
+    QCheckBox* writePremult_;
     QLineEdit* writePath_;
     QSpinBox* first_;
     QSpinBox* last_;

@@ -28,6 +28,9 @@ public:
     bool isNoOp() const { return !impl_; }
     // In place on n pixels of planar rows (alpha untouched).
     void apply(float* r, float* g, float* b, std::size_t n) const;
+    // The same on premultiplied pixels (2026-12-08): where alpha isn't 0, rgb is divided by it,
+    // converted and multiplied back; where it is 0 (or a is null), converted as it is.
+    void applyPremultiplied(float* r, float* g, float* b, const float* a, std::size_t n) const;
     // One pixel (rgb) in place: OCIO's single-pixel path (an image description per call costs
     // ~1 us; this is what scripts calling color_transform per pixel use).
     void applyPixel(float* rgb) const;

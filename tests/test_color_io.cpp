@@ -167,3 +167,56 @@ TEST_CASE("Read with OCIO's built-in config: an sRGB PNG goes to ACEScg", "[io][
     CHECK(std::fabs(ev.sample(r, ctx, 200, 0, "rgba.green") - gg) < 1e-6f);
     CHECK(std::fabs(ev.sample(r, ctx, 200, 0, "rgba.blue") - bb) < 1e-6f);
 }
+
+TEST_CASE("Premultiplied Read and Write: rgb divided by alpha around the colour conversion", "[io][color][write]") {
+    UseConfig use(Config::builtinSrgb());
+    TempDir dir;
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 64, 2});
+    // Premultiplied: rgb = colour * alpha; alpha 0 at x = 0 with rgb kept (an additive glow).
+    REQUIRE(e.setSource("float a = float(x) / 63.0;\nout = vec4(vec3(0.25, 0.5, 0.75) * a, a);\nif (x == 0) out.rgb = vec3(0.1);").empty());
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    auto& w = g.create<tc::io::Write>();
+    REQUIRE(g.connect(w, 0, &e));
+    w.setPath(dir.file("p.####.exr"));
+    w.setColorspace("sRGB");
+    w.setPremultiplied(true);
+    w.setChannels({"rgba.red", "rgba.green", "rgba.blue"});  // alpha not written, still used
+    REQUIRE(w.render(ev, 1.0).empty());
+    auto& r = g.create<tc::io::Read>(dir.file("p.####.exr"));
+    r.setColorspace("linear");  // the file's values
+    const RenderContext ctx{1.0};
+    for (int x : {1, 20, 63}) {
+        INFO("x = " << x);
+        const double a = x / 63.0;
+        CHECK(std::fabs(ev.sample(r, ctx, x, 0, "rgba.red") - float(tc::color::linearToSrgb(0.25) * a)) < 1e-6f);
+        CHECK(std::fabs(ev.sample(r, ctx, x, 0, "rgba.green") - float(tc::color::linearToSrgb(0.5) * a)) < 1e-6f);
+    }
+    CHECK(std::fabs(ev.sample(r, ctx, 0, 0, "rgba.red") - float(tc::color::linearToSrgb(0.1))) < 1e-6f);  // alpha 0: converted as it is
+    // All channels, read back premultiplied from sRGB: the linear values again.
+    w.setChannels({});
+    REQUIRE(w.render(ev, 1.0).empty());
+    r.reload();
+    const auto before = ev.nodeHash(r, ctx);
+    r.setColorspace("sRGB");
+    r.setPremultiplied(true);
+    CHECK(ev.nodeHash(r, ctx) != before);
+    for (int x : {0, 1, 20, 63}) {
+        INFO("x = " << x);
+        CHECK(std::fabs(ev.sample(r, ctx, x, 1, "rgba.blue") - ev.sample(e, ctx, x, 1, "rgba.blue")) < 1e-6f);
+        CHECK(ev.sample(r, ctx, x, 1, "rgba.alpha") == ev.sample(e, ctx, x, 1, "rgba.alpha"));
+    }
+    // Saved and loaded; omitted when off.
+    const std::string text = tc::scene::save(g);
+    std::size_t n = 0;
+    for (std::size_t p = text.find("\"premultiplied\": true"); p != std::string::npos; p = text.find("\"premultiplied\": true", p + 1)) ++n;
+    CHECK(n == 2);
+    tc::graph::Graph g2;
+    REQUIRE(tc::scene::load(text, g2).ok);
+    CHECK(tc::scene::save(g2) == text);
+    r.setPremultiplied(false);
+    w.setPremultiplied(false);
+    CHECK(tc::scene::save(g).find("premultiplied") == std::string::npos);
+}

@@ -154,6 +154,17 @@ void Processor::apply(float* r, float* g, float* b, std::size_t n) const {
 #endif
 }
 
+void Processor::applyPremultiplied(float* r, float* g, float* b, const float* a, std::size_t n) const {
+    if (!impl_ || n == 0) return;
+    if (a)
+        for (std::size_t i = 0; i < n; ++i)
+            if (a[i] != 0.0f) r[i] /= a[i], g[i] /= a[i], b[i] /= a[i];
+    apply(r, g, b, n);
+    if (a)
+        for (std::size_t i = 0; i < n; ++i)
+            if (a[i] != 0.0f) r[i] *= a[i], g[i] *= a[i], b[i] *= a[i];
+}
+
 void Processor::applyPixel(float* rgb) const {
     if (!impl_) return;
 #if defined(TC_HAS_COLOR)

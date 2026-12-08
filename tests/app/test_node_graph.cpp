@@ -225,4 +225,7 @@ TEST_CASE("Scene: an input array's node grows a port per connection", "[app][inp
     REQUIRE(g.connect(m, 1, nullptr));  // the last one: the array shrinks, its pipe goes
     CHECK(scene.itemFor(&m)->inputCount() == 2);
     CHECK(scene.edgeCount() == 1);
+    // Input hints: the port's tooltip is the name and the note.
+    REQUIRE_FALSE(m.setSource("input plates[] \"Layer\" tooltip \"Summed\";\nout = plates[0](x, y);").hasErrors());
+    CHECK(scene.itemFor(&m)->inputPort(0)->toolTip() == "plates[0]: Summed");
 }

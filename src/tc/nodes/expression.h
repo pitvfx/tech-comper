@@ -73,6 +73,8 @@ public:
     void setInput(std::string_view name, const graph::Node* node);
     // The declared input's name ("plate"; an input array's elements "plates[0]", ...).
     std::string inputLabel(int i) const override;
+    std::string inputTitle(int i) const override;
+    std::string inputTooltip(int i) const override;
     // An input array (`input plates[];`) has a slot per element up to the last one connected,
     // plus one free slot after them: connecting it adds the next. Connecting or disconnecting
     // the last element recompiles the script (plates.length is a constant in it). A label

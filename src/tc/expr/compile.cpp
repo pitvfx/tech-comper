@@ -256,6 +256,8 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     p->params = std::move(params);
     p->inputOptional = std::move(optional);
     p->inputArrays = std::move(arrays);
+    for (const InputDecl& d : ast.inputs)
+        if (!d.label.empty() || !d.tooltip.empty()) p->inputHints.push_back({std::string(d.name), d.label, d.tooltip});
     p->connected = std::move(connected);
     p->colorSites = ast.colorSites;
     p->paths = ast.pathSites;

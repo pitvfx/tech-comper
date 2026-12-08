@@ -246,6 +246,8 @@ struct InputDecl {
     std::int64_t frames = 0;
     std::string_view framesName;
     SourceLoc framesLoc;
+    // UI hints (2026-12-08), as a param's: `input plate "Plate" tooltip "The background";`.
+    std::string label, tooltip;
 };
 
 // The parsed program: its inputs and params, then a Block of top-level statements (the body).

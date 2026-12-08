@@ -96,6 +96,13 @@ void Read::setColorspace(std::string colorspace) {
     notifyChanged();
 }
 
+void Read::setPremultiplied(bool on) {
+    if (on == premultiplied_) return;
+    aboutToChange();
+    premultiplied_ = on;
+    notifyChanged();
+}
+
 std::string Read::resolvedColorspace(double frame) const {
     if (!colorspace_.empty()) return colorspace_;
     return color::Config::current()->autoSpace(header(frame)->floatData);
@@ -164,6 +171,7 @@ void Read::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
     // The conversion into the working space: the source colorspace and the config.
     h.add(std::string_view(colorspace_.empty() ? color::Config::current()->autoSpace(hdr->floatData) : colorspace_));
     h.add(std::string_view(color::Config::current()->id()));
+    h.add(premultiplied_);
 }
 
 image::ChannelSet Read::channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const {
@@ -182,6 +190,7 @@ image::ChannelSet Read::channelsToRender(const graph::RenderContext& ctx, const 
     }
     for (const char* c : kRgb)
         if (hdr->channels.contains(c)) out.insert(c);
+    if (premultiplied_ && hdr->channels.contains("rgba.alpha")) out.insert("rgba.alpha");  // to unpremultiply with
     return out;
 }
 
@@ -304,11 +313,13 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
     }
     if (toWorking.isNoOp()) return;
     const int w = b.width(), h = b.height();
+    const int ca = premultiplied_ ? out.channels().indexOf("rgba.alpha") : -1;
     render::detail::parallelFor((h + kRows - 1) / kRows, [&](int band) {
         ctx.throwIfCancelled();
         for (int r = band * kRows; r < std::min(h, (band + 1) * kRows); ++r) {
             const int y = b.y2 - 1 - r;
-            toWorking.apply(out.row(cr, y), out.row(cg, y), out.row(cb, y), std::size_t(w));
+            if (ca >= 0) toWorking.applyPremultiplied(out.row(cr, y), out.row(cg, y), out.row(cb, y), out.row(ca, y), std::size_t(w));
+            else toWorking.apply(out.row(cr, y), out.row(cg, y), out.row(cb, y), std::size_t(w));
         }
     });
 }

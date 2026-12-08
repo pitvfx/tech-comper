@@ -114,7 +114,8 @@ The sections below hold everything open, in no fixed order.
   write.weight normalises every channel).
 - Done 2026-11-30: param hints `color` (a swatch and a display-referred picker), `hidden` and
   `tooltip "..."`. Done 2026-12-07: an eyedropper from the viewer (a click picks a pixel, a drag a
-  box's average). Later: colour wheels for grades, hints on input declarations.
+  box's average). Done 2026-12-08: hints on input declarations (`input plate "Plate" tooltip
+  "...";`: the port shows the label, its tooltip the name and the note). Later: colour wheels for grades.
 - Done 2026-11-25: `random(...)`, `noise(p[, seed])`, `fbm(p, octaves[, seed])` (deterministic
   everywhere); 2026-11-29 noise and fbm inline in the JIT. Done 2026-12-04: `worley(p[, seed])`
   (F1 cellular noise) and `curl(p[, seed])` (2D, from noise), both expanded by lowering. Done
@@ -251,8 +252,10 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
   Done 2026-11-26: a baked 129^3 LUT for heavy display transforms (ACES 1.0 SDR at 960x540:
   12 -> 3 ms; Exact checkbox). Later: a GPU viewer (OCIO's GPU shaders: exact and fast), a
-  smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error); a per-scene config; un-premultiplying before colour conversions of
-  images with alpha.
+  smaller LUT that fits the cache (65^3 is 4x less memory but 3-4x the error); a per-scene config.
+  Done 2026-12-08: un-premultiplying before colour conversions of images with alpha (Read's and
+  Write's Premultiplied checkbox, off by default: rgb divided by alpha where it isn't 0, converted,
+  multiplied back; `premultiplied` in scenes and Python).
 - Done 2026-11-27: multi-part EXR reads (every part, part names as layers). Done 2026-12-07:
   multi-part writing (Write's "One EXR part per layer" checkbox, `multipart` in scenes and Python;
   off by default, so files stay as they were). Later: deep data. (Reading only the parts a request needs: done

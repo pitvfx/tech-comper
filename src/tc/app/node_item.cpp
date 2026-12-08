@@ -95,11 +95,17 @@ void NodeItem::refresh() {
 
     // Input ports: evenly along the top edge, rebuilt when their number changes.
     inputLabels_.clear();
-    for (int i = 0; i < node_.inputCount(); ++i) inputLabels_ << QString::fromStdString(node_.inputLabel(i));
+    for (int i = 0; i < node_.inputCount(); ++i) inputLabels_ << QString::fromStdString(node_.inputTitle(i));
     if (static_cast<int>(inputs_.size()) != node_.inputCount()) {
         for (PortItem* p : inputs_) delete p;
         inputs_.clear();
         for (int i = 0; i < node_.inputCount(); ++i) inputs_.push_back(new PortItem(this, PortItem::Kind::Input, i));
+    }
+    // Port tooltips: the input's name (what scripts and connections use), then its note.
+    for (int i = 0; i < node_.inputCount(); ++i) {
+        QString tip = QString::fromStdString(node_.inputLabel(i));
+        if (const std::string t = node_.inputTooltip(i); !t.empty()) tip += (tip.isEmpty() ? "" : ": ") + QString::fromStdString(t);
+        inputs_[static_cast<std::size_t>(i)]->setToolTip(tip);
     }
     for (int i = 0; i < inputCount(); ++i) inputs_[static_cast<std::size_t>(i)]->setPos(kWidth * (i + 1) / (inputCount() + 1), 0);
     update();

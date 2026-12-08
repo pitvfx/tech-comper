@@ -24,6 +24,9 @@ struct WriteOptions {
     // The colorspace to write (of color::Config::current()): rgb is converted from the working
     // space as it is written; alpha and other layers never are. Empty: as it is (working space).
     std::string colorspace;
+    // rgb is premultiplied by alpha: converted unpremultiplied (Processor::applyPremultiplied;
+    // needs rgba.alpha in the image). Only matters with a colorspace.
+    bool premultiplied = false;
     // One EXR part per layer ("rgba", "depth", ...; unlayered channels in part "other") instead
     // of one part with every channel. Each part is the whole image's size. Other formats ignore it.
     bool multipart = false;
@@ -75,6 +78,9 @@ public:
     // The colorspace to write in; empty (the default) is automatic: autoWriteColorspace(path).
     const std::string& colorspace() const { return colorspace_; }
     void setColorspace(std::string colorspace);
+    // WriteOptions::premultiplied (off by default).
+    bool premultiplied() const { return premultiplied_; }
+    void setPremultiplied(bool on);
     // The frames a render writes (inclusive); setFrameRange throws std::invalid_argument if last < first.
     int firstFrame() const { return first_; }
     int lastFrame() const { return last_; }
@@ -102,6 +108,7 @@ private:
     bool multipart_ = false;
     std::string compression_ = "zip";
     std::string colorspace_;
+    bool premultiplied_ = false;
     int first_ = 1, last_ = 1;
 };
 

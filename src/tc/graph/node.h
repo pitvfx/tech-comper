@@ -66,6 +66,10 @@ public:
     std::uint64_t id() const { return id_; }
     // What to call input i in a UI ("plate", "matte"); empty by default.
     virtual std::string inputLabel(int) const { return {}; }
+    // What a UI shows for input i (an Expression's `input plate "Plate";`), and a longer note
+    // for its tooltip; by default the label and nothing.
+    virtual std::string inputTitle(int i) const { return inputLabel(i); }
+    virtual std::string inputTooltip(int) const { return {}; }
     // The input labelled `label`, or -1. Nodes whose inputs grow on demand (an Expression's input
     // array: "plates[3]") add it first. Scene files connect inputs through this.
     virtual int inputIndex(std::string_view label) {
