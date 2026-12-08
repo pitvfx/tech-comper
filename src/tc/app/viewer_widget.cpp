@@ -1,5 +1,7 @@
 #include "tc/app/viewer_widget.h"
 
+#include "tc/app/gpu_display.h"
+
 #include "tc/app/path_editor.h"
 
 #include <QCoreApplication>
@@ -31,6 +33,7 @@ ViewerWidget::ViewerWidget(render::Evaluator& evaluator, QWidget* parent) : QWid
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(200, 120);
+    gpu_ = GpuDisplay::instance() != nullptr;  // here, on the GUI thread
     {
         const auto config = color::Config::current();
         const std::string d = config->defaultDisplay();
@@ -91,14 +94,18 @@ bool ViewerWidget::setDisplayView(const QString& display, const QString& view) {
     const bool changed = display_ != display || displayView_ != view;
     display_ = display;
     displayView_ = view;
-    if (changed) Q_EMIT displayChanged();
     transform_ = t;
     ocio_ = !config->isBuiltin();
     // Baked once per display/view (129^3: ~2M exact evaluations on the evaluator's threads),
     // and used only where it is faster than the exact processor: cheap transforms
     // (Un-tone-mapped: a matrix and a curve) are faster exact, and exact is exact.
     baked_ = color::Processor();
-    if (ocio_ && !t.isNoOp()) {
+    // On the GPU when it is faster than OCIO's exact CPU processor (both exact): timed here on a
+    // 1024x512 ramp, the shader compiled first. Heavy views (ACES) gain; a matrix and a curve
+    // (Un-tone-mapped) can be faster on the CPU, which then also gets the LUT check below.
+    gpuFaster_ = false;
+    if (gpu_ && GpuDisplay::enabled() && ocio_ && !t.isNoOp() && t.gpuShader()) gpuFaster_ = gpuBeatsCpu(t);
+    if (ocio_ && !t.isNoOp() && !gpuFaster_) {
         color::Processor lut = t.baked(color::Processor::kLutSize, color::Processor::kLutLo, color::Processor::kLutHi,
                                        [this](int n, const std::function<void(int)>& body) { evaluator_.parallelFor(n, body); });
         // 8K pixels of a grey-to-colour ramp through both, best of three (~2 ms for ACES).
@@ -118,6 +125,7 @@ bool ViewerWidget::setDisplayView(const QString& display, const QString& view) {
     }
     configId_ = config->id();
     buildLut();
+    if (changed) Q_EMIT displayChanged();  // once the transform (and GPU or LUT choice) is set
     redisplay();
     return true;
 }
@@ -128,9 +136,51 @@ void ViewerWidget::setExactDisplay(bool exact) {
     redisplay();
 }
 
+QString ViewerWidget::displayPath() const {
+    if (!ocio_ || transform_.isNoOp()) return "exact (the built-in sRGB curve)";
+    if (displayOnGpu()) return QString("on the GPU (OCIO's shader; %1)").arg(GpuDisplay::instance()->renderer());
+    if (displayBaked()) return "through the baked 129^3 LUT (faster than OCIO's CPU processor here)";
+    return "with OCIO's exact CPU processor";
+}
+
+bool ViewerWidget::displayOnGpu() const { return gpu_ && gpuFaster_ && GpuDisplay::enabled() && ocio_ && !exact_ && !transform_.isNoOp(); }
+
+bool ViewerWidget::gpuBeatsCpu(const color::Processor& t) {
+    GpuDisplay* gpu = GpuDisplay::instance();
+    if (!gpu) return false;
+    constexpr int w = 1024, h = 512;
+    constexpr std::size_t n = std::size_t(w) * h;
+    std::vector<float> R(n), G(n), B(n);
+    for (std::size_t i = 0; i < n; ++i)
+        R[i] = float(i % w) / w * 4.0f, G[i] = float(i % 251) / 251.0f, B[i] = float((i / w) % 97) / 97.0f * 2.0f;
+    auto parallel = [this](int count, const std::function<void(int)>& body) { evaluator_.parallelFor(count, body); };
+    QImage image;
+    if (!gpu->convert(t, R.data(), G.data(), B.data(), w, h, lut_, image, parallel)) return false;  // compiles the shader
+    auto best = [](const std::function<void()>& f) {
+        double ms = 1e30;
+        for (int k = 0; k < 2; ++k) {
+            const auto t0 = std::chrono::steady_clock::now();
+            f();
+            ms = std::min(ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        return ms;
+    };
+    const double onGpu = best([&] { gpu->convert(t, R.data(), G.data(), B.data(), w, h, lut_, image, parallel); });
+    std::vector<float> r(n), g(n), b(n);
+    const double onCpu = best([&] {
+        r = R, g = G, b = B;
+        evaluator_.parallelFor(h / 16, [&](int band) {
+            const std::size_t at = std::size_t(band) * 16 * w;
+            t.apply(r.data() + at, g.data() + at, b.data() + at, std::size_t(16) * w);
+        });
+    });
+    return onGpu < onCpu;
+}
+
 ViewerWidget::Look ViewerWidget::look() const {
-    const bool useLut = ocio_ && !exact_ && baked_.isBaked();
-    return Look{channel_, exposure_, gamma_, display_, displayView_, exact_, useLut ? baked_ : transform_, ocio_, lut_};
+    const bool gpu = displayOnGpu();
+    const bool useLut = !gpu && ocio_ && !exact_ && baked_.isBaked();
+    return Look{channel_, exposure_, gamma_, display_, displayView_, exact_, useLut ? baked_ : transform_, ocio_, lut_, gpu};
 }
 
 bool ViewerWidget::sameLook(const Result& r) const {
@@ -298,6 +348,8 @@ void ViewerWidget::copyLook(const ViewerWidget& a) {
     transform_ = a.transform_;
     baked_ = a.baked_;
     exact_ = a.exact_;
+    gpu_ = a.gpu_;
+    gpuFaster_ = a.gpuFaster_;
     ocio_ = a.ocio_;
     configId_ = a.configId_;
 }
@@ -385,7 +437,7 @@ core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& reg
         h.add(evaluator_.nodeHash(*b_->node_, graph::RenderContext{compareFrame(frame)}));
     }
     h.add(step).add(region).add(channel_.toStdString()).add(exposure_).add(gamma_);
-    h.add(display_.toStdString()).add(displayView_.toStdString()).add(configId_).add(exact_);
+    h.add(display_.toStdString()).add(displayView_.toStdString()).add(configId_).add(exact_).add(displayOnGpu());
     return h.value();
 }
 
@@ -639,6 +691,18 @@ QImage ViewerWidget::differenceImage(render::Evaluator& evaluator, const image::
             x = end;
         }
     };
+    if (look.ocio && !look.transform.isNoOp() && look.gpu &&
+        gpuImage(evaluator, w, h, look, [&](int r, float* R, float* G, float* B) {
+            const int y = sb.y2 - 1 - r;
+            std::vector<float> other(static_cast<std::size_t>(w));
+            float* dst[3] = {R, G, B};
+            for (int k = 0; k < 3; ++k) {
+                fill(a, names[k], y, dst[k]);
+                fill(b, names[k], y, other.data());
+                for (int i = 0; i < w; ++i) dst[k][i] = std::fabs(dst[k][i] - other[std::size_t(i)]) * gain;
+            }
+        }, image))
+        return image;
     evaluator.parallelFor((h + kBand - 1) / kBand, [&](int band) {
         std::vector<float> rgb(std::size_t(w) * 3), other(std::size_t(w) * 3);
         float* R = rgb.data();
@@ -1015,6 +1079,22 @@ image::ChannelSet ViewerWidget::fetchChannels(const QString& channel, const imag
     return out;
 }
 
+bool ViewerWidget::gpuImage(render::Evaluator& evaluator, int w, int h, const Look& look,
+                            const std::function<void(int r, float* R, float* G, float* B)>& row, QImage& image) {
+    GpuDisplay* gpu = look.gpu ? GpuDisplay::instance() : nullptr;
+    if (!gpu || w <= 0 || h <= 0) return false;
+    auto parallel = [&evaluator](int n, const std::function<void(int)>& body) { evaluator.parallelFor(n, body); };
+    return gpu->convert(look.transform, w, h, [&](float* R, float* G, float* B) {
+        constexpr int kBand = 16;
+        evaluator.parallelFor((h + kBand - 1) / kBand, [&](int band) {
+            for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
+                const std::size_t at = std::size_t(r) * std::size_t(w);
+                row(r, R + at, G + at, B + at);
+            }
+        });
+    }, look.lut, image, parallel);
+}
+
 QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::TileView& view,
                                   const core::Box2i& sampleBox, [[maybe_unused]] int step, const Look& look) {
     const QString& channel = look.channel;
@@ -1053,6 +1133,26 @@ QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::Til
     std::uint8_t* bits = image.bits();  // detaches once, here, not per thread
     const core::Box2i sb = sampleBox;
     if (look.ocio && !look.transform.isNoOp()) {
+        // On the GPU when there is one.
+        if (look.gpu && gpuImage(evaluator, w, h, look, [&](int r, float* R, float* G, float* B) {
+                const int y = sb.y2 - 1 - r;
+                float* dstRow[3] = {R, G, B};
+                for (int x = sb.x1; x < sb.x2;) {
+                    const int end = std::min(sb.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
+                    const image::TileView::Pixel p = view.pixel(x, y);
+                    for (int k = 0; k < 3; ++k) {
+                        float* d = dstRow[k] + (x - sb.x1);
+                        if (ch[k] >= 0 && p.planes) {
+                            const float* s = p.planes[ch[k]] + p.offset;
+                            for (int i = 0; i < end - x; ++i) d[i] = s[i] * gain;
+                        } else {
+                            std::fill_n(d, end - x, 0.0f);
+                        }
+                    }
+                    x = end;
+                }
+            }, image))
+            return image;
         // OCIO: each row's rgb (exposure applied) through the display transform, then gamma and
         // 8 bits through the lut.
         auto quantise = [&](float v) -> std::uint32_t {

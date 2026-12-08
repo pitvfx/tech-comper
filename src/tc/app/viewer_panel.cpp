@@ -53,8 +53,6 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     bar->addWidget(view_);
     exact_ = new QCheckBox("Exact");
     exact_->setObjectName("exact");
-    exact_->setToolTip("OCIO's exact display transform instead of the baked 129^3 LUT (about 5x slower on ACES views; "
-                       "the LUT is off by an 8-bit step on a few percent of values, more near clips)");
     bar->addWidget(exact_);
     // Compare with B (key 2 in the node graph): wipe (W), difference, side by side, wipe up/down.
     bar->addSpacing(12);
@@ -119,6 +117,17 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     });
     exact_->setEnabled(!color::Config::current()->isBuiltin());  // the built-in sRGB curve is exact already
     connect(exact_, &QCheckBox::toggled, viewer_, &ViewerWidget::setExactDisplay);
+    // The tooltip says how the display runs now (GPU, LUT or OCIO's CPU processor).
+    auto exactTip = [this] {
+        exact_->setToolTip(QString("OCIO's CPU processor, bit for bit (slower on heavy views: ACES ~5x). Without it the display "
+                                   "runs on the GPU when there is one and it is faster (OCIO's shader: the same values within "
+                                   "an 8-bit step), else through a baked 129^3 LUT when that is faster (off by a step on a few "
+                                   "percent of values, more near clips).\nNow: %1")
+                               .arg(viewer_->displayPath()));
+    };
+    connect(viewer_, &ViewerWidget::displayChanged, this, exactTip);
+    connect(exact_, &QCheckBox::toggled, this, exactTip);
+    exactTip();
     connect(compare_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int i) {
         if (i > 0 && !viewer_->compareNode()) {  // nothing to compare with yet
             const QSignalBlocker block(compare_);

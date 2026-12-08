@@ -259,7 +259,13 @@ The sections below hold everything open, in no fixed order.
   12 -> 3 ms; Exact checkbox). Tried 2026-12-08, not kept: the 129^3 lattice as 16-bit codes
   (12.9 MB instead of 25, the same accuracy): no faster (ACES SDR 960x540 / 1080p 3.2 / 12.3 ->
   3.3 / 12.9 ms, A/B), so the apply isn't bound by the LUT's size; a smaller lattice won't help
-  either. Later: a GPU viewer (OCIO's GPU shaders: exact and fast); a per-scene config.
+  either. Done 2026-12-08 (the user's choice): the display transform on the GPU (OCIO's GLSL
+  shader on an OpenGL 4.0 context of its own thread, read back into the viewer's images, so the
+  display cache, compare modes and overlays are unchanged): exact within an 8-bit step (0.04% of
+  values one step off), 1080p ACES 1.0 SDR 9 ms vs 12 through the LUT and 48 exact on the CPU;
+  used per view when timed faster than the CPU's exact processor, the CPU without OpenGL. Later
+  there: the viewer itself drawing with OpenGL (textures instead of read-back images: no upload
+  and readback, ~5 of the 9 ms); a per-scene config.
   Done 2026-12-08: un-premultiplying before colour conversions of images with alpha (Read's and
   Write's Premultiplied checkbox, off by default: rgb divided by alpha where it isn't 0, converted,
   multiplied back; `premultiplied` in scenes and Python).

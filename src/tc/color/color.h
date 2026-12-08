@@ -21,6 +21,28 @@ inline constexpr bool kOcioAvailable = true;
 inline constexpr bool kOcioAvailable = false;
 #endif
 
+// OCIO's GPU shader for a conversion (2026-12-08, the viewer's GPU display), as plain data so
+// the colour module stays free of OpenGL: a GLSL function `vec4 ocioDisplay(vec4 inPixel)`
+// declaring its own samplers and uniforms, the LUT textures it samples and the uniforms' values.
+struct GpuShader {
+    std::string text, function, cacheId;
+    struct Texture {
+        std::string name, sampler;
+        int width = 0, height = 0, depth = 0;  // depth > 0: a 3D LUT (width = height = depth); else 2D
+        bool rgb = true;                      // three channels, else one (red)
+        bool linear = true;                   // interpolation, else nearest
+        std::vector<float> values;
+    };
+    std::vector<Texture> textures;
+    struct Uniform {
+        std::string name;
+        enum Kind { Float, Bool, Float3, FloatArray, IntArray } kind = Float;
+        std::vector<float> floats;
+        std::vector<int> ints;
+    };
+    std::vector<Uniform> uniforms;
+};
+
 // A colour conversion, cheap to copy (shared). apply() is thread-safe.
 class Processor {
 public:
@@ -47,6 +69,10 @@ public:
     // the exact transform runs away, e.g. bright out-of-gamut highlights).
     static constexpr float kLutLo = 0.0f, kLutHi = 1.0f;
     bool isBaked() const;
+    // OCIO's GPU shader for this conversion (GLSL 4.0, else 1.3; the function `ocioDisplay`),
+    // made once per processor; null for the identity, the built-in config's conversions, baked
+    // LUTs and builds without OCIO.
+    std::shared_ptr<const GpuShader> gpuShader(bool glsl4 = true) const;
     // 129: the user's choice (2026-11-26) after measuring 65 (see the colour tests); 25 MB.
     static constexpr int kLutSize = 129;
 

@@ -73,7 +73,11 @@ struct Processor::Impl {
     int size = 0;
 #if defined(TC_HAS_COLOR)
     OCIO::ConstCPUProcessorRcPtr cpu;
+    OCIO::ConstProcessorRcPtr proc;  // for gpuShader()
 #endif
+    // gpuShader()'s, made once per GLSL version (0: 4.0, 1: 1.3).
+    mutable std::once_flag gpuOnce[2];
+    mutable std::shared_ptr<const GpuShader> gpu[2];
 };
 
 namespace {
@@ -175,6 +179,107 @@ void Processor::applyPixel(float* rgb) const {
 #endif
     apply(&rgb[0], &rgb[1], &rgb[2], 1);
 }
+
+#if defined(TC_HAS_COLOR)
+bool makeGpuShader(const OCIO::Processor& proc, GpuShader& out, bool glsl4);
+#endif
+
+std::shared_ptr<const GpuShader> Processor::gpuShader(bool glsl4) const {
+#if defined(TC_HAS_COLOR)
+    if (!impl_ || !impl_->proc) return nullptr;
+    const int k = glsl4 ? 0 : 1;
+    std::call_once(impl_->gpuOnce[k], [&] {
+        auto shader = std::make_shared<GpuShader>();
+        if (makeGpuShader(*impl_->proc, *shader, glsl4)) impl_->gpu[k] = std::move(shader);
+    });
+    return impl_->gpu[k];
+#else
+    (void)glsl4;
+    return nullptr;
+#endif
+}
+
+#if defined(TC_HAS_COLOR)
+bool makeGpuShader(const OCIO::Processor& proc, GpuShader& out, bool glsl4) {
+    const std::string functionName = "ocioDisplay";
+    try {
+        OCIO::GpuShaderDescRcPtr desc = OCIO::GpuShaderDesc::CreateShaderDesc();
+        desc->setLanguage(glsl4 ? OCIO::GPU_LANGUAGE_GLSL_4_0 : OCIO::GPU_LANGUAGE_GLSL_1_3);
+        desc->setFunctionName(functionName.c_str());
+        desc->setResourcePrefix("ocio_");
+        desc->setAllowTexture1D(false);  // 1D LUTs as 2D textures: no 1D textures needed
+        proc.getDefaultGPUProcessor()->extractGpuShaderInfo(desc);
+        out.text = desc->getShaderText();
+        out.function = functionName;
+        out.cacheId = proc.getCacheID();
+        for (unsigned i = 0; i < desc->getNumTextures(); ++i) {
+            const char *name = nullptr, *sampler = nullptr;
+            unsigned w = 0, h = 0;
+            OCIO::GpuShaderDesc::TextureType type{};
+            OCIO::GpuShaderDesc::TextureDimensions dims{};
+            OCIO::Interpolation interp{};
+            desc->getTexture(i, name, sampler, w, h, type, dims, interp);
+            const float* values = nullptr;
+            desc->getTextureValues(i, values);
+            GpuShader::Texture t;
+            t.name = name, t.sampler = sampler;
+            t.width = int(w), t.height = int(h), t.depth = 0;
+            t.rgb = type == OCIO::GpuShaderDesc::TEXTURE_RGB_CHANNEL;
+            t.linear = interp != OCIO::INTERP_NEAREST;
+            const std::size_t n = std::size_t(w) * std::max(1u, h) * (t.rgb ? 3 : 1);
+            t.values.assign(values, values + n);
+            out.textures.push_back(std::move(t));
+        }
+        for (unsigned i = 0; i < desc->getNum3DTextures(); ++i) {
+            const char *name = nullptr, *sampler = nullptr;
+            unsigned edge = 0;
+            OCIO::Interpolation interp{};
+            desc->get3DTexture(i, name, sampler, edge, interp);
+            const float* values = nullptr;
+            desc->get3DTextureValues(i, values);
+            GpuShader::Texture t;
+            t.name = name, t.sampler = sampler;
+            t.width = t.height = t.depth = int(edge);
+            t.rgb = true;
+            t.linear = interp != OCIO::INTERP_NEAREST;
+            t.values.assign(values, values + std::size_t(edge) * edge * edge * 3);
+            out.textures.push_back(std::move(t));
+        }
+        for (unsigned i = 0; i < desc->getNumUniforms(); ++i) {
+            OCIO::GpuShaderDesc::UniformData data;
+            GpuShader::Uniform u;
+            u.name = desc->getUniform(i, data);
+            switch (data.m_type) {
+                case OCIO::UNIFORM_DOUBLE: u.kind = GpuShader::Uniform::Float, u.floats = {float(data.m_getDouble())}; break;
+                case OCIO::UNIFORM_BOOL: u.kind = GpuShader::Uniform::Bool, u.ints = {data.m_getBool() ? 1 : 0}; break;
+                case OCIO::UNIFORM_FLOAT3: {
+                    const auto v = data.m_getFloat3();
+                    u.kind = GpuShader::Uniform::Float3, u.floats = {v[0], v[1], v[2]};
+                    break;
+                }
+                case OCIO::UNIFORM_VECTOR_FLOAT: {
+                    const int n = data.m_vectorFloat.m_getSize();
+                    const float* v = data.m_vectorFloat.m_getVector();
+                    u.kind = GpuShader::Uniform::FloatArray, u.floats.assign(v, v + n);
+                    break;
+                }
+                case OCIO::UNIFORM_VECTOR_INT: {
+                    const int n = data.m_vectorInt.m_getSize();
+                    const int* v = data.m_vectorInt.m_getVector();
+                    u.kind = GpuShader::Uniform::IntArray, u.ints.assign(v, v + n);
+                    break;
+                }
+                default: continue;
+            }
+            out.uniforms.push_back(std::move(u));
+        }
+        return true;
+    } catch (const std::exception&) {
+        out = GpuShader();
+        return false;
+    }
+}
+#endif
 
 bool Processor::isBaked() const { return impl_ && impl_->builtin == Impl::Builtin::Baked; }
 
@@ -432,6 +537,7 @@ Processor Config::processor(const std::string& src, const std::string& dst) cons
         if (!proc->isNoOp()) {
             auto impl = std::make_shared<Processor::Impl>();
             impl->cpu = proc->getOptimizedCPUProcessor(OCIO::OPTIMIZATION_DEFAULT);
+            impl->proc = proc;
             p = Processor(std::move(impl));
         }
 #endif
@@ -468,6 +574,7 @@ Processor Config::displayProcessor(const std::string& display, const std::string
             if (!proc->isNoOp()) {
                 auto impl = std::make_shared<Processor::Impl>();
                 impl->cpu = proc->getOptimizedCPUProcessor(OCIO::OPTIMIZATION_DEFAULT);
+            impl->proc = proc;
                 p = Processor(std::move(impl));
             }
         } catch (const OCIO::Exception& e) {
@@ -512,6 +619,7 @@ Processor Config::lookProcessor(const std::string& look, bool inverse, const std
         if (!proc->isNoOp()) {
             auto impl = std::make_shared<Processor::Impl>();
             impl->cpu = proc->getOptimizedCPUProcessor(OCIO::OPTIMIZATION_DEFAULT);
+            impl->proc = proc;
             p = Processor(std::move(impl));
         }
     } catch (const OCIO::Exception& e) {
