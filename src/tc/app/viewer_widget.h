@@ -35,6 +35,8 @@ class Expression;
 
 namespace tc::app {
 
+class ViewerCanvas;
+
 class PathEditor;
 
 // Shows one node's image at a frame. Renders in the background (its own render::RenderThread,
@@ -128,6 +130,19 @@ public:
     // optimised library); Always (tests) uses it whenever OCIO's transform isn't a no-op.
     enum class LutChoice { Auto, Always };
     static void setLutChoice(LutChoice choice) { lutChoice_ = choice; }
+
+    // Repaints the viewer (its OpenGL canvas too: use this, not update()).
+    void redraw();
+    // Paints the image(s) and overlays (the canvas's paintGL, else paintEvent).
+    void paintScene(QPainter& p);
+    // Viewers shown after this get an OpenGL canvas (default on; tests and A/B benchmarks turn
+    // it off). Needs OpenGL 4.0 (GpuDisplay::instance()); without it the viewer paints itself.
+    static void setGlCanvas(bool on);
+    bool hasGlCanvas() const { return canvas_ != nullptr; }
+    // Repaints at once (the canvas or the widget): benchmarks.
+    void repaintNow();
+    int canvasPaints() const { return canvasPaints_; }  // canvas renders (tests, benchmarks)
+    QImage canvasGrab();  // the canvas's scene painted by OpenGL (tests); null without a canvas
 
     // Renders (the node, frame, channel or display changed): starts a background render, or shows
     // the display cache's image at once.
@@ -266,6 +281,7 @@ Q_SIGNALS:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -353,7 +369,12 @@ private:
     void followView(const ViewerWidget& a, double offsetX);
     void copyLook(const ViewerWidget& a);
     double sideOffset() const;  // SideBySide: B's image points are drawn this far right (image pixels)
-    void drawLayer(QPainter& p, const ViewerWidget& w) const;  // w's image as w maps it, clipped to its RoD
+    void drawLayer(QPainter& p, const ViewerWidget& w) const;
+    QWidget* canvas_ = nullptr;  // the OpenGL canvas's container (see paintScene), else null
+    ViewerCanvas* canvasWindow_ = nullptr;  // the canvas window, owned by canvas_
+    friend class ViewerCanvas;
+    int canvasPaints_ = 0;
+    static inline bool glCanvas_ = true;  // w's image as w maps it, clipped to its RoD
     core::Box2i boxFromWidget(QPointF a, QPointF b) const;     // image pixels under a widget rectangle
 
     std::unique_ptr<ViewerWidget> b_;

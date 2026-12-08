@@ -2,7 +2,9 @@
 // processor. Skipped where there is no OpenGL (no display, TC_NO_GPU).
 #include <catch2/catch_test_macros.hpp>
 
+#include <QCoreApplication>
 #include <QImage>
+#include <QWindow>
 
 #include <cmath>
 #include <cstdio>
@@ -10,7 +12,11 @@
 #include <vector>
 
 #include "tc/app/gpu_display.h"
+#include "tc/app/viewer_widget.h"
 #include "tc/color/color.h"
+#include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
 
 namespace {
 
@@ -82,5 +88,50 @@ TEST_CASE("GPU display: OCIO's shader against its CPU processor", "[app][viewer]
                     gpu->renderer().toUtf8().constData());
         CHECK(share < 0.01);
         CHECK(worst <= 2);
+    }
+}
+
+TEST_CASE("Viewer's OpenGL canvas: a shown viewer paints through OpenGL, the same pixels as the raster paint", "[app][viewer][gpu]") {
+    if (!tc::app::GpuDisplay::instance()) {
+        SUCCEED("no OpenGL here: the viewer paints itself");
+        return;
+    }
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(tc::core::Box2i{0, 0, 160, 90});
+    REQUIRE(e.setSource("out = vec4(float(x % 7) / 7.0, float(y % 5) / 5.0, float((x + y) % 3) / 3.0, 1.0);").empty());
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    tc::app::ViewerWidget v(ev);
+    v.resize(320, 200);
+    v.show();
+    for (int k = 0; k < 400 && !(v.windowHandle() && v.windowHandle()->isExposed()); ++k)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    REQUIRE(v.hasGlCanvas());
+    v.setNode(&e);
+    REQUIRE(v.waitForRender());
+    // A redraw renders the canvas (once per event-loop turn).
+    const int before = v.canvasPaints();
+    v.redraw();
+    v.redraw();
+    QCoreApplication::processEvents();
+    CHECK(v.canvasPaints() == before + 1);
+    for (double zoom : {1.0, 3.0, 0.5}) {
+        INFO("zoom " << zoom);
+        v.setView(zoom, QPointF(80, 45));
+        QCoreApplication::processEvents();
+        REQUIRE(v.waitForRender());
+        const QImage gl = v.canvasGrab().convertToFormat(QImage::Format_RGB32);
+        const QImage raster = v.grab().toImage().convertToFormat(QImage::Format_RGB32);
+        REQUIRE(gl.size() == raster.size());
+        // Pixel for pixel, but for the dashed RoD outline and the edges of magnified blocks
+        // (where the two engines may round a block boundary differently).
+        int same = 0;
+        for (int y = 0; y < gl.height(); ++y)
+            for (int x = 0; x < gl.width(); ++x) same += gl.pixel(x, y) == raster.pixel(x, y);
+        const double share = double(same) / (gl.width() * gl.height());
+        INFO("same " << share * 100 << "%");
+        std::printf("canvas vs raster, zoom %.1f: %.2f%% of pixels the same\n", zoom, share * 100);
+        CHECK(share > 0.97);
     }
 }

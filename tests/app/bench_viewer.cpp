@@ -3,6 +3,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QWindow>
 #include <QPointF>
 
 #include <algorithm>
@@ -11,6 +13,7 @@
 #include <filesystem>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "tc/app/gpu_display.h"
@@ -560,3 +563,48 @@ TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmar
     tc::color::Config::setCurrent(tc::color::Config::builtinSrgb());
 }
 #endif
+
+TEST_CASE("Viewer: paint cost of the shown image", "[!benchmark][app][viewer]") {
+    // What a repaint costs on the UI thread (drawing the display image and the overlays), apart
+    // from rendering and converting: pans and zooms within cached images pay only this.
+    tc::render::TileCache cache(std::size_t{2} << 30);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
+    REQUIRE(e.setSource("out = vec4(float(x) / 1920.0, float(y) / 1080.0, 0.18, 1.0);").empty());
+    for (bool gl : {false, true})
+    for (const auto& [w, h] : {std::pair{960, 540}, std::pair{1920, 1080}})
+        for (double zoom : {0.5, 1.0, 2.0}) {
+            tc::app::ViewerWidget::setGlCanvas(gl);
+            tc::app::ViewerWidget viewer(ev);
+            viewer.resize(w, h);
+            viewer.show();
+            for (int k = 0; k < 200 && !(viewer.windowHandle() && viewer.windowHandle()->isExposed()); ++k) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            viewer.setNode(&e);
+            REQUIRE(viewer.waitForRender());
+            viewer.setView(zoom, QPointF(960, 540));
+            QCoreApplication::processEvents();
+            REQUIRE(viewer.waitForRender());
+            std::vector<double> ms;
+            for (int i = 0; i < 20; ++i) {
+                const auto t0 = std::chrono::steady_clock::now();
+                viewer.repaintNow();
+                ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+            // A new image each time (an exposure change re-displays: not timed), as after an edit.
+            std::vector<double> fresh;
+            for (int i = 0; i < 20; ++i) {
+                viewer.setExposure(0.01 * (i + 1));
+                const auto t0 = std::chrono::steady_clock::now();
+                viewer.repaintNow();
+                fresh.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+            std::printf("paint %s %4dx%-4d viewer, zoom %.1f (%dx%d image): %6.2f ms, a new image %6.2f ms (%s)\n", viewer.hasGlCanvas() ? "OpenGL" : "raster",
+                        w, h, zoom, viewer.image().width(), viewer.image().height(), median(ms), median(fresh), qPrintable(QGuiApplication::platformName()));
+        }
+    tc::app::ViewerWidget::setGlCanvas(true);
+}
