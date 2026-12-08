@@ -40,6 +40,16 @@ std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::st
 // The generated LLVM IR of `f`, before or after LLVM's optimisation, for tests and debugging.
 std::string jitDumpIR(const ir::Function& f, bool optimized = false);
 
+// SPMD (2026-12-08): gather kernels run 8 pixels per iteration in vector registers when every
+// lane takes the same branches (else those 8 pixels run the scalar code), the same bits. Auto
+// (default): kernels whose vectorised math outweighs their per-lane work (reads, calls) and
+// whose loops branch uniformly; Always: every kernel the vector body can run (tests); Off: none
+// (A/B). Applies to kernels compiled after the call; the cache keeps the kinds apart. The
+// environment's TC_SPMD=off|always sets the start value.
+enum class SpmdMode { Off, Auto, Always };
+void jitSetSpmd(SpmdMode mode);
+SpmdMode jitSpmd();
+
 struct JitStats {
     int compiles = 0;   // kernels compiled
     int cacheHits = 0;  // jitCompile calls answered from the cache

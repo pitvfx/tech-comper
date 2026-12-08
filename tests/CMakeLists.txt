@@ -16,6 +16,7 @@ add_executable(tc_tests
   test_graph.cpp
   test_scene.cpp
   bench_knob_edit.cpp
+  bench_spmd.cpp
   test_image_buffer.cpp
   test_tile_cache.cpp
   test_parallel.cpp
