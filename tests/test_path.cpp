@@ -462,6 +462,13 @@ TEST_CASE("Paths: feather fades fill outward (or inward when negative), interpol
     // top fades over ~20.
     CHECK(tc::expr::fillCoverage(&mixed, 30, 5, 1) == 0.0f);
     CHECK(tc::expr::fillCoverage(&mixed, 30, 60, 1) > 0.2f);
+    // Falloffs: 2 of 10 outside is 0.8 linear, smoothstep(0.8) = 0.896, smootherstep(0.8) = 0.94208.
+    using tc::expr::FeatherFalloff;
+    CHECK(tc::expr::fillCoverage(&out, 52, 30, 1, false, FeatherFalloff::Linear) == Approx(0.8));
+    CHECK(tc::expr::fillCoverage(&out, 52, 30, 1, false, FeatherFalloff::Smooth) == Approx(0.896));
+    CHECK(tc::expr::fillCoverage(&out, 52, 30, 1, false, FeatherFalloff::Smoother) == Approx(0.94208));
+    CHECK(tc::expr::fillCoverage(&in, 48, 30, 1, false, FeatherFalloff::Linear) == Approx(0.2));  // 2 of 10 inside
+    CHECK(tc::expr::fillCoverage(&out, 55, 30, 1, false, FeatherFalloff::Smoother) == 0.5f);
 }
 
 TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes load", "[path][expr]") {
@@ -469,6 +476,9 @@ TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes l
     CHECK(firstMessage("param path p;\nout = vec4(draw(p, 4.0, butt, square));").find("draw takes one cap") != std::string::npos);
     CHECK(firstMessage("param path p;\nout = vec4(draw(p, 4.0, butt, 1.0));").find("come after its numbers") != std::string::npos);
     CHECK(firstMessage("param path p;\nout = vec4(draw(p, taper(1.0)));").find("taper(start, end)") != std::string::npos);
+    CHECK(firstMessage("param path p;\nout = vec4(fill(p, 1.0, linear) + fill(p, smoother, evenodd) + fill(p, nonzero, smooth));").empty());
+    CHECK(firstMessage("param path p;\nout = vec4(fill(p, linear, smooth));").find("fill takes one feather falloff") != std::string::npos);
+    CHECK(firstMessage("param path p;\nout = vec4(fill(p, linear, 1.0));").find("come after its numbers") != std::string::npos);
     // Both backends, bit for bit.
     const Box2i box{0, 0, 300, 300};
     tc::graph::Graph g;
@@ -476,7 +486,7 @@ TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes l
     e.setFormat(box);
     e.setClampAlpha(false);
     REQUIRE(e.setSource("param path p;\nout.r = draw(p, taper(2.0, 12.0), 1.0, butt, miter);\nout.g = draw(p, 6.0, 1.0, 0.1, 0.8, square, bevel);\n"
-                        "out.b = fill(p, 1.5);\nout.a = 1.0;").empty());
+                        "out.b = fill(p, 1.5);\nout.a = fill(p, 1.0, evenodd, linear) + fill(p, smoother);").empty());
     tc::graph::Knob* k = e.knob("p");
     const auto pts = points({styled(40, 40, 1, 8), styled(260, 60, 2, -6), styled(150, 250, 0.5, 0), styled(60, 200, 1, 12)});
     for (int i = 0; i < 4; ++i) k->insertPathPoint(i, std::span<const double>(pts).subspan(std::size_t(i) * 8, 8));
@@ -491,7 +501,7 @@ TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes l
         out.push_back(ev.readRegion(&e, RenderContext{1.0}, box));
     }
     for (std::size_t i = 1; i < out.size(); ++i)
-        for (int c = 0; c < 3; ++c)
+        for (int c = 0; c < 4; ++c)
             for (int y = 0; y < 300; ++y)
                 for (int x = 0; x < 300; ++x)
                     if (std::bit_cast<std::uint32_t>(out[0].at(c, x, y)) != std::bit_cast<std::uint32_t>(out[i].at(c, x, y)))

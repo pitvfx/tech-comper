@@ -1984,13 +1984,31 @@ private:
         StrokeCap cap = StrokeCap::Round;
         StrokeJoin join = StrokeJoin::Round;
         Expr* taperEnd = nullptr;
-        int fillRule = 0;  // fill: nonzero (0) or evenodd (1), a keyword last
-        if (name == "fill" && e->operands.size() > 1) {
-            const Expr* k = e->operands.back();
-            if (k->kind == ExprKind::Name && findLocal(k->name) < 0 && findUniform(k->name) < 0 && (k->name == "evenodd" || k->name == "nonzero")) {
-                fillRule = k->name == "evenodd" ? 1 : 0;
+        // fill: nonzero (0) or evenodd (1), and the feather's falloff (linear, smooth, smoother:
+        // bits 1-2), keywords last in either order.
+        int fillRule = 0;
+        if (name == "fill") {
+            auto keyword = [&](const Expr* a) {
+                return a->kind == ExprKind::Name && findLocal(a->name) < 0 && findUniform(a->name) < 0 &&
+                       (a->name == "evenodd" || a->name == "nonzero" || a->name == "linear" || a->name == "smooth" || a->name == "smoother");
+            };
+            bool ruleSet = false, falloffSet = false;
+            while (e->operands.size() > 1 && keyword(e->operands.back())) {
+                const Expr* k = e->operands.back();
+                const bool isRule = k->name == "evenodd" || k->name == "nonzero";
+                if ((isRule && ruleSet) || (!isRule && falloffSet)) {
+                    fail(e, k->loc, isRule ? "fill takes one rule (nonzero or evenodd)" : "fill takes one feather falloff (linear, smooth or smoother)");
+                    return;
+                }
+                if (isRule) fillRule |= k->name == "evenodd" ? 1 : 0, ruleSet = true;
+                else fillRule |= (k->name == "linear" ? 1 : k->name == "smoother" ? 2 : 0) << 1, falloffSet = true;
                 e->operands.pop_back();
             }
+            for (std::size_t i = 1; i < e->operands.size(); ++i)
+                if (keyword(e->operands[i])) {
+                    fail(e, e->operands[i]->loc, "fill's rule and falloff keywords come after its numbers: fill(p, softness, evenodd, linear)");
+                    return;
+                }
         }
         if (name == "draw") {
             auto keyword = [&](const Expr* a) {
@@ -2036,7 +2054,7 @@ private:
             if (name == "draw")
                 return "draw(p, width), draw(p, width, softness) or draw(p, width, softness, t0, t1), then optionally a cap "
                        "(round, butt, square) and a join (round, miter, bevel); width may be taper(start, end)";
-            if (name == "fill") return "fill(p) or fill(p, softness), then optionally nonzero or evenodd";
+            if (name == "fill") return "fill(p) or fill(p, softness), then optionally nonzero or evenodd and a feather falloff (linear, smooth, smoother)";
             if (name == "path_distance") return "path_distance(p) or path_distance(p, pos)";
             if (name == "path_length") return "path_length(p) or path_length(p, shape)";
             return name + "(p, t) or " + name + "(p, t, shape)";

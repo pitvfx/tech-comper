@@ -52,7 +52,7 @@ QStringList rotOrderNames() {  // and the colour keywords: bare words, coloured 
     for (std::string_view n : expr::kRotOrderNames) o << QString::fromUtf8(n.data(), int(n.size()));
     for (std::string_view n : expr::kColorStandardNames) o << QString::fromUtf8(n.data(), int(n.size()));
     o << "forward" << "inverse";
-    o << "butt" << "square" << "miter" << "bevel" << "evenodd" << "nonzero";  // draw's caps and joins, fill's rules (round: a function)
+    o << "butt" << "square" << "miter" << "bevel" << "evenodd" << "nonzero" << "linear" << "smooth" << "smoother";  // draw's caps and joins, fill's rules and falloffs (round: a function)
     o << "color" << "colour" << "hidden" << "tooltip";  // param hints
     return o;
 }
