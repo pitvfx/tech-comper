@@ -373,6 +373,18 @@ public:
         std::vector<int> depth(nb, 0);
         for (const MLoop& l : mloops_)
             for (std::size_t bi = 0; bi < nb; ++bi) depth[bi] += l.body[bi] ? 1 : 0;
+        // Window reads are vector loads, but in a masked body (varying branches) their loops run
+        // while any lane goes on: a variable-radius blur ran 1.4x slower in it than scalar.
+        bool diverges = false;
+        for (const ir::Inst& I : f_.insts) diverges = diverges || (I.op == Op::CondBr && !I.uniform);
+        // Neighbourhoods (several window reads, or one in a loop) gain from them: 1080p 9x9 blur
+        // 130 -> 85 ms on 1 thread, three taps 16.5 -> 11.7. A lone pointwise read doesn't (zoomed
+        // out, its lanes are gathered: a grade chain at step 2 ran 15 -> 18 ms).
+        int windowReads = 0;
+        for (std::size_t bi = 0; bi < nb; ++bi)
+            for (ir::ValueId v : f_.blocks[bi].insts)
+                if (f_[v].op == Op::Sample && !f_[v].uniform && windowedExact(f_[v])) windowReads += depth[bi] > 0 ? 2 : 1;
+        const bool neighbourhood = !diverges && windowReads > 1;
         double gain = 0.0, cost = 0.0;
         for (std::size_t bi = 0; bi < nb; ++bi) {
             const double weight = std::pow(4.0, std::min(depth[bi], 3));
@@ -386,7 +398,12 @@ public:
                 case Op::Insert: case Op::Builtin: break;
                 case Op::Sample: {
                     const ir::SampleRef& ref = f_.samples[std::size_t(I.imm)];
-                    cost += weight * (ref.filter == Filter::None ? 12.0 + 3.0 * n : 48.0 + 10.0 * n);
+                    if (windowedExact(I) && neighbourhood)
+                        gain += weight * 1.0 * n;  // vector loads instead of loads and inserts per lane
+                    else if (windowedExact(I) && !diverges)
+                        break;  // one vector load: as cheap as the scalar body's
+                    else
+                        cost += weight * (ref.filter == Filter::None ? 12.0 + 3.0 * n : 48.0 + 10.0 * n);
                     break;
                 }
                 case Op::Uniform: cost += weight * 4.0 * n; break;
@@ -421,9 +438,15 @@ public:
         }
         return spmdMode_ == SpmdMode::Always || (gain >= 12.0 && gain >= 2.0 * cost);
     }
+    // An exact read with a proven range (its calls usually have a window), outside windows-only kernels.
+    bool windowedExact(const ir::Inst& I) const {
+        const ir::SampleRef& ref = f_.samples[std::size_t(I.imm)];
+        return !windowsOnly_ && ref.filter == Filter::None && ref.bounded();
+    }
     bool vectorizable(const ir::Inst& I) const {
         switch (I.op) {
-        case Op::Sample: case Op::Splat: return false;
+        case Op::Sample: return windowedExact(I);  // window loads 8 wide (sampleWindowLanes)
+        case Op::Splat: return false;
         case Op::Uniform: return I.operands.empty();
         case Op::Call:
             switch (static_cast<BuiltinFn>(I.imm)) {
@@ -1002,9 +1025,9 @@ private:
                     winBase_[site].push_back(element(i64, planes, b.getInt64(static_cast<int64_t>(site * 4 + c))));
                 winPtr_.resize(f_.samples.size());
                 for (llvm::Value* w : winBase_[site]) winPtr_[site].push_back(b.CreateIntToPtr(w, ptrTo(f32)));
-                // Filtered reads check their footprint against the window (x1, y1, x2, y2).
-                if (ref.filter != Filter::None)
-                    for (int k = 0; k < 4; ++k) winBox_[site].push_back(element(i32, boxes, b.getInt64(static_cast<int64_t>(site * 4 + k))));
+                // Filtered reads check their footprint against the window (x1, y1, x2, y2); SPMD
+                // exact reads clamp their lanes into it.
+                for (int k = 0; k < 4; ++k) winBox_[site].push_back(element(i32, boxes, b.getInt64(static_cast<int64_t>(site * 4 + k))));
             }
         }
 
@@ -2531,6 +2554,7 @@ private:
             }
             return r;
         }
+        if (lanes_) return sampleWindowLanes(I);
         auto* win = llvm::BasicBlock::Create(C, "s.win", fn_);
         auto* view = llvm::BasicBlock::Create(C, "s.view", fn_);
         auto* done = llvm::BasicBlock::Create(C, "s.wdone", fn_);
@@ -2552,6 +2576,80 @@ private:
             llvm::PHINode* phi = b.CreatePHI(f32, 2);
             phi->addIncoming(fast[static_cast<std::size_t>(c)], win);
             phi->addIncoming(slow[static_cast<std::size_t>(c)], viewEnd);
+            r.push_back(phi);
+        }
+        return r;
+    }
+
+    // An exact read with a proven range in an SPMD body (2026-12-08): with the call's window, the
+    // lanes' positions are clamped into it (a no-op for the lanes that are pixels of this block:
+    // the range analysis proved them; idle lanes of a masked body may hold anything) and read as
+    // one vector load per channel when they are consecutive (step 1, a whole chunk), else
+    // gathered. Without a window, lane by lane through the view.
+    Comps sampleWindowLanes(const ir::Inst& I) {
+        const std::size_t site = static_cast<std::size_t>(I.imm);
+        const int n = I.type.components();
+        auto* vf = llvm::FixedVectorType::get(f32, kLanes);
+        auto* vi64 = llvm::FixedVectorType::get(i64, kLanes);
+        llvm::Value* stride = winStride_[site];
+        auto* win = llvm::BasicBlock::Create(C, "v.win", fn_);
+        auto* seq = llvm::BasicBlock::Create(C, "v.seq", fn_);
+        auto* gather = llvm::BasicBlock::Create(C, "v.gather", fn_);
+        auto* view = llvm::BasicBlock::Create(C, "v.view", fn_);
+        auto* done = llvm::BasicBlock::Create(C, "v.wdone", fn_);
+        b.CreateCondBr(b.CreateICmpNE(stride, b.getInt64(0)), win, view);
+
+        b.SetInsertPoint(win);
+        const std::vector<llvm::Value*>& box = winBox_[site];
+        auto clampLanes = [&](llvm::Value* v, llvm::Value* lo, llvm::Value* end) {
+            if (!v->getType()->isVectorTy()) v = b.CreateVectorSplat(kLanes, v);
+            llvm::Value* l = b.CreateVectorSplat(kLanes, lo);
+            llvm::Value* h = b.CreateVectorSplat(kLanes, b.CreateSub(end, b.getInt32(1)));
+            v = b.CreateSelect(b.CreateICmpSLT(v, l), l, v);
+            return b.CreateSelect(b.CreateICmpSGT(v, h), h, v);
+        };
+        llvm::Value* xs = clampLanes(operand(I, 0)[0], box[0], box[2]);
+        llvm::Value* ys = clampLanes(operand(I, 1)[0], box[1], box[3]);
+        llvm::Value* index = b.CreateAdd(b.CreateMul(b.CreateSExt(ys, vi64), b.CreateVectorSplat(kLanes, stride)), b.CreateSExt(xs, vi64));
+        llvm::Value* first = b.CreateExtractElement(index, std::uint64_t(0));
+        std::vector<llvm::Constant*> steps;
+        for (int l = 0; l < kLanes; ++l) steps.push_back(b.getInt64(static_cast<std::uint64_t>(l)));
+        llvm::Value* consecutive =
+            b.CreateAndReduce(b.CreateICmpEQ(index, b.CreateAdd(b.CreateVectorSplat(kLanes, first), llvm::ConstantVector::get(steps))));
+        b.CreateCondBr(consecutive, seq, gather);
+
+        b.SetInsertPoint(seq);
+        Comps seqValues;
+        for (int c = 0; c < n; ++c) {
+            llvm::Value* p = b.CreateGEP(f32, winPtr_[site][static_cast<std::size_t>(c)], first);
+            seqValues.push_back(b.CreateAlignedLoad(vf, b.CreateBitCast(p, ptrTo(vf)), llvm::Align(4)));
+        }
+        b.CreateBr(done);
+
+        b.SetInsertPoint(gather);
+        Comps gatherValues;
+        llvm::Value* all = llvm::Constant::getAllOnesValue(llvm::FixedVectorType::get(b.getInt1Ty(), kLanes));
+        for (int c = 0; c < n; ++c) {
+            llvm::Value* ptrs = b.CreateGEP(f32, winPtr_[site][static_cast<std::size_t>(c)], index);
+            gatherValues.push_back(b.CreateMaskedGather(vf, ptrs, llvm::Align(4), all));
+        }
+        b.CreateBr(done);
+
+        b.SetInsertPoint(view);
+        const int saved = lanes_;
+        lanes_ = 0;
+        const Comps viewValues = scalarized(I);
+        lanes_ = saved;
+        llvm::BasicBlock* viewEnd = b.GetInsertBlock();
+        b.CreateBr(done);
+
+        b.SetInsertPoint(done);
+        Comps r;
+        for (int c = 0; c < n; ++c) {
+            llvm::PHINode* phi = b.CreatePHI(vf, 3);
+            phi->addIncoming(seqValues[static_cast<std::size_t>(c)], seq);
+            phi->addIncoming(gatherValues[static_cast<std::size_t>(c)], gather);
+            phi->addIncoming(viewValues[static_cast<std::size_t>(c)], viewEnd);
             r.push_back(phi);
         }
         return r;
