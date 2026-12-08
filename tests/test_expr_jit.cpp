@@ -163,6 +163,15 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
         "if (x % 3 != 1) { for (int k = 0; k < 4; ++k) c += A(x + k, y) * 0.25; } else { c = vec4(noise(vec2(float(x), float(y)) * 0.2)); }\n"
         "int t = 0; while (c.r < 2.0 && t < 12) { c.r += 0.3 + float(x % 4) * 0.1; ++t; }\n"
         "out = c; out.a = float(t);",
+        // local arrays: a sort with a data-dependent inner loop (varying indices, masked stores)
+        "input A; float v[9]; int n = 0;\n"
+        "for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) { v[n] = A(x + i, y + j).r; ++n; }\n"
+        "for (int i = 1; i < 9; ++i) { float k = v[i]; int j = i - 1; while (j >= 0 && v[j] > k) { v[j + 1] = v[j]; --j; } v[j + 1] = k; }\n"
+        "return vec4(v[4], v[0], v[8], 1.0);",
+        // writes at varying indices inside varying branches, reads at clamped indices, a table
+        "input A; int h[6]; vec2 t[] = {vec2(0.1, 0.2), vec2(0.3, 0.5), vec2(0.7, 1.1)};\n"
+        "for (int i = 0; i < 12; ++i) { int b = (x * 3 + y * i) % 7; if (b < 6 && (x + i) % 2 == 0) h[b] += i; else if (b == 6) h[x % 6] -= 1; }\n"
+        "vec2 q = t[(x + y) % 4]; return vec4(float(h[0] + h[3]), float(h[y % 6]), q.x, q.y + float(h[-2 + x % 9]));",
     };
     tc::graph::Graph g;
     auto& src = g.create<tc::nodes::Expression>();

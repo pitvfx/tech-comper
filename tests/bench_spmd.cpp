@@ -52,6 +52,19 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
                           "float n = noise(p * 2.0); if (n < -0.2) return vec4(0.0);\n"
                           "float m = noise(vec3(p, n) * 4.0); if (m > 0.3) return vec4(m);\n"
                           "out = vec4(fbm(vec3(p, m), 4));"},
+        // Local arrays.
+        {"3x3 median (insertion sort)", "input s; param float k = 1.0; float v[9]; int n = 0;\n"
+                                        "for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) { v[n] = s(x + i, y + j).r * k; ++n; }\n"
+                                        "for (int i = 1; i < 9; ++i) { float t = v[i]; int j = i - 1;\n"
+                                        "  while (j >= 0 && v[j] > t) { v[j + 1] = v[j]; --j; } v[j + 1] = t; }\n"
+                                        "out = vec4(v[4]);"},
+        {"octave weights table + noise", "param float k = 1.0; float w[6] = {1.0, 0.5, 0.3, 0.2, 0.12, 0.08}; vec2 p = vec2(float(x), float(y)) * 0.01 * k;\n"
+                                         "float s = 0.0; for (int i = 0; i < 6; ++i) { s += w[i] * noise(p); p *= 2.03; }\n"
+                                         "out = vec4(s);"},
+        {"histogram of a neighbourhood", "input s; param float k = 1.0; int h[8];\n"
+                                         "for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) h[int(clamp(s(x + i, y + j).r * k, 0.0, 0.999) * 8.0)] += 1;\n"
+                                         "int best = 0; for (int i = 1; i < 8; ++i) if (h[i] > h[best]) best = i;\n"
+                                         "out = vec4(float(best) / 8.0);"},
     };
     const char* modeEnv = std::getenv("TC_SPMD_BENCH");  // "always": the SPMD column forces the vector body
     const tc::expr::SpmdMode onMode = modeEnv && std::string(modeEnv) == "always" ? tc::expr::SpmdMode::Always : tc::expr::SpmdMode::Auto;

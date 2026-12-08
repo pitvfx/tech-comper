@@ -361,6 +361,11 @@ public:
     // work in loops counts 4 times per level.
     bool spmdEligible() {
         if (windowsOnly_ || !f_.hoisted.empty() || f_.outputs.empty()) return false;
+        // Local arrays take kLanes times their stack: at most 32 KB per pixel (256 KB per chunk).
+        std::size_t arrayBytes = 0;
+        for (const ir::LocalArray& a : f_.arrays)
+            arrayBytes += std::size_t(a.length) * std::size_t(a.type.components()) * (a.type.scalar == Scalar::Double ? 8 : 4);
+        if (arrayBytes > 32 * 1024) return false;
         const std::size_t nb = f_.blocks.size();
         findLoops();
         std::vector<int> depth(nb, 0);
@@ -371,7 +376,7 @@ public:
             const double weight = std::pow(4.0, std::min(depth[bi], 3));
             for (ir::ValueId v : f_.blocks[bi].insts) {
                 const ir::Inst& I = f_[v];
-                if (I.op == Op::Splat || I.op == Op::Load || I.op == Op::Store) return false;
+                if (I.op == Op::Splat) return false;
                 if (I.uniform) continue;
                 const double n = I.type.components();
                 switch (I.op) {
@@ -383,6 +388,9 @@ public:
                     break;
                 }
                 case Op::Uniform: cost += weight * 4.0 * n; break;
+                case Op::Load: case Op::Store:  // a varying index gathers / scatters lane by lane
+                    if (!f_[I.operands[0]].uniform) cost += weight * 2.0 * double(f_.arrays[std::size_t(I.imm)].type.components());
+                    break;
                 case Op::Div: gain += weight * 4.0 * n; break;
                 case Op::MatVec: case Op::VecMat: case Op::MatMat: gain += weight * 2.0 * n * (n > 4 ? 3.0 : 1.0); break;
                 case Op::Call:
@@ -409,7 +417,7 @@ public:
     }
     bool vectorizable(const ir::Inst& I) const {
         switch (I.op) {
-        case Op::Sample: case Op::Splat: case Op::Load: case Op::Store: return false;
+        case Op::Sample: case Op::Splat: return false;
         case Op::Uniform: return I.operands.empty();
         case Op::Call:
             switch (static_cast<BuiltinFn>(I.imm)) {
@@ -749,6 +757,7 @@ public:
             b.CreateCondBr(b.CreateOrReduce(m), body, next);
             b.SetInsertPoint(body);
         }
+        curMask_ = m;
         for (ir::ValueId v : f_.blocks[bk].insts) {
             const ir::Inst& I = f_[v];
             if (prologue_[v]) continue;
@@ -796,6 +805,7 @@ public:
             if (crossUsed_[v] && !ir::isTerminator(I.op))
                 for (std::size_t c = 0; c < defSlot_[v].size(); ++c) storeSlot(vals_[v][c], defSlot_[v][c]);
         }
+        curMask_ = nullptr;
         if (guard) {
             b.CreateBr(next);
             b.SetInsertPoint(next);
@@ -836,6 +846,7 @@ public:
         auto block = [&](const char* n) { return llvm::BasicBlock::Create(C, n, fn_); };
         auto *xHead = block("x.head"), *chunk = block("v.chunk"), *vLatch = block("v.latch");
         std::vector<llvm::BasicBlock*> scalarBB = bb_, vecBB(f_.blocks.size());
+        spmdBody_ = true;
         bool diverges = false;  // a varying branch: the masked body
         for (const ir::Inst& I : f_.insts) diverges = diverges || (I.op == Op::CondBr && !I.uniform);
         if (!diverges)
@@ -1135,6 +1146,7 @@ private:
             // registers); the index clamps as the interpreter's.
             const ir::LocalArray& a = f_.arrays[static_cast<std::size_t>(I.imm)];
             std::vector<llvm::AllocaInst*>& mem = arrayMem(I.imm);
+            if (lanes_) return vectorArray(I, a, mem);
             llvm::Value* i = operand(I, 0)[0];
             i = b.CreateSelect(b.CreateICmpSLT(i, b.getInt32(0)), b.getInt32(0), i);
             i = b.CreateSelect(b.CreateICmpSGT(i, b.getInt32(a.length - 1)), b.getInt32(a.length - 1), i);
@@ -1742,16 +1754,65 @@ private:
     }
 
     // A local array's stack memory, one array per component, allocated once in the entry block.
+    // SPMD: each element holds the kLanes lanes' values (a vector).
     std::vector<llvm::AllocaInst*>& arrayMem(std::int32_t id) {
         if (arrays_.size() < f_.arrays.size()) arrays_.resize(f_.arrays.size());
         std::vector<llvm::AllocaInst*>& mem = arrays_[static_cast<std::size_t>(id)];
         if (mem.empty()) {
             const ir::LocalArray& a = f_.arrays[static_cast<std::size_t>(id)];
             llvm::IRBuilder<> eb(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+            const int saved = lanes_;
+            lanes_ = spmdBody_ ? kLanes : 0;
             llvm::Type* arr = llvm::ArrayType::get(scalarType(a.type.scalar), static_cast<std::uint64_t>(a.length));
+            lanes_ = saved;
             for (int c = 0; c < a.type.components(); ++c) mem.push_back(eb.CreateAlloca(arr));
         }
         return mem;
+    }
+    // Load / Store in the SPMD bodies. A uniform index moves whole elements (a masked body's store
+    // keeps the lanes the block doesn't run); a varying one gathers / scatters lane by lane, each
+    // lane in its own column of the element.
+    Comps vectorArray(const ir::Inst& I, const ir::LocalArray& a, const std::vector<llvm::AllocaInst*>& mem) {
+        llvm::Value* raw = vals_[I.operands[0]][0];
+        llvm::Type* t = scalarType(a.type.scalar);  // a vector (lanes_)
+        llvm::Type* elem = t->getScalarType();
+        llvm::Type* arr = llvm::ArrayType::get(t, static_cast<std::uint64_t>(a.length));
+        Comps r(mem.size());
+        if (!raw->getType()->isVectorTy()) {
+            llvm::Value* i = raw;
+            i = b.CreateSelect(b.CreateICmpSLT(i, b.getInt32(0)), b.getInt32(0), i);
+            i = b.CreateSelect(b.CreateICmpSGT(i, b.getInt32(a.length - 1)), b.getInt32(a.length - 1), i);
+            llvm::Value* i64v = b.CreateZExt(i, i64);
+            for (std::size_t c = 0; c < mem.size(); ++c) {
+                llvm::Value* ptr = b.CreateInBoundsGEP(arr, mem[c], {b.getInt64(0), i64v});
+                if (I.op == Op::Load) {
+                    r[c] = b.CreateLoad(t, ptr);
+                } else {
+                    llvm::Value* v = operand(I, 1)[c];
+                    if (curMask_) v = b.CreateSelect(curMask_, v, b.CreateLoad(t, ptr));
+                    b.CreateStore(v, ptr);
+                }
+            }
+            return I.op == Op::Load ? r : Comps{};
+        }
+        llvm::Value* i = raw;
+        i = b.CreateSelect(b.CreateICmpSLT(i, ci(0)), ci(0), i);
+        i = b.CreateSelect(b.CreateICmpSGT(i, ci(a.length - 1)), ci(a.length - 1), i);
+        std::vector<llvm::Constant*> laneIndex;
+        for (int l = 0; l < kLanes; ++l) laneIndex.push_back(b.getInt64(static_cast<std::uint64_t>(l)));
+        llvm::Value* offs = b.CreateAdd(b.CreateMul(b.CreateZExt(i, llvm::FixedVectorType::get(i64, kLanes)),
+                                                    b.CreateVectorSplat(kLanes, b.getInt64(kLanes))),
+                                        llvm::ConstantVector::get(laneIndex));
+        const llvm::Align align(elem->getPrimitiveSizeInBits() / 8 ? elem->getPrimitiveSizeInBits() / 8 : 1);
+        llvm::Value* all = llvm::Constant::getAllOnesValue(llvm::FixedVectorType::get(i1, kLanes));
+        for (std::size_t c = 0; c < mem.size(); ++c) {
+            llvm::Value* ptrs = b.CreateInBoundsGEP(elem, b.CreateBitCast(mem[c], ptrTo(elem)), offs);
+            if (I.op == Op::Load)
+                r[c] = b.CreateMaskedGather(t, ptrs, align, all);
+            else
+                b.CreateMaskedScatter(operand(I, 1)[c], ptrs, align, curMask_ ? curMask_ : all);
+        }
+        return I.op == Op::Load ? r : Comps{};
     }
 
     // Four doubles of stack, allocated once in the entry block.
@@ -3058,6 +3119,8 @@ private:
     bool spmd_ = false;                       // gSpmd: the vector body when the kernel allows it
     SpmdMode spmdMode_ = SpmdMode::Auto;
     bool vecBody_ = false;                    // emitting the vector body
+    bool spmdBody_ = false;                   // an SPMD body is emitted (arrays hold vectors)
+    llvm::Value* curMask_ = nullptr;          // the masked body: the lanes running the current block
     int lanes_ = 0;                           // kLanes while a varying instruction of it is emitted
     llvm::Value* xv_ = nullptr;               // the chunk's x per lane
     llvm::Value* full_ = nullptr;             // the chunk has kLanes pixels (else a row's end)
