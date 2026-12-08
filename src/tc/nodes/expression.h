@@ -208,6 +208,9 @@ public:
     bool readsAtSamples(const graph::RenderContext& ctx, int input) const override;
     void renderSampledViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                             image::ImageBuffer& out, const core::Box2i& region, int step) const override;
+    // A compiled gather whose kernel is cheap per pixel (no loops, no noise, colour or path calls,
+    // a few dozen operations).
+    bool fusable(const graph::RenderContext&) const override { return program_ && !isScatter() && cheap_; }
     // The source, every uniform declaration and value, every knob's value at the frame, the frame
     // window, the format, the clamps and the scatter settings.
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;
@@ -289,6 +292,7 @@ private:
     expr::Diagnostics diags_;
     expr::Backend backend_ = expr::Backend::Auto;
     std::shared_ptr<const expr::Program> program_;
+    bool cheap_ = false;  // program_'s kernel is cheap per pixel (fusable)
     core::Box2i format_;
     Mode mode_ = Mode::Normalized;
     double depthTolerance_ = 0.02;

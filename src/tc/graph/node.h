@@ -229,6 +229,12 @@ public:
     virtual void renderSampledViews(const RenderContext&, std::span<const image::TileView>, image::ImageBuffer&,
                                     const core::Box2i&, int) const {}
 
+    // Fusion: true when the node is cheap enough per pixel that computing it inside a reader's
+    // strips (into a small buffer, not cached) costs about what reading its image back from memory
+    // would (a grade, a constant). The evaluator fuses it into readers that read it only at their own
+    // pixels (readsAtSamples), unless the reader is being edited: its input is then kept in the cache.
+    virtual bool fusable(const RenderContext&) const { return false; }
+
 protected:
     explicit ViewNode(int numInputs) : Node(numInputs, InputAccess::Views) {}
 

@@ -17,6 +17,7 @@ add_executable(tc_tests
   test_scene.cpp
   bench_knob_edit.cpp
   bench_spmd.cpp
+  bench_fusion.cpp
   test_image_buffer.cpp
   test_tile_cache.cpp
   test_parallel.cpp
@@ -33,6 +34,7 @@ add_executable(tc_tests
   test_channels.cpp
   test_expr_jit.cpp
   test_own_math.cpp
+  test_interleave.cpp
   test_expr_filters.cpp
   test_scatter.cpp
   test_sampled.cpp

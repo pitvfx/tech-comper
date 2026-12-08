@@ -20,6 +20,45 @@ namespace tc::nodes {
 
 namespace {
 
+// A kernel cheap enough per pixel to fuse into its readers' strips (Node::fusable): about as
+// cheap to compute again as its image is to read back from memory. No loops (blocks are in
+// reverse post-order, so a branch to an earlier block is a back edge), no noise, colour or path
+// calls, local arrays or writes, and a weighted operation count under a budget (a grade or the
+// ACES fit is ~20-40).
+bool cheapKernel(const expr::ir::Function& f) {
+    using expr::BuiltinFn;
+    using expr::ir::Op;
+    int cost = 0;
+    for (expr::ir::BlockId bi = 0; bi < f.blocks.size(); ++bi) {
+        for (expr::ir::ValueId v : f.blocks[bi].insts) {
+            const expr::ir::Inst& I = f[v];
+            const int n = std::max(1, I.type.components());
+            if ((I.op == Op::Br || I.op == Op::CondBr) && (I.target[0] <= bi || (I.op == Op::CondBr && I.target[1] <= bi))) return false;
+            switch (I.op) {
+            case Op::Const: case Op::Builtin: case Op::Uniform: case Op::Phi: case Op::Br: case Op::CondBr: case Op::Ret: break;
+            case Op::Sample: cost += f.samples[static_cast<std::size_t>(I.imm)].filter == expr::Filter::None ? 2 : 24; break;
+            case Op::Div: case Op::Mod: cost += 4 * n; break;
+            case Op::MatVec: case Op::VecMat: cost += 9; break;
+            case Op::MatMat: cost += 27; break;
+            case Op::Splat: case Op::Load: case Op::Store: return false;
+            case Op::Call:
+                switch (static_cast<BuiltinFn>(I.imm)) {
+                case BuiltinFn::Sin: case BuiltinFn::Cos: case BuiltinFn::Tan: case BuiltinFn::Exp: case BuiltinFn::Log:
+                case BuiltinFn::Pow: case BuiltinFn::Atan2: case BuiltinFn::Sqrt: case BuiltinFn::Inverse: cost += 6 * n; break;
+                case BuiltinFn::Random: case BuiltinFn::Noise: case BuiltinFn::Fbm: case BuiltinFn::ColorCall: return false;
+                default:
+                    if (I.imm >= static_cast<int>(BuiltinFn::PathDraw)) return false;
+                    cost += n;
+                }
+                break;
+            default: cost += n;
+            }
+        }
+    }
+    return cost <= 96;
+}
+
+
 bool isIdentifier(std::string_view s) {
     if (s.empty() || std::isdigit(static_cast<unsigned char>(s[0]))) return false;
     return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
@@ -534,6 +573,7 @@ void Expression::recompileImpl() {
         host_.inputArrayLengths.clear();
     }
     program_ = std::move(r.program);
+    cheap_ = program_ && cheapKernel(program_->function);
     diags_ = std::move(r.diagnostics);
     if (program_) {
         rebuildKnobs();
