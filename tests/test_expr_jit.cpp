@@ -172,6 +172,9 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
         "input A; int h[6]; vec2 t[] = {vec2(0.1, 0.2), vec2(0.3, 0.5), vec2(0.7, 1.1)};\n"
         "for (int i = 0; i < 12; ++i) { int b = (x * 3 + y * i) % 7; if (b < 6 && (x + i) % 2 == 0) h[b] += i; else if (b == 6) h[x % 6] -= 1; }\n"
         "vec2 q = t[(x + y) % 4]; return vec4(float(h[0] + h[3]), float(h[y % 6]), q.x, q.y + float(h[-2 + x % 9]));",
+        // window reads as vector loads (step 1) or gathers: a neighbourhood loop, taps outside loops
+        "input A; vec3 a = vec3(0.0); for (int j = -1; j <= 1; ++j) for (int i = -2; i <= 2; ++i) a += A(x + i, y + j).rgb;\n"
+        "vec4 c = A(x - 1, y) + A(x, y + 1) * 0.5; out.rgb = a * 0.1 + c.rgb; out.a = c.a;",
     };
     tc::graph::Graph g;
     auto& src = g.create<tc::nodes::Expression>();
@@ -187,8 +190,11 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
     ctx.width = 37;
     ctx.height = 23;
     ctx.inputs = std::span<const InputFrames>(&in, 1);
+    // 12 threads: sites outside loops whose windows would be copies read through the view (no window).
+    for (int threads : {1, 12})
     for (const char* script : scripts) {
-        INFO(script);
+        INFO(script << "\nthreads " << threads);
+        ctx.threads = threads;
         for (int step : {1, 3}) {
             INFO("step " << step);
             // Widths that aren't multiples of 8 (partial chunks), off the origin.

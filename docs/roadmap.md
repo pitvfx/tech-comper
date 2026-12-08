@@ -185,8 +185,12 @@ The sections below hold everything open, in no fixed order.
   unchanged. Sampled (zoomed-out) renders fuse too (same day): edit the first at step 2 14.5 ->
   5.2 ms, step 4 5.0 -> 2.6. Then exact reads borrow the cached tile as their window (no copy,
   one load per channel): 1:1 8.3 -> 6.3 ms (1 thread 35 -> 24), 1:2 5.2 -> 3.7 (24 -> 13). Later:
-  one kernel for a fused chain (one script doing the five grades: 4.1 ms at 1:1, 1.7 at 1:2), or
-  SPMD vector loads for borrowed windows (pointwise scripts run scalar).
+  one kernel for a fused chain (one script doing the five grades: 4.1 ms at 1:1, 1.7 at 1:2).
+  Done 2026-12-08: SPMD vector loads from windows (borrowed or copied) for exact reads, chosen for
+  neighbourhoods: 1080p 9x9 blur 129 -> 86 ms on 1 thread (17.8 -> 16 on 12), three taps 16.3 ->
+  11.0, the five grades in one script 15.7 -> 7.4; lone pointwise reads stay scalar (zoomed out
+  their lanes would be gathered). Later: strided loads for sampled renders (step 2, 4) instead of
+  gathers.
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
