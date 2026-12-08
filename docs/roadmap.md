@@ -218,8 +218,9 @@ The sections below hold everything open, in no fixed order.
   model picks it; `TC_SPMD=off|always`, `jitSetSpmd`. Bits unchanged (libm per lane). 1080p,
   1 / 12 threads: fbm(vec3, 5) 318 -> 102 / 61 -> 19 ms, curl 711 -> 167 / 169 -> 35, worley
   84 -> 25 / 17 -> 4.6, mandelbrot 134 -> 39 / 18 -> 6.5, sphere tracing 711 -> 220 / 118 -> 43,
-  early returns 223 -> 83 / 46 -> 17; reads, grades, paths and colour calls stay scalar. Next:
-  local arrays in the vector body, vector reads (windows, filter weights), own vectorised
+  early returns 223 -> 83 / 46 -> 17; reads, grades, paths and colour calls stay scalar. Local
+  arrays in it too (elements of 8 lanes; gathers / scatters for varying indices): a noise sum
+  weighted from a table 242 -> 56 ms on 1 thread. Next: vector reads (windows, filter weights), own vectorised
   sin/cos/exp (would change last bits: the user's call; 8-wide sin 0.86 ns vs libm sinf 3.0 ns).
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
