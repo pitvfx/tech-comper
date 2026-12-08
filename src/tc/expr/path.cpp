@@ -578,9 +578,17 @@ bool PathData::nearestOutline(double px, double py, double reach, double& d, dou
 
 namespace {
 double smooth01(double x) { return x * x * (3.0 - 2.0 * x); }
+// The feather's ramp over x in [0, 1] (0 at the far end, 1 at full coverage).
+double falloff01(double x, FeatherFalloff f) {
+    switch (f) {
+        case FeatherFalloff::Linear: return x;
+        case FeatherFalloff::Smoother: return x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+        default: return smooth01(x);
+    }
+}
 }  // namespace
 
-float fillCoverage(const PathData* p, double px, double py, double softness, bool evenOdd) {
+float fillCoverage(const PathData* p, double px, double py, double softness, bool evenOdd, FeatherFalloff falloff) {
     if (!p || p->segs.empty()) return 0.0f;
     const int w = p->winding(px, py);
     const bool inside = evenOdd ? (w & 1) != 0 : w != 0;
@@ -591,11 +599,11 @@ float fillCoverage(const PathData* p, double px, double py, double softness, boo
     // inward (f < 0) from 0 at the edge to 1 at |f| inside, smoothly (Nuke's Roto-like falloff).
     if (f > soft) {
         if (inside) return 1.0f;
-        return d >= f ? 0.0f : static_cast<float>(smooth01(1.0 - d / f));
+        return d >= f ? 0.0f : static_cast<float>(falloff01(1.0 - d / f, falloff));
     }
     if (f < -soft) {
         if (!inside) return 0.0f;
-        return d >= -f ? 1.0f : static_cast<float>(smooth01(d / -f));
+        return d >= -f ? 1.0f : static_cast<float>(falloff01(d / -f, falloff));
     }
     if (soft == 0.0) return inside ? 1.0f : 0.0f;
     if (!(d <= soft * 0.5)) return inside ? 1.0f : 0.0f;
@@ -729,7 +737,7 @@ float pathDraw(const KernelArgs* a, std::int32_t s, float px, float py, float w0
     return drawCoverage(site(a, s), px, py, st);
 }
 float pathFill(const KernelArgs* a, std::int32_t s, float px, float py, float softness, std::int32_t rule) {
-    return fillCoverage(site(a, s), px, py, softness, rule == 1);
+    return fillCoverage(site(a, s), px, py, softness, (rule & 1) != 0, static_cast<FeatherFalloff>((rule >> 1) & 3));
 }
 float pathDistance(const KernelArgs* a, std::int32_t s, float px, float py) { return signedDistance(site(a, s), px, py); }
 void pathAt(const KernelArgs* a, std::int32_t s, float t, std::int32_t shape, float* out) { pointAt(site(a, s), t, out, shape); }

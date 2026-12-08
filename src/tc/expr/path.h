@@ -118,7 +118,8 @@ struct StrokeStyle {
 // The script functions, by site (KernelArgs::paths[site]: a PathData, or null = empty).
 float pathDraw(const KernelArgs* a, std::int32_t site, float px, float py, float w0, float w1, float softness, float t0, float t1,
                std::int32_t style);
-// rule: 0 nonzero winding, 1 even-odd.
+// rule: bit 0 the fill rule (0 nonzero winding, 1 even-odd), bits 1-2 the feather's falloff
+// (FeatherFalloff).
 float pathFill(const KernelArgs* a, std::int32_t site, float px, float py, float softness, std::int32_t rule);
 float pathDistance(const KernelArgs* a, std::int32_t site, float px, float py);
 // shape < 0: the shapes end to end (wrapped when every one is closed); else that shape (clamped
@@ -131,7 +132,10 @@ std::int32_t pathShapes(const KernelArgs* a, std::int32_t site);
 // The same on a PathData (null: empty), for the host and tests.
 float drawCoverage(const PathData* p, double px, double py, const StrokeStyle& style);
 float drawCoverage(const PathData* p, double px, double py, double width, double softness, double t0, double t1);  // round
-float fillCoverage(const PathData* p, double px, double py, double softness, bool evenOdd = false);
+// A feather's falloff from the edge (2026-12-08): fill(p, ..., linear | smooth | smoother).
+enum class FeatherFalloff : std::int32_t { Smooth = 0, Linear = 1, Smoother = 2 };
+float fillCoverage(const PathData* p, double px, double py, double softness, bool evenOdd = false,
+                   FeatherFalloff falloff = FeatherFalloff::Smooth);
 float signedDistance(const PathData* p, double px, double py);  // signed when every shape is closed
 void pointAt(const PathData* p, double t, float* out, int shape = -1);
 void tangentAt(const PathData* p, double t, float* out, int shape = -1);

@@ -179,7 +179,7 @@ TEST_CASE("Script editor: completion", "[app][editor]") {
     // Typing opens the list; Tab inserts the rest.
     e.show();
     e.moveCursor(QTextCursor::End);
-    type(&e, "smoo");
+    type(&e, "smoothst");  // "smoo" also offers smooth, fill's falloff
     REQUIRE(e.completer()->popup()->isVisible());
     key(e.completer()->popup(), Qt::Key_Tab);  // keys go to the popup, which forwards them
     CHECK(e.toPlainText().endsWith("smoothstep"));
