@@ -281,6 +281,7 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
     std::vector<bool> use(groups.size(), false);
     for (std::size_t gi = 0; gi < groups.size(); ++gi) {
         const Group& g = groups[gi];
+        if (borrowWindow(samples, g.input, g.view, g.window, g.sites, ctx)) continue;
         // Reads of one pixel per output pixel (`in`, s(x + 2, y)): the view path is as fast. A
         // sampled call (step > 1) copies every pixel of its box but runs only every step^2-th:
         // windows only for footprints of 8 step^2 pixels or more (1080p, 9x9 blur: step 2 with
@@ -357,6 +358,50 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
             windowBox_[s * 4 + 3] = w.y2;
         }
     }
+}
+
+bool KernelCall::borrowWindow(std::span<const ir::SampleRef> samples, std::size_t input, int view, const core::Box2i& window,
+                              std::span<const std::size_t> sites, const ExecContext& ctx) {
+    if (view < 0) return false;
+    const image::TileView& v = ctx.inputs[input].views[static_cast<std::size_t>(view)];
+    if (v.channels().empty() || window.empty() || window.intersect(v.bounds()) != window) return false;
+    const image::TileView::Desc d = v.desc();
+    // Every tile the window touches must name the same block, at the same origin and stride.
+    const int tx1 = window.x1 >> image::kTileShift, tx2 = (window.x2 - 1) >> image::kTileShift;
+    const int ty1 = window.y1 >> image::kTileShift, ty2 = (window.y2 - 1) >> image::kTileShift;
+    auto slotAt = [&](int tx, int ty) -> const image::TileView::SlotDesc& {
+        return d.slots[static_cast<std::size_t>((ty - d.ty1) * d.tilesX + (tx - d.tx1))];
+    };
+    const image::TileView::SlotDesc& first = slotAt(tx1, ty1);
+    const std::size_t nch = v.channels().size();
+    for (int ty = ty1; ty <= ty2; ++ty)
+        for (int tx = tx1; tx <= tx2; ++tx) {
+            const image::TileView::SlotDesc& s = slotAt(tx, ty);
+            if (s.x1 != first.x1 || s.y1 != first.y1 || s.stride != first.stride) return false;
+            if (s.planes != first.planes)
+                for (std::size_t c = 0; c < nch; ++c)
+                    if (d.planes[static_cast<std::size_t>(s.planes) + c] != d.planes[static_cast<std::size_t>(first.planes) + c]) return false;
+        }
+    // Every channel read must be there (a missing one reads 0: the copy handles that).
+    for (std::size_t s : sites)
+        for (std::size_t i = 0; i < samples[s].channels.size(); ++i)
+            if (channels_[static_cast<std::size_t>(channelBase_[s]) + static_cast<std::size_t>(view) * samples[s].channels.size() + i] < 0) return false;
+    const std::int64_t stride = first.stride;
+    for (std::size_t s : sites) {
+        const ir::SampleRef& r = samples[s];
+        windowStride_[s] = stride;
+        for (std::size_t i = 0; i < r.channels.size(); ++i) {
+            const int c = channels_[static_cast<std::size_t>(channelBase_[s]) + static_cast<std::size_t>(view) * r.channels.size() + i];
+            // As TileView::rowTable: an integer address, the block's pixel (x, y) at base + 4 (y * stride + x).
+            const auto plane = reinterpret_cast<std::intptr_t>(d.planes[static_cast<std::size_t>(first.planes) + static_cast<std::size_t>(c)]);
+            windowPlanes_[s * 4 + i] = plane - static_cast<std::intptr_t>((std::int64_t(first.y1) * stride + first.x1) * std::int64_t(sizeof(float)));
+        }
+        windowBox_[s * 4] = window.x1;
+        windowBox_[s * 4 + 1] = window.y1;
+        windowBox_[s * 4 + 2] = window.x2;
+        windowBox_[s * 4 + 3] = window.y2;
+    }
+    return true;
 }
 
 void KernelCall::setRecorder(SplatRecorder* recorder) {

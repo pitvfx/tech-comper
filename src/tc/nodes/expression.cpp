@@ -1035,14 +1035,30 @@ void Expression::renderGather(const graph::RenderContext& ctx, std::span<const i
         const auto f = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
         if (f != a.frames.end()) view = &a.views[static_cast<std::size_t>(f - a.frames.begin())];
     }
-    if (step > 1) {  // one read per sample (at() gives 0 outside the view)
+    if (step > 1) {  // the samples (sample i at pixel i * step), 0 outside the view
+        // The samples inside the view: [sx1, sx2) x [sy1, sy2).
+        const core::Box2i vb = view ? view->bounds() : core::Box2i{};
+        auto firstIn = [step](int lo) { return image::floorDiv(lo + step - 1, step); };  // first i with i * step >= lo
+        const core::Box2i live = view ? region.intersect({firstIn(vb.x1), firstIn(vb.y1), firstIn(vb.x2), firstIn(vb.y2)}) : core::Box2i{};
         for (const std::string& name : pass) {
             const int oc = out.channels().indexOf(name);
             if (oc < 0) continue;
             const int vc = view ? view->channelIndex(name) : -1;
-            for (int y = region.y1; y < region.y2; ++y) {
+            if (vc < 0 || live != region)
+                for (int y = region.y1; y < region.y2; ++y) std::fill_n(out.row(oc, y) + (region.x1 - out.bounds().x1), region.width(), 0.0f);
+            if (vc < 0 || live.empty()) continue;
+            for (int y = live.y1; y < live.y2; ++y) {
                 float* row = out.row(oc, y) - out.bounds().x1;
-                for (int x = region.x1; x < region.x2; ++x) row[x] = vc < 0 ? 0.0f : view->at(vc, x * step, y * step);
+                // Runs of samples within one cached tile: one lookup each, then strided reads.
+                for (int x = live.x1; x < live.x2;) {
+                    const int px = x * step;
+                    const int tileEnd = ((px >> image::kTileShift) + 1) << image::kTileShift;  // first pixel of the next tile column
+                    const int end = std::min(live.x2, firstIn(tileEnd));
+                    const image::TileView::Pixel p = view->pixel(px, y * step);
+                    const float* from = p.planes[vc] + p.offset;
+                    for (int i = 0; i < end - x; ++i) row[x + i] = from[std::size_t(i) * std::size_t(step)];
+                    x = end;
+                }
             }
         }
         return;
