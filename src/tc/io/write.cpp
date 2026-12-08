@@ -149,6 +149,7 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     // lines on several threads (one scanline per call would serialise it).
     const std::size_t w = static_cast<std::size_t>(data.width());
     std::vector<float> converted(fromWorking.isNoOp() ? 0 : 3 * w);  // one row of r, g, b
+    const int alpha = options.premultiplied ? image.channels().indexOf("rgba.alpha") : -1;
     std::string err;
     for (std::size_t p = 0; p < parts.size() && err.empty(); ++p) {
         const std::vector<int>& pp = parts[p].planes;
@@ -165,7 +166,8 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
             const bool convert = !converted.empty() && rgb[0] >= 0;
             if (convert) {
                 for (int k = 0; k < 3; ++k) std::copy_n(image.row(pp[std::size_t(rgb[k])], y), w, converted.data() + std::size_t(k) * w);
-                fromWorking.apply(converted.data(), converted.data() + w, converted.data() + 2 * w, w);
+                if (alpha >= 0) fromWorking.applyPremultiplied(converted.data(), converted.data() + w, converted.data() + 2 * w, image.row(alpha, y), w);
+                else fromWorking.apply(converted.data(), converted.data() + w, converted.data() + 2 * w, w);
             }
             for (std::size_t i = 0; i < nch; ++i) {
                 const float* src = image.row(pp[i], y);
@@ -194,6 +196,7 @@ std::string writeFrame(render::Evaluator& evaluator, const graph::Node& node, do
     // Only the channels written (all of them without a list): nothing else upstream renders.
     image::ChannelSet want;
     for (const std::string& c : options.channels) want.insert(c);
+    if (options.premultiplied) want.insert("rgba.alpha");  // un-premultiplies rgb, even when not written
     const image::ImageBuffer image = options.channels.empty() ? evaluator.readRegion(&node, ctx, rod) : evaluator.readRegion(&node, ctx, rod, want);
     return writeImage(resolveFramePath(pathPattern, frame), image, options);
 }
@@ -234,6 +237,12 @@ void Write::setColorspace(std::string colorspace) {
     notifyChanged();
 }
 
+void Write::setPremultiplied(bool on) {
+    aboutToChange();
+    premultiplied_ = on;
+    notifyChanged();
+}
+
 void Write::setFrameRange(int first, int last) {
     aboutToChange();
     if (last < first) throw std::invalid_argument("Write: the last frame (" + std::to_string(last) + ") is before the first (" + std::to_string(first) + ")");
@@ -250,6 +259,7 @@ WriteOptions Write::options(double frame) const {
     o.multipart = multipart_;
     o.compression = compression_;
     o.colorspace = colorspace_.empty() ? autoWriteColorspace(resolveFramePath(path_, frame)) : colorspace_;
+    o.premultiplied = premultiplied_;
     return o;
 }
 

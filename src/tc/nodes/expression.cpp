@@ -165,6 +165,25 @@ std::string Expression::inputLabel(int i) const {
     return i >= 0 && static_cast<std::size_t>(i) < slots_.size() ? slots_[static_cast<std::size_t>(i)].name : std::string();
 }
 
+// An input's hint: its own, or its array's (an element's title gets its index: "Plates 2").
+std::string Expression::inputTitle(int i) const {
+    const std::string name = inputLabel(i);
+    if (!program_) return name;
+    if (const auto* h = program_->inputHint(name); h && !h->label.empty()) return h->label;
+    if (const auto e = arrayElement(name))
+        if (const auto* h = program_->inputHint(e->first); h && !h->label.empty()) return h->label + " " + std::to_string(e->second);
+    return name;
+}
+
+std::string Expression::inputTooltip(int i) const {
+    const std::string name = inputLabel(i);
+    if (!program_) return {};
+    if (const auto* h = program_->inputHint(name)) return h->tooltip;
+    if (const auto e = arrayElement(name))
+        if (const auto* h = program_->inputHint(e->first)) return h->tooltip;
+    return {};
+}
+
 void Expression::setInput(std::string_view name, const graph::Node* node) {
     aboutToChange();
     for (std::size_t i = 0; i < slots_.size(); ++i)

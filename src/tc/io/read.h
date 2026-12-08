@@ -70,6 +70,10 @@ public:
     // are, and nothing is for a data colorspace. Notifies the graph.
     const std::string& colorspace() const { return colorspace_; }
     void setColorspace(std::string colorspace);
+    // The file's rgb is premultiplied by its alpha: converted unpremultiplied (Processor::
+    // applyPremultiplied). Off by default; only matters when rgb is converted. Notifies the graph.
+    bool premultiplied() const { return premultiplied_; }
+    void setPremultiplied(bool on);
     // The colorspace used at `frame` (the automatic one resolved).
     std::string resolvedColorspace(double frame) const;
     // Forget what is known about the files: the next request checks them on disk. Notifies the
@@ -93,6 +97,7 @@ public:
 private:
     std::string path_;
     std::string colorspace_;
+    bool premultiplied_ = false;
     struct Entry {
         std::shared_ptr<const Header> header;
         std::chrono::steady_clock::time_point checked;

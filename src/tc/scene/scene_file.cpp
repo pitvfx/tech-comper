@@ -173,9 +173,11 @@ Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sources
     else if (const auto* r = dynamic_cast<const io::Read*>(n)) {
         j.set("path", r->path());
         if (!r->colorspace().empty()) j.set("colorspace", r->colorspace());
+        if (r->premultiplied()) j.set("premultiplied", true);
     } else if (const auto* w = dynamic_cast<const io::Write*>(n)) {
         j.set("path", w->path());
         if (!w->colorspace().empty()) j.set("colorspace", w->colorspace());
+        if (w->premultiplied()) j.set("premultiplied", true);
         j.set("frames", Json(Json::Array{w->firstFrame(), w->lastFrame()}));
         if (!w->channels().empty()) {
             Json ch = Json::array();
@@ -344,6 +346,8 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
     else if (auto* rd = dynamic_cast<io::Read*>(n)) {
         if (j["path"].asString() != rd->path()) rd->setPath(j["path"].asString());
         if (j["colorspace"].asString() != rd->colorspace()) rd->setColorspace(j["colorspace"].asString());
+        const bool premult = j["premultiplied"].isBool() && j["premultiplied"].asBool();
+        if (premult != rd->premultiplied()) rd->setPremultiplied(premult);
     } else if (auto* w = dynamic_cast<io::Write*>(n)) {
         if (j["path"].asString() != w->path()) w->setPath(j["path"].asString());
         const Json& f = j["frames"];
@@ -366,6 +370,8 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
         if (multipart != w->multipart()) w->setMultipart(multipart);
         if (j["compression"].isString() && j["compression"].asString() != w->compression()) w->setCompression(j["compression"].asString());
         if (j["colorspace"].asString() != w->colorspace()) w->setColorspace(j["colorspace"].asString());
+        const bool premult = j["premultiplied"].isBool() && j["premultiplied"].asBool();
+        if (premult != w->premultiplied()) w->setPremultiplied(premult);
     }
 #endif
 }

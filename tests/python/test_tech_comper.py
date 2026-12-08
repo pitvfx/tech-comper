@@ -453,6 +453,16 @@ class FilesTest(unittest.TestCase):
                 p.path = png
                 self.assertEqual(p.resolved_colorspace(), "sRGB")
                 self.assertAlmostEqual(r.sample(p, 1, 0, 0), 0.5, delta=0.004)
+                # Premultiplied: off by default, saved when on.
+                self.assertFalse(w.premultiplied)
+                self.assertFalse(p.premultiplied)
+                w.premultiplied = True
+                p.premultiplied = True
+                self.assertTrue(w.premultiplied and p.premultiplied)
+                self.assertEqual(g.to_string().count('"premultiplied": true'), 2)
+                # Input hints: (title, tooltip) per input.
+                h = g.expression('input plate "Background" tooltip "Under it all";\ninput raw;\nout = plate(x, y);')
+                self.assertEqual(h.input_hints, [("Background", "Under it all"), ("raw", "")])
                 with self.assertRaises(RuntimeError):
                     w.path = ""
                     r.write(w)

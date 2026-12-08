@@ -92,6 +92,17 @@ struct Program {
         bool optional = false;
     };
     std::vector<InputArray> inputArrays;
+    // UI hints of the script's inputs (`input plate "Plate" tooltip "...";`), by declared name (an
+    // input array's name for all its elements); only inputs with a label or tooltip.
+    struct InputHint {
+        std::string name, label, tooltip;
+    };
+    std::vector<InputHint> inputHints;
+    const InputHint* inputHint(std::string_view name) const {
+        for (const InputHint& h : inputHints)
+            if (h.name == name) return &h;
+        return nullptr;
+    }
     const InputArray* inputArray(std::string_view name) const {
         for (const InputArray& a : inputArrays)
             if (a.name == name) return &a;

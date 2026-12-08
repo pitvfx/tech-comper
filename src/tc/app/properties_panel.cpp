@@ -127,6 +127,10 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     csRow->addWidget(new QLabel("Colorspace"));
     readColorspace_ = colorspaceBox();
     csRow->addWidget(readColorspace_, 1);
+    readPremult_ = new QCheckBox("Premultiplied");
+    readPremult_->setObjectName("readPremultiplied");
+    readPremult_->setToolTip("rgb is premultiplied by alpha: divided by it before the colour conversion and multiplied back after");
+    csRow->addWidget(readPremult_);
     rl->addLayout(csRow);
     readInfo_ = new QLabel;
     readInfo_->setWordWrap(true);
@@ -141,6 +145,11 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
             r->setColorspace(readColorspace_->currentData().toString().toStdString());
             showReadInfo();
         }
+#endif
+    });
+    connect(readPremult_, &QCheckBox::toggled, this, [this](bool on) {
+#ifdef TC_HAVE_IO
+        if (auto* r = dynamic_cast<io::Read*>(node_); r && !fillingRead_ && on != r->premultiplied()) r->setPremultiplied(on);
 #endif
     });
     connect(browse, &QPushButton::clicked, this, &PropertiesPanel::browse);
@@ -181,6 +190,10 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     form->addRow("Compression", compression_);
     writeColorspace_ = colorspaceBox();
     form->addRow("Colorspace", writeColorspace_);
+    writePremult_ = new QCheckBox("Premultiplied");
+    writePremult_->setObjectName("writePremultiplied");
+    writePremult_->setToolTip("rgb is premultiplied by alpha: divided by it before the colour conversion and multiplied back after");
+    form->addRow("Alpha", writePremult_);
     wl->addLayout(form);
     auto* renderRow = new QHBoxLayout;
     renderRow->addStretch();
@@ -206,6 +219,7 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     connect(channels_, &QLineEdit::editingFinished, this, &PropertiesPanel::applyWrite);
     connect(half_, &QCheckBox::toggled, this, &PropertiesPanel::applyWrite);
     connect(multipart_, &QCheckBox::toggled, this, &PropertiesPanel::applyWrite);
+    connect(writePremult_, &QCheckBox::toggled, this, &PropertiesPanel::applyWrite);
     connect(compression_, &QComboBox::currentTextChanged, this, &PropertiesPanel::applyWrite);
     connect(writeColorspace_, qOverload<int>(&QComboBox::currentIndexChanged), this, &PropertiesPanel::applyWrite);
     connect(render_, &QPushButton::clicked, this, [this] {
@@ -249,6 +263,7 @@ void PropertiesPanel::showNode(graph::Node* node) {
         path_->setText(QString::fromStdString(r->path()));
         fillingRead_ = true;
         selectColorspace(readColorspace_, r->colorspace());
+        readPremult_->setChecked(r->premultiplied());
         fillingRead_ = false;
         showReadInfo();
         stack_->setCurrentIndex(kRead);
@@ -286,6 +301,7 @@ void PropertiesPanel::nodeUpdated(graph::Node* node) {
         if (!path_->hasFocus()) path_->setText(QString::fromStdString(r->path()));
         fillingRead_ = true;
         selectColorspace(readColorspace_, r->colorspace());
+        readPremult_->setChecked(r->premultiplied());
         fillingRead_ = false;
     }
 #endif
@@ -381,6 +397,7 @@ void PropertiesPanel::applyWrite() {
     if (comp != w->compression()) w->setCompression(comp);
     const std::string cs = writeColorspace_->currentData().toString().toStdString();
     if (cs != w->colorspace()) w->setColorspace(cs);
+    if (writePremult_->isChecked() != w->premultiplied()) w->setPremultiplied(writePremult_->isChecked());
     showWriteInfo();
 #endif
 }
@@ -404,6 +421,7 @@ void PropertiesPanel::showWrite() {
     if (compression_->findText(comp) < 0) compression_->addItem(comp);  // a name from a scene file
     compression_->setCurrentText(comp);
     selectColorspace(writeColorspace_, w->colorspace());
+    writePremult_->setChecked(w->premultiplied());
     fillingWrite_ = false;
     showWriteInfo();
 #endif

@@ -67,6 +67,12 @@ TEST_CASE("Write node in the app: panel edits its settings, Render writes its fr
     CHECK(w->half());
     panel->compressionBox()->setCurrentText("piz");
     CHECK(w->compression() == "piz");
+    auto* premult = panel->findChild<QCheckBox*>("writePremultiplied");
+    REQUIRE(premult);
+    premult->setChecked(true);
+    CHECK(w->premultiplied());
+    premult->setChecked(false);
+    CHECK_FALSE(w->premultiplied());
     CHECK(item->status() == "comp.####.exr · 2-3");
 
     CHECK_FALSE(window.renderWrites({w}, true, &error));
@@ -87,6 +93,8 @@ TEST_CASE("Write node in the app: panel edits its settings, Render writes its fr
     w->setFrameRange(10, 12);
     CHECK(panel->firstFrameBox()->value() == 10);
     CHECK(panel->lastFrameBox()->value() == 12);
+    w->setPremultiplied(true);
+    CHECK(premult->isChecked());
 
     // Removing the Write closes its panel.
     window.graph().remove(*w);

@@ -339,3 +339,28 @@ TEST_CASE("Input parameters: messages and signatures", "[expr][inputs][functions
     REQUIRE(r.program->functions.size() == 1);
     CHECK(r.program->functions[0].second == "float total(input p[], input one, float w)");
 }
+
+TEST_CASE("Input hints: a label and a tooltip on input declarations, with the radii in any order", "[expr][inputs]") {
+    Plates p;
+    Expression& e = p.script(R"(
+input plate "Background" tooltip "The plate under it all" max 4;
+optional input matte frames 1 tooltip "Where the grade goes";
+input plates[] "Layer";
+input raw;
+out = plate(x, y) + matte(x, y);
+)");
+    REQUIRE(e.inputNames() == std::vector<std::string>{"plate", "matte", "raw", "plates[0]"});
+    CHECK(e.inputLabel(0) == "plate");  // connections and scenes use the names
+    CHECK(e.inputTitle(0) == "Background");
+    CHECK(e.inputTooltip(0) == "The plate under it all");
+    CHECK(e.inputTitle(1) == "matte");
+    CHECK(e.inputTooltip(1) == "Where the grade goes");
+    CHECK(e.inputTitle(2) == "raw");
+    CHECK(e.inputTooltip(2).empty());
+    CHECK(e.inputTitle(3) == "Layer 0");  // an array's elements: its label and the index
+    REQUIRE(p.g.connect(e, 3, p.c[0]));
+    CHECK(e.inputTitle(4) == "Layer 1");
+    CHECK(firstError("input plate \"A\" \"B\";\nout = in;") == "this input already has a label; a tooltip goes after `tooltip`: tooltip \"...\"");
+    CHECK(firstError("input plate tooltip 3;\nout = in;").rfind("`tooltip` takes its text in quotes", 0) == 0);
+    CHECK(firstError("input plate \"A\" max 2 \"B\";\nout = in;").rfind("this input already has a label", 0) == 0);
+}
