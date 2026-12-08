@@ -8,10 +8,14 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
+#include <QOpenGLShaderProgram>
+#include <QVector4D>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLPaintDevice>
 #include <QSurfaceFormat>
 #include <QWindow>
+#include <QPaintEngine>
 #include <QPainter>
 #include <QEventLoop>
 #include <QTimer>
@@ -27,6 +31,169 @@
 #include "tc/render/evaluator.h"
 
 namespace tc::app {
+
+// The viewer's OpenGL canvas (2026-12-08): a native child window covering the viewer (in a
+// window container), painted with a QPainter on OpenGL: the display image is a texture (uploaded
+// once per image by Qt's GL paint engine) that the GPU scales, and the window swaps on its own
+// (no vsync wait). Rendered directly, once per event-loop turn: QOpenGLWindow's updates waited
+// for the window system's update timer (~5 ms), and a QOpenGLWidget made the whole main window
+// compose through OpenGL (~5.5 ms per frame at 1080p). Transparent for input: mouse and keys
+// reach the viewer underneath.
+class ViewerCanvas final : public QWindow {
+public:
+    explicit ViewerCanvas(ViewerWidget& viewer) : viewer_(viewer) {
+        setSurfaceType(QSurface::OpenGLSurface);
+        setFlag(Qt::WindowTransparentForInput);
+        QSurfaceFormat f = QSurfaceFormat::defaultFormat();
+        f.setSwapInterval(0);
+        setFormat(f);
+    }
+    ~ViewerCanvas() override {
+        if (context_ && context_->makeCurrent(this)) {
+            program_.reset();
+            if (vao_) context_->extraFunctions()->glDeleteVertexArrays(1, &vao_);
+            context_->doneCurrent();
+        }
+    }
+    // A render at the next event-loop turn (repeated calls before it: one render).
+    void schedule() {
+        if (pending_) return;
+        pending_ = true;
+        QMetaObject::invokeMethod(this, [this] {
+            pending_ = false;
+            render();
+        }, Qt::QueuedConnection);
+    }
+    void render() {
+        if (!isExposed()) return;
+        if (!context_) {
+            context_ = std::make_unique<QOpenGLContext>();
+            context_->setFormat(requestedFormat());
+            context_->setShareContext(QOpenGLContext::globalShareContext());  // the jobs' textures
+            if (!context_->create()) {
+                context_.reset();
+                return;
+            }
+        }
+        if (!context_->makeCurrent(this)) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        const qreal dpr = devicePixelRatio();
+        QOpenGLPaintDevice device(size() * dpr);
+        device.setDevicePixelRatio(dpr);
+        {
+            QPainter p(&device);
+            viewer_.drawingCanvas_ = this;
+            viewer_.paintScene(p);
+            viewer_.drawingCanvas_ = nullptr;
+        }
+        context_->swapBuffers(this);
+        ++viewer_.canvasPaints_;
+        viewer_.canvasMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+
+    // Draws texture t over target (logical pixels: the image's top row at the top), clipped to
+    // clip, nearest or linear: the display image's texture uploaded by the render job, so no
+    // upload here. Inside QPainter::beginNativePainting. False: draw the QImage instead.
+    bool drawTexture(const GpuTexture& t, const QRectF& target, const QRectF& clip, bool smooth) {
+        QOpenGLExtraFunctions* gl = context_->extraFunctions();
+        if (!program_ && !programFailed_) {
+            program_ = std::make_unique<QOpenGLShaderProgram>();
+            const bool ok = program_->addShaderFromSourceCode(QOpenGLShader::Vertex, R"(#version 330 core
+uniform vec4 rect;  // left, top, right, bottom in normalised device coordinates
+out vec2 uv;
+void main() {
+    vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+    uv = c;
+    gl_Position = vec4(mix(rect.x, rect.z, c.x), mix(rect.y, rect.w, c.y), 0.0, 1.0);
+})") && program_->addShaderFromSourceCode(QOpenGLShader::Fragment, R"(#version 330 core
+uniform sampler2D image;
+in vec2 uv;
+out vec4 colour;
+void main() { colour = vec4(texture(image, uv).rgb, 1.0); })") && program_->link();
+            if (!ok) {
+                program_.reset();
+                programFailed_ = true;
+            } else {
+                gl->glGenVertexArrays(1, &vao_);
+            }
+        }
+        if (!program_) return false;
+        const double w = width(), h = height();
+        const qreal dpr = devicePixelRatio();
+        const QRectF c = clip & QRectF(0, 0, w, h);
+        if (c.isEmpty()) return true;
+        const int W = int(std::lround(w * dpr)), H = int(std::lround(h * dpr));
+        const int x0 = int(std::lround(c.left() * dpr)), x1 = int(std::lround(c.right() * dpr));
+        const int y0 = int(std::lround(c.top() * dpr)), y1 = int(std::lround(c.bottom() * dpr));
+        gl->glViewport(0, 0, W, H);
+        gl->glDisable(GL_BLEND);
+        gl->glDisable(GL_DEPTH_TEST);
+        gl->glDisable(GL_STENCIL_TEST);
+        gl->glEnable(GL_SCISSOR_TEST);
+        gl->glScissor(x0, H - y1, std::max(0, x1 - x0), std::max(0, y1 - y0));
+        program_->bind();
+        program_->setUniformValue("rect", QVector4D(float(target.left() / w * 2 - 1), float(1 - target.top() / h * 2),
+                                                    float(target.right() / w * 2 - 1), float(1 - target.bottom() / h * 2)));
+        program_->setUniformValue("image", 0);
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, t.id);
+        const GLint filter = smooth ? GL_LINEAR : GL_NEAREST;
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        gl->glBindVertexArray(vao_);
+        gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        gl->glBindVertexArray(0);
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        program_->release();
+        gl->glDisable(GL_SCISSOR_TEST);
+        return true;
+    }
+
+    // The scene painted by OpenGL into an offscreen framebuffer of the window's size (tests).
+    QImage grabFrame() {
+        if (!context_ || !context_->makeCurrent(this)) return {};
+        QOpenGLFramebufferObjectFormat format;
+        format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+        QOpenGLFramebufferObject fbo(size(), format);
+        fbo.bind();
+        {
+            QOpenGLPaintDevice device(size());
+            QPainter p(&device);
+            viewer_.drawingCanvas_ = this;
+            viewer_.paintScene(p);
+            viewer_.drawingCanvas_ = nullptr;
+        }
+        fbo.release();
+        return fbo.toImage();
+    }
+
+protected:
+    void exposeEvent(QExposeEvent*) override { render(); }
+    // Input should pass through to the viewer (WindowTransparentForInput); should a window system
+    // deliver some here anyway, it goes on to the viewer (the canvas covers it: same coordinates).
+    bool event(QEvent* e) override {
+        switch (e->type()) {
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonRelease:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::MouseMove:
+            case QEvent::Wheel:
+                QCoreApplication::sendEvent(&viewer_, e);
+                return true;
+            default:
+                return QWindow::event(e);
+        }
+    }
+
+private:
+    ViewerWidget& viewer_;
+    std::unique_ptr<QOpenGLContext> context_;
+    std::unique_ptr<QOpenGLShaderProgram> program_;
+    bool programFailed_ = false;
+    GLuint vao_ = 0;
+    bool pending_ = false;
+};
+
 
 namespace {
 
@@ -448,7 +615,7 @@ core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& reg
 
 void ViewerWidget::storeInCache() {
     if (!rendered_ || image_.isNull() || shownKey_ == 0) return;
-    store(shownKey_, CacheEntry{image_, channels_, shown_, sampleBox_, step_, {}});
+    store(shownKey_, CacheEntry{image_, channels_, shown_, sampleBox_, step_, {}, texture_});
 }
 
 void ViewerWidget::store(core::Hash key, CacheEntry entry) {
@@ -502,6 +669,7 @@ void ViewerWidget::clearShown() {
     shownKey_ = 0;
     channels_.clear();
     image_ = QImage();
+    texture_.reset();
 }
 
 void ViewerWidget::renderVisible(bool force) {
@@ -559,7 +727,8 @@ void ViewerWidget::renderVisible(bool force) {
         const CacheEntry& c = it->second;
         lru_.splice(lru_.begin(), lru_, c.lru);
         view_ = image::TileView();
-            image_ = c.image;
+        image_ = c.image;
+        texture_ = c.texture;
         channels_ = c.channels;
         shown_ = c.shown;
         sampleBox_ = c.sampleBox;
@@ -655,10 +824,12 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
         ctx.throwIfCancelled();
         r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         r.image = differenceImage(evaluator, r.view, viewB, r.sampleBox, look);
+        r.texture = uploadTexture(r.image);
         return r;
     }
     r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
     r.image = displayImage(evaluator, r.view, r.sampleBox, step, look);
+    r.texture = uploadTexture(r.image);
     return r;
 }
 
@@ -751,6 +922,7 @@ void ViewerWidget::accept(Result& r) {
     step_ = r.step;
     channels_ = r.channels;
     image_ = r.image;
+    texture_ = r.texture;
     rendered_ = true;
     fromCache_ = false;
     message_ = scriptMessage();
@@ -991,7 +1163,7 @@ void ViewerWidget::acceptPrefetch(Result& r) {
         return;
     }
     if (!cache_.count(r.key)) {
-        store(r.key, CacheEntry{r.image, r.channels, r.shown, r.sampleBox, r.step, {}});
+        store(r.key, CacheEntry{r.image, r.channels, r.shown, r.sampleBox, r.step, {}, r.texture});
         ++prefetched_;
         Q_EMIT prefetched(r.frame);
     }
@@ -1059,6 +1231,7 @@ float ViewerWidget::value(int c, int i, int j) const { return view_.at(c, i, j);
 
 void ViewerWidget::rebuildDisplay() {
     image_ = rendered_ ? displayImage(evaluator_, view_, sampleBox_, step_, look()) : QImage();
+    texture_.reset();  // converted here, on the UI thread: the canvas uploads it
 }
 
 bool ViewerWidget::hasChannelsFor(const QString& channel) const {
@@ -1278,12 +1451,26 @@ void ViewerWidget::drawLayer(QPainter& p, const ViewerWidget& w) const {
         const double o = 0.5 - w.step_ / 2.0;
         const QRectF target(w.toWidget(QPointF(w.sampleBox_.x1 * w.step_ + o, w.sampleBox_.y2 * w.step_ + o)),
                             w.toWidget(QPointF(w.sampleBox_.x2 * w.step_ + o, w.sampleBox_.y1 * w.step_ + o)));
+        // On the canvas, the job's texture when there is one (no upload on this thread).
+        const bool smooth = w.step_ == 1 && w.zoom_ < 1.0;
+        bool drawn = false;
+        if (drawingCanvas_ && w.texture_ && w.texture_->width == w.image_.width() && w.texture_->height == w.image_.height() &&
+            p.compositionMode() == QPainter::CompositionMode_SourceOver) {
+            QRectF clip = rod;
+            if (p.hasClipping()) clip &= p.clipBoundingRect();
+            p.beginNativePainting();
+            drawn = drawingCanvas_->drawTexture(*w.texture_, target, clip, smooth);
+            p.endNativePainting();
+            if (drawn) ++const_cast<ViewerWidget*>(this)->textureDraws_;
+        }
+        if (!drawn) {
         p.save();
         p.setClipRect(rod, p.hasClipping() ? Qt::IntersectClip : Qt::ReplaceClip);
         // Zoomed out the blocks are exact samples: no smoothing. Between 1:2 and 1:1, smooth as before.
-        p.setRenderHint(QPainter::SmoothPixmapTransform, w.step_ == 1 && w.zoom_ < 1.0);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
         p.drawImage(target, w.image_);
         p.restore();
+        }
     }
     p.save();
     p.setCompositionMode(QPainter::CompositionMode_SourceOver);
@@ -1293,102 +1480,18 @@ void ViewerWidget::drawLayer(QPainter& p, const ViewerWidget& w) const {
     p.restore();
 }
 
-// The viewer's OpenGL canvas (2026-12-08): a native child window covering the viewer (in a
-// window container), painted with a QPainter on OpenGL: the display image is a texture (uploaded
-// once per image by Qt's GL paint engine) that the GPU scales, and the window swaps on its own
-// (no vsync wait). Rendered directly, once per event-loop turn: QOpenGLWindow's updates waited
-// for the window system's update timer (~5 ms), and a QOpenGLWidget made the whole main window
-// compose through OpenGL (~5.5 ms per frame at 1080p). Transparent for input: mouse and keys
-// reach the viewer underneath.
-class ViewerCanvas final : public QWindow {
-public:
-    explicit ViewerCanvas(ViewerWidget& viewer) : viewer_(viewer) {
-        setSurfaceType(QSurface::OpenGLSurface);
-        setFlag(Qt::WindowTransparentForInput);
-        QSurfaceFormat f = QSurfaceFormat::defaultFormat();
-        f.setSwapInterval(0);
-        setFormat(f);
-    }
-    ~ViewerCanvas() override {
-        if (context_ && context_->makeCurrent(this)) context_->doneCurrent();
-    }
-    // A render at the next event-loop turn (repeated calls before it: one render).
-    void schedule() {
-        if (pending_) return;
-        pending_ = true;
-        QMetaObject::invokeMethod(this, [this] {
-            pending_ = false;
-            render();
-        }, Qt::QueuedConnection);
-    }
-    void render() {
-        if (!isExposed()) return;
-        if (!context_) {
-            context_ = std::make_unique<QOpenGLContext>();
-            context_->setFormat(requestedFormat());
-            if (!context_->create()) {
-                context_.reset();
-                return;
-            }
-        }
-        if (!context_->makeCurrent(this)) return;
-        const qreal dpr = devicePixelRatio();
-        QOpenGLPaintDevice device(size() * dpr);
-        device.setDevicePixelRatio(dpr);
-        {
-            QPainter p(&device);
-            viewer_.paintScene(p);
-        }
-        context_->swapBuffers(this);
-        ++viewer_.canvasPaints_;
-    }
-
-    // The scene painted by OpenGL into an offscreen framebuffer of the window's size (tests).
-    QImage grabFrame() {
-        if (!context_ || !context_->makeCurrent(this)) return {};
-        QOpenGLFramebufferObjectFormat format;
-        format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
-        QOpenGLFramebufferObject fbo(size(), format);
-        fbo.bind();
-        {
-            QOpenGLPaintDevice device(size());
-            QPainter p(&device);
-            viewer_.paintScene(p);
-        }
-        fbo.release();
-        return fbo.toImage();
-    }
-
-protected:
-    void exposeEvent(QExposeEvent*) override { render(); }
-    // Input should pass through to the viewer (WindowTransparentForInput); should a window system
-    // deliver some here anyway, it goes on to the viewer (the canvas covers it: same coordinates).
-    bool event(QEvent* e) override {
-        switch (e->type()) {
-            case QEvent::MouseButtonPress:
-            case QEvent::MouseButtonRelease:
-            case QEvent::MouseButtonDblClick:
-            case QEvent::MouseMove:
-            case QEvent::Wheel:
-                QCoreApplication::sendEvent(&viewer_, e);
-                return true;
-            default:
-                return QWindow::event(e);
-        }
-    }
-
-private:
-    ViewerWidget& viewer_;
-    std::unique_ptr<QOpenGLContext> context_;
-    bool pending_ = false;
-};
-
 void ViewerWidget::redraw() {
     if (canvasWindow_) canvasWindow_->schedule();
     else update();
 }
 
 void ViewerWidget::setGlCanvas(bool on) { glCanvas_ = on; }
+
+GpuTextureRef ViewerWidget::uploadTexture(const QImage& image) {
+    if (!glCanvas_ || image.isNull()) return nullptr;
+    GpuDisplay* gpu = GpuDisplay::instance();
+    return gpu ? gpu->upload(image) : nullptr;
+}
 
 QImage ViewerWidget::canvasGrab() { return canvasWindow_ ? canvasWindow_->grabFrame() : QImage(); }
 
@@ -1432,12 +1535,30 @@ void ViewerWidget::paintScene(QPainter& p) {
         p.restore();
     } else if (withB && compare_ == Compare::Difference) {
         // |A - B| of the displayed images: black where they match.
-        p.fillRect(rect(), Qt::black);
-        drawLayer(p, *this);
-        p.save();
-        p.setCompositionMode(QPainter::CompositionMode_Difference);
-        drawLayer(p, *b_);
-        p.restore();
+        auto difference = [&](QPainter& q) {
+            q.fillRect(rect(), Qt::black);
+            drawLayer(q, *this);
+            q.save();
+            q.setCompositionMode(QPainter::CompositionMode_Difference);
+            drawLayer(q, *b_);
+            q.restore();
+        };
+        if (p.paintEngine() && p.paintEngine()->type() == QPaintEngine::Raster) {
+            difference(p);
+        } else {
+            // Qt's OpenGL paint engine has no Difference mode: composed on the CPU, then drawn.
+            ViewerCanvas* canvas = drawingCanvas_;
+            drawingCanvas_ = nullptr;  // images, not textures, in the raster composition
+            const qreal dpr = p.device()->devicePixelRatioF();
+            QImage composed((QSizeF(size()) * dpr).toSize(), QImage::Format_RGB32);
+            composed.setDevicePixelRatio(dpr);
+            {
+                QPainter q(&composed);
+                difference(q);
+            }
+            drawingCanvas_ = canvas;
+            p.drawImage(QPointF(0, 0), composed);
+        }
     } else if (withB && compare_ == Compare::DifferenceLinear) {
         drawLayer(p, *this);  // A's image is the difference already
     } else {
