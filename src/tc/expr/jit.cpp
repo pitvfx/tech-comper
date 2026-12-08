@@ -1658,6 +1658,31 @@ private:
         }
         return lerpIR(layer[0], layer[1], w);
     }
+    // noiseIR as an internal function of the module, one per dimension and types (scalar or 8
+    // lanes). LLVM inlines it where it has one call (as before); several calls share one copy:
+    // inlined at every use, 3D curl's twelve noises made a ~3000-instruction kernel that took
+    // ~260 ms to optimise and register-allocate (29 ms now). Chained calls render as fast either
+    // way; curl's independent ones lose their overlap (1080p, 1 thread, SPMD 170 -> 247 ms).
+    std::map<std::tuple<std::size_t, llvm::Type*, llvm::Type*>, llvm::Function*> noiseFns_;
+    llvm::Value* noiseCall(llvm::Type* t, const std::vector<llvm::Value*>& q, llvm::Value* seed) {
+        llvm::Function*& F = noiseFns_[{q.size(), t, seed->getType()}];
+        if (!F) {
+            std::vector<llvm::Type*> params(q.size(), t);
+            params.push_back(seed->getType());
+            F = llvm::Function::Create(llvm::FunctionType::get(t, params, false), llvm::GlobalValue::InternalLinkage, "noise", &M);
+            F->addFnAttr(llvm::Attribute::NoUnwind);
+            F->addFnAttr(llvm::Attribute::WillReturn);
+            F->setDoesNotAccessMemory();
+            llvm::IRBuilderBase::InsertPointGuard guard(b);
+            b.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", F));
+            std::vector<llvm::Value*> args;
+            for (std::size_t k = 0; k < q.size(); ++k) args.push_back(F->getArg(static_cast<unsigned>(k)));
+            b.CreateRet(noiseIR(t, args, F->getArg(static_cast<unsigned>(q.size()))));
+        }
+        std::vector<llvm::Value*> args(q.begin(), q.end());
+        args.push_back(seed);
+        return b.CreateCall(F, args);
+    }
     llvm::Value* noise(const ir::Inst& I, bool fbm) {
         // A NaN result is the canonical quiet NaN, as noiseF / noiseD return (noise.cpp).
         llvm::Value* v = noiseValue(I, fbm);
@@ -1671,14 +1696,14 @@ private:
         const Comps p0 = operand(I, 0);
         const Comps p(p0.begin(), p0.begin() + std::min<std::ptrdiff_t>(3, std::ptrdiff_t(p0.size())));
         llvm::Value* seed = operand(I, I.operands.size() - 1)[0];
-        if (!fbm) return noiseIR(t, p, seed);
+        if (!fbm) return noiseCall(t, p, seed);
         // fbm: octaves (clamped to 16; <= 0: plain noise) of noise at doubling frequency and halving
         // amplitude, octave i hashed with seed + i, divided by the summed amplitude.
         llvm::Value* octaves = vals_[I.operands[1]][0];  // uniform (a scalar) in the vector body too
         // A loop over the octaves, not unrolled: one copy of the noise code (unrolled, five octaves
         // of 3D noise took 110 ms to compile instead of 33). It runs at least once; octaves <= 0
         // return the first octave's noise as it is (0 + n would turn -0 into +0).
-        if (auto* k = llvm::dyn_cast<llvm::ConstantInt>(octaves); k && k->getSExtValue() <= 0) return noiseIR(t, p, seed);
+        if (auto* k = llvm::dyn_cast<llvm::ConstantInt>(octaves); k && k->getSExtValue() <= 0) return noiseCall(t, p, seed);
         llvm::BasicBlock* pre = b.GetInsertBlock();
         auto* body = llvm::BasicBlock::Create(C, "fbm.body", fn_);
         auto* exitL = llvm::BasicBlock::Create(C, "fbm.exit", fn_);
@@ -1699,7 +1724,7 @@ private:
         firstP->addIncoming(c(0.0), pre);
         for (std::size_t d = 0; d < p.size(); ++d) qP[d]->addIncoming(p[d], pre);
         std::vector<llvm::Value*> q(qP.begin(), qP.end());
-        llvm::Value* value = noiseIR(t, q, b.CreateAdd(seed, lanes_ ? b.CreateVectorSplat(static_cast<unsigned>(lanes_), i) : static_cast<llvm::Value*>(i)));
+        llvm::Value* value = noiseCall(t, q, b.CreateAdd(seed, lanes_ ? b.CreateVectorSplat(static_cast<unsigned>(lanes_), i) : static_cast<llvm::Value*>(i)));
         llvm::Value* sum = b.CreateFAdd(sumP, b.CreateFMul(ampP, value));
         llvm::Value* norm = b.CreateFAdd(normP, ampP);
         llvm::Value* amp = b.CreateFMul(ampP, c(0.5));
