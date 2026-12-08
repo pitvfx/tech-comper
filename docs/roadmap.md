@@ -181,9 +181,11 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-12-08 (the user's choice): fused pointwise chains. Inputs read only at their reader's
   pixels render strip by strip inside the reader's strips: cheap ones fused (not cached) unless the
   reader is being edited, others interleaved into their cached tiles. 1080p, five grades, 12
-  threads: the chain re-rendered 20 -> 9.6 ms, every node 22.7 -> 10.6, the last node's edit
-  unchanged. Later: fusing into sampled (zoomed-out) renders; one kernel for a fused chain (the
-  per-node kernel loops and strip buffers remain; on 1 thread the chain stays compute-bound).
+  threads: the chain re-rendered 20 -> 8.3 ms, every node 22.7 -> 10.6, the last node's edit
+  unchanged. Sampled (zoomed-out) renders fuse too (same day): edit the first at step 2 14.5 ->
+  5.2 ms, step 4 5.0 -> 2.6. Later: one kernel for a fused chain (the per-node kernel loops and
+  strip buffers remain: one script doing the five grades takes 1.8 ms at step 2, and on 1 thread
+  the chain stays compute-bound).
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at

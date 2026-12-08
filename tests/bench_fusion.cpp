@@ -53,3 +53,47 @@ TEST_CASE("Fusion 1080p: a chain of five grades", "[!benchmark][render][fusion]"
                         threads ? "1 thread" : "threads", fuse ? "interleaved" : "plain      ", first, last, all);
         }
 }
+
+TEST_CASE("Fusion 1080p sampled: a chain of five grades vs one script", "[!benchmark][render][fusion]") {
+    const Box2i hd{0, 0, 1920, 1080};
+    const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+    for (int threads : {0, 1}) {
+        tc::render::TileCache cache(std::size_t{2} << 30);
+        tc::render::Evaluator ev(cache, {threads});
+        tc::graph::Graph g;
+        auto& src = g.create<tc::nodes::Expression>();
+        src.setFormat(hd);
+        REQUIRE(src.setSource("param float k = 1.0; vec4 c = vec4(0.0);\n"
+                              "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 0.5) * k;\nout = c;")
+                    .empty());
+        std::vector<tc::nodes::Expression*> chain;
+        const tc::graph::Node* prev = &src;
+        for (int i = 0; i < 5; ++i) {
+            auto& e = g.create<tc::nodes::Expression>();
+            REQUIRE(e.setSource("input s; param float k = 1.0; out.rgb = s(x, y).rgb * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);").empty());
+            REQUIRE(g.connect(e, 0, prev));
+            chain.push_back(&e);
+            prev = &e;
+        }
+        auto& one = g.create<tc::nodes::Expression>();
+        REQUIRE(one.setSource("input s; param float k = 1.0; vec3 c = s(x, y).rgb;\n"
+                              "for (int i = 0; i < 5; ++i) c = c * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);\nout.rgb = c;")
+                    .empty());
+        REQUIRE(g.connect(one, 0, &src));
+        for (int step : {1, 2, 4}) {
+            auto time = [&](tc::nodes::Expression& edit, const tc::graph::Node* view) {
+                (void)ev.sampledTiles(view, {1}, hd, step, rgba);
+                double best = 1e9;
+                for (int i = 0; i < 10; ++i) {
+                    edit.setParam("k", {1.0 + 0.001 * (i + 1)});
+                    const auto t0 = std::chrono::steady_clock::now();
+                    (void)ev.sampledTiles(view, {1}, hd, step, rgba);
+                    best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                }
+                return best;
+            };
+            std::printf("%-8s step %d: chain, edit the first %6.2f ms; one script %6.2f ms\n", threads ? "1 thread" : "threads", step,
+                        time(*chain.front(), prev), time(one, &one));
+        }
+    }
+}
