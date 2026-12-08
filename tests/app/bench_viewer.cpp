@@ -294,6 +294,24 @@ TEST_CASE("Viewer: playback, rendering and from the display cache", "[!benchmark
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::printf("playback %s: %6.1f fps (%5.2f ms per frame)\n", pass == 0 ? "first pass (renders)" : "second pass (cached)", 48 / s, 1000 * s / 48);
     }
+    // A first pass with the prefetch ahead (as the app plays: frames ahead render in batches while
+    // the playhead waits for its own), after an edit so nothing is cached.
+    viewer.setPrefetchRange(1, 48);
+    viewer.setPlayDirection(1);
+    viewer.setPlaying(true);
+    REQUIRE(src.setSource("out = vec4(float((x + frame * 3) % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
+    viewer.setFrame(1);
+    REQUIRE(viewer.waitForRender());
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int f = 2; f <= 48; ++f) {
+            viewer.setFrame(f);
+            REQUIRE(viewer.waitForRender());
+        }
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("playback first pass, prefetch ahead: %6.1f fps (%5.2f ms per frame)\n", 47 / s, 1000 * s / 47);
+    }
+    viewer.setPlaying(false);
     // Prefetch: an edit upstream (every tile renders again), then the viewer fills the 48 frames by
     // itself while idle.
     viewer.setPrefetchRange(1, 48);

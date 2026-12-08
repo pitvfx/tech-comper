@@ -54,8 +54,10 @@ work started.
    Later: calls inside branches (a mask per chunk) and loops; scatters.
 2. Done 2026-11-29 (3 per job for light comps). Several prefetch frames in flight: a job renders
    3 frames in parallel while the last full render took under 25 ms; prefetch after an edit
-   9.8 -> 8.1 ms per frame (1080p fitted, 3x3 blur and grade). Later: interactive playback of
-   uncached frames rendering ahead in parallel too.
+   9.8 -> 8.1 ms per frame (1080p fitted, 3x3 blur and grade). Interactive playback of uncached frames
+   rendering ahead in parallel: measured 2026-12-08, the prefetch already does it while playing
+   (first pass with the prefetch ahead 9.2 -> 8.0 ms per frame, 124 fps; heavy frames fill the
+   threads on their own); nothing more to build.
 3. Done 2026-11-29. Scatter speed: accumulator planes no longer 4K-aliased (padded apart),
    record buffers reused, chunk k + 1 recording while chunk k replays, replay compiled per tap
    count. 2K translate scatter: 1 thread bilinear 249 -> 138 ms, cubic 1213 -> 178 ms; 12 threads
