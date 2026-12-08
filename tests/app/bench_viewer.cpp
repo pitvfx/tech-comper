@@ -634,3 +634,73 @@ TEST_CASE("Viewer: paint cost of the shown image", "[!benchmark][app][viewer]") 
             }
     tc::app::ViewerWidget::setGlCanvas(true);
 }
+
+TEST_CASE("Viewer: knob edit to the screen with a GPU display", "[!benchmark][app][viewer][color]") {
+    // A shown viewer (the OpenGL canvas) with ACES 1.0 SDR on the GPU: the time from a knob edit
+    // to the new image on screen (the canvas painted after the result arrived), with the GPU's
+    // texture shown first vs the image read back and uploaded again.
+    if (!tc::app::GpuDisplay::instance() || !tc::color::kOcioAvailable) {
+        SUCCEED("no OpenGL here (or no OCIO)");
+        return;
+    }
+    std::string error;
+    const auto cg = tc::color::Config::load("ocio://default", error);
+    REQUIRE(cg);
+    tc::color::Config::setCurrent(cg);
+    struct Restore {
+        ~Restore() {
+            tc::color::Config::setCurrent(tc::color::Config::builtinSrgb());
+            tc::app::ViewerWidget::setTextureFirst(true);
+        }
+    } restore;
+    tc::render::TileCache cache(std::size_t{2} << 30);
+    tc::render::Evaluator ev(cache);
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
+    REQUIRE(e.setSource("param float gain = 1.0; out = vec4(float(x) / 1920.0, float(y) / 1080.0, 0.18, 1.0) * gain;").empty());
+    for (const auto& [w, h] : {std::pair{960, 540}, std::pair{1920, 1080}}) {
+        for (bool first : {false, true, false, true}) {
+            tc::app::ViewerWidget::setTextureFirst(first);
+            tc::app::ViewerWidget viewer(ev);
+            viewer.resize(w, h);
+            viewer.show();
+            for (int k = 0; k < 400 && !(viewer.windowHandle() && viewer.windowHandle()->isExposed()); ++k)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            REQUIRE(viewer.hasGlCanvas());
+            REQUIRE(viewer.setDisplayView("sRGB - Display", "ACES 1.0 - SDR Video"));
+            if (!viewer.displayOnGpu()) {
+                SUCCEED("the CPU was faster for ACES here");
+                return;
+            }
+            viewer.setPrefetchEnabled(false);
+            viewer.setNode(&e);
+            REQUIRE(viewer.waitForRender());
+            std::vector<double> screen, done;
+            for (int i = 0; i < 24; ++i) {
+                const int shown = viewer.imagesShown();
+                const auto t0 = std::chrono::steady_clock::now();
+                e.setParam("gain", std::vector<double>{1.0 + 0.01 * (i + 1)});
+                viewer.refresh();
+                int paints = -1;
+                double ms = 0.0;
+                for (int k = 0; k < 20000; ++k) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents);
+                    if (paints < 0 && viewer.imagesShown() > shown) paints = viewer.canvasPaints();
+                    if (paints >= 0 && viewer.canvasPaints() > paints) {
+                        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::microseconds(50));
+                }
+                REQUIRE(viewer.waitForRender());
+                done.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                screen.push_back(ms);
+            }
+            std::sort(screen.begin(), screen.end());
+            std::sort(done.begin(), done.end());
+            std::printf("knob edit -> screen, %4dx%-4d viewer, ACES on the GPU, %-13s: %.1f ms on screen, %.1f ms to rendered() (medians)\n", w, h,
+                        first ? "texture first" : "read back", screen[screen.size() / 2], done[done.size() / 2]);
+        }
+    }
+}

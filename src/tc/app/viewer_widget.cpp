@@ -764,6 +764,9 @@ void ViewerWidget::renderVisible(bool force) {
     const graph::Node* other = linearDifference() && b_ ? b_->node_ : nullptr;
     const double otherFrame = compareFrame(frame_);
     render::Evaluator& evaluator = evaluator_;
+    // With the OpenGL canvas, a GPU display goes into a texture shown at once; the image (for the
+    // display cache and raster paints) is read back after it is up.
+    const bool textureFirst = textureFirst_ && canvasWindow_ && compare_ != Compare::Difference;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         const graph::RenderContext c{frame, &cancel};
         auto post = [this](Result r) {
@@ -778,10 +781,18 @@ void ViewerWidget::renderVisible(bool force) {
                 post(std::move(r));
             }
             c.throwIfCancelled();
-            Result r = renderResult(evaluator, node, c, want, step, look, other, otherFrame);
+            Result r = renderResult(evaluator, node, c, want, step, look, other, otherFrame, textureFirst);
             r.generation = generation;
             r.key = key;
+            const GpuTextureRef texture = r.imagePending ? r.texture : nullptr;
             post(std::move(r));
+            if (texture) {
+                QImage image;
+                if (GpuDisplay* gpu = GpuDisplay::instance())
+                    gpu->download(*texture, image, [&evaluator](int n, const std::function<void(int)>& body) { evaluator.parallelFor(n, body); });
+                QMetaObject::invokeMethod(this, [this, generation, texture, image] { imageArrived(generation, texture, image); },
+                                          Qt::QueuedConnection);
+            }
         } catch (const graph::RenderCancelled&) {
             // a newer request (or an edit) took over
         } catch (const std::exception& e) {
@@ -798,7 +809,7 @@ void ViewerWidget::renderVisible(bool force) {
 
 ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
                                                 const core::Box2i& want, int step, const Look& look, const graph::Node* other,
-                                                double otherFrame) {
+                                                double otherFrame, bool textureFirst) {
     const auto t0 = std::chrono::steady_clock::now();
     Result r;
     r.shown = want;
@@ -823,18 +834,18 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
         const image::TileView viewB = evaluator.sampledTiles(other, oc, want, step, fetch);
         ctx.throwIfCancelled();
         r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        r.image = differenceImage(evaluator, r.view, viewB, r.sampleBox, look);
-        r.texture = uploadTexture(r.image);
-        return r;
+        r.image = differenceImage(evaluator, r.view, viewB, r.sampleBox, look, textureFirst ? &r.texture : nullptr);
+    } else {
+        r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
+        r.image = displayImage(evaluator, r.view, r.sampleBox, step, look, textureFirst ? &r.texture : nullptr);
     }
-    r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();  // the render alone
-    r.image = displayImage(evaluator, r.view, r.sampleBox, step, look);
-    r.texture = uploadTexture(r.image);
+    if (r.texture) r.imagePending = true;  // converted into it, not read back yet
+    else r.texture = uploadTexture(r.image);
     return r;
 }
 
 QImage ViewerWidget::differenceImage(render::Evaluator& evaluator, const image::TileView& a, const image::TileView& b,
-                                     const core::Box2i& sb, const Look& look) {
+                                     const core::Box2i& sb, const Look& look, GpuTextureRef* texture) {
     const int w = sb.width(), h = sb.height();
     QImage image(std::max(w, 0), std::max(h, 0), QImage::Format_RGB32);
     if (sb.empty()) return image;
@@ -877,8 +888,8 @@ QImage ViewerWidget::differenceImage(render::Evaluator& evaluator, const image::
                 fill(b, names[k], y, other.data());
                 for (int i = 0; i < w; ++i) dst[k][i] = std::fabs(dst[k][i] - other[std::size_t(i)]) * gain;
             }
-        }, image))
-        return image;
+        }, image, texture))
+        return texture && *texture ? QImage() : image;
     evaluator.parallelFor((h + kBand - 1) / kBand, [&](int band) {
         std::vector<float> rgb(std::size_t(w) * 3), other(std::size_t(w) * 3);
         float* R = rgb.data();
@@ -938,6 +949,16 @@ void ViewerWidget::accept(Result& r) {
         return renderVisible();  // the difference's pixels need B's values too: render again
     }
     if (!sameLook) rebuildDisplay();
+    if (r.final && r.imagePending && image_.isNull()) {
+        // On screen from the texture; storing, rendered() and prefetch wait for the image.
+        rendering_ = false;
+        renderMs_ = r.ms;
+        lastFullMs_ = r.ms;
+        shownKey_ = r.key;
+        ++imagesShown_;
+        redraw();
+        return;
+    }
     if (!r.final) {
         shownKey_ = 0;  // previews aren't cached
         ++coarseShown_;
@@ -956,7 +977,22 @@ void ViewerWidget::accept(Result& r) {
         }
     }
     storeInCache();
+    ++imagesShown_;
     redraw();
+    Q_EMIT rendered();
+    schedulePrefetch(prefetchDelay());
+}
+
+void ViewerWidget::imageArrived(std::uint64_t generation, const GpuTextureRef& texture, QImage image) {
+    if (generation != generation_ || texture_ != texture || !image_.isNull() || !rendered_) return;  // superseded
+    if (image.isNull() || image.width() != sampleBox_.width() || image.height() != sampleBox_.height()) {
+        image_ = displayImage(evaluator_, view_, sampleBox_, step_, look());  // the read back failed
+        texture_.reset();
+    } else {
+        image_ = std::move(image);
+    }
+    storeInCache();
+    if (!canvasWindow_) update();
     Q_EMIT rendered();
     schedulePrefetch(prefetchDelay());
 }
@@ -1038,6 +1074,9 @@ void ViewerWidget::startPrefetch() {
     const int step = step_;
     const Look look = this->look();
     render::Evaluator& evaluator = evaluator_;
+    // With the OpenGL canvas, a GPU display goes into a texture shown at once; the image (for the
+    // display cache and raster paints) is read back after it is up.
+    const bool textureFirst = textureFirst_ && canvasWindow_ && compare_ != Compare::Difference;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         evaluator.parallelFor(int(frames.size()), [&](int i) {
             const auto [f, key] = frames[std::size_t(i)];
@@ -1095,6 +1134,9 @@ void ViewerWidget::startRegionJob(int step, const core::Box2i& region, core::Has
     const double frame = frame_;
     const QString channel = look().channel;
     render::Evaluator& evaluator = evaluator_;
+    // With the OpenGL canvas, a GPU display goes into a texture shown at once; the image (for the
+    // display cache and raster paints) is read back after it is up.
+    const bool textureFirst = textureFirst_ && canvasWindow_ && compare_ != Compare::Difference;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         const graph::RenderContext ctx{frame, &cancel};
         bool ok = true;
@@ -1258,11 +1300,12 @@ image::ChannelSet ViewerWidget::fetchChannels(const QString& channel, const imag
 }
 
 bool ViewerWidget::gpuImage(render::Evaluator& evaluator, int w, int h, const Look& look,
-                            const std::function<void(int r, float* R, float* G, float* B)>& row, QImage& image) {
+                            const std::function<void(int r, float* R, float* G, float* B)>& row, QImage& image,
+                            GpuTextureRef* texture) {
     GpuDisplay* gpu = look.gpu ? GpuDisplay::instance() : nullptr;
     if (!gpu || w <= 0 || h <= 0) return false;
     auto parallel = [&evaluator](int n, const std::function<void(int)>& body) { evaluator.parallelFor(n, body); };
-    return gpu->convert(look.transform, w, h, [&](float* R, float* G, float* B) {
+    auto fill = [&](float* R, float* G, float* B) {
         constexpr int kBand = 16;
         evaluator.parallelFor((h + kBand - 1) / kBand, [&](int band) {
             for (int r = band * kBand; r < std::min(h, (band + 1) * kBand); ++r) {
@@ -1270,11 +1313,13 @@ bool ViewerWidget::gpuImage(render::Evaluator& evaluator, int w, int h, const Lo
                 row(r, R + at, G + at, B + at);
             }
         });
-    }, look.lut, image, parallel);
+    };
+    if (texture && (*texture = gpu->convertToTexture(look.transform, w, h, fill, look.lut))) return true;
+    return gpu->convert(look.transform, w, h, fill, look.lut, image, parallel);
 }
 
 QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::TileView& view,
-                                  const core::Box2i& sampleBox, [[maybe_unused]] int step, const Look& look) {
+                                  const core::Box2i& sampleBox, [[maybe_unused]] int step, const Look& look, GpuTextureRef* texture) {
     const QString& channel = look.channel;
     const auto& lut = look.lut;
     const double exposure = look.exposure;
@@ -1329,8 +1374,8 @@ QImage ViewerWidget::displayImage(render::Evaluator& evaluator, const image::Til
                     }
                     x = end;
                 }
-            }, image))
-            return image;
+            }, image, texture))
+            return texture && *texture ? QImage() : image;
         // OCIO: each row's rgb (exposure applied) through the display transform, then gamma and
         // 8 bits through the lut.
         auto quantise = [&](float v) -> std::uint32_t {
@@ -1446,7 +1491,7 @@ QString ViewerWidget::inspect(int x, int y) const {
 void ViewerWidget::drawLayer(QPainter& p, const ViewerWidget& w) const {
     if (w.box_.empty()) return;
     const QRectF rod(w.toWidget(QPointF(w.box_.x1, w.box_.y2)), w.toWidget(QPointF(w.box_.x2, w.box_.y1)));
-    if (!w.image_.isNull()) {
+    if (!w.image_.isNull() || (drawingCanvas_ && w.texture_)) {
         // Sample blocks centred on their pixels, clipped to the RoD.
         const double o = 0.5 - w.step_ / 2.0;
         const QRectF target(w.toWidget(QPointF(w.sampleBox_.x1 * w.step_ + o, w.sampleBox_.y2 * w.step_ + o)),
@@ -1454,7 +1499,7 @@ void ViewerWidget::drawLayer(QPainter& p, const ViewerWidget& w) const {
         // On the canvas, the job's texture when there is one (no upload on this thread).
         const bool smooth = w.step_ == 1 && w.zoom_ < 1.0;
         bool drawn = false;
-        if (drawingCanvas_ && w.texture_ && w.texture_->width == w.image_.width() && w.texture_->height == w.image_.height() &&
+        if (drawingCanvas_ && w.texture_ && w.texture_->width == w.sampleBox_.width() && w.texture_->height == w.sampleBox_.height() &&
             p.compositionMode() == QPainter::CompositionMode_SourceOver) {
             QRectF clip = rod;
             if (p.hasClipping()) clip &= p.clipBoundingRect();
@@ -1463,7 +1508,7 @@ void ViewerWidget::drawLayer(QPainter& p, const ViewerWidget& w) const {
             p.endNativePainting();
             if (drawn) ++const_cast<ViewerWidget*>(this)->textureDraws_;
         }
-        if (!drawn) {
+        if (!drawn && !w.image_.isNull()) {
         p.save();
         p.setClipRect(rod, p.hasClipping() ? Qt::IntersectClip : Qt::ReplaceClip);
         // Zoomed out the blocks are exact samples: no smoothing. Between 1:2 and 1:1, smooth as before.
