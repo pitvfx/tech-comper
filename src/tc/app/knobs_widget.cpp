@@ -337,6 +337,7 @@ void KnobsWidget::rebuild() {
                 Row* rr = rowFor(name);
                 if (!rr || !rr->display) return;
                 node_->aboutToChange();
+                (void)rr->knob->setTextLink({});  // a value chosen replaces a link
                 rr->knob->setText((rr->display->currentText() + "\n" + rr->view->currentText()).toStdString());
                 node_->notifyChanged();
             };
@@ -374,6 +375,7 @@ void KnobsWidget::rebuild() {
                 Row* rr = rowFor(name);
                 if (!rr || !rr->text) return;
                 node_->aboutToChange();
+                (void)rr->knob->setTextLink({});  // a value chosen replaces a link
                 rr->knob->setText(rr->text->currentData().toString().toStdString());
                 node_->notifyChanged();
             });
@@ -524,6 +526,11 @@ void KnobsWidget::rebuild() {
             };
         };
         connect(row.label, &QLabel::customContextMenuRequested, this, popup(row.label));
+        for (QComboBox* c : {row.text, row.display, row.view}) {  // text params: Set link... on the menus too
+            if (!c) continue;
+            c->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(c, &QComboBox::customContextMenuRequested, this, popup(c));
+        }
         connect(row.key, &QToolButton::customContextMenuRequested, this, popup(row.key));
         rows_.push_back(row);
         ++r;
@@ -642,7 +649,7 @@ void KnobsWidget::updateValues() {
         if (row.display) {
             const QSignalBlocker b1(row.display), b2(row.view);
             const auto config = color::Config::current();
-            const std::string t = k.text();
+            const std::string t = k.textValue();  // a link's: the linked param's
             const std::size_t nl = t.find('\n');
             std::string d = nl == std::string::npos ? std::string() : t.substr(0, nl);
             std::string v = nl == std::string::npos ? std::string() : t.substr(nl + 1);
@@ -652,17 +659,19 @@ void KnobsWidget::updateValues() {
             row.view->clear();
             for (const std::string& x : config->views(d)) row.view->addItem(QString::fromStdString(x));
             row.view->setCurrentText(QString::fromStdString(v));
+            linkLook(row.display, k), linkLook(row.view, k);
             continue;
         }
         if (row.text) {
             const QSignalBlocker block(row.text);
-            const QString t = QString::fromStdString(k.text());
+            const QString t = QString::fromStdString(k.textLink().empty() ? k.text() : k.textValue());
             int i = row.text->findData(t);
             if (i < 0) {  // not in the config (a scene from elsewhere): shown so it stays visible
                 row.text->addItem(t + " (not in the config)", t);
                 i = row.text->count() - 1;
             }
             row.text->setCurrentIndex(i);
+            linkLook(row.text, k);
             continue;
         }
         const QString st = !k.animated() ? "constant" : onKey(k) ? "key" : "animated";
@@ -718,6 +727,23 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos, int component) {
     QMenu m(this);
     QAction* setExpr = nullptr;
     QAction* removeExpr = nullptr;
+    if (k.kind() == graph::KnobKind::Text) {  // a colorspace or display: a link to another of its kind
+        QAction* setLink = m.addAction("Set link...");
+        QAction* removeLink = m.addAction("Remove link");
+        removeLink->setEnabled(!k.textLink().empty());
+        QAction* chosen = m.exec(globalPos);
+        const QString name = QString::fromStdString(k.name());
+        if (chosen == setLink) {
+            bool ok = false;
+            const QString text = QInputDialog::getText(this, "Link", QString("%1 shows another %2 param, e.g. grade.%1:").arg(name, QString::fromStdString(k.hints().typeName)),
+                                                       QLineEdit::Normal, QString::fromStdString(k.textLink()), &ok);
+            if (!ok) return;
+            if (const QString err = setExpression(name, -1, text); !err.isEmpty()) QMessageBox::warning(this, "Link", err);
+        } else if (chosen == removeLink) {
+            setExpression(name, -1, {});
+        }
+        return;
+    }
     if (component >= 0) {
         setExpr = m.addAction("Set expression...");
         removeExpr = m.addAction("Remove expression");
@@ -957,6 +983,13 @@ QStringList KnobsWidget::expressionCompletions() const {
     words.removeDuplicates();
     words.sort(Qt::CaseInsensitive);
     return words;
+}
+
+// A linked text param's menus: purple, the link as tooltip (choosing a value replaces the link).
+void KnobsWidget::linkLook(QComboBox* box, const graph::Knob& k) {
+    const bool linked = !k.textLink().empty();
+    tint(box, linked ? QString("expression") : QString("constant"));
+    if (linked) box->setToolTip("= " + QString::fromStdString(k.textLink()));
 }
 
 QString KnobsWidget::setExpression(const QString& knob, int i, const QString& text) {

@@ -206,6 +206,27 @@ TEST_CASE("Knobs: a colorspace param is a menu of the config's colorspaces", "[a
     CHECK(k.shownText("src") == "ACEScg");
 }
 
+TEST_CASE("Knobs: a colorspace param linked to another shows its value; choosing one replaces the link", "[app][knobs][color]") {
+    tc::graph::Graph g;
+    auto& a = g.create<tc::nodes::Expression>();
+    auto& b = g.create<tc::nodes::Expression>();
+    g.rename(b, "other");
+    for (auto* e : {&a, &b}) {
+        e->setFormat(tc::core::Box2i{0, 0, 8, 8});
+        REQUIRE(e->setSource("param colorspace src = \"sRGB\";\nout.rgb = color_transform(vec3(0.5), src, \"linear\");").empty());
+    }
+    b.setParamText("src", "linear");
+    tc::app::KnobsWidget k;
+    k.setNode(&a);
+    CHECK(k.shownText("src") == "sRGB");
+    CHECK(k.setExpression("src", -1, "other.src") == "");
+    CHECK(k.shownText("src") == "linear");
+    CHECK(k.setExpression("src", -1, "other.nope") == "'other' has no param 'nope'");
+    REQUIRE(k.editText("src", "sRGB"));  // a value chosen: the link goes
+    CHECK(a.knob("src")->textLink().empty());
+    CHECK(a.knob("src")->text() == "sRGB");
+}
+
 TEST_CASE("Knobs: a display param is a display menu and a view menu", "[app][knobs][color]") {
     // The built-in sRGB config (main.cpp): display sRGB with the view Standard.
     tc::graph::Graph g;

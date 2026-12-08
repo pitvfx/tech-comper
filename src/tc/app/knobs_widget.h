@@ -53,7 +53,7 @@ public:
     // What component i shows (NaN if there is no such field).
     double shown(const QString& knob, int i) const;
     // A knob expression on component i ("" removes it), as the field's menu does: an error, or "".
-    QString setExpression(const QString& knob, int i, const QString& text);
+    QString setExpression(const QString& knob, int i, const QString& text);  // i = -1 on a text param: its link
     // What the Set expression dialog completes: the knob-expression functions, pi, frame, and
     // every numeric param of the graph's Expression nodes as Node.param (vectors: also .x .y .z .w).
     QStringList expressionCompletions() const;
@@ -105,6 +105,7 @@ Q_SIGNALS:
     void colorPickToggled(const QString& knob, bool on);
 
 private:
+    void linkLook(QComboBox* box, const graph::Knob& k);
     struct Row {
         graph::Knob* knob = nullptr;
         QLabel* label = nullptr;

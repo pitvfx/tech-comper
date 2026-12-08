@@ -149,3 +149,77 @@ TEST_CASE("Knob expressions: a bare param is the node's own, and survives rename
     const std::string text = tc::scene::save(g);
     CHECK(text.find("\"expr\": [\"size * 2\"]") != std::string::npos);
 }
+
+TEST_CASE("Knob expressions: colorspace and display params link to another of their kind", "[knob][knobexpr][node]") {
+    tc::graph::Graph g;
+    auto make = [&](const std::string& name) -> Expression& {
+        auto& e = g.create<Expression>();
+        g.rename(e, name);
+        e.setFormat(tc::core::Box2i{0, 0, 4, 4});
+        REQUIRE(e.setSource("param colorspace src;\nparam colorspace dst;\nparam display dv;\nparam float gain = 1.0;\nout = vec4(gain);").empty());
+        return e;
+    };
+    Expression& a = make("a");
+    Expression& b = make("b");
+    tc::render::TileCache cache(16ull << 20);
+    tc::render::Evaluator ev(cache);
+    const tc::graph::RenderContext ctx{1.0};
+    tc::scene::History h(g);
+
+    b.knob("src")->setText("sRGB");
+    CHECK(a.setParamExpression("src", -1, "b.src") == "");
+    h.commit();
+    CHECK(a.knob("src")->textLink() == "b.src");
+    CHECK(a.knob("src")->textValue() == "sRGB");
+    CHECK(a.knob("src")->text().empty());  // its own value stays
+    const auto key = ev.nodeHash(a, ctx);
+    b.aboutToChange();
+    b.knob("src")->setText("other");
+    b.notifyChanged();
+    CHECK(a.knob("src")->textValue() == "other");
+    CHECK(ev.nodeHash(a, ctx) != key);  // the linked value is hashed
+    // A bare param is this node's; links chain.
+    CHECK(a.setParamExpression("dst", -1, "src") == "");
+    CHECK(a.knob("dst")->textValue() == "other");
+
+    // Checks: nothing changes on an error.
+    CHECK(a.setParamExpression("src", -1, "b.gain") == "'b.gain' isn't a colorspace param like 'src'");
+    CHECK(a.setParamExpression("src", -1, "b.dv") == "'b.dv' isn't a colorspace param like 'src'");
+    CHECK(a.setParamExpression("dv", -1, "b.src") == "'b.src' isn't a display param like 'dv'");
+    CHECK(a.setParamExpression("src", -1, "nope.src") == "no node 'nope'");
+    CHECK(a.setParamExpression("src", -1, "b.nope") == "'b' has no param 'nope'");
+    CHECK(a.setParamExpression("src", -1, "b.src * 2") == "a text param links to another one by name: 'Node.param' (or 'param' on this node)");
+    CHECK(b.setParamExpression("src", -1, "a.dst") == "this makes a cycle: 'src' would depend on itself");
+    CHECK(a.setParamExpression("src", -1, "src") == "this makes a cycle: 'src' would depend on itself");
+    CHECK(a.knob("src")->textLink() == "b.src");
+    CHECK(a.setParamExpression("dv", -1, "b.dv") == "");
+    b.knob("dv")->setText("sRGB\nStandard");
+    CHECK(a.knob("dv")->textValue() == "sRGB\nStandard");
+
+    // Renames follow; scenes save the link; undo restores it.
+    REQUIRE(g.rename(b, "base"));
+    h.commit();
+    CHECK(a.knob("src")->textLink() == "base.src");
+    const std::string text = tc::scene::save(g);
+    CHECK(text.find("\"expr\": [\"base.src\"]") != std::string::npos);
+    tc::graph::Graph g2;
+    const auto loaded = tc::scene::load(text, g2);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.warnings.empty());
+    auto* a2 = static_cast<Expression*>(g2.find("a"));
+    REQUIRE(a2);
+    CHECK(a2->knob("src")->textValue() == "other");
+    CHECK(tc::scene::save(g2) == text);
+    REQUIRE(h.undo());  // the rename (with the edits since the first commit)
+    CHECK(a.knob("src")->textLink() == "b.src");
+    CHECK(a.knob("dv")->textLink().empty());
+    REQUIRE(h.undo());  // the first link
+    CHECK(a.knob("src")->textLink().empty());
+    // A link that no longer resolves shows the param's own value.
+    CHECK(a.setParamExpression("src", -1, "b.src") == "");
+    a.knob("src")->setText("mine");
+    g.remove(b);
+    CHECK(a.knob("src")->textValue() == "mine");
+    CHECK(a.setParamExpression("src", -1, "") == "");
+    CHECK_FALSE(a.knob("src")->hasExpression());
+}

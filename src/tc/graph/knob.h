@@ -59,6 +59,13 @@ public:
     void setText(std::string text) { text_ = std::move(text); }
     const std::string& defaultText() const { return defaultText_; }
     void setDefaultText(std::string text) { defaultText_ = std::move(text); }
+    // A text knob's link (2026-12-08): `Node.param` (or a bare `param`: this node's) names another
+    // text knob whose value this one shows. Checked here for syntax only (empty text removes it;
+    // the owner checks names, kinds and cycles: Expression::setParamExpression).
+    std::string setTextLink(const std::string& text);
+    const std::string& textLink() const { return linkText_; }
+    // The value renders use: the linked knob's (followed through its own link), else text().
+    std::string textValue() const;
     KnobKind kind() const { return kind_; }
     int components() const { return static_cast<int>(constants_.size()); }
     std::span<const double> defaults() const { return defaults_; }
@@ -137,6 +144,7 @@ private:
     std::vector<double> constants_;
     std::vector<Curve> curves_;  // per component; empty = the constant
     std::string text_, defaultText_;  // Text knobs
+    std::string linkText_, linkNode_, linkKnob_;  // a text knob's link: as written, then its parts
     std::vector<PathShape> shapes_;    // Path knobs
     std::vector<bool> smooth_;         // Path knobs: per point
     std::vector<std::string> exprText_;               // per component; empty: none

@@ -581,7 +581,7 @@ NB_MODULE(tech_comper, m) {
             [](const ExpressionRef& r, const std::string& name, double frame) {
                 const graph::Knob* k = r.as<nodes::Expression>().knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
-                if (k->kind() == graph::KnobKind::Text) return nb::object(nb::str(k->text().c_str()));
+                if (k->kind() == graph::KnobKind::Text) return nb::object(nb::str(k->textValue().c_str()));  // a link's: the linked value
                 std::vector<double> v(std::size_t(k->components()));
                 k->values(frame, v);
                 if (k->kind() == graph::KnobKind::Path) {
@@ -653,18 +653,19 @@ NB_MODULE(tech_comper, m) {
                 r.g->edited();
             },
             "name"_a, "text"_a, "component"_a = nb::none(),
-            "A knob expression on every component (or one): 'other.gain * 2 + frame * 0.1'; '' removes it. Raises on errors (syntax, "
-            "unknown names, cycles)")
+            "A knob expression on every component (or one): 'other.gain * 2 + frame * 0.1'; '' removes it. A colorspace or display "
+            "param takes a link to another of its kind: 'grade.src'. Raises on errors (syntax, unknown names, cycles)")
         .def(
             "expressions",
             [](const ExpressionRef& r, const std::string& name) {
                 const graph::Knob* k = r.as<nodes::Expression>().knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 std::vector<std::string> out;
+                if (k->kind() == graph::KnobKind::Text) out.push_back(k->textLink());  // a text param's link
                 for (int i = 0; i < k->components(); ++i) out.push_back(k->expression(i));
                 return out;
             },
-            "name"_a, "Per component, its knob expression ('' = none)")
+            "name"_a, "Per component, its knob expression ('' = none); a colorspace or display param: [its link]")
         .def(
             "set_slopes",
             [](ExpressionRef& r, const std::string& name, double frame, double in, std::optional<double> out, std::optional<int> component) {
