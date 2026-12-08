@@ -1618,27 +1618,41 @@ private:
         llvm::Value* v = flipIf(b.CreateSelect(bitOf(c, 0xCFF0), z, y), c, 0x8CCC);
         return b.CreateFAdd(u, v);
     }
-    // noise(p, seed) of noise.cpp; q: 1-3 components.
-    llvm::Value* noiseIR(llvm::Type* t, const std::vector<llvm::Value*>& q, llvm::Value* seed) {
+    // noise(p, seed) of noise.cpp; q: 1-3 components. Several seeds at one position share the
+    // cell, fractions and fades (the same operations as one noise each).
+    llvm::Value* noiseIR(llvm::Type* t, const std::vector<llvm::Value*>& q, llvm::Value* seed) { return noiseIR(t, q, std::vector<llvm::Value*>{seed})[0]; }
+    std::vector<llvm::Value*> noiseIR(llvm::Type* t, const std::vector<llvm::Value*>& q, const std::vector<llvm::Value*>& seeds) {
         auto c = [&](double v) { return realConst(t, v); };
-        llvm::Value* h0 = noiseHash(ci(static_cast<std::int32_t>(kHashSeed)), seed);
         auto inc = [&](llvm::Value* v) { return b.CreateAdd(v, ci(1)); };
+        std::vector<llvm::Value*> out;
         if (q.size() == 1) {
             llvm::Value* fx;
             llvm::Value* ix = cellIR(q[0], fx);
-            llvm::Value* n = lerpIR(grad1IR(t, noiseHash(h0, ix), fx), grad1IR(t, noiseHash(h0, inc(ix)), b.CreateFSub(fx, c(1.0))), fadeIR(t, fx));
-            return b.CreateFMul(n, c(2.0));
+            llvm::Value* ix1 = inc(ix);
+            llvm::Value* fx1 = b.CreateFSub(fx, c(1.0));
+            llvm::Value* u = fadeIR(t, fx);
+            for (llvm::Value* seed : seeds) {
+                llvm::Value* h0 = noiseHash(ci(static_cast<std::int32_t>(kHashSeed)), seed);
+                llvm::Value* n = lerpIR(grad1IR(t, noiseHash(h0, ix), fx), grad1IR(t, noiseHash(h0, ix1), fx1), u);
+                out.push_back(b.CreateFMul(n, c(2.0)));
+            }
+            return out;
         }
         if (q.size() == 2) {
             llvm::Value *fx, *fy;
             llvm::Value* ix = cellIR(q[0], fx);
             llvm::Value* iy = cellIR(q[1], fy);
             llvm::Value *u = fadeIR(t, fx), *v = fadeIR(t, fy);
-            llvm::Value *hx0 = noiseHash(h0, ix), *hx1 = noiseHash(h0, inc(ix));
             llvm::Value *fx1 = b.CreateFSub(fx, c(1.0)), *fy1 = b.CreateFSub(fy, c(1.0));
-            llvm::Value* a = lerpIR(grad2IR(t, noiseHash(hx0, iy), fx, fy), grad2IR(t, noiseHash(hx1, iy), fx1, fy), u);
-            llvm::Value* bb = lerpIR(grad2IR(t, noiseHash(hx0, inc(iy)), fx, fy1), grad2IR(t, noiseHash(hx1, inc(iy)), fx1, fy1), u);
-            return b.CreateFMul(lerpIR(a, bb, v), c(1.41421356237309505));
+            llvm::Value *ix1 = inc(ix), *iy1 = inc(iy);
+            for (llvm::Value* seed : seeds) {
+                llvm::Value* h0 = noiseHash(ci(static_cast<std::int32_t>(kHashSeed)), seed);
+                llvm::Value *hx0 = noiseHash(h0, ix), *hx1 = noiseHash(h0, ix1);
+                llvm::Value* a = lerpIR(grad2IR(t, noiseHash(hx0, iy), fx, fy), grad2IR(t, noiseHash(hx1, iy), fx1, fy), u);
+                llvm::Value* bb = lerpIR(grad2IR(t, noiseHash(hx0, iy1), fx, fy1), grad2IR(t, noiseHash(hx1, iy1), fx1, fy1), u);
+                out.push_back(b.CreateFMul(lerpIR(a, bb, v), c(1.41421356237309505)));
+            }
+            return out;
         }
         llvm::Value *fx, *fy, *fz;
         llvm::Value* ix = cellIR(q[0], fx);
@@ -1646,17 +1660,22 @@ private:
         llvm::Value* iz = cellIR(q[2], fz);
         llvm::Value *u = fadeIR(t, fx), *v = fadeIR(t, fy), *w = fadeIR(t, fz);
         llvm::Value *fx1 = b.CreateFSub(fx, c(1.0)), *fy1 = b.CreateFSub(fy, c(1.0));
-        llvm::Value *hx0 = noiseHash(h0, ix), *hx1 = noiseHash(h0, inc(ix));
-        llvm::Value *h00 = noiseHash(hx0, iy), *h10 = noiseHash(hx1, iy), *h01 = noiseHash(hx0, inc(iy)), *h11 = noiseHash(hx1, inc(iy));
-        llvm::Value* layer[2];
-        for (int k = 0; k < 2; ++k) {
-            llvm::Value* z = b.CreateFSub(fz, c(double(k)));
-            llvm::Value* izk = b.CreateAdd(iz, ci(k));
-            llvm::Value* a = lerpIR(grad3IR(noiseHash(h00, izk), fx, fy, z), grad3IR(noiseHash(h10, izk), fx1, fy, z), u);
-            llvm::Value* bb = lerpIR(grad3IR(noiseHash(h01, izk), fx, fy1, z), grad3IR(noiseHash(h11, izk), fx1, fy1, z), u);
-            layer[k] = lerpIR(a, bb, v);
+        llvm::Value *ix1 = inc(ix), *iy1 = inc(iy);
+        llvm::Value* zk[2] = {b.CreateFSub(fz, c(0.0)), b.CreateFSub(fz, c(1.0))};
+        llvm::Value* izk[2] = {b.CreateAdd(iz, ci(0)), b.CreateAdd(iz, ci(1))};
+        for (llvm::Value* seed : seeds) {
+            llvm::Value* h0 = noiseHash(ci(static_cast<std::int32_t>(kHashSeed)), seed);
+            llvm::Value *hx0 = noiseHash(h0, ix), *hx1 = noiseHash(h0, ix1);
+            llvm::Value *h00 = noiseHash(hx0, iy), *h10 = noiseHash(hx1, iy), *h01 = noiseHash(hx0, iy1), *h11 = noiseHash(hx1, iy1);
+            llvm::Value* layer[2];
+            for (int k = 0; k < 2; ++k) {
+                llvm::Value* a = lerpIR(grad3IR(noiseHash(h00, izk[k]), fx, fy, zk[k]), grad3IR(noiseHash(h10, izk[k]), fx1, fy, zk[k]), u);
+                llvm::Value* bb = lerpIR(grad3IR(noiseHash(h01, izk[k]), fx, fy1, zk[k]), grad3IR(noiseHash(h11, izk[k]), fx1, fy1, zk[k]), u);
+                layer[k] = lerpIR(a, bb, v);
+            }
+            out.push_back(lerpIR(layer[0], layer[1], w));
         }
-        return lerpIR(layer[0], layer[1], w);
+        return out;
     }
     // noiseIR as an internal function of the module, one per dimension and types (scalar or 8
     // lanes). LLVM inlines it where it has one call (as before); several calls share one copy:
@@ -1683,7 +1702,80 @@ private:
         args.push_back(seed);
         return b.CreateCall(F, args);
     }
+    // Noises at one position with other seeds, next to each other in a block (curl's, as lowering
+    // orders them), run as one call sharing the cell, fractions and fades: inlined, LLVM shared
+    // those (3D curl, 1080p, SPMD on 1 thread: separate calls 247 ms, shared 170 inlined).
+    std::map<ir::ValueId, llvm::Value*> pairedNoise_;
+    std::map<std::tuple<std::size_t, std::size_t, llvm::Type*, llvm::Type*>, llvm::Function*> noiseRunFns_;
+    std::vector<const ir::Inst*> noiseRun(const ir::Inst& I) {
+        std::vector<const ir::Inst*> run{&I};
+        if (I.block == ir::kNone) return run;
+        const ir::ValueId id = static_cast<ir::ValueId>(&I - f_.insts.data());
+        const auto& insts = f_.blocks[I.block].insts;
+        auto it = std::find(insts.begin(), insts.end(), id);
+        if (it == insts.end()) return run;
+        const ir::Inst& seedOf = f_[I.operands.back()];
+        for (auto n = it + 1; n != insts.end() && run.size() < 4; ++n) {
+            const ir::Inst& N = f_[*n];
+            if (N.op != Op::Call || N.imm != static_cast<int>(BuiltinFn::Noise) || N.uniform != I.uniform || N.operands.size() != 2) break;
+            if (N.operands[0] != I.operands[0] || f_[N.operands[1]].type != seedOf.type) break;
+            const ir::ValueId sd = N.operands[1];
+            const bool before = sd == I.operands[1] || f_[sd].block != I.block || std::find(insts.begin(), it, sd) != it;
+            if (!before) break;  // a seed computed between the calls (or from them)
+            run.push_back(&N);
+        }
+        return run;
+    }
+    std::vector<llvm::Value*> noiseRunCall(llvm::Type* t, const std::vector<llvm::Value*>& q, const std::vector<llvm::Value*>& seeds) {
+        llvm::Function*& F = noiseRunFns_[{q.size(), seeds.size(), t, seeds[0]->getType()}];
+        if (!F) {
+            std::vector<llvm::Type*> params(q.size(), t);
+            params.insert(params.end(), seeds.size(), seeds[0]->getType());
+            llvm::StructType* rt = llvm::StructType::get(C, std::vector<llvm::Type*>(seeds.size(), t));
+            F = llvm::Function::Create(llvm::FunctionType::get(rt, params, false), llvm::GlobalValue::InternalLinkage, "noise.seeds", &M);
+            F->addFnAttr(llvm::Attribute::NoUnwind);
+            F->addFnAttr(llvm::Attribute::WillReturn);
+            F->setDoesNotAccessMemory();
+            llvm::IRBuilderBase::InsertPointGuard guard(b);
+            b.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", F));
+            std::vector<llvm::Value*> qa, sa;
+            for (unsigned k = 0; k < q.size(); ++k) qa.push_back(F->getArg(k));
+            for (unsigned k = 0; k < seeds.size(); ++k) sa.push_back(F->getArg(static_cast<unsigned>(q.size()) + k));
+            std::vector<llvm::Value*> vs = noiseIR(t, qa, sa);
+            llvm::Value* r = llvm::UndefValue::get(rt);
+            for (unsigned k = 0; k < vs.size(); ++k) r = b.CreateInsertValue(r, vs[k], k);
+            b.CreateRet(r);
+        }
+        std::vector<llvm::Value*> args(q.begin(), q.end());
+        args.insert(args.end(), seeds.begin(), seeds.end());
+        llvm::Value* r = b.CreateCall(F, args);
+        std::vector<llvm::Value*> out;
+        for (unsigned k = 0; k < seeds.size(); ++k) out.push_back(b.CreateExtractValue(r, k));
+        return out;
+    }
+    llvm::Value* canonicalNaN(llvm::Value* v) { return b.CreateSelect(b.CreateFCmpUNO(v, v), llvm::ConstantFP::getNaN(v->getType()), v); }
     llvm::Value* noise(const ir::Inst& I, bool fbm) {
+        const ir::ValueId id = static_cast<ir::ValueId>(&I - f_.insts.data());
+        if (auto it = pairedNoise_.find(id); it != pairedNoise_.end()) {
+            llvm::Value* v = it->second;
+            pairedNoise_.erase(it);
+            return v;
+        }
+        if (!fbm) {
+            const std::vector<const ir::Inst*> run = noiseRun(I);
+            if (run.size() > 1) {
+                const bool dbl = kindOf(I.operands[0]) == Scalar::Double;
+                llvm::Type* t = vt(dbl ? f64 : f32);
+                const Comps p0 = operand(I, 0);
+                const std::vector<llvm::Value*> q(p0.begin(), p0.begin() + std::min<std::ptrdiff_t>(3, std::ptrdiff_t(p0.size())));
+                std::vector<llvm::Value*> seeds;
+                for (const ir::Inst* J : run) seeds.push_back(operand(*J, 1)[0]);
+                const std::vector<llvm::Value*> vs = noiseRunCall(t, q, seeds);
+                for (std::size_t k = 1; k < run.size(); ++k)
+                    pairedNoise_[static_cast<ir::ValueId>(run[k] - f_.insts.data())] = canonicalNaN(vs[k]);
+                return canonicalNaN(vs[0]);
+            }
+        }
         // A NaN result is the canonical quiet NaN, as noiseF / noiseD return (noise.cpp).
         llvm::Value* v = noiseValue(I, fbm);
         llvm::Value* nan = llvm::ConstantFP::getNaN(v->getType());

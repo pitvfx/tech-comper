@@ -1082,25 +1082,28 @@ private:
         const Type s = t.element(), it = Type::intType();
         const double h = 1.0 / 1024.0;
         const ValueId scale = constant(s, {512.0});
-        auto noiseAt = [&](const std::vector<double>& d, ValueId seed) {
-            const ValueId q = emit(Op::Add, t, {a[0], constant(t, d)}, loc);
-            return emit(Op::Call, s, {q, seed}, loc, static_cast<int>(BuiltinFn::Noise));
-        };
+        auto at = [&](const std::vector<double>& d) { return emit(Op::Add, t, {a[0], constant(t, d)}, loc); };
+        auto noiseOf = [&](ValueId q, ValueId seed) { return emit(Op::Call, s, {q, seed}, loc, static_cast<int>(BuiltinFn::Noise)); };
+        auto diff = [&](ValueId np, ValueId nm) { return emit(Op::Mul, s, {emit(Op::Sub, s, {np, nm}, loc), scale}, loc); };
         if (t.rows == 2) {
-            auto noise2 = [&](double dx, double dy) { return noiseAt({dx, dy}, a[1]); };
-            const ValueId dndx = emit(Op::Mul, s, {emit(Op::Sub, s, {noise2(h, 0.0), noise2(-h, 0.0)}, loc), scale}, loc);
-            const ValueId dndy = emit(Op::Mul, s, {emit(Op::Sub, s, {noise2(0.0, h), noise2(0.0, -h)}, loc), scale}, loc);
+            const ValueId xp = at({h, 0.0}), xm = at({-h, 0.0}), yp = at({0.0, h}), ym = at({0.0, -h});
+            const ValueId dndx = diff(noiseOf(xp, a[1]), noiseOf(xm, a[1]));
+            const ValueId dndy = diff(noiseOf(yp, a[1]), noiseOf(ym, a[1]));
             return emit(Op::Construct, t, {dndy, emit(Op::Neg, s, {dndx}, loc)}, loc);
         }
-        // d(potential comp) / d(axis), by central differences.
-        auto deriv = [&](int comp, int axis) {
-            const ValueId seed = comp == 0 ? a[1] : emit(Op::Add, it, {a[1], constant(it, {double(comp)})}, loc);
-            std::vector<double> plus(3, 0.0), minus(3, 0.0);
-            plus[static_cast<std::size_t>(axis)] = h;
-            minus[static_cast<std::size_t>(axis)] = -h;
-            const ValueId diff = emit(Op::Sub, s, {noiseAt(plus, seed), noiseAt(minus, seed)}, loc);
-            return emit(Op::Mul, s, {diff, scale}, loc);
-        };
+        // d(potential comp) / d(axis), by central differences. Each of the six positions is computed
+        // once and its two seeds' noises are next to each other (the JIT shares their cell work).
+        ValueId seeds[3] = {a[1], emit(Op::Add, it, {a[1], constant(it, {1.0})}, loc), emit(Op::Add, it, {a[1], constant(it, {2.0})}, loc)};
+        ValueId n[3][3][2];  // [comp][axis][plus, minus]
+        const int comps[3][2] = {{2, 1}, {2, 0}, {1, 0}};  // per axis: the potentials differentiated along it
+        for (int axis = 0; axis < 3; ++axis)
+            for (int sign = 0; sign < 2; ++sign) {
+                std::vector<double> d(3, 0.0);
+                d[static_cast<std::size_t>(axis)] = sign == 0 ? h : -h;
+                const ValueId q = at(d);
+                for (int c : comps[axis]) n[c][axis][sign] = noiseOf(q, seeds[c]);
+            }
+        auto deriv = [&](int comp, int axis) { return diff(n[comp][axis][0], n[comp][axis][1]); };
         const ValueId x = emit(Op::Sub, s, {deriv(2, 1), deriv(1, 2)}, loc);
         const ValueId y = emit(Op::Sub, s, {deriv(0, 2), deriv(2, 0)}, loc);
         const ValueId z = emit(Op::Sub, s, {deriv(1, 0), deriv(0, 1)}, loc);

@@ -225,8 +225,9 @@ The sections below hold everything open, in no fixed order.
   every platform, 8 wide in SPMD bodies: 1080p sin/cos pattern 25 -> 18 ms, pow grade 115 -> 78,
   polar warp 88 -> 28 on 1 thread (scalar calls ~2x libm's; the cost model sends such kernels
   to SPMD). Noise out of line when a kernel calls it more than once (compile: curl 300 -> 38 ms,
-  a chain of 4 noises 112 -> 28; curl renders 31.6 -> 43.5 ms on 12 threads: a multi-position
-  noise sharing the call would win it back). Next: vector reads (windows, filter weights; little
+  a chain of 4 noises 112 -> 28; noises at one position share their cell work in one call: curl
+  renders 31.6 -> 37.8 ms on 12 threads, the rest is sharing across positions, which brings back
+  the big function). Next: vector reads (windows, filter weights; little
   on 12 threads), own double math.
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
