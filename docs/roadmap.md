@@ -183,9 +183,10 @@ The sections below hold everything open, in no fixed order.
   reader is being edited, others interleaved into their cached tiles. 1080p, five grades, 12
   threads: the chain re-rendered 20 -> 8.3 ms, every node 22.7 -> 10.6, the last node's edit
   unchanged. Sampled (zoomed-out) renders fuse too (same day): edit the first at step 2 14.5 ->
-  5.2 ms, step 4 5.0 -> 2.6. Later: one kernel for a fused chain (the per-node kernel loops and
-  strip buffers remain: one script doing the five grades takes 1.8 ms at step 2, and on 1 thread
-  the chain stays compute-bound).
+  5.2 ms, step 4 5.0 -> 2.6. Then exact reads borrow the cached tile as their window (no copy,
+  one load per channel): 1:1 8.3 -> 6.3 ms (1 thread 35 -> 24), 1:2 5.2 -> 3.7 (24 -> 13). Later:
+  one kernel for a fused chain (one script doing the five grades: 4.1 ms at 1:1, 1.7 at 1:2), or
+  SPMD vector loads for borrowed windows (pointwise scripts run scalar).
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at

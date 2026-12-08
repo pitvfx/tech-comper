@@ -247,6 +247,10 @@ private:
     std::vector<std::int32_t> windowBox_;
 
     void buildWindows(std::span<const ir::SampleRef> samples, const ExecContext& ctx, const core::Box2i& box);
+    // A window that lies in the view and in one block of it with one layout (a cached tile, or a
+    // view of strided samples): the sites read the block in place, no copy. False otherwise.
+    bool borrowWindow(std::span<const ir::SampleRef> samples, std::size_t input, int view, const core::Box2i& window,
+                      std::span<const std::size_t> sites, const ExecContext& ctx);
 };
 
 // The sample lookup, exactly as the JIT generates it. Writes `n` values to `dst` (0 where the
