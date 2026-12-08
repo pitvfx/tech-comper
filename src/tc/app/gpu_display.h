@@ -17,6 +17,7 @@ namespace tc::app {
 struct GpuTexture {
     unsigned id = 0;  // GLuint
     int width = 0, height = 0;
+    bool swapped = false;  // stored B G R A, sampled as R G B A (convertToTexture's)
 };
 using GpuTextureRef = std::shared_ptr<const GpuTexture>;
 
@@ -64,6 +65,13 @@ public:
     // render jobs call it, so the UI thread doesn't upload: ~2.4 ms for 1080p). Null when there
     // is no share group (prepareApplication wasn't called) or OpenGL failed.
     GpuTextureRef upload(const QImage& image);
+    // The conversion into a new texture of the share group, nothing read back (2026-12-08: the
+    // viewer's canvas shows it at once, the image is read back after with download()). Null when
+    // convert() would fail or there is no share group.
+    GpuTextureRef convertToTexture(const color::Processor& transform, int w, int h, const Fill& fill,
+                                   const std::array<std::uint8_t, 4097>& lut);
+    // A texture of this display (convertToTexture's or upload's) back as an RGB32 image.
+    bool download(const GpuTexture& texture, QImage& image, const ParallelFor& parallel = {});
     // "AMD RENOIR ..., OpenGL 4.6", for the viewer's tooltip and tests.
     QString renderer() const;
     QString lastError() const;
@@ -72,6 +80,7 @@ public:
 
 private:
     GpuDisplay();
+    GpuTextureRef makeRef(unsigned id, int w, int h, bool swapped);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

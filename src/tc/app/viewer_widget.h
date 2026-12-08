@@ -145,6 +145,9 @@ public:
     int canvasPaints() const { return canvasPaints_; }  // canvas renders (tests, benchmarks)
     double canvasMs() const { return canvasMs_; }        // the last canvas render's time on the UI thread
     int textureDraws() const { return textureDraws_; }   // images drawn from the jobs' textures (tests)
+    // A GPU display's texture shown before its image is read back (on by default; off for A/B).
+    static void setTextureFirst(bool on) { textureFirst_ = on; }
+    int imagesShown() const { return imagesShown_; }      // final renders put on screen (benchmarks)
     QImage canvasGrab();  // the canvas's scene painted by OpenGL (tests); null without a canvas
 
     // Renders (the node, frame, channel or display changed): starts a background render, or shows
@@ -305,6 +308,7 @@ private:
         QStringList channels;
         QImage image;
         GpuTextureRef texture;  // image as a texture (the canvas draws it), if uploaded
+        bool imagePending = false;  // only the texture (the GPU display's): the image comes after
         QString channel;  // the display settings the image was made with
         double exposure = 0.0, gamma = 1.0;
         QString display, displayView;
@@ -328,11 +332,13 @@ private:
     // With `other` (linear difference), B's values at otherFrame are subtracted before the display.
     static Result renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
                                const core::Box2i& want, int step, const Look& look, const graph::Node* other = nullptr,
-                               double otherFrame = 0.0);
+                               double otherFrame = 0.0, bool textureFirst = false);
     // |a - b| of the shown channels' scene-linear values, times the exposure, through the look.
     static QImage differenceImage(render::Evaluator& evaluator, const image::TileView& a, const image::TileView& b,
-                                  const core::Box2i& sampleBox, const Look& look);
+                                  const core::Box2i& sampleBox, const Look& look, GpuTextureRef* texture = nullptr);
     void accept(Result& r);
+    // A texture-first result's image, read back by its job (null: it failed, converted here).
+    void imageArrived(std::uint64_t generation, const GpuTextureRef& texture, QImage image);
     void acceptPrefetch(Result& r);
     void schedulePrefetch(int delayMs);
     void startPrefetch();
@@ -342,10 +348,11 @@ private:
     // applied), gathered in parallel bands into planes reused per thread, then converted at once
     // on the GPU. False: the caller converts on the CPU.
     static bool gpuImage(render::Evaluator& evaluator, int w, int h, const Look& look,
-                         const std::function<void(int r, float* R, float* G, float* B)>& row, QImage& image);
+                         const std::function<void(int r, float* R, float* G, float* B)>& row, QImage& image,
+                         GpuTextureRef* texture = nullptr);
     // view -> a display image with the given settings, in parallel bands.
     static QImage displayImage(render::Evaluator& evaluator, const image::TileView& view,
-                               const core::Box2i& sampleBox, int step, const Look& look);
+                               const core::Box2i& sampleBox, int step, const Look& look, GpuTextureRef* texture = nullptr);
     Look look() const;
     bool sameLook(const Result& r) const;
     void rebuildDisplay();  // view_ -> image_, with the display settings
@@ -382,6 +389,8 @@ private:
     int textureDraws_ = 0;
     ViewerCanvas* drawingCanvas_ = nullptr;  // set while the canvas paints (drawLayer's textures)
     static inline bool glCanvas_ = true;
+    static inline bool textureFirst_ = true;
+    int imagesShown_ = 0;
     // image as a texture for the canvas (render jobs: off the UI thread); null without OpenGL.
     static GpuTextureRef uploadTexture(const QImage& image);  // w's image as w maps it, clipped to its RoD
     core::Box2i boxFromWidget(QPointF a, QPointF b) const;     // image pixels under a widget rectangle

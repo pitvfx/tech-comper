@@ -264,8 +264,9 @@ struct GpuDisplay::Impl {
         f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
 
+    // Into `image` (read back), or with `into` (a texture of w x h) into that texture, nothing read.
     bool convert(const color::GpuShader& shader, int w, int h, const Fill& fill, const std::array<std::uint8_t, 4097>& lut,
-                 QImage& image, const ParallelFor& parallel) {
+                 QImage* image, const ParallelFor& parallel, GLuint into = 0) {
         if (w > maxSize || h > maxSize) {
             error = QString("%1x%2 is larger than the GPU's textures (%3)").arg(w).arg(h).arg(maxSize);
             return false;
@@ -328,15 +329,15 @@ struct GpuDisplay::Impl {
         }
         // The target.
         gl->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        if (!target || w != targetW || h != targetH) {
+        if (!into && (!target || w != targetW || h != targetH)) {
             if (!target) gl->glGenTextures(1, &target);
             gl->glActiveTexture(GL_TEXTURE0 + 15);
             gl->glBindTexture(GL_TEXTURE_2D, target);
             params(gl);
             gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
             targetW = w, targetH = h;
         }
+        gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, into ? into : target, 0);
         if (gl->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             error = "the framebuffer is incomplete";
             return false;
@@ -344,6 +345,20 @@ struct GpuDisplay::Impl {
         gl->glViewport(0, 0, w, h);
         gl->glBindVertexArray(vao);
         gl->glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (!image) {
+            gl->glFinish();  // complete before another context draws it
+            const GLenum e = gl->glGetError();
+            if (e != GL_NO_ERROR) {
+                error = QString("OpenGL error 0x%1").arg(e, 0, 16);
+                return false;
+            }
+            return true;
+        }
+        return readBack(w, h, *image, parallel);
+    }
+
+    // The bound framebuffer's w x h pixels into a new image (RGB32; the target's bytes are B G R A).
+    bool readBack(int w, int h, QImage& image, const ParallelFor& parallel) {
         // Read back: row r of the planes is row r of the image (both top first).
         QImage out(w, h, QImage::Format_RGB32);
         gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
@@ -399,6 +414,31 @@ struct GpuDisplay::Impl {
         return true;
     }
 
+    // A w x h RGBA8 texture (0 on failure). `swapRB`: its red and blue are sampled swapped (the
+    // converter writes B G R A, the bytes of a QImage).
+    GLuint newTexture(int w, int h, const void* bgra, int rowLength, bool swapRB) {
+        if (w > maxSize || h > maxSize) return 0;
+        GLuint tex = 0;
+        gl->glGenTextures(1, &tex);
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, tex);
+        params(gl);
+        if (swapRB) {
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+        }
+        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+        gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, bgra ? GL_BGRA : GL_RGBA, GL_UNSIGNED_BYTE, bgra);
+        gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        if (gl->glGetError() != GL_NO_ERROR) {
+            gl->glDeleteTextures(1, &tex);
+            return 0;
+        }
+        return tex;
+    }
+
     // Runs `job` on the worker and waits for it.
     template <class F>
     auto run(F&& job) {
@@ -437,32 +477,10 @@ void GpuDisplay::prepareApplication() {
     QSurfaceFormat::setDefaultFormat(f);
 }
 
-GpuTextureRef GpuDisplay::upload(const QImage& image) {
-    if (!impl_->shared || image.isNull() || image.format() != QImage::Format_RGB32) return nullptr;
-    const unsigned id = impl_->run([&]() -> unsigned {
-        QOpenGLExtraFunctions* gl = impl_->gl;
-        if (image.width() > impl_->maxSize || image.height() > impl_->maxSize) return 0;
-        GLuint tex = 0;
-        gl->glGenTextures(1, &tex);
-        gl->glActiveTexture(GL_TEXTURE0);
-        gl->glBindTexture(GL_TEXTURE_2D, tex);
-        Impl::params(gl);
-        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, GLint(image.bytesPerLine() / 4));
-        // QImage RGB32 is B G R A in memory.
-        gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width(), image.height(), 0, GL_BGRA, GL_UNSIGNED_BYTE, image.constBits());
-        gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        gl->glBindTexture(GL_TEXTURE_2D, 0);
-        gl->glFinish();  // complete before another context draws it
-        if (gl->glGetError() != GL_NO_ERROR) {
-            gl->glDeleteTextures(1, &tex);
-            return 0;
-        }
-        return tex;
-    });
+GpuTextureRef GpuDisplay::makeRef(unsigned id, int w, int h, bool swapped) {
     if (!id) return nullptr;
     Impl* impl = impl_.get();
-    return GpuTextureRef(new GpuTexture{id, image.width(), image.height()}, [impl](const GpuTexture* t) {
+    return GpuTextureRef(new GpuTexture{id, w, h, swapped}, [impl](const GpuTexture* t) {
         // On the GPU thread, without waiting; the instance lives until the application goes,
         // after the viewers (and their textures).
         const GLuint tid = t->id;
@@ -476,6 +494,17 @@ GpuTextureRef GpuDisplay::upload(const QImage& image) {
             impl->wake.notify_one();
         }
     });
+}
+
+GpuTextureRef GpuDisplay::upload(const QImage& image) {
+    if (!impl_->shared || image.isNull() || image.format() != QImage::Format_RGB32) return nullptr;
+    const unsigned id = impl_->run([&]() -> unsigned {
+        // QImage RGB32 is B G R A in memory.
+        const GLuint tex = impl_->newTexture(image.width(), image.height(), image.constBits(), int(image.bytesPerLine() / 4), false);
+        if (tex) impl_->gl->glFinish();  // complete before another context draws it
+        return tex;
+    });
+    return makeRef(id, image.width(), image.height(), false);
 }
 
 void GpuDisplay::setEnabled(bool on) { gEnabled = on; }
@@ -538,7 +567,40 @@ bool GpuDisplay::convert(const color::Processor& transform, int w, int h, const 
     if (w <= 0 || h <= 0) return false;
     const auto shader = transform.gpuShader();  // GLSL 4.0, made once per processor
     if (!shader) return false;
-    return impl_->run([&] { return impl_->convert(*shader, w, h, fill, lut, image, parallel); });
+    return impl_->run([&] { return impl_->convert(*shader, w, h, fill, lut, &image, parallel); });
+}
+
+GpuTextureRef GpuDisplay::convertToTexture(const color::Processor& transform, int w, int h, const Fill& fill,
+                                           const std::array<std::uint8_t, 4097>& lut) {
+    if (w <= 0 || h <= 0 || !impl_->shared) return nullptr;
+    const auto shader = transform.gpuShader();
+    if (!shader) return nullptr;
+    const unsigned id = impl_->run([&]() -> unsigned {
+        const GLuint tex = impl_->newTexture(w, h, nullptr, 0, true);
+        if (!tex) return 0;
+        if (impl_->convert(*shader, w, h, fill, lut, nullptr, {}, tex)) return tex;
+        impl_->gl->glDeleteTextures(1, &tex);
+        return 0;
+    });
+    return makeRef(id, w, h, true);
+}
+
+bool GpuDisplay::download(const GpuTexture& texture, QImage& image, const ParallelFor& parallel) {
+    return impl_->run([&] {
+        QOpenGLExtraFunctions* gl = impl_->gl;
+        gl->glBindFramebuffer(GL_FRAMEBUFFER, impl_->fbo);
+        gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture.id, 0);
+        if (gl->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            impl_->error = "the framebuffer is incomplete";
+            return false;
+        }
+        // Its bytes: B G R A from the converter (swapped), R G B A from an upload.
+        QImage out;
+        if (!impl_->readBack(texture.width, texture.height, out, parallel)) return false;
+        if (!texture.swapped) out = std::move(out).rgbSwapped();
+        image = std::move(out);
+        return true;
+    });
 }
 
 QString GpuDisplay::unavailableReason() {
