@@ -263,9 +263,13 @@ The sections below hold everything open, in no fixed order.
   shader on an OpenGL 4.0 context of its own thread, read back into the viewer's images, so the
   display cache, compare modes and overlays are unchanged): exact within an 8-bit step (0.04% of
   values one step off), 1080p ACES 1.0 SDR 9 ms vs 12 through the LUT and 48 exact on the CPU;
-  used per view when timed faster than the CPU's exact processor, the CPU without OpenGL. Later
-  there: the viewer itself drawing with OpenGL (textures instead of read-back images: no upload
-  and readback, ~5 of the 9 ms); a per-scene config.
+  used per view when timed faster than the CPU's exact processor, the CPU without OpenGL. Done
+  2026-12-08 (the user's choice): the viewer draws through OpenGL (a native child window with its
+  own context, painting the same scene with a QPainter on OpenGL): repaints of a shown image
+  (pans, zooms, wipe/ROI drags, path edits) 1080p 5.5 -> 0.6 ms on the UI thread. The display
+  images stay read back (the display cache and prefetch keep CPU images); a new 1080p image costs
+  about what it did (~3-4 ms, its texture upload). Later there: that upload off the UI thread (or
+  the GPU display's texture shown directly for interactive frames); a per-scene config.
   Done 2026-12-08: un-premultiplying before colour conversions of images with alpha (Read's and
   Write's Premultiplied checkbox, off by default: rgb divided by alpha where it isn't 0, converted,
   multiplied back; `premultiplied` in scenes and Python).

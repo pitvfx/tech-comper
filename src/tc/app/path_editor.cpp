@@ -125,7 +125,7 @@ void PathEditor::edit(F&& f) {
     node_->aboutToChange();
     f(*k);
     node_->notifyChanged();
-    v_.update();
+    v_.redraw();
 }
 
 void PathEditor::setSelection(std::vector<int> points) {
@@ -141,7 +141,7 @@ void PathEditor::startShape() {
 
 void PathEditor::selectionChanged() {
     if (onSelection_) onSelection_();
-    v_.update();
+    v_.redraw();
 }
 
 bool PathEditor::selectionBox(const std::vector<double>& v, QRectF& box) const {
@@ -551,7 +551,7 @@ bool PathEditor::move(QMouseEvent* e) {
     const QPointF w = e->position();
     if (drag_ == Drag::Box) {
         bandEnd_ = w;
-        v_.update();
+        v_.redraw();
         return true;
     }
     if (!moved_ && dist(w, pressWidget_) < 2.0) return true;

@@ -1,6 +1,6 @@
 # The Qt 6 application. The UI lives in a library (tc_app_ui) so tests can drive it offscreen;
 # Qt stays out of every other module.
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGL)
 
 add_library(tc_app_ui STATIC
   curve_editor.cpp
@@ -26,7 +26,7 @@ set_target_properties(tc_app_ui PROPERTIES AUTOMOC ON)
 # Qt's `slots`/`signals`/`emit` macros would clash with engine names (TileView::Desc::slots).
 target_compile_definitions(tc_app_ui PUBLIC QT_NO_KEYWORDS)
 target_include_directories(tc_app_ui PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(tc_app_ui PUBLIC Qt6::Widgets tc::nodes tc::render tc::scene tc::color)
+target_link_libraries(tc_app_ui PUBLIC Qt6::Widgets Qt6::OpenGL tc::nodes tc::render tc::scene tc::color)
 if(TC_ENABLE_IO)
   target_link_libraries(tc_app_ui PUBLIC tc::io)
   target_compile_definitions(tc_app_ui PUBLIC TC_HAVE_IO=1)

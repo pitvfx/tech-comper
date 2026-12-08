@@ -7,6 +7,11 @@
 #include <QCoreApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QOpenGLContext>
+#include <QOpenGLFramebufferObject>
+#include <QOpenGLPaintDevice>
+#include <QSurfaceFormat>
+#include <QWindow>
 #include <QPainter>
 #include <QEventLoop>
 #include <QTimer>
@@ -205,7 +210,7 @@ void ViewerWidget::redisplay() {
             shownKey_ = 0;
         }
     }
-    update();
+    redraw();
 }
 
 void ViewerWidget::buildLut() {
@@ -271,7 +276,7 @@ void ViewerWidget::setCompareNode(graph::Node* node) {
         compare_ = Compare::Off;
         compareOffset_ = 0;
         if (wasLinear) renderVisible();  // A alone again
-        update();
+        redraw();
         Q_EMIT viewMoved();
         return;
     }
@@ -279,7 +284,7 @@ void ViewerWidget::setCompareNode(graph::Node* node) {
         b_ = std::make_unique<ViewerWidget>(evaluator_);
         b_->setAttribute(Qt::WA_DontShowOnScreen);
         b_->setPrefetchEnabled(false);
-        connect(b_.get(), &ViewerWidget::rendered, this, [this] { update(); });
+        connect(b_.get(), &ViewerWidget::rendered, this, [this] { redraw(); });
     }
     if (b_->node_ != node) {
         b_->stopRendering();
@@ -293,7 +298,7 @@ void ViewerWidget::setCompareNode(graph::Node* node) {
     if (compare_ == Compare::SideBySide && !userView_) fit();
     syncCompare(true);
     if (linearDifference()) renderVisible();  // the difference is with the new B
-    update();
+    redraw();
 }
 
 graph::Node* ViewerWidget::compareNode() const { return b_ ? b_->node_ : nullptr; }
@@ -306,7 +311,7 @@ void ViewerWidget::setCompare(Compare mode) {
     if (layout && !userView_) fit();
     syncCompare(true);
     renderVisible();  // the visible part of A changes with the layout
-    update();
+    redraw();
     Q_EMIT viewMoved();
 }
 
@@ -315,7 +320,7 @@ void ViewerWidget::setCompareFrameOffset(int offset) {
     compareOffset_ = offset;
     syncCompare(true);
     if (linearDifference()) renderVisible();  // B's frame is part of the difference
-    update();
+    redraw();
     Q_EMIT viewMoved();
 }
 
@@ -324,13 +329,13 @@ void ViewerWidget::setCompareAbsolute(bool absolute) {
     compareAbsolute_ = absolute;
     syncCompare(true);
     if (linearDifference()) renderVisible();
-    update();
+    redraw();
     Q_EMIT viewMoved();
 }
 
 void ViewerWidget::setWipe(double fraction) {
     wipe_ = std::clamp(fraction, 0.0, 1.0);
-    update();
+    redraw();
 }
 
 double ViewerWidget::wipeFraction(QPointF at) const {
@@ -388,7 +393,7 @@ void ViewerWidget::setRoi(const core::Box2i& roi) {
     roi_ = roi.empty() ? core::Box2i{} : roi;
     renderVisible();
     syncCompare(true);
-    update();
+    redraw();
     Q_EMIT viewMoved();
 }
 
@@ -504,7 +509,7 @@ void ViewerWidget::renderVisible(bool force) {
         renderPending_ = false;
         rendering_ = false;
         renderer_.cancel();
-        update();
+        redraw();
         return;
     }
     renderPending_ = false;
@@ -518,7 +523,7 @@ void ViewerWidget::renderVisible(bool force) {
     auto finishNow = [&] {  // shown without a background render
         if (!prefetchInFlight_) renderer_.cancel();  // a prefetch ahead goes on (playback from the cache)
         rendering_ = false;
-        update();
+        redraw();
         Q_EMIT rendered();
         schedulePrefetch(prefetchDelay());
     };
@@ -576,8 +581,8 @@ void ViewerWidget::renderVisible(bool force) {
         // The prefetch is rendering exactly this image (playback caught up with it): wait for it.
         adoptPrefetch_ = true;
         adoptKey_ = key;
-        update();
-        QTimer::singleShot(kIndicatorMs + 10, this, [this] { update(); });
+        redraw();
+        QTimer::singleShot(kIndicatorMs + 10, this, [this] { redraw(); });
         return;
     }
     prefetchInFlight_ = regionInFlight_ = false;  // the submit below cancels it
@@ -617,9 +622,9 @@ void ViewerWidget::renderVisible(bool force) {
             post(std::move(r));
         }
     });
-    update();
+    redraw();
     // "rendering..." once it has taken a moment.
-    QTimer::singleShot(kIndicatorMs + 10, this, [this] { update(); });
+    QTimer::singleShot(kIndicatorMs + 10, this, [this] { redraw(); });
 }
 
 ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
@@ -735,7 +740,7 @@ void ViewerWidget::accept(Result& r) {
         rendering_ = false;
         message_ = QString("Render failed: %1").arg(r.error);
         renderMs_ = r.ms;
-        update();
+        redraw();
         Q_EMIT rendered();
         schedulePrefetch(prefetchDelay());
         return;
@@ -764,7 +769,7 @@ void ViewerWidget::accept(Result& r) {
     if (!r.final) {
         shownKey_ = 0;  // previews aren't cached
         ++coarseShown_;
-        update();
+        redraw();
         return;
     }
     rendering_ = false;
@@ -779,7 +784,7 @@ void ViewerWidget::accept(Result& r) {
         }
     }
     storeInCache();
-    update();
+    redraw();
     Q_EMIT rendered();
     schedulePrefetch(prefetchDelay());
 }
@@ -1028,7 +1033,7 @@ bool ViewerWidget::waitForRender(int timeoutMs) {
 }
 
 void ViewerWidget::viewChanged() {
-    update();
+    redraw();
     Q_EMIT viewMoved();
     syncCompare(false);
     if (quiet_ || !node_ || box_.empty() || renderPending_) return;
@@ -1227,7 +1232,7 @@ void ViewerWidget::fit() {
     // fb's top-left corner where it centres fb, then the pan of box_'s top-left corner.
     const QPointF corner((width() - fb.width() * zoom_) / 2, (height() - fb.height() * zoom_) / 2);
     pan_ = corner + QPointF((box_.x1 - fb.x1) * zoom_, (fb.y2 - box_.y2) * zoom_);
-    update();
+    redraw();
     Q_EMIT viewMoved();
 }
 
@@ -1288,8 +1293,131 @@ void ViewerWidget::drawLayer(QPainter& p, const ViewerWidget& w) const {
     p.restore();
 }
 
+// The viewer's OpenGL canvas (2026-12-08): a native child window covering the viewer (in a
+// window container), painted with a QPainter on OpenGL: the display image is a texture (uploaded
+// once per image by Qt's GL paint engine) that the GPU scales, and the window swaps on its own
+// (no vsync wait). Rendered directly, once per event-loop turn: QOpenGLWindow's updates waited
+// for the window system's update timer (~5 ms), and a QOpenGLWidget made the whole main window
+// compose through OpenGL (~5.5 ms per frame at 1080p). Transparent for input: mouse and keys
+// reach the viewer underneath.
+class ViewerCanvas final : public QWindow {
+public:
+    explicit ViewerCanvas(ViewerWidget& viewer) : viewer_(viewer) {
+        setSurfaceType(QSurface::OpenGLSurface);
+        setFlag(Qt::WindowTransparentForInput);
+        QSurfaceFormat f = QSurfaceFormat::defaultFormat();
+        f.setSwapInterval(0);
+        setFormat(f);
+    }
+    ~ViewerCanvas() override {
+        if (context_ && context_->makeCurrent(this)) context_->doneCurrent();
+    }
+    // A render at the next event-loop turn (repeated calls before it: one render).
+    void schedule() {
+        if (pending_) return;
+        pending_ = true;
+        QMetaObject::invokeMethod(this, [this] {
+            pending_ = false;
+            render();
+        }, Qt::QueuedConnection);
+    }
+    void render() {
+        if (!isExposed()) return;
+        if (!context_) {
+            context_ = std::make_unique<QOpenGLContext>();
+            context_->setFormat(requestedFormat());
+            if (!context_->create()) {
+                context_.reset();
+                return;
+            }
+        }
+        if (!context_->makeCurrent(this)) return;
+        const qreal dpr = devicePixelRatio();
+        QOpenGLPaintDevice device(size() * dpr);
+        device.setDevicePixelRatio(dpr);
+        {
+            QPainter p(&device);
+            viewer_.paintScene(p);
+        }
+        context_->swapBuffers(this);
+        ++viewer_.canvasPaints_;
+    }
+
+    // The scene painted by OpenGL into an offscreen framebuffer of the window's size (tests).
+    QImage grabFrame() {
+        if (!context_ || !context_->makeCurrent(this)) return {};
+        QOpenGLFramebufferObjectFormat format;
+        format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+        QOpenGLFramebufferObject fbo(size(), format);
+        fbo.bind();
+        {
+            QOpenGLPaintDevice device(size());
+            QPainter p(&device);
+            viewer_.paintScene(p);
+        }
+        fbo.release();
+        return fbo.toImage();
+    }
+
+protected:
+    void exposeEvent(QExposeEvent*) override { render(); }
+    // Input should pass through to the viewer (WindowTransparentForInput); should a window system
+    // deliver some here anyway, it goes on to the viewer (the canvas covers it: same coordinates).
+    bool event(QEvent* e) override {
+        switch (e->type()) {
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonRelease:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::MouseMove:
+            case QEvent::Wheel:
+                QCoreApplication::sendEvent(&viewer_, e);
+                return true;
+            default:
+                return QWindow::event(e);
+        }
+    }
+
+private:
+    ViewerWidget& viewer_;
+    std::unique_ptr<QOpenGLContext> context_;
+    bool pending_ = false;
+};
+
+void ViewerWidget::redraw() {
+    if (canvasWindow_) canvasWindow_->schedule();
+    else update();
+}
+
+void ViewerWidget::setGlCanvas(bool on) { glCanvas_ = on; }
+
+QImage ViewerWidget::canvasGrab() { return canvasWindow_ ? canvasWindow_->grabFrame() : QImage(); }
+
+void ViewerWidget::repaintNow() {
+    if (canvasWindow_) canvasWindow_->render();
+    else repaint();
+}
+
+void ViewerWidget::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    // The canvas once the viewer is on screen (hidden B viewers never get one), when OpenGL works.
+    if (!canvas_ && glCanvas_ && !testAttribute(Qt::WA_DontShowOnScreen) && GpuDisplay::instance()) {
+        canvasWindow_ = new ViewerCanvas(*this);
+        canvas_ = QWidget::createWindowContainer(canvasWindow_, this);
+        canvas_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        canvas_->setFocusPolicy(Qt::NoFocus);
+        canvas_->setGeometry(rect());
+        canvas_->show();
+    }
+}
+
 void ViewerWidget::paintEvent(QPaintEvent*) {
+    // With the canvas this runs only on exposes, resizes and grab() (redraw() schedules the
+    // canvas, not this): the canvas covers it on screen, and grab() can't see native windows.
     QPainter p(this);
+    paintScene(p);
+}
+
+void ViewerWidget::paintScene(QPainter& p) {
     p.fillRect(rect(), QColor(24, 24, 26));
     const bool withB = b_ && b_->node_ && compare_ != Compare::Off;
     const bool horizontal = compare_ == Compare::WipeHorizontal;
@@ -1382,7 +1510,7 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
         roiDragging_ = true;
         roiStart_ = roiEnd_ = event->position();
-        update();
+        redraw();
         return;
     }
     if (picking_ && event->button() == Qt::LeftButton) {
@@ -1402,7 +1530,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
     if (pickDragging_) {
         pickEnd_ = event->position();
         pickAt(pickStart_, pickEnd_);
-        update();
+        redraw();
     }
     if (paths_ && !picking_ && paths_->move(event)) return;
     if (panning_) {
@@ -1412,7 +1540,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
     }
     if (roiDragging_) {
         roiEnd_ = event->position();
-        update();
+        redraw();
     }
     if (draggingWipe_) setWipe(wipeFraction(event->position()));
     if (fromCache_ && !playing_ && !rendering_) renderVisible(true);  // the inspector needs the values
@@ -1442,7 +1570,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
 void ViewerWidget::mouseReleaseEvent(QMouseEvent* event) {
     if (pickDragging_) {
         pickDragging_ = false;
-        update();
+        redraw();
         return;
     }
     if (paths_ && paths_->release(event)) return;
@@ -1468,7 +1596,7 @@ void ViewerWidget::setPathEdit(nodes::Expression* node, const std::string& knob)
 
 void ViewerWidget::setPathOverlays(std::vector<nodes::Expression*> nodes) {
     paths_->setOverlays(std::move(nodes));
-    update();
+    redraw();
 }
 
 void ViewerWidget::endPathEdit() {
@@ -1484,7 +1612,7 @@ void ViewerWidget::setColorPick(bool on) {
     pickDragging_ = false;
     if (on) setCursor(Qt::CrossCursor);
     else unsetCursor();
-    update();
+    redraw();
 }
 
 std::optional<std::array<double, 4>> ViewerWidget::pickColor(const core::Box2i& box) {
@@ -1585,6 +1713,7 @@ void ViewerWidget::keyPressEvent(QKeyEvent* event) {
 }
 
 void ViewerWidget::resizeEvent(QResizeEvent*) {
+    if (canvas_) canvas_->setGeometry(rect());
     if (fitPending_ || !userView_) fit();
     viewChanged();
 }
