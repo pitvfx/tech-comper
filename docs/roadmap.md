@@ -69,7 +69,8 @@ work started.
    and fbm inline in the JIT, the same bits: noise(vec2) 1 thread 40.6 -> 32 ms, fbm(vec3, 5)
    371 -> 339 ms (12 threads -5 to -8%), compile +8 / +27 ms. Measured and left: own sin/cos
    (libm ~3.4-5.5 ns per call; would change every script's last bits), an SPMD JIT for math-heavy
-   kernels (fbm: the only one here not memory-bound on 12 threads).
+   kernels (fbm: the only one here not memory-bound on 12 threads). SPMD done 2026-12-08 (see
+   the SIMD item below).
 5. Done 2026-11-29 (the user's choices: `input plate frames 2;`, NaN for every filter). Range
    analysis: counters changed in loop bodies (`if (c) i += 2;`, `j -= c ? 2 : 4`) are proven;
    `input plate frames r;` clamps frames to frame +- r and loads those for computed frames (no
@@ -210,8 +211,17 @@ The sections below hold everything open, in no fixed order.
   up to 4 float values, the weight; writes that don't fit, with doubles, depth or more values, go
   to a full record looked up only when needed): 2K translate bilinear, 12 threads, 1.16 -> 1.06 s
   over five interleaved rounds.
-- SIMD (8-wide SPMD JIT): deferred; ~1.1x on read-heavy kernels. Revisit for math-heavy float
-  kernels together with own vectorised math (own sin 8-wide 0.86 ns vs libm sinf 3.0 ns).
+- Done 2026-12-08 (the user's choice): an SPMD vector body for math-heavy gathers (8 lanes, one
+  x chunk per iteration, uniform values scalar; branches run vector while all lanes agree, a
+  chunk whose lanes split reruns in the scalar body; row ends masked). A cost model picks it
+  (noise, fbm, worley, curl, divisions, matrix work vs reads, libm calls and lane-by-lane ops);
+  `TC_SPMD=off|always`, `jitSetSpmd`. Bits unchanged (libm per lane). 1080p, 1 / 12 threads:
+  fbm(vec3, 5) 338 -> 108 / 68 -> 21.5 ms, noise(vec3) 58 -> 18 / 11.7 -> 3.8, curl 745 -> 177
+  / 185 -> 38, worley 87 -> 25 / 18 -> 4.9, fbm in a branch 108 -> 43 / 22.6 -> 9.1; reads,
+  grades, sin/cos and random stay scalar (no gain). Next, if wanted: vector reads (windows,
+  filter weights), local arrays in the vector body, a masked path for loops whose trip count
+  varies per lane (now scalar), own vectorised sin/cos/exp (would change last bits: the user's
+  call; 8-wide sin 0.86 ns vs libm sinf 3.0 ns).
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version

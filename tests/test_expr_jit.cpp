@@ -6,8 +6,15 @@
 #include <stdexcept>
 #include <string>
 
+#include <cstring>
+#include <span>
+#include <vector>
+
 #include "tc/expr/compile.h"
 #include "tc/expr/jit.h"
+#include "tc/graph/graph.h"
+#include "tc/nodes/expression.h"
+#include "tc/render/evaluator.h"
 
 using namespace tc::expr;
 
@@ -69,10 +76,11 @@ TEST_CASE("JIT: generated IR follows the interpreter's semantics", "[expr][jit]"
     REQUIRE(r.ok());
     const std::string ll = jitDumpIR(r.program->function);
     INFO(ll);
-    CHECK(ll.find("llvm.fptosi.sat.i32.f64") != std::string::npos);  // saturating int(), NaN -> 0
-    CHECK(ll.find("fmuladd") == std::string::npos);                   // no FMA
-    CHECK(ll.find(" fast ") == std::string::npos);                    // no fast-math flags
-    CHECK(ll.find("sdiv i32") != std::string::npos);                  // guarded: see the selects
+    // Saturating int(), NaN -> 0 (in a vector body, the vector form).
+    CHECK((ll.find("llvm.fptosi.sat.i32.f64") != std::string::npos || ll.find("llvm.fptosi.sat.v8i32.v8f64") != std::string::npos));
+    CHECK(ll.find("fmuladd") == std::string::npos);  // no FMA
+    CHECK(ll.find(" fast ") == std::string::npos);   // no fast-math flags
+    CHECK((ll.find("sdiv i32") != std::string::npos || ll.find("sdiv <8 x i32>") != std::string::npos));  // guarded: see the selects
     CHECK(ll.find("!invariant.load") != std::string::npos);
 }
 
@@ -110,3 +118,73 @@ TEST_CASE("Compile time of the reprojection kernel", "[!benchmark][expr][jit]") 
 }
 
 #endif
+
+TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that split the lanes and rows' ends included", "[expr][jit][spmd]") {
+    // Always: every kernel the vector body can run gets it (Auto picks math-heavy ones only).
+    struct Restore {
+        SpmdMode m = jitSpmd();
+        ~Restore() { jitSetSpmd(m); }
+    } restore;
+    const char* scripts[] = {
+        // straight math, ints, doubles, bools, matrices
+        "input A; double d = double(x) * 0.37 - double(y) * 1.5; int i = int(d) % 7 - (x / (y - 3));\n"
+        "bool odd = (x + y) % 2 == 1; mat3 m = mat3(1.0, 2.0, float(i), 0.5, float(y), 1.0, 0.0, 1.0, float(x));\n"
+        "vec3 v = m * vec3(float(x), 1.0, float(odd ? 1 : 0));\n"
+        "return vec4(float(d), float(i), v.x + v.y, fract(v.z * 0.001));",
+        // noise family and random
+        "input A; vec2 p = vec2(float(x), float(y)) * 0.07;\n"
+        "return vec4(noise(p), fbm(vec3(p, 0.3), 4, 2), random(x, y), worley(p));",
+        // varying branches: lanes split on many chunks
+        "input A; float v = 0.0;\n"
+        "if ((x / 3 + y) % 4 == 0) v = noise(vec2(float(x), float(y)) * 0.1); else if (x % 5 == 2) return vec4(1.0);\n"
+        "return vec4(v, float(x), float(y), 1.0);",
+        // a loop with a varying trip count (lanes leave it at different times)
+        "input A; float s = 0.0; for (int i = 0; i < (x * 7 + y) % 11; ++i) s += sin(float(i) * 0.3 + float(x));\n"
+        "return vec4(s, 0.0, 0.0, 1.0);",
+        // reads (per lane), exact and filtered, and calls
+        "input A; vec4 a = A(x + 1, y - 2); vec4 f = A(float(x) * 0.7 + 0.25, float(y) * 1.3, cubic);\n"
+        "return vec4(a.r + f.g, atan2(f.b, a.g + 1.0), tan(a.r * 0.1), pow(abs(f.r) + 1.0, 1.5));",
+    };
+    tc::graph::Graph g;
+    auto& src = g.create<tc::nodes::Expression>();
+    src.setFormat(tc::core::Box2i{0, 0, 37, 23});
+    REQUIRE(src.setSource("out = vec4(float((x * 13 + y * 7) % 17) / 17.0 - 0.2, float(x) * 0.1, float(y % 5), 1.0);").empty());
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    const std::vector<int> frames{1};
+    std::vector<tc::image::TileView> views{ev.view(&src, tc::graph::RenderContext{1.0}, src.getRegionOfDefinition({}))};
+    const InputFrames in{views, frames};
+    ExecContext ctx;
+    ctx.frame = 1;
+    ctx.width = 37;
+    ctx.height = 23;
+    ctx.inputs = std::span<const InputFrames>(&in, 1);
+    for (const char* script : scripts) {
+        INFO(script);
+        for (int step : {1, 3}) {
+            INFO("step " << step);
+            // Widths that aren't multiples of 8 (partial chunks), off the origin.
+            const tc::core::Box2i box = step == 1 ? tc::core::Box2i{-3, -2, 34, 21} : tc::core::Box2i{-3, -3, 36, 21};
+            const tc::core::Box2i outBox{box.x1 / step, box.y1 / step, box.x2 / step, box.y2 / step};
+            std::vector<tc::image::ImageBuffer> results;
+            for (SpmdMode mode : {SpmdMode::Off, SpmdMode::Always}) {
+                jitSetSpmd(mode);
+                const CompileResult r = compile(script, HostInterface{});
+                INFO(formatDiagnostics(script, r.diagnostics));
+                REQUIRE(r.ok());
+                REQUIRE(r.program->jit);
+                CHECK((jitDumpIR(r.program->function).find("v.chunk") != std::string::npos) == (mode == SpmdMode::Always));
+                results.emplace_back(outBox, tc::image::rgbaChannels());
+                execute(*r.program, ctx, box, results.back(), Backend::Jit, step);
+            }
+            int differ = 0;
+            for (int c = 0; c < 4; ++c)
+                for (int y = outBox.y1; y < outBox.y2; ++y)
+                    for (int x = outBox.x1; x < outBox.x2; ++x) {
+                        const float a = results[0].at(c, x, y), v = results[1].at(c, x, y);
+                        differ += std::memcmp(&a, &v, sizeof(float)) != 0;
+                    }
+            CHECK(differ == 0);
+        }
+    }
+}
