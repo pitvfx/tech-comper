@@ -64,6 +64,36 @@ if(TC_ENABLE_IO)
   endforeach()
 endif()
 
+if(TC_ENABLE_IO)
+  # libdeflate inflates EXR zip chunks (~2x zlib). An installed one (vcpkg, a system package with
+  # its CMake config), else fetched and built static.
+  find_package(libdeflate 1.15 CONFIG QUIET)
+  if(NOT libdeflate_FOUND)
+    enable_language(C)
+    include(FetchContent)
+    FetchContent_Declare(libdeflate
+      GIT_REPOSITORY https://github.com/ebiggers/libdeflate.git
+      GIT_TAG v1.27
+      GIT_SHALLOW TRUE)
+    FetchContent_GetProperties(libdeflate)
+    if(NOT libdeflate_POPULATED)
+      FetchContent_Populate(libdeflate)
+      set(LIBDEFLATE_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
+      set(LIBDEFLATE_BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)
+      set(LIBDEFLATE_COMPRESSION_SUPPORT OFF CACHE BOOL "" FORCE)
+      set(LIBDEFLATE_GZIP_SUPPORT OFF CACHE BOOL "" FORCE)
+      set(LIBDEFLATE_BUILD_GZIP OFF CACHE BOOL "" FORCE)
+      set(LIBDEFLATE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+      add_subdirectory(${libdeflate_SOURCE_DIR} ${libdeflate_BINARY_DIR} EXCLUDE_FROM_ALL)
+      # Linked into the Python module (a shared library) too.
+      set_target_properties(libdeflate_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+    message(STATUS "EXR inflate: libdeflate v1.27 (fetched)")
+  else()
+    message(STATUS "EXR inflate: libdeflate ${libdeflate_VERSION} (${libdeflate_DIR})")
+  endif()
+endif()
+
 if(TC_ENABLE_COLOR)
   # OCIO >= 2.1 (2.2+ for its built-in configs). Ubuntu 22.04's apt has only 1.1:
   # scripts/build-ocio.sh builds 2.4 into build/deps/ocio, searched here. Found after OIIO, so a

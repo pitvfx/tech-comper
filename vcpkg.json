@@ -9,7 +9,8 @@
     "io": {
       "description": "Image file I/O (OpenImageIO, OpenEXR)",
       "dependencies": [
-        "openimageio"
+        "openimageio",
+        "libdeflate"
       ]
     },
     "color": {

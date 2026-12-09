@@ -7,3 +7,8 @@ tc_add_module(io
 target_link_libraries(tc_io PRIVATE OpenImageIO::OpenImageIO)
 find_package(ZLIB REQUIRED)  # exr_fast.cpp (OIIO needs it too)
 target_link_libraries(tc_io PRIVATE ZLIB::ZLIB)
+if(TARGET libdeflate::libdeflate_static)
+  target_link_libraries(tc_io PRIVATE libdeflate::libdeflate_static)
+else()
+  target_link_libraries(tc_io PRIVATE libdeflate::libdeflate_shared)
+endif()

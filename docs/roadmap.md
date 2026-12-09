@@ -276,8 +276,9 @@ The sections below hold everything open, in no fixed order.
   asked for (a write's value is the source's out, rgba by default, so those are still read).
   Done 2026-12-09: our own EXR decoder for scanline parts (NONE, RLE, ZIPS, ZIP; half and float),
   straight into the tiles, OIIO for the rest: cold 1080p 5 float channels 77 -> 45 ms, 4K 24 AOVs
-  all 732 -> 402, rgba of a part per layer 94 -> 55 (12 threads). Next there: a faster inflate
-  (libdeflate, ~2x zlib: inflate is ~57% of what's left), PIZ and DWAA (common for CG renders).
+  all 732 -> 402, rgba of a part per layer 94 -> 55 (12 threads). Inflate through libdeflate
+  (done 2026-12-09): one thread 171 -> 127 ms, 4K one part rgba 236 -> 180, one row 36 -> 25.5. Next
+  there: PIZ and DWAA (common for CG renders), the predictor and reorder pass.
   Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 
