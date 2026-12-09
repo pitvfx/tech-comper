@@ -234,3 +234,36 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
         }
     }
 }
+
+TEST_CASE("Gather calls split around borrowed windows give the bits of unsplit ones", "[expr][windows]") {
+    // On many threads, reads outside loops get no copied window; a call then borrows the tile over
+    // its interior and runs its edge bands through the views. One thread copies windows (no split).
+    const tc::core::Box2i fmt{0, 0, 700, 530};
+    const char* script =
+        "input s; out.rgb = (s(x - 1, y).rgb + s(x, y + 1).rgb * 0.5 + s(x + 2, y - 1).rgb) * 0.3; out.a = s(x, y - 2).a + float(x % 3);";
+    for (Backend backend : {Backend::Jit, Backend::Interpreter}) {
+        INFO("backend " << int(backend));
+        std::vector<tc::image::ImageBuffer> results;
+        for (int threads : {1, 12}) {
+            tc::graph::Graph g;
+            auto& src = g.create<tc::nodes::Expression>();
+            src.setFormat(fmt);
+            REQUIRE(src.setSource("out = vec4(float((x * 13 + y * 7) % 17) * 0.1, float(x) * 0.01, float(y % 5), float(x + y) * 0.001);").empty());
+            auto& e = g.create<tc::nodes::Expression>();
+            REQUIRE(e.setSource(script).empty());
+            e.setBackend(backend);
+            REQUIRE(g.connect(e, 0, &src));
+            tc::render::TileCache cache(256ull << 20);
+            tc::render::Evaluator ev(cache, {threads});
+            results.push_back(ev.readRegion(&e, tc::graph::RenderContext{1.0}, fmt));
+        }
+        int differ = 0;
+        for (std::size_t c = 0; c < 4; ++c)
+            for (int y = fmt.y1; y < fmt.y2; ++y)
+                for (int x = fmt.x1; x < fmt.x2; ++x) {
+                    const float a = results[0].at(int(c), x, y), b = results[1].at(int(c), x, y);
+                    differ += std::memcmp(&a, &b, sizeof(float)) != 0;
+                }
+        CHECK(differ == 0);
+    }
+}

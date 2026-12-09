@@ -387,8 +387,14 @@ void execute(const Program& program, const ExecContext& ctx, const core::Box2i& 
     if (program.host.kind != KernelKind::Gather) throw std::invalid_argument("execute: a splat kernel needs executeSplat()");
     if (backend == Backend::Jit && !program.jit) throw std::runtime_error("execute: this program has no machine code");
     const KernelCall call(program.interp.samples, program.interp.uniforms, ctx, box, program.function.outputs, &out, nullptr, step);
-    if (backend != Backend::Interpreter && program.jit) program.jit->fn(&call.args());
+    const bool jit = backend != Backend::Interpreter && program.jit;
+    if (jit) program.jit->fn(&call.args());
     else interpret(program.interp, call.args());
+    for (const core::Box2i& e : call.edges()) {  // a split call's bands around its interior
+        const KernelArgs a = call.edgeArgs(e);
+        if (jit) program.jit->fn(&a);
+        else interpret(program.interp, a);
+    }
 }
 
 namespace {

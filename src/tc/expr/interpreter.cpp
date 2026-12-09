@@ -768,6 +768,7 @@ void interpret(const InterpCode& code, const ExecContext& ctx, const core::Box2i
     if (box.empty()) return;
     const KernelCall call(code.samples, code.uniforms, ctx, box, code.outputs, &out);
     interpret(code, call.args());
+    for (const core::Box2i& e : call.edges()) interpret(code, call.edgeArgs(e));
 }
 
 }  // namespace tc::expr

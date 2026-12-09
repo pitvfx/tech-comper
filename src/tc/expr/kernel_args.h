@@ -213,6 +213,13 @@ public:
     KernelCall& operator=(const KernelCall&) = delete;
 
     const KernelArgs& args() const { return args_; }
+    // A gather call may run as an interior box with borrowed windows (args()) plus edge bands
+    // without windows (2026-12-09): a strip's neighbourhood window crosses its tile's edges, so
+    // the whole call couldn't borrow it. Only groups that would get no window at all split (a
+    // copy, kept for the edges, beat it: 1080p 9x9 blur on 1 thread 83 -> 100 ms split). Callers
+    // run args(), then edgeArgs(e) for each edge.
+    const std::vector<core::Box2i>& edges() const { return edges_; }
+    KernelArgs edgeArgs(const core::Box2i& edge) const;
     void setSplatPass(std::int32_t pass) { args_.splatPass = pass; }
     // Record write()s into `recorder` instead of accumulating (the target box must be empty, so
     // JIT code never takes its inline path).
@@ -246,11 +253,15 @@ private:
     std::vector<std::int64_t> windowStride_;
     std::vector<std::int32_t> windowBox_;
 
-    void buildWindows(std::span<const ir::SampleRef> samples, const ExecContext& ctx, const core::Box2i& box);
+    std::vector<core::Box2i> edges_;
+    std::vector<std::int64_t> noWindows_;  // all zero: edge calls read through the views
+    bool allowSplit_ = false;              // gathers (splats keep their source order in one call)
+
+    void buildWindows(std::span<const ir::SampleRef> samples, const ExecContext& ctx, core::Box2i box);
     // A window that lies in the view and in one block of it with one layout (a cached tile, or a
     // view of strided samples): the sites read the block in place, no copy. False otherwise.
     bool borrowWindow(std::span<const ir::SampleRef> samples, std::size_t input, int view, const core::Box2i& window,
-                      std::span<const std::size_t> sites, const ExecContext& ctx);
+                      std::span<const std::size_t> sites, const ExecContext& ctx, bool write = true);
 };
 
 // The sample lookup, exactly as the JIT generates it. Writes `n` values to `dst` (0 where the
