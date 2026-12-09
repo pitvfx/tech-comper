@@ -5,6 +5,7 @@
 #include <OpenImageIO/imageio.h>
 
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <random>
 #include <string>
@@ -365,4 +366,100 @@ TEST_CASE("Read: asking for one of r, g, b converts them together", "[io][render
             for (int x = 0; x < 64; ++x) REQUIRE(one.at(0, x, y) == full.at(fc, x, y));
     }
     CHECK(cache.size() == 3);  // the first request converted (and cached) all three
+}
+
+TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half and float, windows, parts, channels)", "[io][render][exr]") {
+    TempDir dir;
+    struct Restore {
+        bool on = tc::io::Read::fastExr();
+        ~Restore() { tc::io::Read::setFastExr(on); }
+    } restore;
+    std::mt19937 rng(7);
+    // Values: random bit patterns (NaNs with payloads, infinities, denormals, both signs) and
+    // ordinary numbers, so every half and float pattern class is there.
+    auto value = [&](int i) {
+        if (i % 3 == 0) {
+            const std::uint32_t bits = rng();
+            float f;
+            std::memcpy(&f, &bits, 4);
+            return f;
+        }
+        return float(int(rng() % 20001) - 10000) * 0.01f;
+    };
+    struct Part {
+        std::string name, compression;
+        std::vector<std::string> channels;
+        std::vector<OIIO::TypeDesc> formats;
+        int x, y, w, h;
+    };
+    auto write = [&](const std::string& path, const std::vector<Part>& parts) {
+        std::vector<OIIO::ImageSpec> specs;
+        for (const Part& p : parts) {
+            OIIO::ImageSpec spec(p.w, p.h, int(p.channels.size()), OIIO::TypeDesc::FLOAT);
+            spec.channelformats = p.formats;
+            spec.x = p.x, spec.y = p.y, spec.full_x = 0, spec.full_y = 0, spec.full_width = 300, spec.full_height = 260;
+            spec.channelnames = p.channels;
+            if (parts.size() > 1) spec.attribute("oiio:subimagename", p.name);
+            spec.attribute("compression", p.compression);
+            specs.push_back(spec);
+        }
+        auto out = OIIO::ImageOutput::create(path);
+        REQUIRE(out);
+        REQUIRE(out->open(path, int(specs.size()), specs.data()));
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            if (i > 0) REQUIRE(out->open(path, specs[i], OIIO::ImageOutput::AppendSubimage));
+            std::vector<float> px(std::size_t(parts[i].w) * std::size_t(parts[i].h) * parts[i].channels.size());
+            for (std::size_t k = 0; k < px.size(); ++k) px[k] = value(int(k));
+            REQUIRE(out->write_image(OIIO::TypeDesc::FLOAT, px.data()));
+        }
+        REQUIRE(out->close());
+    };
+    const OIIO::TypeDesc H = OIIO::TypeDesc::HALF, F = OIIO::TypeDesc::FLOAT;
+    struct File {
+        const char* name;
+        std::vector<Part> parts;
+        std::vector<bool> ours;  // per part: our decoder reads it
+    };
+    std::vector<File> files;
+    for (const char* comp : {"none", "rle", "zips", "zip", "piz"}) {
+        const bool ours = std::string(comp) != "piz";
+        // Mixed half and float channels, an odd data window off the origin, 3 rows of tiles.
+        files.push_back({comp, {{"", comp, {"A", "B", "G", "R", "Z"}, {H, F, H, H, F}, -7, 5, 277, 531}}, {ours}});
+    }
+    files.push_back({"parts",
+                     {{"rgba", "zip", {"R", "G", "B", "A"}, {H, H, H, H}, 0, 0, 300, 260},
+                      {"diffuse", "piz", {"R", "G", "B"}, {H, H, H}, 20, 10, 150, 240},
+                      {"depth", "zips", {"Z"}, {F}, -8, -4, 316, 268},
+                      {"extra", "rle", {"motion.u", "motion.v"}, {F, H}, 3, 1, 297, 258}},
+                     {true, false, true, true}});
+    for (const File& file : files) {
+        INFO(file.name);
+        const std::string path = dir.file((std::string(file.name) + ".exr").c_str());
+        write(path, file.parts);
+        tc::io::Read read(path);
+        const RenderContext ctx;
+        const auto hdr = read.header(0);
+        REQUIRE(hdr->error.empty());
+        REQUIRE(hdr->parts.size() == file.ours.size());
+        for (std::size_t p = 0; p < file.ours.size(); ++p) CHECK((hdr->parts[p].exr != nullptr) == file.ours[p]);
+        const Box2i rod = read.getRegionOfDefinition(ctx);
+        auto readAll = [&](bool fast, const Box2i& box, const tc::image::ChannelSet* channels) {
+            tc::io::Read::setFastExr(fast);
+            tc::render::TileCache cache(256 << 20);
+            tc::render::Evaluator ev(cache);
+            return channels ? ev.readRegion(&read, ctx, box, *channels) : ev.readRegion(&read, ctx, box);
+        };
+        auto same = [](const tc::image::ImageBuffer& a, const tc::image::ImageBuffer& b) {
+            REQUIRE(a.channels() == b.channels());
+            REQUIRE(a.bounds() == b.bounds());
+            for (int c = 0; c < a.channelCount(); ++c)
+                for (int y = a.bounds().y1; y < a.bounds().y2; ++y)
+                    REQUIRE(std::memcmp(a.row(c, y), b.row(c, y), sizeof(float) * std::size_t(a.bounds().width())) == 0);
+        };
+        same(readAll(true, rod, nullptr), readAll(false, rod, nullptr));
+        // A row of tiles and a few channels (not every part, a subset of one part's channels).
+        const Box2i box{rod.x1 + 30, rod.y1 + 260, rod.x1 + 90, rod.y1 + 270};
+        const tc::image::ChannelSet some{"rgba.green", "depth.Z", "motion.v"};
+        same(readAll(true, box, &some), readAll(false, box, &some));
+    }
 }

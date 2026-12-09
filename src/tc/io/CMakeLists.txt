@@ -2,6 +2,8 @@
 # no OIIO types in tc/io headers.
 
 tc_add_module(io
-  SOURCES chan.cpp channel_names.cpp read.cpp write.cpp
+  SOURCES chan.cpp channel_names.cpp exr_fast.cpp read.cpp write.cpp
   DEPS tc::graph tc::render tc::color)
 target_link_libraries(tc_io PRIVATE OpenImageIO::OpenImageIO)
+find_package(ZLIB REQUIRED)  # exr_fast.cpp (OIIO needs it too)
+target_link_libraries(tc_io PRIVATE ZLIB::ZLIB)
