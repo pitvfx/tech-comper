@@ -1,11 +1,14 @@
 #include "tc/io/exr_fast.h"
 
+#include <libdeflate.h>
 #include <zlib.h>
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <limits>
 
 namespace tc::io::exr {
@@ -128,6 +131,15 @@ void unpredictReorder(unsigned char* tmp, std::size_t n, unsigned char* out) {
 }
 
 // OpenEXR's RLE: a negative count -n is n literal bytes, a count n >= 0 is n + 1 copies of the next.
+// TC_INFLATE=zlib inflates through zlib (A/B).
+bool useLibdeflate() {
+    static const bool on = [] {
+        const char* v = std::getenv("TC_INFLATE");
+        return !(v && std::string(v) == "zlib");
+    }();
+    return on;
+}
+
 bool rleDecode(const unsigned char* in, std::size_t inLen, unsigned char* out, std::size_t outLen) {
     std::size_t o = 0;
     for (std::size_t i = 0; i < inLen;) {
@@ -285,6 +297,16 @@ std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::ve
     tmp.resize(expect);
     if (layout.compression == 1) {
         if (!rleDecode(packed.data(), packed.size(), tmp.data(), expect)) return "a damaged RLE chunk";
+    } else if (useLibdeflate()) {
+        // One decompressor per thread (~32 KB), kept for the thread's life.
+        thread_local std::unique_ptr<libdeflate_decompressor, void (*)(libdeflate_decompressor*)> d(
+            libdeflate_alloc_decompressor(), libdeflate_free_decompressor);
+        if (!d) return "out of memory";
+        std::size_t len = 0;
+        if (libdeflate_zlib_decompress(d.get(), packed.data(), packed.size(), tmp.data(), expect, &len) !=
+                LIBDEFLATE_SUCCESS ||
+            len != expect)
+            return "a damaged zip chunk";
     } else {
         uLongf len = static_cast<uLongf>(expect);
         if (uncompress(tmp.data(), &len, packed.data(), static_cast<uLong>(packed.size())) != Z_OK || len != expect)
