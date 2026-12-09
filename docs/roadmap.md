@@ -295,8 +295,10 @@ The sections below hold everything open, in no fixed order.
   parallel, written in order by a thread of its own; OIIO's pixels and files no larger): 1080p 5
   half zip 169 -> 43 ms, 5 float zip 302 -> 152, 4K 24 half AOVs zip 2.58 s -> 0.32 s, zips 1.43 s ->
   0.33 s. PIZ writes (done 2026-12-09): 1080p half 123 -> 44 ms, 4K 24 AOVs 3.15 s -> 0.69 s; zip at
-  libdeflate level 7 (level 6 made files up to 37% larger than OpenEXR's on repetitive AOVs). Next
-  there: DWAA writes (lossy: OpenEXR's quantisation to match), still OIIO. writeFrame reads the
+  libdeflate level 7 (level 6 made files up to 37% larger than OpenEXR's on repetitive AOVs). DWAA / DWAB
+  writes (done 2026-12-10: OpenEXR's quantisation, tables and SSE2 forward DCT, the same decoded bits
+  as OIIO's files; DWAB chunks split across threads): 4K 24 AOVs DWAA 3.6 s -> 0.41-0.51 s, DWAB
+  6.5 s -> 0.49-0.57 s, 1080p half DWAA 208 -> 45 ms. Still OIIO: b44, pxr24 writes (rare). writeFrame reads the
   cached tiles in place (done 2026-12-09; was a whole-image copy first): 4K 24 AOVs zip 784 -> 352 ms. Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 
