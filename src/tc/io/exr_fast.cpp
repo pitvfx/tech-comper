@@ -572,6 +572,48 @@ const char* pizDecode(const unsigned char* in, std::size_t inLen, unsigned char*
     return nullptr;
 }
 
+// ---- PXR24 (floats cut to 24 bits; halves lossless) ----
+// zlib of, per scanline and channel, the samples' differences from the previous one in the line as
+// byte planes, most significant first: 2 planes for half, 3 for float (its low byte dropped).
+const char* pxr24Decode(const unsigned char* in, std::size_t inLen, unsigned char* out, const Layout& layout, int lines,
+                        const std::vector<char>* needed) {
+    const std::size_t w = std::size_t(layout.width());
+    std::size_t lineBytes = 0;
+    for (const Layout::Channel& c : layout.channels) lineBytes += w * (c.half ? 2 : 3);
+    thread_local std::vector<unsigned char> tmp;
+    tmp.resize(lineBytes * std::size_t(lines));
+    if (!inflateExact(in, inLen, tmp.data(), tmp.size())) return "a damaged PXR24 chunk";
+    const unsigned char* p = tmp.data();
+    for (int y = 0; y < lines; ++y) {
+        for (std::size_t c = 0; c < layout.channels.size(); ++c) {
+            const Layout::Channel& ch = layout.channels[c];
+            unsigned char* dst = out + std::size_t(y) * layout.lineBytes + ch.offset;
+            const bool want = !needed || (*needed)[c];
+            if (ch.half) {
+                if (want) {
+                    std::uint32_t v = 0;
+                    for (std::size_t x = 0; x < w; ++x) {
+                        v += std::uint32_t(p[x]) << 8 | p[w + x];
+                        const std::uint16_t h = std::uint16_t(v);
+                        std::memcpy(dst + 2 * x, &h, 2);
+                    }
+                }
+                p += 2 * w;
+            } else {
+                if (want) {
+                    std::uint32_t v = 0;
+                    for (std::size_t x = 0; x < w; ++x) {
+                        v += std::uint32_t(p[x]) << 24 | std::uint32_t(p[w + x]) << 16 | std::uint32_t(p[2 * w + x]) << 8;
+                        std::memcpy(dst + 4 * x, &v, 4);
+                    }
+                }
+                p += 3 * w;
+            }
+        }
+    }
+    return nullptr;
+}
+
 // ---- DWAA / DWAB (OpenEXR's lossy DCT format) ----
 // A chunk holds a header of 11 sizes, the channel rules (version 2), then four streams: UNKNOWN
 // (zlib: channels stored as they are), AC (Huffman as PIZ's, or zlib: the 63 AC coefficients of
@@ -1196,7 +1238,7 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path) 
         std::vector<std::uint64_t> offsets(static_cast<std::size_t>(chunks));
         if (!r.bytes(offsets.data(), offsets.size() * 8)) break;
         bool ok = scanline && h.hasChannels && h.hasWindow && !h.subsampled &&
-                  ((h.compression >= 0 && h.compression <= 4) || h.compression == 8 || h.compression == 9) &&
+                  ((h.compression >= 0 && h.compression <= 5) || h.compression == 8 || h.compression == 9) &&
                   h.maxX >= h.minX && h.maxY >= h.minY && chunks == (h.maxY - h.minY + lines) / lines;
         auto layout = std::make_shared<Layout>();
         if (ok) {
@@ -1257,6 +1299,10 @@ std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::ve
     if (std::fread(packed.data(), 1, packed.size(), f) != packed.size()) return "cannot read a chunk";
     if (layout.compression == 4) {
         if (const char* err = pizDecode(packed.data(), packed.size(), out.data(), layout, lines, needed)) return err;
+        return {};
+    }
+    if (layout.compression == 5) {
+        if (const char* err = pxr24Decode(packed.data(), packed.size(), out.data(), layout, lines, needed)) return err;
         return {};
     }
     if (layout.compression == 8 || layout.compression == 9) {

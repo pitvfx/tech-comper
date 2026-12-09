@@ -274,3 +274,39 @@ TEST_CASE("Read DWA EXR, cold", "[!benchmark][io]") {
     tc::io::Read::setFastExr(was);
     fs::remove_all(dir);
 }
+
+TEST_CASE("Read PXR24 EXR, cold", "[!benchmark][io]") {
+    const fs::path dir = fs::temp_directory_path() / ("tc_bench_pxr24_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const Box2i hd{0, 0, 1920, 1080};
+    tc::image::ImageBuffer img(hd, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"});
+    for (int c = 0; c < 5; ++c)
+        for (int y = 0; y < 1080; ++y)
+            for (int x = 0; x < 1920; ++x) img.at(c, x, y) = std::sin(float(x * (c + 1)) * 0.01f) * 0.5f + float(y) / 1080.0f;
+    const std::string plate = (dir / "plate.exr").string();
+    tc::io::WriteOptions opt;
+    opt.format = hd;
+    opt.compression = "pxr24";
+    REQUIRE(tc::io::writeImage(plate, img, opt).empty());
+    tc::graph::Graph g;
+    auto& a = g.create<tc::io::Read>(plate);
+    REQUIRE(a.header(1.0)->parts[0].exr);
+    tc::render::TileCache cache(8ull << 30);
+    tc::render::Evaluator ev(cache), one(cache, {1});
+    const tc::graph::RenderContext ctx{1.0};
+    const bool was = tc::io::Read::fastExr();
+    for (const bool fast : {true, false}) {
+        tc::io::Read::setFastExr(fast);
+        const std::string who = fast ? "ours: " : "OIIO: ";
+        BENCHMARK(who + "1080p 5 float channels") {
+            cache.clear();
+            return ev.view(&a, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "1080p 5 float channels, 1 thread") {
+            cache.clear();
+            return one.view(&a, ctx, hd).tileCount();
+        };
+    }
+    tc::io::Read::setFastExr(was);
+    fs::remove_all(dir);
+}

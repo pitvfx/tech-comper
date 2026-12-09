@@ -290,7 +290,7 @@ The sections below hold everything open, in no fixed order.
   SIMD would need the SIMD layer). DWAA / DWAB (done 2026-12-09: OpenEXR's AVX inverse DCT
   operation by operation, the same bits as OIIO here; bands of at least a chunk, so DWAB's 256-line
   chunks are decoded once): 1080p 5 half channels DWAA 29 -> 22 ms (1 thread 114 -> ~70), DWAB 83 ->
-  31.5, 4K 24 AOVs DWAA all 587 -> 334, rgba 174 -> 88. Next there: PXR24, B44 (rarer).
+  31.5, 4K 24 AOVs DWAA all 587 -> 334, rgba 174 -> 88. PXR24 (done 2026-12-09): 1080p 5 float channels 38 -> 21 ms (1 thread 145 -> 55). Next there: B44 (rare).
   Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 
