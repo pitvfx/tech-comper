@@ -473,3 +473,86 @@ TEST_CASE("Write: our EXR writer converts colour as OpenImageIO's path does", "[
         CHECK(pa[4 * 50 + 0] != img.at(0, 50, 40));  // converted
     }
 }
+
+// Only rgb is converted, found by name whatever the channel order (depth first here).
+TEST_CASE("Write: colour conversion finds rgb by name in any channel order", "[io][write][exr]") {
+    TempDir dir;
+    const Box2i box{0, 0, 16, 4};
+    tc::image::ImageBuffer img(box, {"depth.Z", "rgba.blue", "rgba.alpha", "rgba.red", "rgba.green"});
+    for (int c = 0; c < 5; ++c)
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 16; ++x) img.at(c, x, y) = 0.05f * float(x + 1) + 0.01f * float(c);
+    const auto config = tc::color::Config::current();
+    const std::string space = config->workingSpace() == "linear" ? "sRGB" : config->autoSpace(false);
+    const auto proc = config->processor(config->workingSpace(), space);
+    for (const bool fast : {true, false}) {
+        tc::io::WriteOptions opt;
+        opt.format = box;
+        opt.colorspace = space;
+        tc::io::setFastExrWrite(fast);
+        REQUIRE(tc::io::writeImage(dir.file("c.exr"), img, opt).empty());
+        tc::io::setFastExrWrite(true);
+        tc::io::Read read(dir.file("c.exr"));
+        tc::render::TileCache cache(64ull << 20);
+        tc::render::Evaluator ev(cache);
+        const auto back = ev.readRegion(&read, RenderContext{0.0}, box);
+        const int z = back.channels().indexOf("depth.Z"), r = back.channels().indexOf("rgba.red"), g = back.channels().indexOf("rgba.green"),
+                  b = back.channels().indexOf("rgba.blue"), a = back.channels().indexOf("rgba.alpha");
+        for (int x = 0; x < 16; ++x) {
+            float rr = img.at(3, x, 2), gg = img.at(4, x, 2), bb = img.at(1, x, 2);
+            proc.apply(&rr, &gg, &bb, 1);
+            INFO((fast ? "ours" : "OIIO") << " x " << x);
+            CHECK(back.at(z, x, 2) == img.at(0, x, 2));
+            CHECK(back.at(a, x, 2) == img.at(2, x, 2));
+            // Read converts back into the working space only for integer files: these come back as written.
+            CHECK(back.at(r, x, 2) == rr);
+            CHECK(back.at(g, x, 2) == gg);
+            CHECK(back.at(b, x, 2) == bb);
+        }
+    }
+}
+
+// writeFrame reads the cached tiles in place: across tile seams, negative coordinates, a subset.
+TEST_CASE("writeFrame writes the node's pixels across tiles (in place from the cache)", "[io][write][exr]") {
+    TempDir dir;
+    const tc::image::ChannelSet channels{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"};
+    const Box2i format{0, 0, 640, 480};
+    const Box2i data{-300, -20, 700, 530};
+    const auto img = makeImage(data, channels);
+    tc::io::WriteOptions opt;
+    opt.format = format;
+    REQUIRE(tc::io::writeImage(dir.file("src.exr"), img, opt).empty());
+    tc::graph::Graph g;
+    auto& src = g.create<tc::io::Read>(dir.file("src.exr"));
+    tc::render::TileCache cache(256ull << 20);
+    tc::render::Evaluator ev(cache);
+    for (const bool fast : {true, false})
+        for (const bool subset : {false, true}) {
+            tc::io::WriteOptions w = opt;
+            if (subset) w.channels = {"depth.Z", "rgba.green"};
+            tc::io::setFastExrWrite(fast);
+            REQUIRE(tc::io::writeFrame(ev, src, 1.0, dir.file("out.####.exr"), w).empty());
+            tc::io::setFastExrWrite(true);
+            tc::io::Read back(dir.file("out.0001.exr"));
+            const auto hdr = back.header(0);
+            REQUIRE(hdr->error.empty());
+            CHECK(hdr->dataWindow == data);
+            CHECK(hdr->format == format);
+            tc::render::TileCache c2(256ull << 20);
+            tc::render::Evaluator e2(c2);
+            const auto px = e2.readRegion(&back, RenderContext{0.0}, data);
+            CHECK(int(px.channelCount()) == (subset ? 2 : 5));
+            for (int c = 0; c < px.channelCount(); ++c) {
+                const int sc = channels.indexOf(px.channels()[std::size_t(c)]);
+                bool same = true;
+                for (int y = data.y1; y < data.y2 && same; ++y)
+                    for (int x = data.x1; x < data.x2; ++x)
+                        if (px.at(c, x, y) != value(sc, x, y)) {
+                            same = false;
+                            break;
+                        }
+                INFO((fast ? "ours " : "OIIO ") << px.channels()[std::size_t(c)]);
+                CHECK(same);
+            }
+        }
+}

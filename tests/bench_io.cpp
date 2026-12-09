@@ -355,3 +355,49 @@ TEST_CASE("Write EXR", "[!benchmark][io]") {
     fs::remove_all(dir);
 }
 
+
+// writeFrame of a cached node (a Read of a 4K 24-channel file, then 1080p 5 channels): the copy out
+// of the cache plus the write.
+TEST_CASE("writeFrame from the cache", "[!benchmark][io]") {
+    const fs::path dir = fs::temp_directory_path() / ("tc_bench_wf_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const Box2i uhd{0, 0, 3840, 2160}, hd{0, 0, 1920, 1080};
+    tc::image::ChannelSet bigSet;
+    for (const char* l : {"rgba", "diffuse", "specular", "sss", "emission", "indirect", "volume"})
+        for (const char* c : {"red", "green", "blue"}) bigSet.insert(std::string(l) + "." + c);
+    bigSet.insert("rgba.alpha");
+    bigSet.insert("motion.u");
+    bigSet.insert("motion.v");
+    tc::image::ImageBuffer big(uhd, bigSet);
+    for (int c = 0; c < big.channelCount(); ++c)
+        for (int y = 0; y < 2160; ++y)
+            for (int x = 0; x < 3840; ++x) big.at(c, x, y) = std::sin(float(x + 3 * c) * 0.003f) * float(y % 97) * 0.01f;
+    tc::image::ImageBuffer img(hd, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"});
+    for (int c = 0; c < 5; ++c)
+        for (int y = 0; y < 1080; ++y)
+            for (int x = 0; x < 1920; ++x) img.at(c, x, y) = std::sin(float(x * (c + 1)) * 0.01f) * 0.5f + float(y) / 1080.0f;
+    tc::io::WriteOptions o;
+    o.format = uhd;
+    o.half = true;
+    REQUIRE(tc::io::writeImage((dir / "big.exr").string(), big, o).empty());
+    o.format = hd;
+    REQUIRE(tc::io::writeImage((dir / "hd.exr").string(), img, o).empty());
+    tc::graph::Graph g;
+    auto& rb = g.create<tc::io::Read>((dir / "big.exr").string());
+    auto& rh = g.create<tc::io::Read>((dir / "hd.exr").string());
+    tc::render::TileCache cache(8ull << 30);
+    tc::render::Evaluator ev(cache);
+    const std::string out = (dir / "out.####.exr").string();
+    for (const char* comp : {"zip", "none"}) {
+        tc::io::WriteOptions w;
+        w.half = true;
+        w.compression = comp;
+        w.format = uhd;
+        REQUIRE(tc::io::writeFrame(ev, rb, 1.0, out, w).empty());  // warm
+        BENCHMARK(std::string("4K 24 half AOVs, ") + comp) { return tc::io::writeFrame(ev, rb, 1.0, out, w).size(); };
+        w.format = hd;
+        REQUIRE(tc::io::writeFrame(ev, rh, 1.0, out, w).empty());
+        BENCHMARK(std::string("1080p 5 half, ") + comp) { return tc::io::writeFrame(ev, rh, 1.0, out, w).size(); };
+    }
+    fs::remove_all(dir);
+}
