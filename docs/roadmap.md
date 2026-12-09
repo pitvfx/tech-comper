@@ -198,9 +198,12 @@ The sections below hold everything open, in no fixed order.
   which the first version did (a regression of 23c04fd), so kernels that gain only at step 1 get a
   vector and a scalar version chosen per call (compile 9x9 blur 47 -> 80 ms). Done 2026-12-09:
   calls that would get no window split into a borrowing interior and edge bands through the views
-  (12 threads: three taps 11 -> 5.4 ms, picks with `max 16` 24.3 -> 20.2). Later: one block for
-  neighbouring tiles (a cache layout where a tile row's tiles are one allocation would let any
-  neighbourhood borrow, copies included).
+  (12 threads: three taps 11 -> 5.4 ms, picks with `max 16` 24.3 -> 20.2). Measured 2026-12-09,
+  not built: one block for neighbouring tiles (a tile row as one allocation, so neighbourhoods
+  borrow instead of copying). The copies are 1080p, 1 thread: 9x9 blur ~4 of 82 ms, 3x3 ~3.6 of
+  18, three taps ~3.2 of 9.8; 12 threads: ~0.6 of 15 and ~1.2 of 5.7. Borrowing would keep the
+  copy's read of the input from memory (the kernel would do it), so it saves less than that:
+  5-15% on 1 thread, nearly nothing on 12, for a new cache layout.
 - Done 2026-12-09: a disk cache of compiled kernels (object files keyed by the generated IR and the
   target, in the user's cache directory, 512 MB; `TC_KERNEL_CACHE`): a script compiled once, by any
   process, loads in ~1.5-2.5 ms instead of 50-90 ms (reprojection 61 -> 2.3 ms, 9x9 blur 91 -> 1.4,
@@ -271,6 +274,10 @@ The sections below hold everything open, in no fixed order.
   parts/channels asked for (4K, 24 AOVs: rgba 312 ms and 126 MB vs all 750 ms and 759 MB; a part
   per layer: 92 ms). Done 2026-12-04: scatters ask their inputs and render only the channels
   asked for (a write's value is the source's out, rgba by default, so those are still read).
+  Done 2026-12-09: our own EXR decoder for scanline parts (NONE, RLE, ZIPS, ZIP; half and float),
+  straight into the tiles, OIIO for the rest: cold 1080p 5 float channels 77 -> 45 ms, 4K 24 AOVs
+  all 732 -> 402, rgba of a part per layer 94 -> 55 (12 threads). Next there: a faster inflate
+  (libdeflate, ~2x zlib: inflate is ~57% of what's left), PIZ and DWAA (common for CG renders).
   Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 

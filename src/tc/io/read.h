@@ -13,6 +13,10 @@
 
 namespace tc::io {
 
+namespace exr {
+struct Layout;
+}
+
 // Reads an image file through OpenImageIO (mip 0 of every part).
 //
 // Multi-part EXR: every part's channels are read (deep parts are skipped). A channel without a
@@ -47,6 +51,10 @@ public:
             int fileFlip = 0;        // file y = fileFlip - 1 - y
             std::vector<int> fileChannels;  // file channel index of each channel taken from it
             std::vector<int> channels;      // their index in `channels`
+            // Our own decoder reads this part (exr_fast.h: scanline EXR parts, half or float,
+            // NONE / RLE / ZIPS / ZIP); null: OpenImageIO does.
+            std::shared_ptr<const exr::Layout> exr;
+            std::vector<int> exrChannels;  // per fileChannels entry: its channel in exr
         };
         std::vector<Part> parts;
         int skippedParts = 0;  // deep parts, not read
@@ -56,6 +64,11 @@ public:
     };
 
     static constexpr std::chrono::milliseconds kRecheck{500};
+
+    // Whether parts our EXR decoder reads go through it (default on; env TC_FAST_EXR=off) or
+    // through OpenImageIO, for A/B and tests. The pixels are the same.
+    static void setFastExr(bool on);
+    static bool fastExr();
 
     explicit Read(std::string path) : Node(0), path_(std::move(path)) {}
 

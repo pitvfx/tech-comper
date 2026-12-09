@@ -3,6 +3,8 @@
 #include <OpenImageIO/imageio.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -10,6 +12,7 @@
 #include <stdexcept>
 
 #include "tc/color/color.h"
+#include "tc/io/exr_fast.h"
 #include "tc/io/channel_names.h"
 #include "tc/render/parallel.h"
 
@@ -29,9 +32,15 @@ const bool kExrThreadsOff = [] {
     return true;
 }();
 
+std::atomic<bool> gFastExr{[] {
+    const char* v = std::getenv("TC_FAST_EXR");
+    return !(v && std::string(v) == "off");
+}()};
+
 std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
     auto h = std::make_shared<Read::Header>();
     h->path = path;
+    const std::vector<std::shared_ptr<const exr::Layout>> layouts = exr::readLayouts(path);
 
     auto in = OIIO::ImageInput::open(path);
     if (!in) {
@@ -70,6 +79,16 @@ std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
             part.channels.push_back(h->channels.indexOf(name));
         }
         if (part.channels.empty()) continue;
+        // Our decoder for this part, when it reads it and every channel is found by name.
+        if (std::size_t(si) < layouts.size() && layouts[std::size_t(si)]) {
+            const exr::Layout& l = *layouts[std::size_t(si)];
+            const bool same = l.minX == spec.x && l.minY == spec.y && l.width() == spec.width && l.maxY - l.minY + 1 == spec.height;
+            for (int fc : part.fileChannels) part.exrChannels.push_back(l.channelIndex(std::string(spec.channel_name(fc))));
+            if (same && std::find(part.exrChannels.begin(), part.exrChannels.end(), -1) == part.exrChannels.end())
+                part.exr = layouts[std::size_t(si)];
+            else
+                part.exrChannels.clear();
+        }
         h->dataWindow = h->dataWindow.unite(part.dataWindow);
         first = false;
         h->parts.push_back(std::move(part));
@@ -80,6 +99,9 @@ std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
 }
 
 }  // namespace
+
+void Read::setFastExr(bool on) { gFastExr = on; }
+bool Read::fastExr() { return gFastExr; }
 
 std::string Read::resolvePath(double frame) const { return resolveFramePath(path_, frame); }
 
@@ -213,6 +235,7 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
         core::Box2i box;  // the part's pixels inside out
         int chBegin = INT_MAX, chEnd = 0, fileY1 = 0;
         std::vector<int> outChannels;  // per part channel: its plane in out (-1: not there)
+        bool fast = false;             // our EXR decoder writes into out directly (no buf)
         std::unique_ptr<float[]> buf;  // interleaved file rows, top (highest y) first; every value is read in
         // Rows are read whole (the part's width); box's columns are copied out.
         std::size_t rowFloats() const { return std::size_t(part->dataWindow.width()) * std::size_t(chEnd - chBegin); }
@@ -236,7 +259,8 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
         }
         if (r.chBegin >= r.chEnd) continue;  // nothing of this part is asked for
         r.fileY1 = part.fileFlip - r.box.y2;
-        r.buf.reset(new float[r.rowFloats() * std::size_t(r.box.height())]);
+        r.fast = part.exr && gFastExr;
+        if (!r.fast) r.buf.reset(new float[r.rowFloats() * std::size_t(r.box.height())]);
         // Bands on the file's block grid (from the part's top row), so no block is decompressed by
         // two bands; out's first and last bands may be shorter.
         const int top = part.fileFlip - part.dataWindow.y2, h = r.box.height();
@@ -253,6 +277,32 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
         const auto [ri, r1, r2] = items[std::size_t(item)];
         const PartRead& r = reads[std::size_t(ri)];
         std::string& err = errors[std::size_t(item)];
+        if (r.fast) {  // straight into out's planes, flipped
+            const exr::Layout& l = *r.part->exr;
+            std::FILE* f = std::fopen(hdr->path.c_str(), "rb");
+            if (!f) {
+                err = "cannot open " + hdr->path;
+                return;
+            }
+            const int w = r.box.width();
+            const std::size_t col = std::size_t(r.box.x1 + r.part->fileX0 - l.minX);
+            err = exr::decodeRows(f, l, r.fileY1 + r1, r.fileY1 + r2, [&](int fy, const unsigned char* line) {
+                const int y = r.part->fileFlip - 1 - fy;
+                for (std::size_t k = 0; k < r.outChannels.size(); ++k) {
+                    const int c = r.outChannels[k];
+                    if (c < 0) continue;
+                    const exr::Layout::Channel& ch = l.channels[std::size_t(r.part->exrChannels[k])];
+                    float* dst = out.row(c, y) + (r.box.x1 - b.x1);
+                    if (ch.half)
+                        exr::halfToFloat(reinterpret_cast<const std::uint16_t*>(line + ch.offset) + col, dst, std::size_t(w));
+                    else
+                        std::memcpy(dst, line + ch.offset + col * 4, std::size_t(w) * 4);
+                }
+            });
+            std::fclose(f);
+            if (!err.empty()) err = hdr->path + ": " + err;
+            return;
+        }
         auto in = OIIO::ImageInput::open(hdr->path);
         if (!in) {
             err = OIIO::geterror();
@@ -286,6 +336,7 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
     render::detail::parallelFor(int(rowItems.size()), [&](int item) {
         const auto [ri, band] = rowItems[std::size_t(item)];
         const PartRead& pr = reads[std::size_t(ri)];
+        if (pr.fast) return;
         const int w = pr.box.width(), h = pr.box.height(), nch = pr.chEnd - pr.chBegin;
         for (int r = band * kRows; r < std::min(h, (band + 1) * kRows); ++r) {
             const float* src = pr.buf.get() + std::size_t(r) * pr.rowFloats() + std::size_t(pr.box.x1 - pr.part->dataWindow.x1) * std::size_t(nch);
