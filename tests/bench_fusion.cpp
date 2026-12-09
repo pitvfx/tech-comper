@@ -111,3 +111,50 @@ TEST_CASE("Fusion 1080p sampled: a chain of five grades vs one script", "[!bench
       }
     tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
 }
+
+// Long chains: the cost per node of a cached view and of re-rendering every node, as the chain
+// grows (hashing and lookups per level should stay linear in the chain's length).
+TEST_CASE("Long chains 1080p: cost per node", "[!benchmark][render][fusion]") {
+    const Box2i hd{0, 0, 1920, 1080};
+    const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+    for (bool interleave : {false, true})
+        for (int n : {8, 32, 96}) {
+            tc::render::TileCache cache(std::size_t{6} << 30);
+            tc::render::Evaluator ev(cache, {0, interleave});
+            tc::graph::Graph g;
+            auto& src = g.create<tc::nodes::Expression>();
+            src.setFormat(hd);
+            REQUIRE(src.setSource("param float k = 1.0; vec4 c = vec4(0.0);\n"
+                                  "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 0.5) * k;\nout = c;")
+                        .empty());
+            const tc::graph::Node* prev = &src;
+            for (int i = 0; i < n; ++i) {
+                auto& e = g.create<tc::nodes::Expression>();
+                REQUIRE(e.setSource("input s; param float k = 1.0; out.rgb = s(x, y).rgb * k + vec3(0.001);").empty());
+                REQUIRE(g.connect(e, 0, prev));
+                prev = &e;
+            }
+            (void)ev.view(prev, {1}, hd, rgba);
+            auto best = [&](auto&& fn) {
+                double b = 1e9;
+                for (int i = 0; i < 8; ++i) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    fn(i);
+                    b = std::min(b, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                }
+                return b;
+            };
+            const double cachedView = best([&](int) { (void)ev.view(prev, {1}, hd, rgba); });
+            const double small = best([&](int i) {  // a 64x64 region after an edit of the plate
+                src.setParam("k", {1.0 + 0.001 * (i + 1)});
+                (void)ev.view(prev, {1}, Box2i{600, 400, 664, 464}, rgba);
+            });
+            const double every = best([&](int i) {
+                src.setParam("k", {1.1 + 0.001 * (i + 1)});
+                (void)ev.view(prev, {1}, hd, rgba);
+            });
+            std::printf("%s %3d nodes: cached view %7.3f ms (%.4f per node), 64x64 after an edit %7.2f ms (%.4f per node), "
+                        "whole frame %7.1f ms (%.3f per node)\n",
+                        interleave ? "interleaved" : "plain      ", n, cachedView, cachedView / n, small, small / n, every, every / n);
+        }
+}
