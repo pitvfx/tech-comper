@@ -8,8 +8,8 @@
 #include <vector>
 
 // A decoder of our own for the common EXR parts (2026-12-09): scanline images with half or float
-// channels, compressed NONE, RLE, ZIPS or ZIP. Read uses it instead of OpenImageIO for those parts
-// (others: PIZ, PXR24, B44, DWA, tiled, deep, uint channels, subsampled channels go through OIIO).
+// channels, compressed NONE, RLE, ZIPS, ZIP or PIZ. Read uses it instead of OpenImageIO for those
+// parts (others: PXR24, B44, DWA, tiled, deep, uint channels, subsampled channels go through OIIO).
 // OpenEXR's own decoding converts every sample into the frame buffer through generic code: with
 // its thread pool off (as Read runs it) a 1080p 5-channel float zip file took 339 ms on one thread,
 // of which zlib's inflate was 106. Here a chunk is inflated, its predictor and byte reorder undone,
@@ -18,7 +18,7 @@ namespace tc::io::exr {
 
 // One part this decoder reads.
 struct Layout {
-    int compression = 0;  // 0 NONE, 1 RLE, 2 ZIPS, 3 ZIP
+    int compression = 0;  // 0 NONE, 1 RLE, 2 ZIPS, 3 ZIP, 4 PIZ
     int linesPerChunk = 1;
     int minX = 0, minY = 0, maxX = 0, maxY = 0;  // the data window, inclusive (file coordinates)
     bool multipart = false;                      // chunks start with the part number
@@ -43,24 +43,27 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path);
 // Decodes file rows [y1, y2) of a part (absolute file y, on the chunk grid except at the data
 // window's end) from an open file, calling line(y, bytes) for each scanline with its uncompressed
 // bytes (Layout::lineBytes, the channels one after another as Layout::Channel::offset says).
-// Returns an error message, empty on success. Thread-safe given one FILE per thread.
+// `needed` (null: all) flags the channels the caller reads: the others' bytes may be anything
+// (PIZ decodes only those). Returns an error message, empty on success. Thread-safe given one FILE
+// per thread.
 template <class LineFn>
-std::string decodeRows(std::FILE* f, const Layout& layout, int y1, int y2, LineFn&& line);
+std::string decodeRows(std::FILE* f, const Layout& layout, int y1, int y2, const std::vector<char>* needed, LineFn&& line);
 
 // float values of n half values (bit patterns), exactly as OpenEXR's half -> float.
 void halfToFloat(const std::uint16_t* in, float* out, std::size_t n);
 
 namespace detail {
 // One chunk's uncompressed bytes (chunk index i), into `out` (resized); error message or empty.
-std::string readChunk(std::FILE* f, const Layout& layout, int i, std::vector<unsigned char>& out);
+std::string readChunk(std::FILE* f, const Layout& layout, int i, std::vector<unsigned char>& out,
+                      const std::vector<char>* needed = nullptr);
 }  // namespace detail
 
 template <class LineFn>
-std::string decodeRows(std::FILE* f, const Layout& layout, int y1, int y2, LineFn&& line) {
+std::string decodeRows(std::FILE* f, const Layout& layout, int y1, int y2, const std::vector<char>* needed, LineFn&& line) {
     thread_local std::vector<unsigned char> chunk;
     const int first = (y1 - layout.minY) / layout.linesPerChunk, last = (y2 - 1 - layout.minY) / layout.linesPerChunk;
     for (int i = first; i <= last; ++i) {
-        if (std::string err = detail::readChunk(f, layout, i, chunk); !err.empty()) return err;
+        if (std::string err = detail::readChunk(f, layout, i, chunk, needed); !err.empty()) return err;
         const int c1 = layout.minY + i * layout.linesPerChunk;
         const int lines = static_cast<int>(chunk.size() / layout.lineBytes);
         for (int k = 0; k < lines; ++k) {

@@ -286,7 +286,10 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
             }
             const int w = r.box.width();
             const std::size_t col = std::size_t(r.box.x1 + r.part->fileX0 - l.minX);
-            err = exr::decodeRows(f, l, r.fileY1 + r1, r.fileY1 + r2, [&](int fy, const unsigned char* line) {
+            std::vector<char> needed(l.channels.size(), 0);
+            for (std::size_t k = 0; k < r.outChannels.size(); ++k)
+                if (r.outChannels[k] >= 0) needed[std::size_t(r.part->exrChannels[k])] = 1;
+            err = exr::decodeRows(f, l, r.fileY1 + r1, r.fileY1 + r2, &needed, [&](int fy, const unsigned char* line) {
                 const int y = r.part->fileFlip - 1 - fy;
                 for (std::size_t k = 0; k < r.outChannels.size(); ++k) {
                     const int c = r.outChannels[k];

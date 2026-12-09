@@ -391,6 +391,9 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
         std::vector<std::string> channels;
         std::vector<OIIO::TypeDesc> formats;
         int x, y, w, h;
+        int values = 0;  // 0 mixed, 1 smooth (few values, runs: PIZ's 14-bit wavelet and run codes),
+                         // 2 a ramp (more than 2^14 distinct words, compressible: PIZ's 16-bit wavelet;
+                         // random bits don't compress, so PIZ stores those chunks as they are)
     };
     auto write = [&](const std::string& path, const std::vector<Part>& parts) {
         std::vector<OIIO::ImageSpec> specs;
@@ -409,7 +412,10 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
         for (std::size_t i = 0; i < parts.size(); ++i) {
             if (i > 0) REQUIRE(out->open(path, specs[i], OIIO::ImageOutput::AppendSubimage));
             std::vector<float> px(std::size_t(parts[i].w) * std::size_t(parts[i].h) * parts[i].channels.size());
-            for (std::size_t k = 0; k < px.size(); ++k) px[k] = value(int(k));
+            for (std::size_t k = 0; k < px.size(); ++k)
+                px[k] = parts[i].values == 1 ? float((k / 40) % 37) * 0.25f
+                        : parts[i].values == 2 ? float(k % 60000) * 0.731f
+                                               : value(int(k));
             REQUIRE(out->write_image(OIIO::TypeDesc::FLOAT, px.data()));
         }
         REQUIRE(out->close());
@@ -422,16 +428,20 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
     };
     std::vector<File> files;
     for (const char* comp : {"none", "rle", "zips", "zip", "piz"}) {
-        const bool ours = std::string(comp) != "piz";
         // Mixed half and float channels, an odd data window off the origin, 3 rows of tiles.
-        files.push_back({comp, {{"", comp, {"A", "B", "G", "R", "Z"}, {H, F, H, H, F}, -7, 5, 277, 531}}, {ours}});
+        files.push_back({comp, {{"", comp, {"A", "B", "G", "R", "Z"}, {H, F, H, H, F}, -7, 5, 277, 531}}, {true}});
     }
+    files.push_back({"piz-smooth", {{"", "piz", {"B", "G", "R", "Z"}, {H, H, H, F}, 3, -2, 300, 263, 1}}, {true}});
+    files.push_back({"piz-ramp", {{"", "piz", {"G", "R", "Z"}, {F, F, H}, -3, 0, 700, 70, 2}}, {true}});
+    files.push_back({"piz-column", {{"", "piz", {"R", "Z"}, {H, F}, 5, 0, 1, 77, 1}}, {true}});
+    files.push_back({"piz-row", {{"", "piz", {"R", "Z"}, {H, F}, 0, 9, 131, 1, 1}}, {true}});
+    files.push_back({"piz-pixel", {{"", "piz", {"R"}, {F}, 2, 2, 1, 1}}, {true}});
     files.push_back({"parts",
                      {{"rgba", "zip", {"R", "G", "B", "A"}, {H, H, H, H}, 0, 0, 300, 260},
                       {"diffuse", "piz", {"R", "G", "B"}, {H, H, H}, 20, 10, 150, 240},
                       {"depth", "zips", {"Z"}, {F}, -8, -4, 316, 268},
                       {"extra", "rle", {"motion.u", "motion.v"}, {F, H}, 3, 1, 297, 258}},
-                     {true, false, true, true}});
+                     {true, true, true, true}});
     for (const File& file : files) {
         INFO(file.name);
         const std::string path = dir.file((std::string(file.name) + ".exr").c_str());
@@ -461,5 +471,8 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
         const Box2i box{rod.x1 + 30, rod.y1 + 260, rod.x1 + 90, rod.y1 + 270};
         const tc::image::ChannelSet some{"rgba.green", "depth.Z", "motion.v"};
         same(readAll(true, box, &some), readAll(false, box, &some));
+        // Channels before the last (PIZ stops decoding after them), the whole data window.
+        const tc::image::ChannelSet first{"rgba.blue", "rgba.green"};
+        same(readAll(true, rod, &first), readAll(false, rod, &first));
     }
 }
