@@ -144,7 +144,14 @@ private:
                                      const image::ChannelSet& channels, int depth);
     // Renders `strip` of the interleaved and fused sources (their inputs first); views: the
     // sources' views for the strip (fused ones: their strip buffers).
-    static void renderStrip(const std::vector<Source>& sources, const core::Box2i& strip, std::vector<TileView>& views);
+    // interleavedDone: renderInterleaved already rendered the interleaved sources' strips.
+    static void renderStrip(const std::vector<Source>& sources, const core::Box2i& strip, std::vector<TileView>& views,
+                            bool interleavedDone = false);
+    // Renders the strips of the interleaved sources (and of those under fused ones) into their tiles.
+    static void renderInterleaved(const std::vector<Source>& sources, const core::Box2i& strip);
+    // The sources as a reader sees them for renderFused (one kernel for a fused chain): interleaved
+    // ones as views of their tiles (renderInterleaved renders their strips first). True if any is fused.
+    static bool fusedTree(const std::vector<Source>& sources, graph::ViewNode::FusedReads& out);
     // Sampled renders (step > 1, full: the full-resolution box the samples span): views of every
     // (input, frame), inputs read only at the samples rendered sampled when they aren't cached (a
     // strided view of their samples), and cheap ones of those fused (their samples rendered per strip, not

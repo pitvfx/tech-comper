@@ -35,6 +35,7 @@ add_executable(tc_tests
   test_expr_jit.cpp
   test_own_math.cpp
   test_interleave.cpp
+  test_fused_kernels.cpp
   test_expr_filters.cpp
   test_scatter.cpp
   test_sampled.cpp

@@ -128,6 +128,9 @@ struct Program {
     // the host hashes its format, which otherwise doesn't change pixels.
     bool usesFormat = false;
     InterpCode interp;
+    // The program's source and host interface as one string (equal keys mean equal IR): what the
+    // JIT caches it by, and what fused kernels (fuse.h) are named by.
+    std::string key;
     std::shared_ptr<const JitKernel> jit;  // null without the JIT (or if it failed: then a warning says so)
     // A scatter that uses `out` (Ast::splatUsesOut): its writes also add the source's other
     // channels (the node's pass channels). Without it, scatters add rgba only, as before.

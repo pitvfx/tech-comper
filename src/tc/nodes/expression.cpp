@@ -7,13 +7,20 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <atomic>
+#include <condition_variable>
+#include <cstdlib>
+#include <deque>
 #include <functional>
+#include <thread>
+#include <unordered_map>
 #include <limits>
 #include <cctype>
 #include <cmath>
 #include <stdexcept>
 
 #include "tc/expr/camera.h"
+#include "tc/expr/fuse.h"
 #include "tc/expr/host.h"
 
 namespace tc::nodes {
@@ -750,6 +757,43 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
     h.add(clampBlack_).add(clampWhite_).add(clampAlpha_);
 }
 
+expr::UniformValues Expression::callUniforms(const graph::RenderContext& ctx) const {
+    if (!program_ || (program_->params.empty() && program_->connected.empty())) return uniforms_;
+    expr::UniformValues uniforms = uniformsAt(ctx);
+    // Per-frame tables for param@(f).
+    const expr::ParamFrames& pf = program_->paramFrames;
+    if (pf.used() && knobs_.size() == program_->params.size()) {
+        const auto [first, last] = paramFrameRange(ctx);
+        uniforms[static_cast<std::size_t>(pf.frame0Uniform)] = {double(first)};
+        for (std::size_t k = 0; k < pf.params.size(); ++k) {
+            const graph::Knob& knob = *knobs_[static_cast<std::size_t>(pf.params[k])];
+            const std::size_t count = static_cast<std::size_t>(last - first + 1);
+            if (program_->params[static_cast<std::size_t>(pf.params[k])].camera) {
+                // One table per member, from the camera at each frame.
+                std::vector<double>* t = &uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
+                t[0].resize(9 * count), t[1].resize(3 * count), t[2].resize(count), t[3].resize(count);
+                double v[expr::kCameraComponents];
+                for (int f = first; f <= last; ++f) {
+                    const std::size_t i = static_cast<std::size_t>(f - first);
+                    knob.values(f, v);
+                    const expr::CameraUniforms c = expr::cameraUniforms(v);
+                    std::copy(c.rotation.begin(), c.rotation.end(), t[0].begin() + std::ptrdiff_t(9 * i));
+                    std::copy(c.position.begin(), c.position.end(), t[1].begin() + std::ptrdiff_t(3 * i));
+                    t[2][i] = c.focal;
+                    t[3][i] = c.haperture;
+                }
+                continue;
+            }
+            std::vector<double>& table = uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
+            const std::size_t comps = static_cast<std::size_t>(knob.components());
+            table.resize(comps * count);
+            for (int f = first; f <= last; ++f)
+                knob.values(f, std::span<double>(table.data() + comps * static_cast<std::size_t>(f - first), comps));
+        }
+    }
+    return uniforms;
+}
+
 Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderContext& ctx,
                                  std::span<const image::TileView> views)
     : frames(node.framesFor(ctx)), inputs(frames.size()) {
@@ -767,42 +811,8 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
     exec.formatWidth = format.width();
     exec.formatHeight = format.height();
     exec.inputs = std::span<const expr::InputFrames>(inputs).first(std::min(inputs.size(), std::size_t(node.programInputs())));
-    exec.uniforms = &node.uniforms_;
-    if (node.program_ && (!node.program_->params.empty() || !node.program_->connected.empty())) {
-        uniforms = node.uniformsAt(ctx);
-        // Per-frame tables for param@(f).
-        const expr::ParamFrames& pf = node.program_->paramFrames;
-        if (pf.used() && node.knobs_.size() == node.program_->params.size()) {
-            const auto [first, last] = node.paramFrameRange(ctx);
-            uniforms[static_cast<std::size_t>(pf.frame0Uniform)] = {double(first)};
-            for (std::size_t k = 0; k < pf.params.size(); ++k) {
-                const graph::Knob& knob = *node.knobs_[static_cast<std::size_t>(pf.params[k])];
-                const std::size_t count = static_cast<std::size_t>(last - first + 1);
-                if (node.program_->params[static_cast<std::size_t>(pf.params[k])].camera) {
-                    // One table per member, from the camera at each frame.
-                    std::vector<double>* t = &uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
-                    t[0].resize(9 * count), t[1].resize(3 * count), t[2].resize(count), t[3].resize(count);
-                    double v[expr::kCameraComponents];
-                    for (int f = first; f <= last; ++f) {
-                        const std::size_t i = static_cast<std::size_t>(f - first);
-                        knob.values(f, v);
-                        const expr::CameraUniforms c = expr::cameraUniforms(v);
-                        std::copy(c.rotation.begin(), c.rotation.end(), t[0].begin() + std::ptrdiff_t(9 * i));
-                        std::copy(c.position.begin(), c.position.end(), t[1].begin() + std::ptrdiff_t(3 * i));
-                        t[2][i] = c.focal;
-                        t[3][i] = c.haperture;
-                    }
-                    continue;
-                }
-                std::vector<double>& table = uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
-                const std::size_t comps = static_cast<std::size_t>(knob.components());
-                table.resize(comps * count);
-                for (int f = first; f <= last; ++f)
-                    knob.values(f, std::span<double>(table.data() + comps * static_cast<std::size_t>(f - first), comps));
-            }
-        }
-        exec.uniforms = &uniforms;
-    }
+    uniforms = node.callUniforms(ctx);
+    exec.uniforms = &uniforms;
     exec.threads = render::detail::currentConcurrency();
     // Colour functions: one processor per site, and the working space's XYZ matrices.
     // Paths: each site's points at the frame, flattened and indexed once (expr::pathData caches).
@@ -1035,6 +1045,11 @@ void Expression::renderGather(const graph::RenderContext& ctx, std::span<const i
         const auto f = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
         if (f != a.frames.end()) view = &a.views[static_cast<std::size_t>(f - a.frames.begin())];
     }
+    copyPassThrough(view, pass, out, region, step);
+}
+
+void Expression::copyPassThrough(const image::TileView* view, const std::vector<std::string>& pass, image::ImageBuffer& out,
+                                 const core::Box2i& region, int step) {
     if (step > 1) {  // the samples (sample i at pixel i * step), 0 outside the view
         // The samples inside the view: [sx1, sx2) x [sy1, sy2).
         const core::Box2i vb = view ? view->bounds() : core::Box2i{};
@@ -1082,6 +1097,321 @@ void Expression::renderGather(const graph::RenderContext& ctx, std::span<const i
             }
         }
     }
+}
+
+// ---- one kernel for a fused chain --------------------------------------------------------------
+
+namespace {
+
+// How to build a merged program: a program, and the fused upstreams to merge into it in order
+// (inputs > 0 first, so the others keep their indices; input 0 last).
+struct FuseRecipe {
+    std::shared_ptr<const expr::Program> program;
+    struct Child {
+        int slot = 0;
+        std::shared_ptr<const FuseRecipe> recipe;
+        std::vector<std::pair<float, float>> clamps;  // per output of the child's merged program
+        int passInput = 0;
+        std::vector<std::string> extra;
+    };
+    std::vector<Child> children;
+};
+
+std::shared_ptr<const expr::Program> buildFused(const FuseRecipe& r) {
+    std::shared_ptr<const expr::Program> cur = r.program;
+    for (const FuseRecipe::Child& c : r.children) {
+        auto up = buildFused(*c.recipe);
+        if (!up) return nullptr;
+        cur = expr::fuse(*cur, c.slot, {up, c.clamps, c.passInput}, c.extra);
+        if (!cur) return nullptr;
+    }
+    return cur;
+}
+
+Expression::FusedKernels startMode() {
+    const char* e = std::getenv("TC_FUSE_KERNELS");
+    if (e && std::string_view(e) == "off") return Expression::FusedKernels::Off;
+    if (e && std::string_view(e) == "now") return Expression::FusedKernels::Now;
+    return Expression::FusedKernels::Background;
+}
+std::atomic<Expression::FusedKernels> fusedMode{startMode()};
+
+// Merged kernels by key (the programs' keys, the slots, clamps and extra outputs), compiled on a
+// thread of their own; at most kMaxEntries, the least recently used dropped.
+class FusedKernelCache {
+public:
+    static FusedKernelCache& get() {
+        static FusedKernelCache c;
+        return c;
+    }
+    // The kernel for `key`, or null while it compiles (or if it can't be built); `recipe` builds it.
+    std::shared_ptr<const expr::Program> find(const std::string& key, const std::function<std::shared_ptr<const FuseRecipe>()>& recipe,
+                                              bool jit, bool now) {
+        std::unique_lock lock(mutex_);
+        auto it = entries_.find(key);
+        if (it != entries_.end()) {
+            it->second.used = ++clock_;
+            return it->second.program;  // null while queued or when it failed
+        }
+        Entry& e = entries_[key];
+        e.used = ++clock_;
+        trim();
+        if (now) {
+            lock.unlock();
+            auto program = compile(*recipe(), key, jit);
+            lock.lock();
+            if (auto again = entries_.find(key); again != entries_.end()) again->second.program = program;
+            return program;
+        }
+        queue_.push_back({key, recipe(), jit});
+        if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+        cv_.notify_all();
+        return nullptr;
+    }
+    void wait() {
+        std::unique_lock lock(mutex_);
+        idle_.wait(lock, [&] { return queue_.empty() && !busy_; });
+    }
+    int compiles() const { return compiles_.load(); }
+    ~FusedKernelCache() {
+        {
+            std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        if (worker_.joinable()) worker_.join();
+    }
+
+private:
+    static constexpr std::size_t kMaxEntries = 256;
+    struct Entry {
+        std::shared_ptr<const expr::Program> program;
+        std::uint64_t used = 0;
+    };
+    struct Job {
+        std::string key;
+        std::shared_ptr<const FuseRecipe> recipe;
+        bool jit = false;
+    };
+    FusedKernelCache() {
+#if defined(TC_HAS_JIT)
+        (void)expr::jitStats();  // the JIT engine first, so it outlives this cache's worker
+#endif
+    }
+    std::shared_ptr<const expr::Program> compile(const FuseRecipe& recipe, const std::string& key, bool jit) {
+        try {
+            auto merged = buildFused(recipe);
+            if (!merged) return nullptr;
+            auto p = std::make_shared<expr::Program>(*merged);
+            expr::finishFused(*p, key, jit);
+            ++compiles_;
+            return p;
+        } catch (const std::exception&) {
+            return nullptr;  // never merged: the chain renders node by node
+        }
+    }
+    void run() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+            if (stop_) return;
+            Job job = std::move(queue_.front());
+            queue_.pop_front();
+            busy_ = true;
+            lock.unlock();
+            auto program = compile(*job.recipe, job.key, job.jit);
+            lock.lock();
+            busy_ = false;
+            if (auto it = entries_.find(job.key); it != entries_.end()) it->second.program = std::move(program);
+            if (queue_.empty()) idle_.notify_all();
+        }
+    }
+    void trim() {
+        while (entries_.size() > kMaxEntries) {
+            auto oldest = entries_.begin();
+            for (auto it = entries_.begin(); it != entries_.end(); ++it)
+                if (it->second.used < oldest->second.used) oldest = it;
+            entries_.erase(oldest);
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable cv_, idle_;
+    std::unordered_map<std::string, Entry> entries_;
+    std::deque<Job> queue_;
+    std::thread worker_;
+    std::uint64_t clock_ = 0;
+    bool busy_ = false, stop_ = false;
+    std::atomic<int> compiles_{0};
+};
+
+bool usesSize(const expr::ir::Function& f) {
+    for (const expr::ir::Inst& I : f.insts)
+        if (I.op == expr::ir::Op::Builtin && I.imm != int(expr::BuiltinVar::X) && I.imm != int(expr::BuiltinVar::Y) &&
+            I.imm != int(expr::BuiltinVar::Frame))
+            return true;
+    return false;
+}
+
+void appendClamp(std::string& key, float lo, float hi) {
+    key += std::isfinite(lo) ? std::to_string(lo) : std::string("-");
+    key += ',';
+    key += std::isfinite(hi) ? std::to_string(hi) : std::string("-");
+    key += ';';
+}
+
+}  // namespace
+
+void Expression::setFusedKernels(FusedKernels mode) { fusedMode = mode; }
+Expression::FusedKernels Expression::fusedKernels() { return fusedMode; }
+void Expression::waitForFusedKernels() { FusedKernelCache::get().wait(); }
+int Expression::fusedKernelCompiles() { return FusedKernelCache::get().compiles(); }
+
+// A node with its fused reads merged in: what to build (recipe, key), and what a call needs.
+struct Expression::FusePlan {
+    std::shared_ptr<FuseRecipe> recipe = std::make_shared<FuseRecipe>();
+    std::string key;
+    std::vector<std::string> outputs;               // of the merged program
+    std::vector<std::pair<float, float>> clamps;    // per output (extras: none, already applied)
+    std::vector<expr::InputFrames> inputs;          // per input of the merged program
+    std::vector<std::vector<int>> frames;           // storage for inputs[i].frames
+    int passInput = 0;                              // the input channels pass through from, or -1
+    expr::UniformValues uniforms;
+};
+
+bool Expression::describeFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, const image::ChannelSet& needed,
+                               FusePlan& plan) const {
+    if (!program_ || isScatter()) return false;
+    const int frame = kernelFrame(ctx);
+    plan.frames = framesFor(ctx);
+    const std::size_t n = plan.frames.size();
+    plan.inputs.resize(n);
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (next + plan.frames[i].size() > reads.views.size()) return false;
+        plan.inputs[i].views = std::span<const image::TileView>(reads.views).subspan(next, plan.frames[i].size());
+        plan.inputs[i].frames = plan.frames[i];
+        next += plan.frames[i].size();
+    }
+    if (next != reads.views.size()) return false;
+    plan.inputs.resize(std::min(n, std::size_t(programInputs())));
+    plan.uniforms = callUniforms(ctx);
+    plan.recipe->program = program_;
+    plan.key = program_->key;
+    plan.key += "|clamps ";
+    plan.outputs = program_->function.outputs;
+    for (const std::string& c : plan.outputs) {
+        plan.clamps.push_back(clampRange(c));
+        appendClamp(plan.key, plan.clamps.back().first, plan.clamps.back().second);
+    }
+    plan.passInput = firstInput() && programInputs() > 0 ? 0 : -1;
+
+    // The fused inputs: one read each, at this frame, read (if at all) only at the pixel.
+    std::vector<std::pair<int, std::size_t>> fused;  // (input, read index)
+    next = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t k = 0; k < plan.frames[i].size(); ++k)
+            if (reads.nodes[next + k]) {
+                if (plan.frames[i].size() != 1 || plan.frames[i][0] != frame || i >= plan.inputs.size()) return false;
+                const expr::InputAccess& a = program_->access[i];
+                if (a.read && (!a.roiBounded || a.dxMin || a.dxMax || a.dyMin || a.dyMax || !a.framesBounded ||
+                               a.frameOffsets != std::vector<int>{0}))
+                    return false;
+                fused.emplace_back(static_cast<int>(i), next + k);
+            }
+        next += plan.frames[i].size();
+    }
+    if (fused.empty()) return true;
+    std::stable_sort(fused.begin(), fused.end(), [](const auto& a, const auto& b) { return (a.first == 0) < (b.first == 0); });
+    const core::Box2i rod = getRegionOfDefinition(ctx), format = getFormat(ctx);
+    for (const auto& [input, k] : fused) {
+        const auto* child = dynamic_cast<const Expression*>(reads.nodes[k]);
+        if (!child) return false;
+        const graph::RenderContext& cctx = reads.ctxs[k];
+        if (kernelFrame(cctx) != frame) return false;
+        // What this node takes from it: what its reads name, and (input 0) what it passes through.
+        image::ChannelSet want;
+        for (const expr::ir::SampleRef& s : program_->function.samples)
+            if (s.input == input)
+                for (const std::string& c : s.channels) want.insert(c);
+        const auto& written = program_->function.outputs;
+        if (input == 0)
+            for (const std::string& c : needed)
+                if (std::find(written.begin(), written.end(), c) == written.end()) want.insert(c);
+        FusePlan sub;
+        if (!child->describeFused(cctx, reads.inputs[k], want, sub)) return false;
+        // Its width / height / format must be this node's (they aren't passed apart).
+        if (usesSize(child->program_->function) && (child->getRegionOfDefinition(cctx) != rod || child->getFormat(cctx) != format)) return false;
+        FuseRecipe::Child c;
+        c.slot = input;
+        c.recipe = sub.recipe;
+        c.clamps = sub.clamps;
+        c.passInput = sub.passInput;
+        if (input == 0)
+            for (const std::string& ch : needed)
+                if (std::find(written.begin(), written.end(), ch) == written.end() &&
+                    std::find(sub.outputs.begin(), sub.outputs.end(), ch) != sub.outputs.end())
+                    c.extra.push_back(ch);
+        plan.key += "|fuse " + std::to_string(input) + " pass " + std::to_string(sub.passInput) + " extra ";
+        for (const std::string& ch : c.extra) plan.key += ch + ",";
+        plan.key += " {" + sub.key + "}";
+        for (auto& u : sub.uniforms) plan.uniforms.push_back(std::move(u));
+        if (input == 0) {
+            sub.inputs.insert(sub.inputs.end(), plan.inputs.begin() + 1, plan.inputs.end());
+            plan.inputs = std::move(sub.inputs);
+            plan.passInput = sub.passInput;
+            for (const std::string& ch : c.extra) {
+                plan.outputs.push_back(ch);
+                plan.clamps.emplace_back(-kInf, kInf);
+            }
+        } else {
+            plan.inputs.insert(plan.inputs.end(), sub.inputs.begin(), sub.inputs.end());
+        }
+        // The frame lists the spans point to: keep them alive with the plan.
+        for (auto& f : sub.frames) plan.frames.push_back(std::move(f));
+        plan.recipe->children.push_back(std::move(c));
+    }
+    return true;
+}
+
+bool Expression::renderFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, image::ImageBuffer& out,
+                             const core::Box2i& region, int step) const {
+    const FusedKernels mode = fusedMode;
+    if (mode == FusedKernels::Off || !program_ || isScatter() || program_->function.outputs.empty() ||
+        !out.channels().contains(program_->function.outputs.front()))
+        return false;
+    FusePlan plan;
+    if (!describeFused(ctx, reads, out.channels(), plan) || plan.recipe->children.empty()) return false;
+    const bool jit = program_->jit != nullptr;
+    const auto recipe = plan.recipe;
+    const auto merged = FusedKernelCache::get().find(plan.key + (jit ? "|jit" : "|interp"), [&] { return recipe; }, jit,
+                                                     mode == FusedKernels::Now);
+    if (!merged) return false;
+
+    CallSetup call(*this, ctx, reads.views);
+    call.exec.inputs = plan.inputs;
+    call.exec.uniforms = &plan.uniforms;
+    const core::Box2i pixels{region.x1 * step, region.y1 * step, (region.x2 - 1) * step + 1, (region.y2 - 1) * step + 1};
+    expr::execute(*merged, call.exec, pixels, out, backend_, step);
+    for (const std::string& name : program_->function.outputs) {
+        const auto [lo, hi] = clampRange(name);
+        if (lo == -kInf && hi == kInf) continue;
+        const int oc = out.channels().indexOf(name);
+        if (oc < 0) continue;
+        for (int y = region.y1; y < region.y2; ++y) clampRow(out.row(oc, y) + (region.x1 - out.bounds().x1), region.width(), lo, hi);
+    }
+    // The channels nothing in the chain writes: from the input they pass through from.
+    std::vector<std::string> pass;
+    for (const std::string& c : passThroughChannels(ctx))
+        if (std::find(plan.outputs.begin(), plan.outputs.end(), c) == plan.outputs.end()) pass.push_back(c);
+    if (pass.empty()) return true;
+    const image::TileView* view = nullptr;
+    if (plan.passInput >= 0 && static_cast<std::size_t>(plan.passInput) < plan.inputs.size()) {
+        const expr::InputFrames& a = plan.inputs[static_cast<std::size_t>(plan.passInput)];
+        const auto f = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
+        if (f != a.frames.end()) view = &a.views[static_cast<std::size_t>(f - a.frames.begin())];
+    }
+    copyPassThrough(view, pass, out, region, step);
+    return true;
 }
 
 void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,

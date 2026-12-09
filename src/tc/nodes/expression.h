@@ -216,8 +216,33 @@ public:
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;
     void renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                          image::ImageBuffer& out, const core::Box2i& region) const override;
+    // One kernel for a fused chain (2026-12-09): the fused Expressions this gather reads at its own
+    // pixels (and theirs, recursively) merged into its kernel (expr::fuse), compiled once per chain
+    // of scripts (knob values are uniforms) and cached for the process. False while the merged kernel
+    // compiles (in the background, FusedKernels::Background) or when the chain can't be merged.
+    bool renderFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, image::ImageBuffer& out,
+                     const core::Box2i& region, int step) const override;
+    // How merged chain kernels compile: Background (default: renders go node by node until the
+    // kernel is ready), Now (the first render compiles it: tests), Off (never merged: A/B). The
+    // environment's TC_FUSE_KERNELS=off|now sets the start value.
+    enum class FusedKernels { Off, Background, Now };
+    static void setFusedKernels(FusedKernels mode);
+    static FusedKernels fusedKernels();
+    // Blocks until background compiles of merged kernels are done (tests, benchmarks).
+    static void waitForFusedKernels();
+    // Merged kernels compiled so far in this process (tests).
+    static int fusedKernelCompiles();
 
 private:
+    struct FusePlan;
+    // Describes this node with the fused reads merged in (renderFused), wanting `needed` from it.
+    bool describeFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, const image::ChannelSet& needed,
+                       FusePlan& plan) const;
+    // The uniform values of a kernel call at ctx: the host's, the knobs', param@(f) tables.
+    expr::UniformValues callUniforms(const graph::RenderContext& ctx) const;
+    // Writes the pass-through channels `pass` of `region` from `view` (null: 0), as renderGather does.
+    static void copyPassThrough(const image::TileView* view, const std::vector<std::string>& pass, image::ImageBuffer& out,
+                                const core::Box2i& region, int step);
     // The inputs and context of one kernel call, from the views the evaluator passed.
     struct CallSetup {
         CallSetup(const Expression& node, const graph::RenderContext& ctx, std::span<const image::TileView> views);

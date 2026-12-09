@@ -136,7 +136,6 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
 
 }  // namespace
 
-#if defined(TC_HAS_JIT)
 namespace {
 
 // Exact identity of a compiled kernel: the IR is a pure function of the source and the host
@@ -153,7 +152,6 @@ std::string kernelKey(std::string_view source, const HostInterface& host) {
 }
 
 }  // namespace
-#endif
 
 // The most local array memory a kernel may use per pixel (see compile()).
 constexpr std::size_t kMaxLocalArrayBytes = 256 * 1024;
@@ -321,6 +319,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
             else p->frameRadius[i].param = fr->name;
         }
     p->interp = prepareInterpreter(p->function, full);
+    p->key = kernelKey(source, host);
     for (const ir::Inst& I : p->function.insts)
     {
         if (I.op == ir::Op::Splat && (I.imm & ir::kSplatDepth)) p->splatUsesDepth = true;
@@ -330,7 +329,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
 #if defined(TC_HAS_JIT)
     if (options.jit) {
         try {
-            p->jit = jitCompile(p->function, kernelKey(source, host));
+            p->jit = jitCompile(p->function, p->key);
         } catch (const std::exception& e) {
             r.diagnostics.warning({1, 1}, std::string("couldn't compile to machine code, so this runs interpreted (slower): ") + e.what());
         }
