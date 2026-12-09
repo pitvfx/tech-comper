@@ -188,20 +188,47 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
         const std::size_t in = static_cast<std::size_t>(samples[s].input);
         if (in >= numInputs) continue;
         for (const image::TileView& v : ctx.inputs[in].views)
-            for (const std::string& ch : samples[s].channels) {
-                const int c = v.channelIndex(ch);
-                channels_.push_back(c);
-                rowTables_.push_back(v.channels().empty() || v.bounds().empty() ? nullptr : v.rowTable(c >= 0 ? c : 0));
-            }
+            for (const std::string& ch : samples[s].channels) channels_.push_back(v.channelIndex(ch));
     }
     a.channelBase = channelBase_.data();
     a.channels = channels_.data();
-    a.rowTables = rowTables_.data();
     a.zeroPlane = kZeroPlane;
     a.sampleFilteredF = static_cast<decltype(a.sampleFilteredF)>(&sampleFiltered);
     a.sampleFilteredD = static_cast<decltype(a.sampleFilteredD)>(&sampleFiltered);
     allowSplit_ = out && !splat && step == 1;
     buildWindows(samples, ctx, box);
+
+    // Row tables (2026-12-09: after the windows): only for sites that may read through the views.
+    // An exact read with a window never does (the backends choose by its stride, per call), so its
+    // tables stay null; a fused strip's view is new every strip, and building its tables for reads
+    // that take the window cost ~0.5 us per call. Filtered reads fall back per pixel (NaN
+    // positions) and a split call's edges read through the views: those keep theirs.
+    // The JIT reads a site's tables at the first site with the same input and channels (its
+    // canonical site), so a group's tables are built when any of its sites may need them.
+    rowTables_.assign(channels_.size(), nullptr);
+    auto viewReads = [&](std::size_t s) {
+        const bool windowed = s < windowStride_.size() && windowStride_[s] != 0;
+        return !windowed || samples[s].filter != Filter::None || !edges_.empty();
+    };
+    for (std::size_t s = 0; s < samples.size(); ++s) {
+        const std::size_t in = static_cast<std::size_t>(samples[s].input);
+        if (in >= numInputs) continue;
+        bool canonical = true, needed = false;
+        for (std::size_t o = 0; o < samples.size(); ++o) {
+            if (samples[o].input != samples[s].input || samples[o].channels != samples[s].channels) continue;
+            if (o < s) canonical = false;
+            needed = needed || viewReads(o);
+        }
+        if (!canonical && !viewReads(s)) continue;  // its tables are only read at the canonical site
+        if (!needed) continue;
+        std::size_t i = static_cast<std::size_t>(channelBase_[s]);
+        for (const image::TileView& v : ctx.inputs[in].views)
+            for (std::size_t k = 0; k < samples[s].channels.size(); ++k, ++i) {
+                const int c = channels_[i];
+                rowTables_[i] = v.channels().empty() || v.bounds().empty() ? nullptr : v.rowTable(c >= 0 ? c : 0);
+            }
+    }
+    a.rowTables = rowTables_.data();
 }
 
 namespace {
