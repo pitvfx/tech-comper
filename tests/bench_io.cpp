@@ -69,12 +69,12 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> kAovLayers =
     {"motion", {"u", "v"}},
 };
 
-void writeAovs(const std::string& path, int w, int h, bool multiPart) {
+void writeAovs(const std::string& path, int w, int h, bool multiPart, const char* compression = "zip") {
     std::vector<OIIO::ImageSpec> specs;
     auto spec = [&](const std::vector<std::string>& names, const std::string& part) {
         OIIO::ImageSpec s(w, h, int(names.size()), OIIO::TypeDesc::HALF);
         s.channelnames = names;
-        s.attribute("compression", "zip");
+        s.attribute("compression", compression);
         if (!part.empty()) s.attribute("oiio:subimagename", part);
         return s;
     };
@@ -159,5 +159,58 @@ TEST_CASE("Read 4K EXR with 24 AOV channels, cold", "[!benchmark][io]") {
         cache.clear();
         return ev.view(&b, ctx, row, rgba).tileCount();
     };
+    fs::remove_all(dir);
+}
+
+// PIZ files (lossless wavelet + Huffman; common for grain plates and older pipelines), read by our
+// decoder and by OpenImageIO (Read::setFastExr(false)): a 1080p 5-channel float plate and the 4K
+// 24 half AOVs in one part.
+TEST_CASE("Read PIZ EXR, cold", "[!benchmark][io]") {
+    const fs::path dir = fs::temp_directory_path() / ("tc_bench_piz_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const Box2i hd{0, 0, 1920, 1080};
+    tc::image::ImageBuffer img(hd, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"});
+    for (int c = 0; c < 5; ++c)
+        for (int y = 0; y < 1080; ++y)
+            for (int x = 0; x < 1920; ++x) img.at(c, x, y) = std::sin(float(x * (c + 1)) * 0.01f) * 0.5f + float(y) / 1080.0f;
+    const std::string plate = (dir / "plate.exr").string(), aovs = (dir / "aovs.exr").string();
+    tc::io::WriteOptions opt;
+    opt.format = hd;
+    opt.compression = "piz";
+    REQUIRE(tc::io::writeImage(plate, img, opt).empty());
+    const int W = 3840, H = 2160;
+    writeAovs(aovs, W, H, false, "piz");
+
+    tc::graph::Graph g;
+    auto& a = g.create<tc::io::Read>(plate);
+    auto& b = g.create<tc::io::Read>(aovs);
+    REQUIRE(a.header(1.0)->parts[0].exr);
+    REQUIRE(b.header(1.0)->parts[0].exr);
+    tc::render::TileCache cache(8ull << 30);
+    tc::render::Evaluator ev(cache), one(cache, {1});
+    const tc::graph::RenderContext ctx{1.0};
+    const tc::image::ChannelSet rgba = tc::image::rgbaChannels();
+    const bool was = tc::io::Read::fastExr();
+    for (const bool fast : {true, false}) {
+        tc::io::Read::setFastExr(fast);
+        const std::string who = fast ? "ours: " : "OIIO: ";
+        BENCHMARK(who + "1080p 5 float channels") {
+            cache.clear();
+            return ev.view(&a, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "1080p 5 float channels, 1 thread") {
+            cache.clear();
+            return one.view(&a, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "4K 24 half AOVs: all") {
+            cache.clear();
+            return ev.view(&b, ctx, Box2i{0, 0, W, H}).tileCount();
+        };
+        BENCHMARK(who + "4K 24 half AOVs: rgba") {
+            cache.clear();
+            return ev.view(&b, ctx, Box2i{0, 0, W, H}, rgba).tileCount();
+        };
+    }
+    tc::io::Read::setFastExr(was);
     fs::remove_all(dir);
 }

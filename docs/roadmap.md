@@ -277,8 +277,12 @@ The sections below hold everything open, in no fixed order.
   Done 2026-12-09: our own EXR decoder for scanline parts (NONE, RLE, ZIPS, ZIP; half and float),
   straight into the tiles, OIIO for the rest: cold 1080p 5 float channels 77 -> 45 ms, 4K 24 AOVs
   all 732 -> 402, rgba of a part per layer 94 -> 55 (12 threads). Inflate through libdeflate
-  (done 2026-12-09): one thread 171 -> 127 ms, 4K one part rgba 236 -> 180, one row 36 -> 25.5. Next
-  there: PIZ and DWAA (common for CG renders), the predictor and reorder pass.
+  (done 2026-12-09): one thread 171 -> 127 ms, 4K one part rgba 236 -> 180, one row 36 -> 25.5. PIZ (done
+  2026-12-09, only the channels asked for decoded): 1080p 74 -> 51 ms, 4K 24 AOVs in one part all
+  663 -> 434, rgba 266 -> 86. Measured 2026-12-09, not built: a faster predictor pass without SIMD
+  (8 bytes at a time, several chains, word stores: at best ~10% of that pass, under 2% of a read;
+  SIMD would need the SIMD layer). Next there: DWAA (a 1080p half plate: 54 ms through OIIO vs 37
+  for ZIP, lossy, DCT).
   Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 

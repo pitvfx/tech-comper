@@ -130,7 +130,6 @@ void unpredictReorder(unsigned char* tmp, std::size_t n, unsigned char* out) {
     if (i < n) out[i] = *t1;
 }
 
-// OpenEXR's RLE: a negative count -n is n literal bytes, a count n >= 0 is n + 1 copies of the next.
 // TC_INFLATE=zlib inflates through zlib (A/B).
 bool useLibdeflate() {
     static const bool on = [] {
@@ -140,6 +139,7 @@ bool useLibdeflate() {
     return on;
 }
 
+// OpenEXR's RLE: a negative count -n is n literal bytes, a count n >= 0 is n + 1 copies of the next.
 bool rleDecode(const unsigned char* in, std::size_t inLen, unsigned char* out, std::size_t outLen) {
     std::size_t o = 0;
     for (std::size_t i = 0; i < inLen;) {
@@ -186,6 +186,382 @@ std::array<float, 65536> makeHalfTable() {
     return t;
 }
 
+
+// ---- PIZ (OpenEXR's format: a value table, Huffman coding, a Haar-like wavelet; lossless) ----
+// The data of a chunk is 16-bit words: each channel's lines one after another (a float sample is
+// two words, its little-endian halves, transformed as two interleaved planes). Decoding: the
+// Huffman codes give the transformed words, the wavelet is undone per channel and word plane, a
+// table maps the words back to the values that occur (the encoder had numbered them densely), and
+// the words are rearranged into scanlines.
+
+constexpr int kHufEncSize = (1 << 16) + 1;  // symbols, the last one the run-length code at most
+constexpr int kHufDecBits = 14;
+constexpr int kHufDecSize = 1 << kHufDecBits;
+constexpr int kHufFastBits = 12;
+constexpr int kHufFastSize = 1 << kHufFastBits;
+constexpr int kShortZeroRun = 59, kLongZeroRun = 63, kShortestLongRun = 2 + kLongZeroRun - kShortZeroRun;
+
+struct BitReader {  // MSB first, as OpenEXR's getBits / getChar; bytes past the end read as 0
+    const unsigned char* p;
+    const unsigned char* end;
+    std::uint64_t c = 0;
+    int lc = 0;
+    void getChar() {
+        c = (c << 8) | (p < end ? *p : 0u);
+        ++p;
+        lc += 8;
+    }
+    std::uint64_t bits(int n) {
+        while (lc < n) getChar();
+        lc -= n;
+        return (c >> lc) & ((std::uint64_t(1) << n) - 1);
+    }
+};
+
+// The code table: per symbol (length | code << 6), canonical as OpenEXR's hufCanonicalCodeTable.
+bool hufUnpackEncTable(const unsigned char*& ptr, std::size_t ni, int im, int iM, std::uint64_t* hcode) {
+    const unsigned char* start = ptr;
+    BitReader r{ptr, ptr + ni};
+    for (int i = im; i <= iM; ++i) hcode[i] = 0;
+    for (; im <= iM; ++im) {
+        if (std::size_t(r.p - start) >= ni) return false;
+        const std::uint64_t l = hcode[im] = r.bits(6);
+        if (l == std::uint64_t(kLongZeroRun)) {
+            if (std::size_t(r.p - start) > ni) return false;
+            int run = int(r.bits(8)) + kShortestLongRun;
+            if (im + run > iM + 1) return false;
+            while (run--) hcode[im++] = 0;
+            --im;
+        } else if (l >= std::uint64_t(kShortZeroRun)) {
+            int run = int(l) - kShortZeroRun + 2;
+            if (im + run > iM + 1) return false;
+            while (run--) hcode[im++] = 0;
+            --im;
+        }
+    }
+    ptr = r.p;
+    return true;
+}
+
+void hufCanonicalCodeTable(std::uint64_t* hcode, int im, int iM) {
+    std::uint64_t n[59] = {};
+    for (int i = im; i <= iM; ++i) n[hcode[i]] += 1;  // lengths are < 59 here
+    std::uint64_t c = 0;
+    for (int i = 58; i > 0; --i) {
+        const std::uint64_t nc = (c + n[i]) >> 1;
+        n[i] = c;
+        c = nc;
+    }
+    for (int i = im; i <= iM; ++i) {
+        const int l = int(hcode[i]);
+        if (l > 0) hcode[i] = std::uint64_t(l) | (n[l]++ << 6);
+    }
+}
+
+struct HufDec {
+    std::uint32_t lit = 0;  // short code: the symbol; long codes: how many start with these 14 bits
+    std::uint8_t len = 0;   // short code length, 0 for none / long codes
+};
+
+struct HufTables {
+    std::vector<std::uint64_t> hcode = std::vector<std::uint64_t>(kHufEncSize);
+    std::vector<HufDec> dec = std::vector<HufDec>(kHufDecSize);
+    // Long codes by length: canonical codes of one length are consecutive, in symbol order.
+    struct LongLength {
+        int length;
+        std::uint64_t first, count;  // codes first .. first + count - 1
+        std::uint32_t at;            // their symbols start at longSyms[at]
+    };
+    std::vector<LongLength> longLengths;  // shortest first
+    std::vector<std::uint32_t> longSyms;
+    // Codes of up to kHufFastBits bits by their first kHufFastBits bits: symbol | length << 24
+    // (16 KB: stays in L1, where the 14-bit table didn't); 0: look in dec.
+    std::vector<std::uint32_t> fast = std::vector<std::uint32_t>(kHufFastSize);
+};
+
+bool hufBuildDecTable(HufTables& t, int im, int iM) {
+    std::fill(t.dec.begin(), t.dec.end(), HufDec{});
+    // Long codes (> 14 bits) are counted per 14-bit prefix (a prefix without any is an invalid code).
+    for (int i = im; i <= iM; ++i) {
+        const std::uint64_t c = t.hcode[i] >> 6;
+        const int l = int(t.hcode[i] & 63);
+        if (c >> l) return false;
+        if (l > kHufDecBits) {
+            HufDec& d = t.dec[std::size_t(c >> (l - kHufDecBits))];
+            if (d.len) return false;
+            ++d.lit;
+        } else if (l) {
+            HufDec* d = &t.dec[std::size_t(c << (kHufDecBits - l))];
+            for (std::uint64_t k = std::uint64_t(1) << (kHufDecBits - l); k > 0; --k, ++d) {
+                if (d->len || d->lit) return false;
+                d->len = std::uint8_t(l);
+                d->lit = std::uint32_t(i);
+            }
+        }
+    }
+    t.longLengths.clear();
+    std::uint32_t count[59] = {}, at[59];
+    for (int i = im; i <= iM; ++i) ++count[t.hcode[i] & 63];
+    std::uint32_t total = 0;
+    for (int l = kHufDecBits + 1; l <= 58; ++l) {
+        at[l] = total;
+        if (count[l]) t.longLengths.push_back({l, 0, 0, total});
+        total += count[l];
+    }
+    t.longSyms.resize(total);
+    for (int i = im; i <= iM; ++i) {  // symbol order = code order within a length
+        const int l = int(t.hcode[i] & 63);
+        if (l > kHufDecBits) t.longSyms[at[l]++] = std::uint32_t(i);
+    }
+    for (HufTables::LongLength& ll : t.longLengths) {
+        ll.count = count[ll.length];
+        ll.first = t.hcode[t.longSyms[ll.at]] >> 6;
+        for (std::uint64_t k = 0; k < ll.count; ++k)  // not canonical: refuse
+            if ((t.hcode[t.longSyms[ll.at + k]] >> 6) != ll.first + k) return false;
+    }
+    for (int i = 0; i < kHufFastSize; ++i) {
+        const HufDec& d = t.dec[std::size_t(i) << (kHufDecBits - kHufFastBits)];
+        t.fast[std::size_t(i)] = d.len && d.len <= kHufFastBits ? d.lit | std::uint32_t(d.len) << 24 : 0;
+    }
+    return true;
+}
+
+// The same decoding as OpenEXR's hufDecode (its codes, run-length rule and end) through a 64-bit
+// bit buffer, MSB first, filled 8 bytes at a time (bytes past the data read as 0).
+// Stops once `want` (<= no) words are out (true then; a run may write past them).
+bool hufDecodeFast(const HufTables& t, const unsigned char* in, const unsigned char* inEnd, std::int64_t nBits, int rlc,
+                   std::uint16_t* out, std::size_t no, std::size_t want) {
+    std::uint16_t* const ob = out;
+    std::uint16_t* const oe = out + no;
+    const unsigned char* p = in;
+    std::uint64_t buf = 0;  // the next bits, left-aligned
+    int nb = 0;             // valid bits in buf
+    std::int64_t used = 0;  // bits consumed
+    auto refill = [&] {
+        if (inEnd - p >= 8) {
+            std::uint64_t v;
+            std::memcpy(&v, p, 8);
+            v = __builtin_bswap64(v);
+            buf |= v >> nb;
+            p += (63 - nb) >> 3;
+            nb |= 56;
+        } else {
+            while (nb <= 56) {
+                buf |= std::uint64_t(p < inEnd ? *p : 0u) << (56 - nb);
+                ++p;
+                nb += 8;
+            }
+        }
+    };
+    const std::uint32_t* fast = t.fast.data();
+    std::uint16_t* const stop = out + want;
+    while (used < nBits && out < stop) {
+        if (nb < 32) refill();
+        const std::uint32_t e = fast[buf >> (64 - kHufFastBits)];
+        std::uint32_t sym;
+        if (e) {
+            const int len = int(e >> 24);
+            buf <<= len;
+            nb -= len;
+            used += len;
+            sym = e & 0xffffff;
+        } else if (const HufDec& d = t.dec[std::size_t(buf >> (64 - kHufDecBits))]; d.len) {  // 13-14 bits
+            buf <<= d.len;
+            nb -= d.len;
+            used += d.len;
+            sym = d.lit;
+        } else {  // a long code (> 14 bits), or none
+            if (!d.lit) return false;
+            if (nb < 56) refill();
+            bool found = false;
+            for (const HufTables::LongLength& ll : t.longLengths) {
+                if (ll.length > nb) break;
+                const std::uint64_t v = (buf >> (64 - ll.length)) - ll.first;
+                if (v < ll.count) {
+                    sym = t.longSyms[ll.at + v];
+                    buf <<= ll.length;
+                    nb -= ll.length;
+                    used += ll.length;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return false;
+        }
+        if (int(sym) == rlc) {
+            if (nb < 8) refill();
+            unsigned cs = unsigned(buf >> 56);
+            buf <<= 8;
+            nb -= 8;
+            used += 8;
+            if (out + cs > oe || out - 1 < ob) return false;
+            const std::uint16_t v = out[-1];
+            while (cs-- > 0) *out++ = v;
+        } else {
+            if (out >= oe) return false;
+            *out++ = std::uint16_t(sym);
+        }
+    }
+    return want < no ? out >= stop : out == oe;
+}
+
+std::uint32_t le32u(const unsigned char* p) {
+    return std::uint32_t(p[0]) | std::uint32_t(p[1]) << 8 | std::uint32_t(p[2]) << 16 | std::uint32_t(p[3]) << 24;
+}
+
+// The first `want` of nRaw words (OpenEXR's hufUncompress when want == nRaw).
+bool hufUncompress(const unsigned char* in, std::size_t n, std::uint16_t* raw, std::size_t nRaw, std::size_t want) {
+    if (n == 0) return nRaw == 0;
+    if (n < 20) return false;
+    const std::uint32_t im = le32u(in), iM = le32u(in + 4), nBits = le32u(in + 12);
+    if (im >= std::uint32_t(kHufEncSize) || iM >= std::uint32_t(kHufEncSize)) return false;
+    thread_local HufTables t;
+    const unsigned char* ptr = in + 20;
+    if (!hufUnpackEncTable(ptr, n - 20, int(im), int(iM), t.hcode.data())) return false;
+    if (ptr > in + n || std::uint64_t(nBits) > 8 * std::uint64_t(in + n - ptr)) return false;
+    hufCanonicalCodeTable(t.hcode.data(), int(im), int(iM));
+    if (!hufBuildDecTable(t, int(im), int(iM))) return false;
+    return hufDecodeFast(t, ptr, in + n, std::int64_t(nBits), int(iM), raw, nRaw, want);
+}
+
+inline void wdec14(std::uint16_t l, std::uint16_t h, std::uint16_t& a, std::uint16_t& b) {
+    const short ls = short(l), hs = short(h);
+    const int hi = hs;
+    const int ai = ls + (hi & 1) + (hi >> 1);
+    const short as = short(ai), bs = short(ai - hi);
+    a = std::uint16_t(as);
+    b = std::uint16_t(bs);
+}
+
+inline void wdec16(std::uint16_t l, std::uint16_t h, std::uint16_t& a, std::uint16_t& b) {
+    const int m = l, d = h;
+    const int bb = (m - (d >> 1)) & 0xffff;
+    const int aa = (d + bb - 0x8000) & 0xffff;
+    b = std::uint16_t(bb);
+    a = std::uint16_t(aa);
+}
+
+template <bool W14>
+void wav2DecodeT(std::uint16_t* in, int nx, int ox, int ny, int oy) {
+    auto dec = [](std::uint16_t l, std::uint16_t h, std::uint16_t& a, std::uint16_t& b) {
+        if constexpr (W14) wdec14(l, h, a, b);
+        else wdec16(l, h, a, b);
+    };
+    const int n = nx > ny ? ny : nx;
+    int p = 1;
+    while (p <= n) p <<= 1;
+    p >>= 1;
+    int p2 = p;
+    p >>= 1;
+    while (p >= 1) {
+        std::uint16_t* py = in;
+        std::uint16_t* const ey = in + std::ptrdiff_t(oy) * (ny - p2);
+        const std::ptrdiff_t oy1 = std::ptrdiff_t(oy) * p, oy2 = std::ptrdiff_t(oy) * p2;
+        const std::ptrdiff_t ox1 = std::ptrdiff_t(ox) * p, ox2 = std::ptrdiff_t(ox) * p2;
+        std::uint16_t i00, i01, i10, i11;
+        for (; py <= ey; py += oy2) {
+            std::uint16_t* px = py;
+            std::uint16_t* const ex = py + std::ptrdiff_t(ox) * (nx - p2);
+            for (; px <= ex; px += ox2) {
+                std::uint16_t* p01 = px + ox1;
+                std::uint16_t* p10 = px + oy1;
+                std::uint16_t* p11 = p10 + ox1;
+                dec(*px, *p10, i00, i10);
+                dec(*p01, *p11, i01, i11);
+                dec(i00, i01, *px, *p01);
+                dec(i10, i11, *p10, *p11);
+            }
+            if (nx & p) {  // the odd column
+                std::uint16_t* p10 = px + oy1;
+                dec(*px, *p10, i00, *p10);
+                *px = i00;
+            }
+        }
+        if (ny & p) {  // the odd line
+            std::uint16_t* px = py;
+            std::uint16_t* const ex = py + std::ptrdiff_t(ox) * (nx - p2);
+            for (; px <= ex; px += ox2) {
+                std::uint16_t* p01 = px + ox1;
+                dec(*px, *p01, i00, *p01);
+                *px = i00;
+            }
+        }
+        p2 = p;
+        p >>= 1;
+    }
+}
+
+void wav2Decode(std::uint16_t* in, int nx, int ox, int ny, int oy, std::uint16_t mx) {
+    if (mx < (1 << 14)) wav2DecodeT<true>(in, nx, ox, ny, oy);
+    else wav2DecodeT<false>(in, nx, ox, ny, oy);
+}
+
+// A PIZ chunk of `lines` scanlines into out (lines * lineBytes bytes, scanline layout). With
+// `needed` (one flag per channel), only those channels are decoded and written: the Huffman decode
+// stops after the last one (channels are coded one after another) and the others' bytes in out
+// are left as they were.
+const char* pizDecode(const unsigned char* in, std::size_t inLen, unsigned char* out, const Layout& layout, int lines,
+                      const std::vector<char>* needed) {
+    const std::size_t nCh = layout.channels.size();
+    auto want = [&](std::size_t c) { return !needed || (*needed)[c]; };
+    const std::size_t nx = std::size_t(layout.width());
+    // Each channel's words in the transformed data: [start, start + nx * lines * size).
+    thread_local std::vector<std::size_t> starts;
+    starts.assign(nCh + 1, 0);
+    std::size_t decodeWords = 0;
+    for (std::size_t c = 0; c < nCh; ++c) {
+        starts[c + 1] = starts[c] + nx * std::size_t(lines) * (layout.channels[c].half ? 1 : 2);
+        if (want(c)) decodeWords = starts[c + 1];
+    }
+    const std::size_t words = starts[nCh];
+    thread_local std::vector<std::uint16_t> tmp;
+    tmp.resize(words);
+    if (inLen < 4) return "a damaged PIZ chunk";
+    const unsigned minNonZero = unsigned(in[0]) | unsigned(in[1]) << 8, maxNonZero = unsigned(in[2]) | unsigned(in[3]) << 8;
+    std::size_t pos = 4;
+    constexpr unsigned kBitmapSize = 65536 / 8;
+    if (maxNonZero >= kBitmapSize) return "a damaged PIZ chunk";
+    unsigned char bitmap[kBitmapSize] = {};
+    if (minNonZero <= maxNonZero) {
+        const std::size_t len = maxNonZero - minNonZero + 1;
+        if (pos + len > inLen) return "a damaged PIZ chunk";
+        std::memcpy(bitmap + minNonZero, in + pos, len);
+        pos += len;
+    }
+    // The values that occur, in order: word k of the transformed data stands for lut[k].
+    thread_local std::vector<std::uint16_t> lut(65536);
+    int k = 0;
+    for (int i = 0; i < 65536; ++i)
+        if (i == 0 || (bitmap[i >> 3] & (1 << (i & 7)))) lut[std::size_t(k++)] = std::uint16_t(i);
+    const std::uint16_t maxValue = std::uint16_t(k - 1);
+    for (int i = k; i < 65536; ++i) lut[std::size_t(i)] = 0;
+    if (pos + 4 > inLen) return "a damaged PIZ chunk";
+    const std::int32_t length = std::int32_t(le32u(in + pos));
+    pos += 4;
+    if (length < 0 || pos + std::size_t(length) > inLen) return "a damaged PIZ chunk";
+    if (!hufUncompress(in + pos, std::size_t(length), tmp.data(), words, decodeWords)) return "a damaged PIZ chunk";
+    for (std::size_t c = 0; c < nCh; ++c) {
+        if (!want(c)) continue;
+        const int size = layout.channels[c].half ? 1 : 2;
+        for (int j = 0; j < size; ++j)
+            wav2Decode(tmp.data() + starts[c] + std::size_t(j), int(nx), size, lines, int(nx) * size, maxValue);
+    }
+    // Channel planes -> scanlines, through the table.
+    const std::uint16_t* lt = lut.data();
+    for (std::size_t c = 0; c < nCh; ++c) {
+        if (!want(c)) continue;
+        const std::size_t n = nx * (layout.channels[c].half ? 1 : 2);
+        const std::uint16_t* src = tmp.data() + starts[c];
+        for (int y = 0; y < lines; ++y, src += n) {
+            unsigned char* dst = out + std::size_t(y) * layout.lineBytes + layout.channels[c].offset;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint16_t v = lt[src[i]];
+                std::memcpy(dst + 2 * i, &v, 2);
+            }
+        }
+    }
+    return nullptr;
+}
 }  // namespace
 
 int Layout::channelIndex(const std::string& name) const {
@@ -237,7 +613,7 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path) 
         }
         std::vector<std::uint64_t> offsets(static_cast<std::size_t>(chunks));
         if (!r.bytes(offsets.data(), offsets.size() * 8)) break;
-        bool ok = scanline && h.hasChannels && h.hasWindow && !h.subsampled && h.compression >= 0 && h.compression <= 3 &&
+        bool ok = scanline && h.hasChannels && h.hasWindow && !h.subsampled && h.compression >= 0 && h.compression <= 4 &&
                   h.maxX >= h.minX && h.maxY >= h.minY && chunks == (h.maxY - h.minY + lines) / lines;
         auto layout = std::make_shared<Layout>();
         if (ok) {
@@ -262,7 +638,8 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path) 
     return result;
 }
 
-std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::vector<unsigned char>& out) {
+std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::vector<unsigned char>& out,
+                              const std::vector<char>* needed) {
     thread_local std::vector<unsigned char> packed, tmp;
     if (i < 0 || std::size_t(i) >= layout.offsets.size()) return "chunk out of range";
     const std::uint64_t at = layout.offsets[std::size_t(i)];
@@ -294,6 +671,10 @@ std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::ve
     if (layout.compression == 0) return "a chunk of a wrong size";
     packed.resize(std::size_t(size));
     if (std::fread(packed.data(), 1, packed.size(), f) != packed.size()) return "cannot read a chunk";
+    if (layout.compression == 4) {
+        if (const char* err = pizDecode(packed.data(), packed.size(), out.data(), layout, lines, needed)) return err;
+        return {};
+    }
     tmp.resize(expect);
     if (layout.compression == 1) {
         if (!rleDecode(packed.data(), packed.size(), tmp.data(), expect)) return "a damaged RLE chunk";
