@@ -6,6 +6,7 @@
 #include "tc/app/gpu_display.h"
 
 #include "tc/color/color.h"
+#include "tc/expr/jit.h"
 
 int main(int argc, char** argv) {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -17,5 +18,8 @@ int main(int argc, char** argv) {
     // The built-in sRGB config, so displayed values are the exact sRGB curve whatever $OCIO says;
     // colour tests choose their config themselves.
     tc::color::Config::setCurrent(tc::color::Config::builtinSrgb());
+#if defined(TC_HAS_JIT)
+    tc::expr::jitSetDiskCache("");  // tests compile what they check: no disk cache of kernels
+#endif
     return Catch::Session().run(argc, argv);
 }

@@ -28,6 +28,7 @@ using KernelFn = void (*)(const KernelArgs*);
 struct JitKernel {
     KernelFn fn = nullptr;
     double compileMs = 0.0;  // code generation + optimisation + machine code, for this kernel
+    bool fromDisk = false;   // loaded from the disk cache (compileMs: generating the IR and loading)
 };
 
 #if defined(TC_HAS_JIT)
@@ -51,12 +52,26 @@ void jitSetSpmd(SpmdMode mode);
 SpmdMode jitSpmd();
 
 struct JitStats {
-    int compiles = 0;   // kernels compiled
-    int cacheHits = 0;  // jitCompile calls answered from the cache
+    int compiles = 0;    // kernels made in this process (compiled, or loaded from the disk cache)
+    int cacheHits = 0;   // jitCompile calls answered from the memory cache
+    int diskHits = 0;    // kernels loaded from the disk cache
+    int diskWrites = 0;  // kernels written to it
 };
 JitStats jitStats();
 
+// The disk cache of compiled kernels (2026-12-09): object files keyed by the generated LLVM IR and
+// the target, so a kernel compiled once (by any process: the app, tc-render, Python) loads in
+// about a millisecond. Default: $TC_KERNEL_CACHE ("off" turns it off), else the user's cache
+// directory (~/.cache/tech-comper/kernels, ~/Library/Caches/..., %LOCALAPPDATA%\...); 512 MB at
+// most, the least recently used entries removed first. An empty path turns it off (tests).
+void jitSetDiskCache(const std::string& dir);
+std::string jitDiskCache();
+
 namespace detail {
+// Drops the memory cache's kernels (their code stays loaded): the next jitCompile of each goes to
+// the disk cache, or compiles. For tests and benchmarks.
+void jitForgetKernels();
+
 // Builds `int add(int, int)` in LLVM IR, compiles it with the same JIT that compiles kernels, and
 // calls it: a check that LLVM's native target and ORC work in this process.
 int jitSmokeAdd(int a, int b);

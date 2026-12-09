@@ -201,6 +201,10 @@ The sections below hold everything open, in no fixed order.
   (12 threads: three taps 11 -> 5.4 ms, picks with `max 16` 24.3 -> 20.2). Later: one block for
   neighbouring tiles (a cache layout where a tile row's tiles are one allocation would let any
   neighbourhood borrow, copies included).
+- Done 2026-12-09: a disk cache of compiled kernels (object files keyed by the generated IR and the
+  target, in the user's cache directory, 512 MB; `TC_KERNEL_CACHE`): a script compiled once, by any
+  process, loads in ~1.5-2.5 ms instead of 50-90 ms (reprojection 61 -> 2.3 ms, 9x9 blur 91 -> 1.4,
+  fbm 50 -> 1.5): scene opens, tc-render runs, merged chain kernels.
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at

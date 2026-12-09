@@ -13,16 +13,25 @@
 // backends bit-identical; keep it that way when adding operations.
 #include "tc/expr/jit.h"
 
+#include <algorithm>
 #include <atomic>
-#include <cstdlib>
-#include <limits>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <vector>
 
 #include <llvm/Config/llvm-config.h>
+#include <llvm/ExecutionEngine/Orc/CompileUtils.h>
+#include <llvm/ExecutionEngine/Orc/Core.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
@@ -33,6 +42,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/Error.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
@@ -121,6 +131,29 @@ public:
         return symbolToFunction<Fn>(orThrow(jit_->lookup(name)));
     }
 
+    // Machine code for an optimised module, as an object file in memory.
+    std::unique_ptr<llvm::MemoryBuffer> compileObject(llvm::Module& m) {
+        llvm::orc::SimpleCompiler compiler(*tm_);
+        return orThrow(compiler(m));
+    }
+
+    // An object file loaded into a JITDylib of its own (so every kernel can use the same symbol
+    // names: kernels cached on disk are named alike), linked against the main one (host
+    // functions, libm); returns `name`'s address.
+    template <class Fn>
+    Fn addObject(std::unique_ptr<llvm::MemoryBuffer> obj, const std::string& name) {
+        auto made = jit_->getExecutionSession().createJITDylib("tc_kernel_" + std::to_string(counter++));
+        if (!made) throw std::runtime_error("JIT: " + errorText(made.takeError()));
+        llvm::orc::JITDylib& jd = *made;
+        jd.addToLinkOrder(jit_->getMainJITDylib());
+        if (auto err = jit_->addObjectFile(jd, std::move(obj))) throw std::runtime_error("JIT: " + errorText(std::move(err)));
+        return symbolToFunction<Fn>(orThrow(jit_->lookup(jd, name)));
+    }
+
+    // What machine code depends on besides the IR: LLVM, the target and its features. Part of
+    // every disk cache entry.
+    const std::string& codeIdentity() const { return identity_; }
+
 private:
     Engine() {
         llvm::InitializeNativeTarget();
@@ -139,11 +172,190 @@ private:
         auto gen = orThrow(llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
             jit_->getDataLayout().getGlobalPrefix()));
         jit_->getMainJITDylib().addGenerator(std::move(gen));
+        defineHostSymbols();
+        identity_ = std::string("LLVM ") + LLVM_VERSION_STRING + "\n" + tm_->getTargetTriple().str() + "\n" +
+                    tm_->getTargetCPU().str() + "\n" + tm_->getTargetFeatureString().str() + "\nO3 strict\n";
+    }
+
+    // The host functions kernels call by name (Codegen::hostFn).
+    void defineHostSymbols() {
+        llvm::orc::SymbolMap symbols;
+        auto define = [&](const char* name, auto* fn) {
+            const auto flags = llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable;
+#if LLVM_VERSION_MAJOR >= 17
+            symbols[jit_->mangleAndIntern(name)] = llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(fn), flags);
+#else
+            symbols[jit_->mangleAndIntern(name)] = llvm::JITEvaluatedSymbol(llvm::pointerToJITTargetAddress(fn), flags);
+#endif
+        };
+        define("tc_host_inverseF", &inverseF);
+        define("tc_host_inverseD", &inverseD);
+        define("tc_host_pathDraw", &pathDraw);
+        define("tc_host_pathFill", &pathFill);
+        define("tc_host_pathDistance", &pathDistance);
+        define("tc_host_pathShapes", &pathShapes);
+        define("tc_host_pathLength", &pathLength);
+        define("tc_host_pathAt", &pathAt);
+        define("tc_host_pathTangent", &pathTangent);
+        define("tc_host_colorCallF", &colorCallF);
+        define("tc_host_colorCallD", &colorCallD);
+        define("tc_host_colorRowsF", &colorRowsF);
+        if (auto err = jit_->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols))))
+            throw std::runtime_error("JIT: " + errorText(std::move(err)));
     }
 
     std::unique_ptr<llvm::TargetMachine> tm_;
     std::unique_ptr<llvm::orc::LLJIT> jit_;
+    std::string identity_;
 };
+
+// ---- the disk cache (2026-12-09) -------------------------------------------------------------
+// Compiled kernels as object files, so a script compiled once (by any process) loads in about a
+// millisecond instead of 20-90 ms of optimisation and code generation: scene opens, tc-render
+// runs, merged chain kernels. The key is the generated LLVM IR's text plus the code identity
+// (LLVM version, target, CPU features), not the script: a change to code generation, lowering or
+// the language changes the IR, so entries never outlive what made them. A file holds the identity
+// and the IR it was compiled from, compared in full on load (the file name is only a hash of
+// them), then the object. Unreadable, foreign or damaged files are ignored and rewritten.
+
+std::filesystem::path defaultDiskCache() {
+    namespace fs = std::filesystem;
+    auto env = [](const char* n) -> std::string {
+        const char* v = std::getenv(n);
+        return v ? std::string(v) : std::string();
+    };
+    if (const char* v = std::getenv("TC_KERNEL_CACHE")) {
+        const std::string s(v);
+        return s == "off" ? fs::path() : fs::path(s);
+    }
+#if defined(_WIN32)
+    const std::string base = env("LOCALAPPDATA");
+    return base.empty() ? fs::path() : fs::path(base) / "tech-comper" / "kernels";
+#elif defined(__APPLE__)
+    const std::string home = env("HOME");
+    return home.empty() ? fs::path() : fs::path(home) / "Library" / "Caches" / "tech-comper" / "kernels";
+#else
+    const std::string xdg = env("XDG_CACHE_HOME");
+    if (!xdg.empty()) return fs::path(xdg) / "tech-comper" / "kernels";
+    const std::string home = env("HOME");
+    return home.empty() ? fs::path() : fs::path(home) / ".cache" / "tech-comper" / "kernels";
+#endif
+}
+
+struct DiskCache {
+    std::filesystem::path dir = defaultDiskCache();  // empty: off
+    bool trimmed = false;                              // once per process, at the first write
+
+    static DiskCache& get() {
+        static DiskCache c;
+        return c;
+    }
+};
+
+constexpr char kDiskMagic[] = "tech-comper kernel 1\n";
+constexpr std::uintmax_t kDiskBudget = 512ull << 20;  // trimmed to 3/4 of it, oldest first
+
+std::uint64_t fnv1a(std::uint64_t h, const std::string& s) {
+    for (unsigned char c : s) h = (h ^ c) * 0x100000001b3ull;
+    return h;
+}
+
+std::filesystem::path diskPath(const std::string& identity, const std::string& ir) {
+    const std::uint64_t h = fnv1a(fnv1a(0xcbf29ce484222325ull, identity), ir);
+    char name[32];
+    std::snprintf(name, sizeof name, "%016llx.o", static_cast<unsigned long long>(h));
+    return DiskCache::get().dir / name;
+}
+
+void putU64(std::string& out, std::uint64_t v) {
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
+}
+bool getU64(const std::string& in, std::size_t& at, std::uint64_t& v) {
+    if (in.size() - at < 8 || at > in.size()) return false;
+    v = 0;
+    for (int i = 0; i < 8; ++i) v |= std::uint64_t(static_cast<unsigned char>(in[at + i])) << (8 * i);
+    at += 8;
+    return true;
+}
+
+// The object stored for (identity, ir), or null.
+std::unique_ptr<llvm::MemoryBuffer> diskLoad(const std::filesystem::path& path, const std::string& identity, const std::string& ir) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return nullptr;
+    std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::string magic(kDiskMagic);
+    if (data.compare(0, magic.size(), magic) != 0) return nullptr;
+    std::size_t at = magic.size();
+    std::uint64_t n = 0;
+    if (!getU64(data, at, n) || n != identity.size() || data.compare(at, n, identity) != 0) return nullptr;
+    at += n;
+    if (!getU64(data, at, n) || n != ir.size() || data.compare(at, n, ir) != 0) return nullptr;
+    at += n;
+    if (!getU64(data, at, n) || n != data.size() - at || n == 0) return nullptr;
+    std::error_code ec;
+    std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec);  // recently used
+    return llvm::MemoryBuffer::getMemBufferCopy(llvm::StringRef(data.data() + at, n), path.filename().string());
+}
+
+// Removes the oldest entries while the directory holds more than the budget.
+void diskTrim(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<std::pair<fs::file_time_type, std::pair<fs::path, std::uintmax_t>>> files;
+    std::uintmax_t total = 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != ".o") continue;
+        std::error_code e2;
+        const std::uintmax_t size = it->file_size(e2);
+        const fs::file_time_type t = it->last_write_time(e2);
+        if (e2) continue;
+        files.push_back({t, {it->path(), size}});
+        total += size;
+    }
+    if (total <= kDiskBudget) return;
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& f : files) {
+        if (total <= kDiskBudget / 4 * 3) break;
+        if (fs::remove(f.second.first, ec)) total -= f.second.second;
+    }
+}
+
+// Writes an entry next to its place, then renames it there (readers never see half a file).
+bool diskStore(const std::filesystem::path& path, const std::string& identity, const std::string& ir, const llvm::MemoryBuffer& obj) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    std::string data(kDiskMagic);
+    putU64(data, identity.size());
+    data += identity;
+    putU64(data, ir.size());
+    data += ir;
+    putU64(data, obj.getBufferSize());
+    data.append(obj.getBufferStart(), obj.getBufferSize());
+    static std::atomic<unsigned> serial{0};
+    const fs::path tmp = path.parent_path() / ("." + path.filename().string() + "." + std::to_string(serial++) + ".tmp");
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!f) {
+            f.close();
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    DiskCache& dc = DiskCache::get();
+    if (!dc.trimmed) {
+        dc.trimmed = true;
+        diskTrim(path.parent_path());
+    }
+    return true;
+}
 
 SpmdMode spmdFromEnv() {
     const char* v = std::getenv("TC_SPMD");
@@ -1327,7 +1539,14 @@ private:
         return r;
     }
 
-    // inverse(): matrix.h's inverseF / inverseD by address, the matrix in a stack array.
+    // A host function (hostSymbols(): matrix, path and colour helpers), called by name: the
+    // engine defines the names as absolute symbols, so objects hold no addresses and can be
+    // cached on disk (2026-12-09; they were inttoptr constants).
+    llvm::Value* hostFn(const char* name, llvm::FunctionType* ty) {
+        return M.getOrInsertFunction(name, ty).getCallee();
+    }
+
+    // inverse(): matrix.h's inverseF / inverseD, the matrix in a stack array.
     Comps inverse(const ir::Inst& I) {
         const bool dbl = I.type.scalar == Scalar::Double;
         llvm::Type* t = dbl ? f64 : f32;
@@ -1337,8 +1556,7 @@ private:
         llvm::Value* buf = entry.CreateAlloca(arr);
         for (std::size_t k = 0; k < m.size(); ++k) b.CreateStore(m[k], b.CreateConstInBoundsGEP2_32(arr, buf, 0, unsigned(k)));
         auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {ptrTo(t), i32}, false);
-        const auto address = dbl ? reinterpret_cast<std::uint64_t>(&inverseD) : reinterpret_cast<std::uint64_t>(&inverseF);
-        llvm::Value* callee = b.CreateIntToPtr(b.getInt64(address), ptrTo(fnTy));
+        llvm::Value* callee = hostFn(dbl ? "tc_host_inverseD" : "tc_host_inverseF", fnTy);
         b.CreateCall(fnTy, callee, {b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0), b.getInt32(m.size() == 16 ? 4 : 3)});
         Comps r(m.size());
         for (std::size_t k = 0; k < m.size(); ++k) r[k] = b.CreateLoad(t, b.CreateConstInBoundsGEP2_32(arr, buf, 0, unsigned(k)));
@@ -1888,9 +2106,7 @@ private:
     Comps pathCall(const ir::Inst& I, BuiltinFn fn) {
         llvm::Value* argsPtr = b.CreateBitCast(args_, ptrTo(b.getInt8Ty()));
         llvm::Value* site = operand(I, 0)[0];
-        auto callee = [&](auto* f, llvm::FunctionType* ty) {
-            return b.CreateIntToPtr(b.getInt64(static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(f))), ptrTo(ty));
-        };
+        auto callee = [&](const char* f, llvm::FunctionType* ty) { return hostFn(f, ty); };
         std::vector<llvm::Type*> params{bytePtr, i32};
         std::vector<llvm::Value*> args{argsPtr, site};
         auto addPos = [&] {
@@ -1909,17 +2125,17 @@ private:
             llvm::IRBuilder<> entry(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
             llvm::Value* buf = entry.CreateAlloca(arr);
             auto* ty = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, f32, i32, ptrTo(f32)}, false);
-            llvm::Value* f = fn == BuiltinFn::PathAt ? callee(&pathAt, ty) : callee(&pathTangent, ty);
+            llvm::Value* f = fn == BuiltinFn::PathAt ? callee("tc_host_pathAt", ty) : callee("tc_host_pathTangent", ty);
             b.CreateCall(ty, f, {argsPtr, site, operand(I, 1)[0], operand(I, 2)[0], b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)});
             return {b.CreateLoad(f32, b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)), b.CreateLoad(f32, b.CreateConstInBoundsGEP2_32(arr, buf, 0, 1))};
         }
-        void* target = nullptr;
+        const char* target = nullptr;
         switch (fn) {
-        case BuiltinFn::PathDraw: addPos(), addFloats(2), target = reinterpret_cast<void*>(&pathDraw); break;
-        case BuiltinFn::PathFill: addPos(), addFloats(2), target = reinterpret_cast<void*>(&pathFill); break;
-        case BuiltinFn::PathDistance: addPos(), target = reinterpret_cast<void*>(&pathDistance); break;
-        case BuiltinFn::PathShapes: target = reinterpret_cast<void*>(&pathShapes); break;
-        default: addFloats(1), target = reinterpret_cast<void*>(&pathLength); break;
+        case BuiltinFn::PathDraw: addPos(), addFloats(2), target = "tc_host_pathDraw"; break;
+        case BuiltinFn::PathFill: addPos(), addFloats(2), target = "tc_host_pathFill"; break;
+        case BuiltinFn::PathDistance: addPos(), target = "tc_host_pathDistance"; break;
+        case BuiltinFn::PathShapes: target = "tc_host_pathShapes"; break;
+        default: addFloats(1), target = "tc_host_pathLength"; break;
         }
         auto* ty = llvm::FunctionType::get(fn == BuiltinFn::PathShapes ? i32 : f32, params, false);
         return {b.CreateCall(ty, callee(target, ty), args)};
@@ -1935,8 +2151,7 @@ private:
         llvm::Value* buf = entry.CreateAlloca(arr);
         for (std::size_t k = 0; k < c.size(); ++k) b.CreateStore(c[k], b.CreateConstInBoundsGEP2_32(arr, buf, 0, unsigned(k)));
         auto* fnTy = llvm::FunctionType::get(b.getVoidTy(), {ptrTo(b.getInt8Ty()), i32, i32, ptrTo(t)}, false);
-        const auto address = dbl ? reinterpret_cast<std::uint64_t>(&colorCallD) : reinterpret_cast<std::uint64_t>(&colorCallF);
-        llvm::Value* callee = b.CreateIntToPtr(b.getInt64(address), ptrTo(fnTy));
+        llvm::Value* callee = hostFn(dbl ? "tc_host_colorCallD" : "tc_host_colorCallF", fnTy);
         llvm::Value* argsPtr = b.CreateBitCast(args_, ptrTo(b.getInt8Ty()));
         b.CreateCall(fnTy, callee, {argsPtr, operand(I, 1)[0], operand(I, 2)[0], b.CreateConstInBoundsGEP2_32(arr, buf, 0, 0)});
         Comps r(c.size());
@@ -3509,7 +3724,7 @@ private:
                 eb.CreateMemSet(liveBuf, eb.getInt8(0), eb.getInt64(std::int64_t(slots) * kChunk * 8), llvm::MaybeAlign(8));
         }
         auto* rowsTy = llvm::FunctionType::get(b.getVoidTy(), {bytePtr, i32, ptrTo(f32), ptrTo(f32), ptrTo(f32), i64}, false);
-        llvm::Value* rows = b.CreateIntToPtr(b.getInt64(static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(&colorRowsF))), ptrTo(rowsTy));
+        llvm::Value* rows = hostFn("tc_host_colorRowsF", rowsTy);
 
         b.SetInsertPoint(yHead);
         y_ = b.CreatePHI(i32, 2, "y");
@@ -3912,13 +4127,34 @@ std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::st
         return it->second;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    const std::string name = "tc_kernel_" + std::to_string(e.counter++);
+    // Every kernel has its own JITDylib, so one name serves all (and the IR, the disk key, doesn't
+    // depend on how many kernels this process compiled before).
+    const std::string name = "tc_kernel";
     auto ctx = std::make_unique<llvm::LLVMContext>();
     auto m = generate(*ctx, f, name, &e.jit().getDataLayout());
     setTargetTriple(*m, e.targetMachine());
-    optimize(*m, e.targetMachine());
     auto kernel = std::make_shared<JitKernel>();
-    kernel->fn = e.add<KernelFn>(std::move(m), std::move(ctx), name);
+    const std::filesystem::path& dir = DiskCache::get().dir;
+    std::string ir;
+    std::filesystem::path path;
+    std::unique_ptr<llvm::MemoryBuffer> obj;
+    if (!dir.empty()) {
+        llvm::raw_string_ostream os(ir);
+        m->print(os, nullptr);
+        os.flush();
+        path = diskPath(e.codeIdentity(), ir);
+        obj = diskLoad(path, e.codeIdentity(), ir);
+        if (obj) {
+            ++e.stats.diskHits;
+            kernel->fromDisk = true;
+        }
+    }
+    if (!obj) {
+        optimize(*m, e.targetMachine());
+        obj = e.compileObject(*m);
+        if (!dir.empty() && diskStore(path, e.codeIdentity(), ir, *obj)) ++e.stats.diskWrites;
+    }
+    kernel->fn = e.addObject<KernelFn>(std::move(obj), name);
     kernel->compileMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++e.stats.compiles;
     e.cache.emplace(fullKey, kernel);
@@ -3941,6 +4177,20 @@ std::string jitDumpIR(const ir::Function& f, bool optimized) {
 }
 
 void jitSetSpmd(SpmdMode mode) { gSpmd = mode; }
+
+void jitSetDiskCache(const std::string& dir) {
+    Engine& e = Engine::get();
+    std::lock_guard lock(e.mutex);
+    DiskCache& dc = DiskCache::get();
+    dc.dir = dir;
+    dc.trimmed = false;
+}
+
+std::string jitDiskCache() {
+    Engine& e = Engine::get();
+    std::lock_guard lock(e.mutex);
+    return DiskCache::get().dir.string();
+}
 SpmdMode jitSpmd() { return gSpmd; }
 
 JitStats jitStats() {
@@ -3950,6 +4200,12 @@ JitStats jitStats() {
 }
 
 namespace detail {
+
+void jitForgetKernels() {
+    Engine& e = Engine::get();
+    std::lock_guard lock(e.mutex);
+    e.cache.clear();
+}
 
 int jitSmokeAdd(int a, int b) {
     Engine& e = Engine::get();

@@ -12,6 +12,7 @@ endif()
 include(Catch)
 
 add_executable(tc_tests
+  main.cpp
   test_box.cpp
   test_graph.cpp
   test_scene.cpp
@@ -58,7 +59,7 @@ add_executable(tc_tests
   fixtures/translate.cpp)
 target_include_directories(tc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 find_package(Threads REQUIRED)  # bench_reproject runs tiles on std::thread
-target_link_libraries(tc_tests PRIVATE Catch2::Catch2WithMain tc::nodes tc::render tc::expr tc::scene tc::color Threads::Threads)
+target_link_libraries(tc_tests PRIVATE Catch2::Catch2 tc::nodes tc::render tc::expr tc::scene tc::color Threads::Threads)
 tc_target_warnings(tc_tests)
 target_compile_definitions(tc_tests PRIVATE TC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 # These tests compare DSL results with C++ formulas bit for bit. The DSL never fuses a*b + c into

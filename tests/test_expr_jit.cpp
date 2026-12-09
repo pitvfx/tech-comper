@@ -6,7 +6,12 @@
 #include <stdexcept>
 #include <string>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <random>
+#include <tuple>
 #include <span>
 #include <vector>
 
@@ -64,6 +69,151 @@ TEST_CASE("JIT: kernels are cached by source and host interface", "[expr][jit]")
     const CompileResult other = compile(src, withUniform);
     CHECK(other.program->jit != a.program->jit);
     CHECK(jitStats().compiles == s1.compiles + 1);
+}
+
+namespace {
+
+// A scratch directory for the disk cache, removed after the test; restores "off".
+struct DiskCacheDir {
+    std::filesystem::path dir;
+    DiskCacheDir() {
+        dir = std::filesystem::temp_directory_path() /
+              ("tc_kernel_cache_test_" + std::to_string(std::random_device{}()) + "_" + std::to_string(std::random_device{}()));
+        jitSetDiskCache(dir.string());
+    }
+    ~DiskCacheDir() {
+        jitSetDiskCache("");
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+    std::vector<std::filesystem::path> entries() const {
+        std::vector<std::filesystem::path> v;
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".o") v.push_back(it->path());
+        return v;
+    }
+};
+
+std::vector<float> runRgba(const Program& p, Backend backend) {
+    tc::image::ImageBuffer out(tc::core::Box2i{0, 0, 37, 5}, tc::image::rgbaChannels());
+    const ExecContext ctx;
+    execute(p, ctx, out.bounds(), out, backend);
+    std::vector<float> v;
+    for (int c = 0; c < 4; ++c)
+        for (int y = 0; y < 5; ++y)
+            for (int x = 0; x < 37; ++x) v.push_back(out.at(c, x, y));
+    return v;
+}
+
+bool sameBits(const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+}  // namespace
+
+TEST_CASE("JIT disk cache: a kernel compiled once loads from disk and gives the same bits", "[expr][jit][diskcache]") {
+    DiskCacheDir cache;
+    // Host functions (inverse) are called by name, so the loaded object links in this process;
+    // own math (tables as globals) and a loop exercise the rest. A unique comment would not do:
+    // the key is the IR, so the line number makes this test's kernel its own.
+    const std::string src = "mat3 m = mat3(2.0 + float(x), 1.0, 0.0, 0.5, 3.0, float(y), 0.0, 0.25, 4.0);\n"
+                            "vec3 i = inverse(m) * vec3(1.0, 2.0, 3.0);\n"
+                            "float s = 0.0; for (int k = 0; k < 3; ++k) s += sin(float(x * k) * 0.37) * pow(1.5, float(k));\n"
+                            "return vec4(i.x, i.z + s, exp(float(y) * 0.1), float(" + std::to_string(__LINE__) + "));\n";
+    const HostInterface h{.inputs = {}, .uniforms = {}};
+    const JitStats s0 = jitStats();
+    const CompileResult a = compile(src, h);
+    REQUIRE(a.ok());
+    REQUIRE(a.program->jit);
+    CHECK_FALSE(a.program->jit->fromDisk);
+    CHECK(jitStats().diskWrites == s0.diskWrites + 1);
+    REQUIRE(cache.entries().size() == 1);
+    const std::vector<float> compiled = runRgba(*a.program, Backend::Jit);
+    CHECK(sameBits(compiled, runRgba(*a.program, Backend::Interpreter)));
+
+    tc::expr::detail::jitForgetKernels();  // as a new process would: only the disk has it
+    const CompileResult b = compile(src, h);
+    REQUIRE(b.ok());
+    REQUIRE(b.program->jit);
+    CHECK(b.program->jit->fromDisk);
+    CHECK(b.program->jit != a.program->jit);
+    CHECK(jitStats().diskHits == s0.diskHits + 1);
+    CHECK(jitStats().diskWrites == s0.diskWrites + 1);
+    CHECK(sameBits(runRgba(*b.program, Backend::Jit), compiled));
+
+    // A damaged entry is ignored and rewritten.
+    const std::filesystem::path entry = cache.entries().front();
+    const auto size = std::filesystem::file_size(entry);
+    std::filesystem::resize_file(entry, size - 7);
+    tc::expr::detail::jitForgetKernels();
+    const CompileResult c = compile(src, h);
+    REQUIRE(c.program->jit);
+    CHECK_FALSE(c.program->jit->fromDisk);
+    CHECK(jitStats().diskWrites == s0.diskWrites + 2);
+    CHECK(std::filesystem::file_size(entry) == size);
+    CHECK(sameBits(runRgba(*c.program, Backend::Jit), compiled));
+
+    // An entry whose IR differs (a hash collision, or a file copied over) is never loaded: the
+    // file holds the IR it was compiled from and is compared in full.
+    const CompileResult d0 = compile("return vec4(float(x) * 3.0, 1.0, 2.0, float(" + std::to_string(__LINE__) + "));", h);
+    REQUIRE(d0.program->jit);
+    REQUIRE(cache.entries().size() == 2);
+    std::filesystem::path otherEntry;
+    for (const auto& p : cache.entries())
+        if (p != entry) otherEntry = p;
+    std::filesystem::copy_file(otherEntry, entry, std::filesystem::copy_options::overwrite_existing);
+    tc::expr::detail::jitForgetKernels();
+    const CompileResult e = compile(src, h);
+    REQUIRE(e.program->jit);
+    CHECK_FALSE(e.program->jit->fromDisk);
+    CHECK(sameBits(runRgba(*e.program, Backend::Jit), compiled));
+}
+
+TEST_CASE("JIT disk cache: off when no directory is set", "[expr][jit][diskcache]") {
+    jitSetDiskCache("");
+    CHECK(jitDiskCache().empty());
+    const JitStats s0 = jitStats();
+    const CompileResult a = compile("return vec4(float(y) * 0.5, float(" + std::to_string(__LINE__) + "), 0.0, 1.0);", HostInterface{});
+    REQUIRE(a.program->jit);
+    CHECK(jitStats().diskWrites == s0.diskWrites);
+    CHECK(jitStats().diskHits == s0.diskHits);
+}
+
+TEST_CASE("Compile time with the disk cache", "[!benchmark][expr][jit][diskcache]") {
+    std::ifstream file(TC_TEST_DATA_DIR "/reproject.tcx");
+    std::stringstream ss;
+    ss << file.rdbuf();
+    const std::string src = ss.str();
+    HostInterface h{.inputs = {}, .uniforms = {}};
+    const Type dbl = Type::doubleType();
+    h.uniforms = {{"offset", Type::intType(), 0},        {"camFocal", dbl, 21},
+                  {"camSensorW", dbl, 21},               {"camSensorH", dbl, 21},
+                  {"camPos", Type::vec(Scalar::Double, 3), 21}, {"camR", Type::mat3(Scalar::Double), 21}};
+    const std::string blur = "input A; vec4 s = vec4(0.0);\n"
+                             "for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += A(x + i, y + j);\n"
+                             "out = s / 81.0;\n";
+    const std::string fbm = "out = vec4(fbm(vec3(float(x) * 0.01, float(y) * 0.01, float(frame) * 0.1), 5));\n";
+    DiskCacheDir cache;
+    for (const auto& [name, text, host] : {std::tuple{"reprojection", src, h}, std::tuple{"9x9 blur", blur, HostInterface{}},
+                                           std::tuple{"fbm(vec3, 5)", fbm, HostInterface{}}}) {
+        tc::expr::detail::jitForgetKernels();
+        jitSetDiskCache("");
+        const CompileResult cold = compile(text, host);
+        REQUIRE(cold.ok());
+        REQUIRE(cold.program->jit);
+        jitSetDiskCache(cache.dir.string());
+        tc::expr::detail::jitForgetKernels();
+        REQUIRE_FALSE(compile(text, host).program->jit->fromDisk);  // writes the entry
+        double loadMs = 1e9;
+        for (int k = 0; k < 10; ++k) {
+            tc::expr::detail::jitForgetKernels();
+            const CompileResult hit = compile(text, host);
+            REQUIRE(hit.program->jit->fromDisk);
+            loadMs = std::min(loadMs, hit.program->jit->compileMs);
+        }
+        std::printf("%-14s compiled %.1f ms, from the disk cache %.2f ms (best of 10)\n", name, cold.program->jit->compileMs, loadMs);
+    }
 }
 
 TEST_CASE("JIT: generated IR follows the interpreter's semantics", "[expr][jit]") {
