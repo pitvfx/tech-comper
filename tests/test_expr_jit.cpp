@@ -178,7 +178,7 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
     };
     tc::graph::Graph g;
     auto& src = g.create<tc::nodes::Expression>();
-    src.setFormat(tc::core::Box2i{0, 0, 37, 23});
+    src.setFormat(tc::core::Box2i{0, 0, 64, 40});
     REQUIRE(src.setSource("out = vec4(float((x * 13 + y * 7) % 17) / 17.0 - 0.2, float(x) * 0.1, float(y % 5), 1.0);").empty());
     tc::render::TileCache cache(64ull << 20);
     tc::render::Evaluator ev(cache);
@@ -187,38 +187,50 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
     const InputFrames in{views, frames};
     ExecContext ctx;
     ctx.frame = 1;
-    ctx.width = 37;
-    ctx.height = 23;
+    ctx.width = 64;
+    ctx.height = 40;
     ctx.inputs = std::span<const InputFrames>(&in, 1);
     // 12 threads: sites outside loops whose windows would be copies read through the view (no window).
     for (int threads : {1, 12})
     for (const char* script : scripts) {
         INFO(script << "\nthreads " << threads);
         ctx.threads = threads;
-        for (int step : {1, 3}) {
-            INFO("step " << step);
-            // Widths that aren't multiples of 8 (partial chunks), off the origin.
-            const tc::core::Box2i box = step == 1 ? tc::core::Box2i{-3, -2, 34, 21} : tc::core::Box2i{-3, -3, 36, 21};
+        // Widths that aren't multiples of 8 (partial chunks), off the origin, across the source's
+        // edges; then inside it, where sampled calls borrow the source's tile as their window
+        // (steps 2 and 4 read it with strided loads, 3 gathers).
+        const std::pair<int, tc::core::Box2i> calls[] = {
+            {1, {-3, -2, 34, 21}},  {2, {-12, -12, 26, 8}}, {3, {-3, -3, 36, 21}}, {4, {-12, -12, 64, 28}},
+            {2, {4, 4, 30, 20}},    {3, {3, 3, 30, 21}},    {4, {4, 4, 44, 24}},
+        };
+        for (const auto& [step, box] : calls) {
+            INFO("step " << step << " box " << box.x1 << " " << box.y1 << " " << box.x2 << " " << box.y2);
             const tc::core::Box2i outBox{box.x1 / step, box.y1 / step, box.x2 / step, box.y2 / step};
             std::vector<tc::image::ImageBuffer> results;
-            for (SpmdMode mode : {SpmdMode::Off, SpmdMode::Always}) {
+            // Auto too: neighbourhoods get a vector version for step 1 (windows present) and a scalar one.
+            for (SpmdMode mode : {SpmdMode::Off, SpmdMode::Always, SpmdMode::Auto}) {
                 jitSetSpmd(mode);
                 const CompileResult r = compile(script, HostInterface{});
                 INFO(formatDiagnostics(script, r.diagnostics));
                 REQUIRE(r.ok());
                 REQUIRE(r.program->jit);
-                CHECK((jitDumpIR(r.program->function).find("v.chunk") != std::string::npos) == (mode == SpmdMode::Always));
+                const std::string ir = jitDumpIR(r.program->function);
+                if (mode != SpmdMode::Auto) CHECK((ir.find("v.chunk") != std::string::npos) == (mode == SpmdMode::Always));
+                if (mode == SpmdMode::Auto && std::string(script).find("int i = -2; i <= 2") != std::string::npos)
+                    CHECK(ir.find(".vector") != std::string::npos);
                 results.emplace_back(outBox, tc::image::rgbaChannels());
                 execute(*r.program, ctx, box, results.back(), Backend::Jit, step);
             }
-            int differ = 0;
-            for (int c = 0; c < 4; ++c)
-                for (int y = outBox.y1; y < outBox.y2; ++y)
-                    for (int x = outBox.x1; x < outBox.x2; ++x) {
-                        const float a = results[0].at(c, x, y), v = results[1].at(c, x, y);
-                        differ += std::memcmp(&a, &v, sizeof(float)) != 0;
-                    }
-            CHECK(differ == 0);
+            for (std::size_t k = 1; k < results.size(); ++k) {
+                INFO("mode " << k);
+                int differ = 0;
+                for (int c = 0; c < 4; ++c)
+                    for (int y = outBox.y1; y < outBox.y2; ++y)
+                        for (int x = outBox.x1; x < outBox.x2; ++x) {
+                            const float a = results[0].at(c, x, y), v = results[k].at(c, x, y);
+                            differ += std::memcmp(&a, &v, sizeof(float)) != 0;
+                        }
+                CHECK(differ == 0);
+            }
         }
     }
 }

@@ -218,6 +218,19 @@ public:
         spmd_ = spmdMode_ != SpmdMode::Off && !windowsOnly && !hoist;
     }
 
+    // The cost model's choice for calls at step 1 and at other steps (Auto; Always / Off: both
+    // the same). A kernel that gains only at step 1 (neighbourhoods through windows) gets two
+    // versions, chosen per call (generate).
+    std::pair<bool, bool> spmdChoice() {
+        if (!spmd_) return {false, false};
+        if (spmdMode_ == SpmdMode::Always) return {true, true};
+        return {spmdEligible(true), spmdEligible(false)};
+    }
+    void forceSpmd(bool on) { forceSpmd_ = on ? 1 : 0; }
+    // The step-1 vector version: the dispatcher calls it only at step 1 with every proven exact
+    // read's window present, so those reads need no stride, strided or view paths.
+    void windowsAtStepOne() { windowsAtStepOne_ = true; }
+
     void run() {
         auto* entry = llvm::BasicBlock::Create(C, "entry", fn_);
         auto* yHead = llvm::BasicBlock::Create(C, "y.head", fn_);
@@ -248,7 +261,9 @@ public:
 
         findSplits(inPrologue);
         if (!splits_.empty()) return runSplit(yHead, yLatch, exit, before, col0, inPrologue);
-        if (spmd_ && spmdEligible()) return runSpmd(yHead, yLatch, exit, before, col0, inPrologue);
+        // (spmdEligible also finds the loops the vector body uses.)
+        const bool eligible = spmd_ && spmdEligible(true);
+        if (spmd_ && (forceSpmd_ >= 0 ? forceSpmd_ == 1 : eligible)) return runSpmd(yHead, yLatch, exit, before, col0, inPrologue);
 
         auto* xHead = llvm::BasicBlock::Create(C, "x.head", fn_);
         xLatch_ = llvm::BasicBlock::Create(C, "x.latch", fn_);
@@ -361,7 +376,11 @@ public:
     // and branches in loops are uniform (a varying exit or branch in a loop makes lanes disagree
     // in nearly every chunk, which then runs twice). Weights are rough scalar costs per pixel;
     // work in loops counts 4 times per level.
-    bool spmdEligible() {
+    // windowLoads: exact reads with a window count as vector loads (calls at step 1); false: as
+    // per-lane reads (other steps: their lanes are strided or gathered, and the per-read pattern
+    // checks cost more than they save: 1080p 9x9 blur at step 2 on 1 thread, scalar 34 ms vs
+    // gathers 80 vs strided loads 42).
+    bool spmdEligible(bool windowLoads) {
         if (windowsOnly_ || !f_.hoisted.empty() || f_.outputs.empty()) return false;
         // Local arrays take kLanes times their stack: at most 32 KB per pixel (256 KB per chunk).
         std::size_t arrayBytes = 0;
@@ -384,7 +403,7 @@ public:
         for (std::size_t bi = 0; bi < nb; ++bi)
             for (ir::ValueId v : f_.blocks[bi].insts)
                 if (f_[v].op == Op::Sample && !f_[v].uniform && windowedExact(f_[v])) windowReads += depth[bi] > 0 ? 2 : 1;
-        const bool neighbourhood = !diverges && windowReads > 1;
+        const bool neighbourhood = windowLoads && !diverges && windowReads > 1;
         double gain = 0.0, cost = 0.0;
         for (std::size_t bi = 0; bi < nb; ++bi) {
             const double weight = std::pow(4.0, std::min(depth[bi], 3));
@@ -400,7 +419,7 @@ public:
                     const ir::SampleRef& ref = f_.samples[std::size_t(I.imm)];
                     if (windowedExact(I) && neighbourhood)
                         gain += weight * 1.0 * n;  // vector loads instead of loads and inserts per lane
-                    else if (windowedExact(I) && !diverges)
+                    else if (windowLoads && windowedExact(I) && !diverges)
                         break;  // one vector load: as cheap as the scalar body's
                     else
                         cost += weight * (ref.filter == Filter::None ? 12.0 + 3.0 * n : 48.0 + 10.0 * n);
@@ -2592,6 +2611,7 @@ private:
         auto* vf = llvm::FixedVectorType::get(f32, kLanes);
         auto* vi64 = llvm::FixedVectorType::get(i64, kLanes);
         llvm::Value* stride = winStride_[site];
+        if (windowsAtStepOne_) return windowLanesAtStepOne(I);
         auto* win = llvm::BasicBlock::Create(C, "v.win", fn_);
         auto* seq = llvm::BasicBlock::Create(C, "v.seq", fn_);
         auto* gather = llvm::BasicBlock::Create(C, "v.gather", fn_);
@@ -2616,7 +2636,61 @@ private:
         for (int l = 0; l < kLanes; ++l) steps.push_back(b.getInt64(static_cast<std::uint64_t>(l)));
         llvm::Value* consecutive =
             b.CreateAndReduce(b.CreateICmpEQ(index, b.CreateAdd(b.CreateVectorSplat(kLanes, first), llvm::ConstantVector::get(steps))));
-        b.CreateCondBr(consecutive, seq, gather);
+        // Lanes step pixels apart (sampled renders, consecutive samples of a row): steps 2 and 4
+        // load the span as step vectors (the last masked to what the lanes need, so nothing past
+        // the window is touched) and keep every step-th float.
+        auto* strided = llvm::BasicBlock::Create(C, "v.strided", fn_);
+        auto* s2 = llvm::BasicBlock::Create(C, "v.s2", fn_);
+        auto* s4 = llvm::BasicBlock::Create(C, "v.s4", fn_);
+        b.CreateCondBr(consecutive, seq, strided);
+        b.SetInsertPoint(strided);
+        {
+            llvm::Value* step64 = b.CreateSExt(step_, i64);
+            llvm::Value* expect = b.CreateAdd(b.CreateVectorSplat(kLanes, first),
+                                              b.CreateMul(llvm::ConstantVector::get(steps), b.CreateVectorSplat(kLanes, step64)));
+            llvm::Value* even = b.CreateAndReduce(b.CreateICmpEQ(index, expect));
+            auto* pick = llvm::BasicBlock::Create(C, "v.pick", fn_);
+            b.CreateCondBr(even, pick, gather);
+            b.SetInsertPoint(pick);
+            llvm::SwitchInst* sw = b.CreateSwitch(step_, gather, 2);
+            sw->addCase(b.getInt32(2), s2);
+            sw->addCase(b.getInt32(4), s4);
+        }
+        auto stridedLoads = [&](int s) {
+            Comps values;
+            std::vector<llvm::Constant*> lastMask;
+            for (int l = 0; l < kLanes; ++l) lastMask.push_back(b.getInt1(l < kLanes + 1 - s));
+            llvm::Value* tail = llvm::ConstantVector::get(lastMask);
+            for (int c = 0; c < n; ++c) {
+                std::vector<llvm::Value*> parts;
+                for (int k = 0; k < s; ++k) {
+                    llvm::Value* p = b.CreateGEP(f32, winPtr_[site][static_cast<std::size_t>(c)], b.CreateAdd(first, b.getInt64(8 * k)));
+                    p = b.CreateBitCast(p, ptrTo(vf));
+                    parts.push_back(k + 1 < s ? static_cast<llvm::Value*>(b.CreateAlignedLoad(vf, p, llvm::Align(4)))
+                                              : b.CreateMaskedLoad(vf, p, llvm::Align(4), tail, llvm::Constant::getNullValue(vf)));
+                }
+                // Every s-th float of the concatenated parts, as pairs of vectors.
+                std::vector<int> pickIdx;
+                if (s == 2) {
+                    for (int l = 0; l < kLanes; ++l) pickIdx.push_back(2 * l);
+                    values.push_back(b.CreateShuffleVector(parts[0], parts[1], pickIdx));
+                } else {
+                    // Parts 0, 1 give lanes 0-3 (floats 0, 4, 8, 12), parts 2, 3 lanes 4-7.
+                    std::vector<int> both;
+                    std::vector<int> half{0, 4, 8, 12, 0, 4, 8, 12};
+                    llvm::Value* a = b.CreateShuffleVector(parts[0], parts[1], half);
+                    llvm::Value* c2 = b.CreateShuffleVector(parts[2], parts[3], half);
+                    for (int l = 0; l < kLanes; ++l) both.push_back(l < 4 ? l : kLanes + l - 4);
+                    values.push_back(b.CreateShuffleVector(a, c2, both));
+                }
+            }
+            b.CreateBr(done);
+            return values;
+        };
+        b.SetInsertPoint(s2);
+        const Comps s2Values = stridedLoads(2);
+        b.SetInsertPoint(s4);
+        const Comps s4Values = stridedLoads(4);
 
         b.SetInsertPoint(seq);
         Comps seqValues;
@@ -2646,10 +2720,63 @@ private:
         b.SetInsertPoint(done);
         Comps r;
         for (int c = 0; c < n; ++c) {
-            llvm::PHINode* phi = b.CreatePHI(vf, 3);
+            llvm::PHINode* phi = b.CreatePHI(vf, 5);
             phi->addIncoming(seqValues[static_cast<std::size_t>(c)], seq);
+            phi->addIncoming(s2Values[static_cast<std::size_t>(c)], s2);
+            phi->addIncoming(s4Values[static_cast<std::size_t>(c)], s4);
             phi->addIncoming(gatherValues[static_cast<std::size_t>(c)], gather);
             phi->addIncoming(viewValues[static_cast<std::size_t>(c)], viewEnd);
+            r.push_back(phi);
+        }
+        return r;
+    }
+
+    // sampleWindowLanes in the step-1 vector version: the window is there, lanes are consecutive
+    // except in a row's partial last chunk or at data-dependent positions (gathered).
+    Comps windowLanesAtStepOne(const ir::Inst& I) {
+        const std::size_t site = static_cast<std::size_t>(I.imm);
+        const int n = I.type.components();
+        auto* vf = llvm::FixedVectorType::get(f32, kLanes);
+        auto* vi64 = llvm::FixedVectorType::get(i64, kLanes);
+        const std::vector<llvm::Value*>& box = winBox_[site];
+        auto clampLanes = [&](llvm::Value* v, llvm::Value* lo, llvm::Value* end) {
+            if (!v->getType()->isVectorTy()) v = b.CreateVectorSplat(kLanes, v);
+            llvm::Value* l = b.CreateVectorSplat(kLanes, lo);
+            llvm::Value* h = b.CreateVectorSplat(kLanes, b.CreateSub(end, b.getInt32(1)));
+            v = b.CreateSelect(b.CreateICmpSLT(v, l), l, v);
+            return b.CreateSelect(b.CreateICmpSGT(v, h), h, v);
+        };
+        llvm::Value* xs = clampLanes(operand(I, 0)[0], box[0], box[2]);
+        llvm::Value* ys = clampLanes(operand(I, 1)[0], box[1], box[3]);
+        llvm::Value* index =
+            b.CreateAdd(b.CreateMul(b.CreateSExt(ys, vi64), b.CreateVectorSplat(kLanes, winStride_[site])), b.CreateSExt(xs, vi64));
+        llvm::Value* first = b.CreateExtractElement(index, std::uint64_t(0));
+        std::vector<llvm::Constant*> steps;
+        for (int l = 0; l < kLanes; ++l) steps.push_back(b.getInt64(static_cast<std::uint64_t>(l)));
+        llvm::Value* consecutive =
+            b.CreateAndReduce(b.CreateICmpEQ(index, b.CreateAdd(b.CreateVectorSplat(kLanes, first), llvm::ConstantVector::get(steps))));
+        auto* seq = llvm::BasicBlock::Create(C, "v1.seq", fn_);
+        auto* gather = llvm::BasicBlock::Create(C, "v1.gather", fn_);
+        auto* done = llvm::BasicBlock::Create(C, "v1.done", fn_);
+        b.CreateCondBr(consecutive, seq, gather);
+        b.SetInsertPoint(seq);
+        Comps seqValues, gatherValues;
+        for (int c = 0; c < n; ++c) {
+            llvm::Value* p = b.CreateGEP(f32, winPtr_[site][static_cast<std::size_t>(c)], first);
+            seqValues.push_back(b.CreateAlignedLoad(vf, b.CreateBitCast(p, ptrTo(vf)), llvm::Align(4)));
+        }
+        b.CreateBr(done);
+        b.SetInsertPoint(gather);
+        llvm::Value* all = llvm::Constant::getAllOnesValue(llvm::FixedVectorType::get(b.getInt1Ty(), kLanes));
+        for (int c = 0; c < n; ++c)
+            gatherValues.push_back(b.CreateMaskedGather(vf, b.CreateGEP(f32, winPtr_[site][static_cast<std::size_t>(c)], index), llvm::Align(4), all));
+        b.CreateBr(done);
+        b.SetInsertPoint(done);
+        Comps r;
+        for (int c = 0; c < n; ++c) {
+            llvm::PHINode* phi = b.CreatePHI(vf, 2);
+            phi->addIncoming(seqValues[static_cast<std::size_t>(c)], seq);
+            phi->addIncoming(gatherValues[static_cast<std::size_t>(c)], gather);
             r.push_back(phi);
         }
         return r;
@@ -3575,6 +3702,8 @@ private:
     std::vector<Comps> vals_;
     bool windowsOnly_ = false;
     bool spmd_ = false;                       // gSpmd: the vector body when the kernel allows it
+    int forceSpmd_ = -1;                      // 1 / 0: the vector / scalar body whatever the cost model says
+    bool windowsAtStepOne_ = false;           // windowsAtStepOne()
     SpmdMode spmdMode_ = SpmdMode::Auto;
     bool vecBody_ = false;                    // emitting the vector body
     bool spmdBody_ = false;                   // an SPMD body is emitted (arrays hold vectors)
@@ -3622,10 +3751,51 @@ std::unique_ptr<llvm::Module> generate(llvm::LLVMContext& ctx, const ir::Functio
     std::vector<int> proven;  // exact reads with proven ranges
     for (std::size_t s = 0; s < f.samples.size(); ++s)
         if (f.samples[s].bounded() && f.samples[s].filter == Filter::None) proven.push_back(static_cast<int>(s));
+    // The SPMD body only at step 1 (2026-12-09): kernels that gain from vector window loads only
+    // (neighbourhoods) get a vector version for calls at step 1 and a scalar one for the others.
+    std::pair<bool, bool> spmd{false, false};
+    if (f.hoisted.empty()) {
+        llvm::Module probe("probe", ctx);
+        spmd = Codegen(ctx, probe, f, name).spmdChoice();
+    }
     if (!f.hoisted.empty()) {
         // Hoisted loops: their tables once per call (one version: rows past a table's compute
         // in place).
         Codegen(ctx, *m, f, name, false, false, true).run();
+    } else if (spmd.first && !spmd.second) {
+        Codegen vec(ctx, *m, f, name + ".vector", false, true);
+        vec.forceSpmd(true);
+        vec.windowsAtStepOne();
+        vec.run();
+        Codegen scalar(ctx, *m, f, name + ".scalar", false, true);
+        scalar.forceSpmd(false);
+        scalar.run();
+        llvm::IRBuilder<> b(ctx);
+        llvm::Type* bytePtr = llvm::PointerType::getUnqual(b.getInt8Ty());
+        auto* fn = llvm::Function::Create(llvm::FunctionType::get(b.getVoidTy(), {bytePtr}, false), llvm::Function::ExternalLinkage, name, m.get());
+        fn->addParamAttr(0, llvm::Attribute::NoAlias);
+        fn->addParamAttr(0, llvm::Attribute::ReadOnly);
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        llvm::Value* args = fn->getArg(0);
+        b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", fn));
+        llvm::Value* p = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), args, static_cast<std::uint64_t>(off::step));
+        llvm::Value* step = b.CreateLoad(b.getInt32Ty(), b.CreateBitCast(p, llvm::PointerType::getUnqual(b.getInt32Ty())));
+        llvm::Value* ok = b.CreateICmpEQ(step, b.getInt32(1));
+        llvm::Value* sp = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), args, static_cast<std::uint64_t>(off::windowStride));
+        llvm::Value* strides = b.CreateLoad(bytePtr, b.CreateBitCast(sp, llvm::PointerType::getUnqual(bytePtr)));
+        for (int site : proven) {
+            llvm::Value* e = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), strides, 8 * static_cast<std::uint64_t>(site));
+            ok = b.CreateAnd(ok, b.CreateICmpNE(b.CreateLoad(b.getInt64Ty(), b.CreateBitCast(e, llvm::PointerType::getUnqual(b.getInt64Ty()))), b.getInt64(0)));
+        }
+        auto* yes = llvm::BasicBlock::Create(ctx, "vector", fn);
+        auto* no = llvm::BasicBlock::Create(ctx, "scalar", fn);
+        b.CreateCondBr(ok, yes, no);
+        b.SetInsertPoint(yes);
+        b.CreateCall(m->getFunction(name + ".vector"), {args});
+        b.CreateRetVoid();
+        b.SetInsertPoint(no);
+        b.CreateCall(m->getFunction(name + ".scalar"), {args});
+        b.CreateRetVoid();
     } else if (proven.empty() || !kWindowsOnlyVersion) {
         Codegen(ctx, *m, f, name).run();
     } else {

@@ -64,6 +64,20 @@ TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") 
             std::sort(t.begin(), t.end());
             static const char* kClamps[] = {"no clamps", "clamp alpha", "clamp all"};
             std::printf("threads %2d  %7.2f ms  %-11s  %s\n", ev.threads(), t[t.size() / 2], kClamps[clamps], s);
+            // Zoomed out (the fitted viewer): the same edit rendered at every 2nd / 4th pixel.
+            if (clamps == 1 && e.inputCount())
+                for (int step : {2, 4}) {
+                    const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+                    std::vector<double> ts;
+                    for (int i = 0; i < 9; ++i) {
+                        e.setParam("gain", {2.0 + i * 0.01});
+                        const auto t0 = std::chrono::steady_clock::now();
+                        (void)ev.sampledTiles(&e, {1}, hd, step, rgba);
+                        ts.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                    }
+                    std::sort(ts.begin(), ts.end());
+                    std::printf("threads %2d  %7.2f ms  step %d       %s\n", ev.threads(), ts[ts.size() / 2], step, s);
+                }
         }
     }
 }
