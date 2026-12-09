@@ -264,8 +264,9 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
         // Bands on the file's block grid (from the part's top row), so no block is decompressed by
         // two bands; out's first and last bands may be shorter.
         const int top = part.fileFlip - part.dataWindow.y2, h = r.box.height();
+        const int band = std::max(kBandRows, part.exr ? part.exr->linesPerChunk : 0);  // DWAB: 256
         for (int r1 = 0; r1 < h;) {
-            const int r2 = std::min(h, r1 + kBandRows - (r.fileY1 + r1 - top) % kBandRows);
+            const int r2 = std::min(h, r1 + band - (r.fileY1 + r1 - top) % band);
             items.push_back({int(reads.size()), r1, r2});
             r1 = r2;
         }

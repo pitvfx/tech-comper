@@ -8,8 +8,8 @@
 #include <vector>
 
 // A decoder of our own for the common EXR parts (2026-12-09): scanline images with half or float
-// channels, compressed NONE, RLE, ZIPS, ZIP or PIZ. Read uses it instead of OpenImageIO for those
-// parts (others: PXR24, B44, DWA, tiled, deep, uint channels, subsampled channels go through OIIO).
+// channels, compressed NONE, RLE, ZIPS, ZIP, PIZ, DWAA or DWAB. Read uses it instead of OpenImageIO
+// for those parts (others: PXR24, B44, tiled, deep, uint channels, subsampled channels go through OIIO).
 // OpenEXR's own decoding converts every sample into the frame buffer through generic code: with
 // its thread pool off (as Read runs it) a 1080p 5-channel float zip file took 339 ms on one thread,
 // of which zlib's inflate was 106. Here a chunk is inflated, its predictor and byte reorder undone,
@@ -18,7 +18,7 @@ namespace tc::io::exr {
 
 // One part this decoder reads.
 struct Layout {
-    int compression = 0;  // 0 NONE, 1 RLE, 2 ZIPS, 3 ZIP, 4 PIZ
+    int compression = 0;  // 0 NONE, 1 RLE, 2 ZIPS, 3 ZIP, 4 PIZ, 8 DWAA, 9 DWAB
     int linesPerChunk = 1;
     int minX = 0, minY = 0, maxX = 0, maxY = 0;  // the data window, inclusive (file coordinates)
     bool multipart = false;                      // chunks start with the part number
@@ -27,6 +27,7 @@ struct Layout {
         std::string name;
         bool half = true;         // else float
         std::size_t offset = 0;   // bytes into an uncompressed scanline
+        bool pLinear = false;     // the header's pLinear flag (DWA: no perceptual curve)
     };
     std::vector<Channel> channels;  // in file order
     std::size_t lineBytes = 0;      // one uncompressed scanline

@@ -6,10 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <limits>
+#include <map>
 
 namespace tc::io::exr {
 
@@ -33,7 +36,12 @@ int linesFor(int compression) {
 // A header's attributes, as far as this decoder needs them.
 struct PartHeader {
     bool hasChannels = false, hasWindow = false, ok = true;
-    std::vector<std::pair<std::string, int>> channels;  // name, pixel type (0 uint, 1 half, 2 float)
+    struct Channel {
+        std::string name;
+        int type = 0;  // pixel type: 0 uint, 1 half, 2 float
+        bool pLinear = false;
+    };
+    std::vector<Channel> channels;
     bool subsampled = false;
     int compression = -1;
     int minX = 0, minY = 0, maxX = -1, maxY = -1;
@@ -99,9 +107,10 @@ bool readHeader(Reader& r, PartHeader& h, bool& end) {
                 at = std::size_t(z - v.data()) + 1;
                 if (v.size() - at < 16) return r.fail = true, false;
                 const int pt = le32(&v[at]), xs = le32(&v[at + 8]), ys = le32(&v[at + 12]);
+                const bool pLinear = v[at + 4] != 0;
                 at += 16;
                 if (xs != 1 || ys != 1) h.subsampled = true;
-                h.channels.emplace_back(std::move(cn), pt);
+                h.channels.push_back({std::move(cn), pt, pLinear});
             }
         } else if (name == "compression" && type == "compression" && size == 1) {
             h.compression = v[0];
@@ -143,6 +152,20 @@ bool rleDecode(const unsigned char* in, std::size_t inLen, unsigned char* out, s
         }
     }
     return o == outLen;
+}
+
+// zlib data of exactly outLen bytes (libdeflate, or zlib with TC_INFLATE=zlib).
+bool inflateExact(const unsigned char* in, std::size_t inLen, unsigned char* out, std::size_t outLen) {
+    if (useLibdeflate()) {
+        // One decompressor per thread (~32 KB), kept for the thread's life.
+        thread_local std::unique_ptr<libdeflate_decompressor, void (*)(libdeflate_decompressor*)> d(
+            libdeflate_alloc_decompressor(), libdeflate_free_decompressor);
+        if (!d) return false;
+        std::size_t len = 0;
+        return libdeflate_zlib_decompress(d.get(), in, inLen, out, outLen, &len) == LIBDEFLATE_SUCCESS && len == outLen;
+    }
+    uLongf len = static_cast<uLongf>(outLen);
+    return uncompress(out, &len, in, static_cast<uLong>(inLen)) == Z_OK && len == outLen;
 }
 
 std::array<float, 65536> makeHalfTable() {
@@ -548,6 +571,579 @@ const char* pizDecode(const unsigned char* in, std::size_t inLen, unsigned char*
     }
     return nullptr;
 }
+
+// ---- DWAA / DWAB (OpenEXR's lossy DCT format) ----
+// A chunk holds a header of 11 sizes, the channel rules (version 2), then four streams: UNKNOWN
+// (zlib: channels stored as they are), AC (Huffman as PIZ's, or zlib: the 63 AC coefficients of
+// every 8x8 block, zeros as runs), DC (zip: one coefficient per block and channel) and RLE (zlib,
+// then OpenEXR's RLE: byte planes). Rules classify channels by the suffix after their last '.':
+// R G B (lossy, a colour set per prefix: coded as Y'CbCr), Y BY RY (lossy alone), A (RLE), the
+// rest UNKNOWN. A lossy channel's block: DC and AC halves dezigzagged into floats, the inverse DCT,
+// Y'CbCr -> R'G'B' for a set, to half, then a table from the perceptual curve back to linear
+// (except pLinear channels).
+//
+// The inverse DCT follows OpenEXR's AVX code operation by operation (the path OpenEXR takes on
+// x86-64 CPUs with AVX; its scalar and SSE2 code orders the sums differently, so OpenEXR's own
+// result depends on the CPU): this decoder gives the AVX bits everywhere. -ffp-contract=off keeps
+// a * b + c two roundings (CMakeLists).
+namespace dwa {
+
+constexpr int kUnknown = 0, kLossyDct = 1, kRle = 2;
+
+struct Rule {
+    std::string suffix;
+    int scheme = kUnknown;
+    int type = 1;  // pixel type: 0 uint, 1 half, 2 float
+    int csc = -1;  // place in a colour set: 0 R, 1 G, 2 B
+    bool caseInsensitive = false;
+    bool match(const std::string& s, int t) const {
+        if (t != type) return false;
+        if (!caseInsensitive) return s == suffix;
+        if (s.size() != suffix.size()) return false;
+        for (std::size_t i = 0; i < s.size(); ++i)
+            if (std::tolower(static_cast<unsigned char>(s[i])) != suffix[i]) return false;
+        return true;
+    }
+};
+
+// Files of version 0 and 1 carry no rules: these (OpenEXR's legacy rules, case-insensitive).
+const std::vector<Rule>& legacyRules() {
+    static const std::vector<Rule> rules = [] {
+        std::vector<Rule> r;
+        auto add = [&](const char* s, int scheme, int csc, bool withUint = false) {
+            if (withUint) r.push_back({s, scheme, 0, csc, true});
+            r.push_back({s, scheme, 1, csc, true});
+            r.push_back({s, scheme, 2, csc, true});
+        };
+        for (const char* s : {"r", "red"}) add(s, kLossyDct, 0);
+        for (const char* s : {"g", "grn", "green"}) add(s, kLossyDct, 1);
+        for (const char* s : {"b", "blu", "blue"}) add(s, kLossyDct, 2);
+        for (const char* s : {"y", "by", "ry"}) add(s, kLossyDct, -1);
+        add("a", kRle, -1, true);
+        return r;
+    }();
+    return rules;
+}
+
+// Encoded (perceptual) half -> linear half: x^2.2 up to 1, e^(2.2 (x - 1)) above; inf and NaN -> 0.
+// Computed in double, which gives OpenEXR's table exactly (checked against its dwaLookups.h).
+const std::array<std::uint16_t, 65536>& toLinear();
+
+// Row-major position -> zigzag index (JPEG's order).
+constexpr std::array<std::uint8_t, 64> kZigzag = [] {
+    std::array<std::uint8_t, 64> z{};
+    int k = 0;
+    for (int s = 0; s < 15; ++s) {
+        const int lo = s < 8 ? 0 : s - 7, hi = s < 8 ? s : 7;
+        if (s & 1)
+            for (int r = lo; r <= hi; ++r) z[std::size_t(r * 8 + (s - r))] = std::uint8_t(k++);
+        else
+            for (int r = hi; r >= lo; --r) z[std::size_t(r * 8 + (s - r))] = std::uint8_t(k++);
+    }
+    return z;
+}();
+
+// float -> half, rounding to nearest even (as F16C's vcvtps2ph and OpenEXR's half); NaN keeps the
+// top of its payload and becomes quiet (F16C).
+inline std::uint16_t floatToHalf(float v) {
+    std::uint32_t f;
+    std::memcpy(&f, &v, 4);
+    const std::uint32_t sign = (f >> 16) & 0x8000u;
+    f &= 0x7fffffffu;
+    if (f >= 0x47800000u) {  // 65536 or more, inf, NaN
+        if (f > 0x7f800000u) return std::uint16_t(sign | 0x7e00u | ((f >> 13) & 0x3ffu));
+        return std::uint16_t(sign | 0x7c00u);
+    }
+    if (f < 0x38800000u) {  // below the smallest normal half: 0.5 + v rounds v to 2^-24 steps
+        float t;
+        std::memcpy(&t, &f, 4);
+        t += 0.5f;
+        std::uint32_t u;
+        std::memcpy(&u, &t, 4);
+        return std::uint16_t(sign | (u - 0x3f000000u));
+    }
+    f += 0xc8000fffu + ((f >> 13) & 1u);  // exponent 127 -> 15 based, round to nearest even
+    return std::uint16_t(sign | (f >> 13));
+}
+
+// floatToHalf over a block, branch-free so that it vectorises (the same results).
+void toHalf64(const float* in, std::uint16_t* out) {
+    std::uint32_t b[64];
+    std::memcpy(b, in, sizeof b);
+    for (int i = 0; i < 64; ++i) {  // selects as masks: GCC keeps ?: chains as branches here
+        const std::uint32_t sign = (b[i] >> 16) & 0x8000u, f = b[i] & 0x7fffffffu;
+        const std::uint32_t normal = (f + 0xc8000fffu + ((f >> 13) & 1u)) >> 13;
+        float t;
+        std::memcpy(&t, &f, 4);
+        t += 0.5f;
+        std::uint32_t u;
+        std::memcpy(&u, &t, 4);
+        const std::uint32_t denormal = u - 0x3f000000u;
+        const std::uint32_t isDen = 0u - std::uint32_t(f < 0x38800000u), isBig = 0u - std::uint32_t(f >= 0x47800000u),
+                            isNan = 0u - std::uint32_t(f > 0x7f800000u);
+        const std::uint32_t special = 0x7c00u | (isNan & (0x200u | ((f >> 13) & 0x3ffu)));
+        const std::uint32_t r = (isDen & denormal) | (~isDen & ((isBig & special) | (~isBig & normal)));
+        out[i] = std::uint16_t(sign | r);
+    }
+}
+
+// OpenEXR's constants (double literals rounded to float).
+constexpr float kA = float(3.535536e-01), kB = float(4.903927e-01), kC = float(4.619398e-01), kD = float(4.157349e-01),
+                kE = float(2.777855e-01), kF = float(1.913422e-01), kG = float(9.754573e-02);
+
+// The inverse DCT of an 8x8 block in place, its last z rows known to be zero (z = 0..6). The row
+// pass computes even and odd parts as 4-vector sums; the column pass leaves out the zero rows'
+// terms, as OpenEXR's AVX code does (that changes -0 + 0, so it is part of the bits).
+template <int Z>
+void idct(float* d) {
+    constexpr float C0[4] = {kA, kA, kA, kA}, C1[4] = {kC, kF, -kF, -kC}, C2[4] = {kA, -kA, -kA, kA},
+                    C3[4] = {kF, -kC, kC, -kF};
+    constexpr float D0[4] = {kB, kD, kE, kG}, D1[4] = {kD, -kG, -kB, -kE}, D2[4] = {kE, -kB, kG, kD},
+                    D3[4] = {kG, -kE, kD, -kB};
+    constexpr int rows = 8 - Z;
+    for (int r = 0; r < rows; ++r) {
+        float* x = d + 8 * r;
+        float e[4], o[4];
+        for (int j = 0; j < 4; ++j) {
+            e[j] = (x[0] * C0[j] + x[2] * C1[j]) + (x[4] * C2[j] + x[6] * C3[j]);
+            o[j] = (x[1] * D0[j] + x[3] * D1[j]) + (x[5] * D2[j] + x[7] * D3[j]);
+        }
+        for (int j = 0; j < 4; ++j) {
+            x[j] = e[j] + o[j];
+            x[7 - j] = e[j] - o[j];
+        }
+    }
+    constexpr bool p2 = rows > 2, p3 = rows > 3, p4 = rows > 4, p5 = rows > 5, p6 = rows > 6, p7 = rows > 7;
+    for (int c = 0; c < 8; ++c) {
+        const float r0 = d[c], r1 = d[8 + c];
+        const float r2 = p2 ? d[16 + c] : 0.f, r3 = p3 ? d[24 + c] : 0.f, r4 = p4 ? d[32 + c] : 0.f;
+        const float r5 = p5 ? d[40 + c] : 0.f, r6 = p6 ? d[48 + c] : 0.f, r7 = p7 ? d[56 + c] : 0.f;
+        // Odd outputs.
+        float o0 = r1 * kB;
+        if constexpr (p3) o0 = o0 + r3 * kD;
+        if constexpr (p5) {
+            float u = r5 * kE;
+            if constexpr (p7) u = u + r7 * kG;
+            o0 = o0 + u;
+        }
+        float o1 = r1 * kD;
+        if constexpr (p3) {
+            float u = r3 * kG;
+            if constexpr (p5) u = r5 * kB + u;
+            o1 = o1 - u;
+        }
+        if constexpr (p7) o1 = o1 - r7 * kE;
+        float o2 = r1 * kE;
+        if constexpr (p3) o2 = o2 - r3 * kB;
+        if constexpr (p5) o2 = o2 + r5 * kG;
+        if constexpr (p7) o2 = o2 + r7 * kD;
+        float o3 = r1 * kG;
+        if constexpr (p5) o3 = o3 + r5 * kD;
+        if constexpr (p3) {
+            float s = r3 * kE;
+            if constexpr (p7) s = s + r7 * kB;
+            o3 = o3 - s;
+        }
+        // Even outputs.
+        const float a0 = r0 * kA;
+        float pp = a0, mm = a0;
+        if constexpr (p4) {
+            const float a4 = r4 * kA;
+            pp = a0 + a4;
+            mm = a0 - a4;
+        }
+        float e0 = pp, e1 = mm, e2 = mm, e3 = pp;
+        if constexpr (p2) {
+            float q = r2 * kC;
+            if constexpr (p6) q = q + r6 * kF;
+            e0 = pp + q;
+            e3 = pp - q;
+            float s = r2 * kF;
+            if constexpr (p6) s = s - r6 * kC;
+            e1 = mm + s;
+            e2 = mm - s;
+        }
+        d[c] = e0 + o0;
+        d[8 + c] = e1 + o1;
+        d[16 + c] = e2 + o2;
+        d[24 + c] = e3 + o3;
+        d[32 + c] = e3 - o3;
+        d[40 + c] = e2 - o2;
+        d[48 + c] = e1 - o1;
+        d[56 + c] = e0 - o0;
+    }
+}
+
+// Only the first two coefficients of the first row (OpenEXR's special case: the row pass of row 0,
+// then every row is it times a).
+void idctRow0(float* d) {
+    float x[8];
+    std::memcpy(x, d, sizeof x);
+    float e[4], o[4];
+    constexpr float C1[4] = {kC, kF, -kF, -kC}, C2[4] = {kA, -kA, -kA, kA}, C3[4] = {kF, -kC, kC, -kF};
+    constexpr float D0[4] = {kB, kD, kE, kG}, D1[4] = {kD, -kG, -kB, -kE}, D2[4] = {kE, -kB, kG, kD},
+                    D3[4] = {kG, -kE, kD, -kB};
+    for (int j = 0; j < 4; ++j) {
+        e[j] = (x[0] * kA + x[2] * C1[j]) + (x[4] * C2[j] + x[6] * C3[j]);
+        o[j] = (x[1] * D0[j] + x[3] * D1[j]) + (x[5] * D2[j] + x[7] * D3[j]);
+    }
+    float row[8];
+    for (int j = 0; j < 4; ++j) {
+        row[j] = (e[j] + o[j]) * kA;
+        row[7 - j] = (e[j] - o[j]) * kA;
+    }
+    for (int r = 0; r < 8; ++r) std::memcpy(d + 8 * r, row, sizeof row);
+}
+
+void idctLast(float* d, int lastNonZero) {
+    if (lastNonZero < 2) idctRow0(d);
+    else if (lastNonZero < 3) idct<6>(d);
+    else if (lastNonZero < 9) idct<5>(d);
+    else if (lastNonZero < 10) idct<4>(d);
+    else if (lastNonZero < 20) idct<3>(d);
+    else if (lastNonZero < 21) idct<2>(d);
+    else if (lastNonZero < 35) idct<1>(d);
+    else idct<0>(d);
+}
+
+// Zigzag index -> row-major position.
+constexpr std::array<std::uint8_t, 64> kUnzig = [] {
+    std::array<std::uint8_t, 64> u{};
+    for (std::size_t i = 0; i < 64; ++i) u[kZigzag[i]] = std::uint8_t(i);
+    return u;
+}();
+
+// A block's AC values (zigzag order) after its DC: values, 0xff00 ends the block, 0xffnn skips nn
+// zeros. Each value goes as a float to its row-major place in `block` (zeros elsewhere, as set by
+// the caller) when block isn't null. Returns the zigzag index of the last value (0: DC only), -1
+// on running out of data.
+inline int unRleAc(const std::uint16_t*& ac, const std::uint16_t* end, float* block, const float* halfF) {
+    int last = 0;
+    for (int k = 1; k < 64;) {
+        if (ac == end) return -1;
+        const std::uint16_t v = *ac++;
+        if (v == 0xff00) break;
+        if ((v >> 8) == 0xff) {
+            k += v & 0xff;
+        } else {
+            last = k;
+            if (block) block[kUnzig[std::size_t(k)]] = halfF[v];
+            ++k;
+        }
+    }
+    return last;
+}
+
+struct Out {
+    std::size_t offset;  // the channel's bytes in a scanline
+    bool half;
+};
+
+// Advances ac over n blocks' AC values (no decoding); false on running out of data.
+bool skipBlocks(const std::uint16_t*& ac, const std::uint16_t* end, std::size_t n) {
+    for (; n > 0; --n)
+        if (unRleAc(ac, end, nullptr, nullptr) < 0) return false;
+    return true;
+}
+
+// One lossy decoder: a channel, or a colour set of 3, over a chunk of w x h pixels. Its DC values
+// are numComp planes of nbx * nby blocks (dc), its AC values every block's components in turn.
+struct Lossy {
+    int numComp = 1;
+    Out outs[3];
+    const std::uint16_t* lut = nullptr;  // perceptual -> linear, null for pLinear channels
+    bool write = false;                  // a channel the caller reads
+    const std::uint16_t* dc = nullptr;   // its first DC plane
+};
+
+// A decoder's blocks, ac at its first value (advanced past its last); false on damaged data.
+bool decodeBlocks(const Lossy& d, const std::uint16_t*& ac, const std::uint16_t* acEnd, unsigned char* out,
+                  std::size_t lineBytes, int w, int h) {
+    const int nbx = (w + 7) / 8, nby = (h + 7) / 8, numComp = d.numComp;
+    const std::size_t blocks = std::size_t(nbx) * std::size_t(nby);
+    const std::uint16_t* dcs[3] = {d.dc, d.dc + blocks, d.dc + 2 * blocks};
+    static const std::array<float, 65536> table = makeHalfTable();
+    const float* const halfF = table.data();
+    alignas(32) float data[3][64];
+    std::uint16_t halves[3][64];
+    float dcOnly[3];
+    bool isDcOnly[3];
+    for (int by = 0; by < nby; ++by) {
+        for (int bx = 0; bx < nbx; ++bx) {
+            bool constant = true;
+            for (int c = 0; c < numComp; ++c) {
+                const std::uint16_t dcv = *dcs[c]++;
+                std::memset(data[c], 0, sizeof data[c]);
+                const int last = unRleAc(ac, acEnd, data[c], halfF);
+                if (last < 0) return false;
+                isDcOnly[c] = last == 0;
+                if (last == 0) {
+                    dcOnly[c] = halfF[dcv] * 3.535536e-01f * 3.535536e-01f;
+                } else {
+                    constant = false;
+                    data[c][0] = halfF[dcv];
+                    idctLast(data[c], last);
+                }
+            }
+            if (constant) {
+                float v[3] = {dcOnly[0], dcOnly[1], dcOnly[2]};
+                if (numComp == 3) {
+                    const float y = v[0], cb = v[1], cr = v[2];
+                    v[0] = y + 1.5747f * cr;
+                    v[1] = y - 0.1873f * cb - 0.4682f * cr;
+                    v[2] = y + 1.8556f * cb;
+                }
+                for (int c = 0; c < numComp; ++c) {
+                    const std::uint16_t hv = floatToHalf(v[c]);
+                    for (int i = 0; i < 64; ++i) halves[c][i] = hv;
+                }
+            } else {
+                for (int c = 0; c < numComp; ++c)
+                    if (isDcOnly[c])
+                        for (int i = 0; i < 64; ++i) data[c][i] = dcOnly[c];
+                if (numComp == 3) {
+                    for (int i = 0; i < 64; ++i) {
+                        const float y = data[0][i], cb = data[1][i], cr = data[2][i];
+                        data[0][i] = y + cr * 1.5747f;
+                        data[1][i] = (cb * -0.1873f + y) + cr * -0.4682f;
+                        data[2][i] = cb * 1.8556f + y;
+                    }
+                }
+                for (int c = 0; c < numComp; ++c) toHalf64(data[c], halves[c]);
+            }
+            const int rows = std::min(8, h - 8 * by), cols = std::min(8, w - 8 * bx);
+            for (int c = 0; c < numComp; ++c) {
+                std::uint16_t* hv = halves[c];
+                if (d.lut)
+                    for (int i = 0; i < 64; ++i) hv[i] = d.lut[hv[i]];
+                const std::size_t at = d.outs[c].offset + std::size_t(bx) * (d.outs[c].half ? 16 : 32);
+                for (int r = 0; r < rows; ++r) {
+                    unsigned char* dst = out + std::size_t(8 * by + r) * lineBytes + at;
+                    const std::uint16_t* src = hv + 8 * r;
+                    if (d.outs[c].half) {
+                        if (cols == 8) std::memcpy(dst, src, 16);
+                        else std::memcpy(dst, src, std::size_t(cols) * 2);
+                    } else {
+                        float v[8];
+                        for (int x = 0; x < 8; ++x) v[x] = halfF[src[x]];
+                        if (cols == 8) std::memcpy(dst, v, 32);
+                        else std::memcpy(dst, v, std::size_t(cols) * 4);
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+std::uint64_t le64(const unsigned char* p) {
+    std::uint64_t v;
+    std::memcpy(&v, p, 8);
+    return v;
+}
+
+}  // namespace dwa
+
+const char* dwaDecode(const unsigned char* in, std::size_t inLen, unsigned char* out, const Layout& layout, int lines,
+                      const std::vector<char>* needed) {
+    using namespace dwa;
+    constexpr const char* kDamaged = "a damaged DWA chunk";
+    enum { kVersion, kUnknownRaw, kUnknownSize, kAcSize, kDcSize, kRleSize, kRleRaw, kRleOut, kAcCount, kDcCount, kAcCompression, kSizes };
+    if (inLen < kSizes * 8) return kDamaged;
+    std::uint64_t s[kSizes];
+    for (int i = 0; i < kSizes; ++i) s[i] = le64(in + 8 * i);
+    if (s[kVersion] > 2) return "a DWA chunk of an unknown version";
+    for (int i = 1; i < kSizes; ++i)
+        if (s[i] > (std::uint64_t(1) << 40)) return kDamaged;
+    std::size_t pos = kSizes * 8;
+    // The rules.
+    thread_local std::vector<Rule> fileRules;
+    const std::vector<Rule>* rules = &legacyRules();
+    if (s[kVersion] >= 2) {
+        if (pos + 2 > inLen) return kDamaged;
+        std::size_t ruleSize = std::size_t(in[pos]) | std::size_t(in[pos + 1]) << 8;
+        if (ruleSize < 2 || pos + ruleSize > inLen) return kDamaged;
+        const std::size_t end = pos + ruleSize;
+        pos += 2;
+        fileRules.clear();
+        while (pos < end) {
+            const auto* z = static_cast<const unsigned char*>(std::memchr(in + pos, 0, end - pos));
+            if (!z || std::size_t(end - (z - in)) < 3) return kDamaged;
+            Rule r;
+            r.suffix.assign(reinterpret_cast<const char*>(in + pos), reinterpret_cast<const char*>(z));
+            const unsigned char v = z[1], t = z[2];
+            r.csc = int(v >> 4) - 1;
+            r.scheme = (v >> 2) & 3;
+            r.caseInsensitive = v & 1;
+            r.type = t;
+            if (r.csc < -1 || r.csc >= 3 || r.scheme > kRle || t > 2) return kDamaged;
+            if (r.caseInsensitive)
+                for (char& ch : r.suffix) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+            fileRules.push_back(std::move(r));
+            pos = std::size_t(z - in) + 3;
+        }
+        rules = &fileRules;
+    }
+    const std::uint64_t packedTotal = s[kUnknownSize] + s[kAcSize] + s[kDcSize] + s[kRleSize];
+    if (packedTotal > inLen - pos) return kDamaged;
+    const unsigned char* unknownIn = in + pos;
+    const unsigned char* acIn = unknownIn + s[kUnknownSize];
+    const unsigned char* dcIn = acIn + s[kAcSize];
+    const unsigned char* rleIn = dcIn + s[kDcSize];
+
+    // Classify the channels (the last rule that matches wins), colour sets by prefix in name order.
+    const std::size_t nCh = layout.channels.size();
+    thread_local std::vector<int> scheme;
+    scheme.assign(nCh, kUnknown);
+    std::map<std::string, std::array<int, 3>> sets;
+    for (std::size_t c = 0; c < nCh; ++c) {
+        const std::string& name = layout.channels[c].name;
+        const std::size_t dot = name.rfind('.');
+        const std::string prefix = dot == std::string::npos ? std::string() : name.substr(0, dot);
+        const std::string suffix = dot == std::string::npos ? name : name.substr(dot + 1);
+        auto& set = sets.try_emplace(prefix, std::array<int, 3>{-1, -1, -1}).first->second;
+        const int type = layout.channels[c].half ? 1 : 2;
+        for (const Rule& r : *rules) {
+            if (!r.match(suffix, type)) continue;
+            scheme[c] = r.scheme;
+            if (r.csc >= 0) set[std::size_t(r.csc)] = int(c);
+        }
+    }
+    const int w = layout.width();
+    const std::size_t pixels = std::size_t(w) * std::size_t(lines);
+    auto want = [&](std::size_t c) { return !needed || (*needed)[c]; };
+
+    // The streams.
+    thread_local std::vector<unsigned char> unknown, rleRaw, dcBytes;
+    thread_local std::vector<std::uint16_t> acBuf, dcBuf;
+    if (s[kUnknownSize] > 0) {
+        unknown.resize(s[kUnknownRaw]);
+        if (!inflateExact(unknownIn, s[kUnknownSize], unknown.data(), unknown.size())) return kDamaged;
+    } else {
+        unknown.clear();
+    }
+    acBuf.resize(s[kAcCount]);
+    if (s[kAcSize] > 0) {
+        if (s[kAcCompression] == 0) {
+            if (!hufUncompress(acIn, s[kAcSize], acBuf.data(), acBuf.size(), acBuf.size())) return kDamaged;
+        } else if (s[kAcCompression] == 1) {
+            if (!inflateExact(acIn, s[kAcSize], reinterpret_cast<unsigned char*>(acBuf.data()), acBuf.size() * 2))
+                return kDamaged;
+        } else {
+            return "a DWA chunk of an unknown AC compression";
+        }
+    } else if (s[kAcCount] != 0) {
+        return kDamaged;
+    }
+    dcBuf.resize(s[kDcCount]);
+    if (s[kDcSize] > 0) {  // zip: zlib, then the predictor and the byte halves
+        dcBytes.resize(dcBuf.size() * 2);
+        if (!inflateExact(dcIn, s[kDcSize], dcBytes.data(), dcBytes.size())) return kDamaged;
+        detail::LineDecoder dec(dcBytes.data(), dcBytes.size());
+        dec.next(dcBytes.size() / 2, reinterpret_cast<unsigned char*>(dcBuf.data()));
+    } else if (s[kDcCount] != 0) {
+        return kDamaged;
+    }
+    if (s[kRleOut] > 0) {
+        thread_local std::vector<unsigned char> rlePacked;
+        rlePacked.resize(s[kRleRaw]);
+        if (!inflateExact(rleIn, s[kRleSize], rlePacked.data(), rlePacked.size())) return kDamaged;
+        rleRaw.resize(s[kRleOut]);
+        if (!rleDecode(rlePacked.data(), rlePacked.size(), rleRaw.data(), rleRaw.size())) return kDamaged;
+    } else {
+        rleRaw.clear();
+    }
+
+    const std::uint16_t* ac = acBuf.data();
+    const std::uint16_t* const acEnd = ac + acBuf.size();
+    const std::uint16_t* dc = dcBuf.data();
+    const std::uint16_t* const dcEnd = dc + dcBuf.size();
+    const std::uint16_t* const lin = toLinear().data();
+    const int nbx = (w + 7) / 8, nby = (lines + 7) / 8;
+    const std::size_t blocks = std::size_t(nbx) * std::size_t(nby);
+    thread_local std::vector<char> done;
+    done.assign(nCh, 0);
+    thread_local std::vector<Lossy> lossy;
+    lossy.clear();
+    for (const auto& [prefix, set] : sets) {
+        if (set[0] < 0 || set[1] < 0 || set[2] < 0) continue;
+        Lossy d;
+        d.numComp = 3;
+        d.lut = lin;
+        for (int k = 0; k < 3; ++k) {
+            const std::size_t c = std::size_t(set[std::size_t(k)]);
+            if (scheme[c] != kLossyDct) return "a DWA chunk with a colour set that isn't lossy";
+            d.outs[k] = {layout.channels[c].offset, layout.channels[c].half};
+            d.write = d.write || want(c);
+            done[c] = 1;
+        }
+        lossy.push_back(d);
+    }
+    for (std::size_t c = 0; c < nCh; ++c)
+        if (!done[c] && scheme[c] == kLossyDct) {
+            const Layout::Channel& ch = layout.channels[c];
+            Lossy d;
+            d.outs[0] = {ch.offset, ch.half};
+            d.lut = ch.pLinear ? nullptr : lin;
+            d.write = want(c);
+            lossy.push_back(d);
+        }
+    // In order: each decoder's values follow the previous one's (the AC stream skipped over the
+    // channels the caller doesn't read).
+    for (Lossy& d : lossy) {
+        if (std::size_t(dcEnd - dc) < blocks * std::size_t(d.numComp)) return kDamaged;
+        d.dc = dc;
+        dc += blocks * std::size_t(d.numComp);
+        if (d.write ? !decodeBlocks(d, ac, acEnd, out, layout.lineBytes, w, lines)
+                    : !skipBlocks(ac, acEnd, blocks * std::size_t(d.numComp)))
+            return kDamaged;
+    }
+    std::size_t rleAt = 0, unknownAt = 0;
+    for (std::size_t c = 0; c < nCh; ++c) {
+        if (done[c] || scheme[c] == kLossyDct) continue;
+        const Layout::Channel& ch = layout.channels[c];
+        const std::size_t size = ch.half ? 2 : 4;
+        if (scheme[c] == kRle) {  // byte planes: plane b holds byte b of every sample
+            if (rleRaw.size() - rleAt < pixels * size) return kDamaged;
+            if (want(c)) {
+                const unsigned char* planes = rleRaw.data() + rleAt;
+                for (int y = 0; y < lines; ++y) {
+                    unsigned char* dst = out + std::size_t(y) * layout.lineBytes + ch.offset;
+                    const std::size_t row = std::size_t(y) * std::size_t(w);
+                    for (int x = 0; x < w; ++x)
+                        for (std::size_t b = 0; b < size; ++b) dst[std::size_t(x) * size + b] = planes[b * pixels + row + std::size_t(x)];
+                }
+            }
+            rleAt += pixels * size;
+        } else {  // stored: the channel's scanlines one after another
+            const std::size_t bytes = std::size_t(w) * size;
+            if (unknown.size() - unknownAt < pixels * size) return kDamaged;
+            if (want(c))
+                for (int y = 0; y < lines; ++y)
+                    std::memcpy(out + std::size_t(y) * layout.lineBytes + ch.offset, unknown.data() + unknownAt + std::size_t(y) * bytes, bytes);
+            unknownAt += pixels * size;
+        }
+    }
+    return nullptr;
+}
+
+const std::array<std::uint16_t, 65536>& dwa::toLinear() {
+    static const std::array<std::uint16_t, 65536> table = [] {
+        std::array<std::uint16_t, 65536> t{};
+        static const std::array<float, 65536> halfF = makeHalfTable();
+        const double logBase = double(float(std::pow(2.7182818, 2.2)));
+        for (int i = 1; i < 65536; ++i) {
+            if ((i & 0x7c00) == 0x7c00) continue;  // inf, NaN -> 0
+            const float v = halfF[std::size_t(i)];
+            const double sign = v < 0 ? -1.0 : 1.0;
+            const float a = std::fabs(v);
+            const double r = a <= 1.f ? std::pow(double(a), double(2.2f)) : std::pow(logBase, double(float(double(a) - 1.0)));
+            t[std::size_t(i)] = floatToHalf(float(sign * r));
+        }
+        return t;
+    }();
+    return table;
+}
 }  // namespace
 
 int Layout::channelIndex(const std::string& name) const {
@@ -599,7 +1195,8 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path) 
         }
         std::vector<std::uint64_t> offsets(static_cast<std::size_t>(chunks));
         if (!r.bytes(offsets.data(), offsets.size() * 8)) break;
-        bool ok = scanline && h.hasChannels && h.hasWindow && !h.subsampled && h.compression >= 0 && h.compression <= 4 &&
+        bool ok = scanline && h.hasChannels && h.hasWindow && !h.subsampled &&
+                  ((h.compression >= 0 && h.compression <= 4) || h.compression == 8 || h.compression == 9) &&
                   h.maxX >= h.minX && h.maxY >= h.minY && chunks == (h.maxY - h.minY + lines) / lines;
         auto layout = std::make_shared<Layout>();
         if (ok) {
@@ -609,10 +1206,10 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path) 
             layout->multipart = multipart;
             layout->part = static_cast<int>(p);
             const std::size_t w = std::size_t(layout->width());
-            for (const auto& [name, type] : h.channels) {
-                if (type != 1 && type != 2) ok = false;  // uint: OIIO's conversion
-                layout->channels.push_back({name, type == 1, layout->lineBytes});
-                layout->lineBytes += w * (type == 1 ? 2 : 4);
+            for (const PartHeader::Channel& c : h.channels) {
+                if (c.type != 1 && c.type != 2) ok = false;  // uint: OIIO's conversion
+                layout->channels.push_back({c.name, c.type == 1, layout->lineBytes, c.pLinear});
+                layout->lineBytes += w * (c.type == 1 ? 2 : 4);
             }
             layout->offsets = std::move(offsets);
             if (layout->lineBytes == 0 || layout->lineBytes > (std::size_t(1) << 30)) ok = false;
@@ -662,25 +1259,16 @@ std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::ve
         if (const char* err = pizDecode(packed.data(), packed.size(), out.data(), layout, lines, needed)) return err;
         return {};
     }
+    if (layout.compression == 8 || layout.compression == 9) {
+        if (const char* err = dwaDecode(packed.data(), packed.size(), out.data(), layout, lines, needed)) return err;
+        return {};
+    }
     // Inflated as they are: the caller undoes OpenEXR's predictor and byte reorder line by line
     // (LineDecoder), so the chunk isn't written a second time.
     if (layout.compression == 1) {
         if (!rleDecode(packed.data(), packed.size(), out.data(), expect)) return "a damaged RLE chunk";
-    } else if (useLibdeflate()) {
-        // One decompressor per thread (~32 KB), kept for the thread's life.
-        thread_local std::unique_ptr<libdeflate_decompressor, void (*)(libdeflate_decompressor*)> d(
-            libdeflate_alloc_decompressor(), libdeflate_free_decompressor);
-        if (!d) return "out of memory";
-        std::size_t len = 0;
-        if (libdeflate_zlib_decompress(d.get(), packed.data(), packed.size(), out.data(), expect, &len) !=
-                LIBDEFLATE_SUCCESS ||
-            len != expect)
-            return "a damaged zip chunk";
-    } else {
-        uLongf len = static_cast<uLongf>(expect);
-        if (uncompress(out.data(), &len, packed.data(), static_cast<uLong>(packed.size())) != Z_OK ||
-            len != expect)
-            return "a damaged zip chunk";
+    } else if (!inflateExact(packed.data(), packed.size(), out.data(), expect)) {
+        return "a damaged zip chunk";
     }
     split = true;
     return {};
