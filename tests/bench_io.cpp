@@ -214,3 +214,63 @@ TEST_CASE("Read PIZ EXR, cold", "[!benchmark][io]") {
     tc::io::Read::setFastExr(was);
     fs::remove_all(dir);
 }
+
+TEST_CASE("Read DWA EXR, cold", "[!benchmark][io]") {
+    const fs::path dir = fs::temp_directory_path() / ("tc_bench_dwa_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const Box2i hd{0, 0, 1920, 1080};
+    tc::image::ImageBuffer img(hd, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"});
+    for (int c = 0; c < 5; ++c)
+        for (int y = 0; y < 1080; ++y)
+            for (int x = 0; x < 1920; ++x) img.at(c, x, y) = std::sin(float(x * (c + 1)) * 0.01f) * 0.5f + float(y) / 1080.0f;
+    const std::string dwaa = (dir / "plate_dwaa.exr").string(), dwab = (dir / "plate_dwab.exr").string(),
+                      aovs = (dir / "aovs.exr").string();
+    tc::io::WriteOptions opt;
+    opt.format = hd;
+    opt.half = true;
+    opt.compression = "dwaa";
+    REQUIRE(tc::io::writeImage(dwaa, img, opt).empty());
+    opt.compression = "dwab";
+    REQUIRE(tc::io::writeImage(dwab, img, opt).empty());
+    const int W = 3840, H = 2160;
+    writeAovs(aovs, W, H, false, "dwaa");
+
+    tc::graph::Graph g;
+    auto& a = g.create<tc::io::Read>(dwaa);
+    auto& b = g.create<tc::io::Read>(dwab);
+    auto& c = g.create<tc::io::Read>(aovs);
+    REQUIRE(a.header(1.0)->parts[0].exr);
+    REQUIRE(b.header(1.0)->parts[0].exr);
+    REQUIRE(c.header(1.0)->parts[0].exr);
+    tc::render::TileCache cache(8ull << 30);
+    tc::render::Evaluator ev(cache), one(cache, {1});
+    const tc::graph::RenderContext ctx{1.0};
+    const tc::image::ChannelSet rgba = tc::image::rgbaChannels();
+    const bool was = tc::io::Read::fastExr();
+    for (const bool fast : {true, false}) {
+        tc::io::Read::setFastExr(fast);
+        const std::string who = fast ? "ours: " : "OIIO: ";
+        BENCHMARK(who + "1080p 5 half channels, dwaa") {
+            cache.clear();
+            return ev.view(&a, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "1080p 5 half channels, dwaa, 1 thread") {
+            cache.clear();
+            return one.view(&a, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "1080p 5 half channels, dwab") {
+            cache.clear();
+            return ev.view(&b, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "4K 24 half AOVs dwaa: all") {
+            cache.clear();
+            return ev.view(&c, ctx, Box2i{0, 0, W, H}).tileCount();
+        };
+        BENCHMARK(who + "4K 24 half AOVs dwaa: rgba") {
+            cache.clear();
+            return ev.view(&c, ctx, Box2i{0, 0, W, H}, rgba).tileCount();
+        };
+    }
+    tc::io::Read::setFastExr(was);
+    fs::remove_all(dir);
+}

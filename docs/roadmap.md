@@ -287,8 +287,10 @@ The sections below hold everything open, in no fixed order.
   2026-12-09, only the channels asked for decoded): 1080p 74 -> 51 ms, 4K 24 AOVs in one part all
   663 -> 434, rgba 266 -> 86. Measured 2026-12-09, not built: a faster predictor pass without SIMD
   (8 bytes at a time, several chains, word stores: at best ~10% of that pass, under 2% of a read;
-  SIMD would need the SIMD layer). Next there: DWAA (a 1080p half plate: 54 ms through OIIO vs 37
-  for ZIP, lossy, DCT).
+  SIMD would need the SIMD layer). DWAA / DWAB (done 2026-12-09: OpenEXR's AVX inverse DCT
+  operation by operation, the same bits as OIIO here; bands of at least a chunk, so DWAB's 256-line
+  chunks are decoded once): 1080p 5 half channels DWAA 29 -> 22 ms (1 thread 114 -> ~70), DWAB 83 ->
+  31.5, 4K 24 AOVs DWAA all 587 -> 334, rgba 174 -> 88. Next there: PXR24, B44 (rarer).
   Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 

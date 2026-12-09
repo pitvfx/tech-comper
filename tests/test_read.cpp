@@ -422,7 +422,7 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
     };
     const OIIO::TypeDesc H = OIIO::TypeDesc::HALF, F = OIIO::TypeDesc::FLOAT;
     struct File {
-        const char* name;
+        std::string name;
         std::vector<Part> parts;
         std::vector<bool> ours;  // per part: our decoder reads it
     };
@@ -442,9 +442,29 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
                       {"depth", "zips", {"Z"}, {F}, -8, -4, 316, 268},
                       {"extra", "rle", {"motion.u", "motion.v"}, {F, H}, 3, 1, 297, 258}},
                      {true, true, true, true}});
+    // DWA: a colour set of mixed types (lossy, coded as Y'CbCr), A (RLE), Z (stored), lossy channels
+    // on their own (Y), layers with their own colour sets, constant blocks (smooth values), values
+    // above 1 (the curve's log part), partial blocks, DWAB's 256-line chunks, a part of each.
+    for (const char* comp : {"dwaa", "dwab"}) {
+        files.push_back({comp, {{"", comp, {"A", "B", "G", "R", "Z"}, {H, F, H, H, F}, -7, 5, 277, 531}}, {true}});
+        files.push_back({std::string(comp) + "-layers",
+                         {{"", comp,
+                           {"A", "B", "G", "R", "Y", "diffuse.B", "diffuse.G", "diffuse.R", "spec.R", "spec.G"},
+                           {H, H, H, H, H, H, H, H, H, F}, 0, 0, 300, 260, 1}},
+                         {true}});
+        files.push_back({std::string(comp) + "-ramp", {{"", comp, {"B", "G", "R"}, {H, H, H}, -3, 0, 700, 70, 2}}, {true}});
+        files.push_back({std::string(comp) + "-column", {{"", comp, {"B", "G", "R"}, {H, H, H}, 5, 0, 1, 77}}, {true}});
+        files.push_back({std::string(comp) + "-row", {{"", comp, {"R", "Y"}, {H, F}, 0, 9, 131, 1}}, {true}});
+        files.push_back({std::string(comp) + "-pixel", {{"", comp, {"B", "G", "R"}, {F, F, F}, 2, 2, 1, 1}}, {true}});
+        files.push_back({std::string(comp) + "-odd", {{"", comp, {"B", "G", "R", "Y"}, {H, H, H, H}, 1, 1, 9, 300, 1}}, {true}});
+    }
+    files.push_back({"dwa-parts",
+                     {{"rgba", "dwaa", {"R", "G", "B", "A"}, {H, H, H, H}, 0, 0, 300, 260},
+                      {"diffuse", "dwab", {"R", "G", "B"}, {H, H, H}, 20, 10, 150, 240}},
+                     {true, true}});
     for (const File& file : files) {
         INFO(file.name);
-        const std::string path = dir.file((std::string(file.name) + ".exr").c_str());
+        const std::string path = dir.file((file.name + ".exr").c_str());
         write(path, file.parts);
         tc::io::Read read(path);
         const RenderContext ctx;
