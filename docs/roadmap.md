@@ -184,8 +184,12 @@ The sections below hold everything open, in no fixed order.
   threads: the chain re-rendered 20 -> 8.3 ms, every node 22.7 -> 10.6, the last node's edit
   unchanged. Sampled (zoomed-out) renders fuse too (same day): edit the first at step 2 14.5 ->
   5.2 ms, step 4 5.0 -> 2.6. Then exact reads borrow the cached tile as their window (no copy,
-  one load per channel): 1:1 8.3 -> 6.3 ms (1 thread 35 -> 24), 1:2 5.2 -> 3.7 (24 -> 13). Later:
-  one kernel for a fused chain (one script doing the five grades: 4.1 ms at 1:1, 1.7 at 1:2).
+  one load per channel): 1:1 8.3 -> 6.3 ms (1 thread 35 -> 24), 1:2 5.2 -> 3.7 (24 -> 13). Done
+  2026-12-09: one kernel for a fused chain (the fused scripts' IR spliced into their reader's,
+  compiled in the background, ~45 ms per chain of scripts; knob edits reuse it): edit the first
+  of five grades, 12 threads, 1:1 6.1 -> 4.1 ms, 1:2 3.6 -> 1.8, 1:4 2.4 -> 0.7 (one script doing
+  the five: 4.0 / 1.7 / 0.65); 1 thread 1:1 21.7 -> 12.4. Later there: readers whose fused input
+  is read at several frames (a merged copy per frame), and fused inputs under interleaved ones.
   Done 2026-12-08: SPMD vector loads from windows (borrowed or copied) for exact reads, chosen for
   neighbourhoods: 1080p 9x9 blur 129 -> 86 ms on 1 thread (17.8 -> 16 on 12), three taps 16.3 ->
   11.0, the five grades in one script 15.7 -> 7.4; lone pointwise reads stay scalar (zoomed out

@@ -18,7 +18,10 @@ TEST_CASE("Fusion 1080p: a chain of five grades", "[!benchmark][render][fusion]"
     const Box2i hd{0, 0, 1920, 1080};
     const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
     for (int threads : {0, 1})
-        for (bool fuse : {false, true}) {
+        for (int variant : {0, 1, 2}) {  // node by node, interleaved and fused, fused into one kernel
+            const bool fuse = variant > 0;
+            tc::nodes::Expression::setFusedKernels(variant == 2 ? tc::nodes::Expression::FusedKernels::Now
+                                                                : tc::nodes::Expression::FusedKernels::Off);
             tc::render::TileCache cache(std::size_t{2} << 30);
             tc::render::Evaluator ev(cache, {threads, fuse});
             tc::graph::Graph g;
@@ -38,6 +41,13 @@ TEST_CASE("Fusion 1080p: a chain of five grades", "[!benchmark][render][fusion]"
                 prev = &e;
             }
             (void)ev.view(prev, {1}, hd, rgba);
+            if (variant == 2 && threads == 0) {  // the merged kernel's compile: a new chain, then its first render
+                chain.front()->setSource("input s; param float k = 1.0; out.rgb = s(x, y).rgb * vec3(1.1, 0.9, 1.05) * k + vec3(0.02);");
+                const auto t0 = std::chrono::steady_clock::now();
+                (void)ev.view(prev, {1}, hd, rgba);
+                std::printf("first render with a new merged kernel (compiled then): %.1f ms\n",
+                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
             auto time = [&](tc::nodes::Expression& edit) {
                 double best = 1e9;
                 for (int i = 0; i < 10; ++i) {
@@ -48,16 +58,19 @@ TEST_CASE("Fusion 1080p: a chain of five grades", "[!benchmark][render][fusion]"
                 }
                 return best;
             };
-            const double first = time(*chain.front()), last = time(*chain.back()), all = time(src);
+            const double first = time(*chain.front()), all = time(src), last = time(*chain.back());  // the last edited last: it then keeps its input cached
             std::printf("%-8s %s: edit the first %6.1f ms, the last %6.1f ms, the plate (every node) %6.1f ms\n",
-                        threads ? "1 thread" : "threads", fuse ? "interleaved" : "plain      ", first, last, all);
+                        threads ? "1 thread" : "threads", variant == 2 ? "one kernel " : fuse ? "interleaved" : "plain      ", first, last, all);
         }
+    tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
 }
 
 TEST_CASE("Fusion 1080p sampled: a chain of five grades vs one script", "[!benchmark][render][fusion]") {
     const Box2i hd{0, 0, 1920, 1080};
     const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
-    for (int threads : {0, 1}) {
+    for (int threads : {0, 1})
+      for (bool merged : {false, true}) {
+        tc::nodes::Expression::setFusedKernels(merged ? tc::nodes::Expression::FusedKernels::Now : tc::nodes::Expression::FusedKernels::Off);
         tc::render::TileCache cache(std::size_t{2} << 30);
         tc::render::Evaluator ev(cache, {threads});
         tc::graph::Graph g;
@@ -92,8 +105,9 @@ TEST_CASE("Fusion 1080p sampled: a chain of five grades vs one script", "[!bench
                 }
                 return best;
             };
-            std::printf("%-8s step %d: chain, edit the first %6.2f ms; one script %6.2f ms\n", threads ? "1 thread" : "threads", step,
-                        time(*chain.front(), prev), time(one, &one));
+            std::printf("%-8s %s step %d: chain, edit the first %6.2f ms; one script %6.2f ms\n", threads ? "1 thread" : "threads",
+                        merged ? "one kernel" : "strips    ", step, time(*chain.front(), prev), time(one, &one));
         }
-    }
+      }
+    tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
 }

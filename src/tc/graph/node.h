@@ -235,6 +235,22 @@ public:
     // pixels (readsAtSamples), unless the reader is being edited: its input is then kept in the cache.
     virtual bool fusable(const RenderContext&) const { return false; }
 
+    // The reads of a tile whose fused inputs a reader may compute itself (one kernel for the
+    // chain): per (input, frame), in getFramesNeeded() order, a view (views[k]; empty where fused)
+    // or a fused node (nodes[k], rendered at ctxs[k], with its own reads in inputs[k]).
+    struct FusedReads {
+        std::vector<image::TileView> views;
+        std::vector<const ViewNode*> nodes;
+        std::vector<RenderContext> ctxs;
+        std::vector<FusedReads> inputs;
+    };
+    // Renders `region` of `out` (sample units when step > 1) as renderTileViews / renderSampledViews
+    // would from the fused inputs' strips, computing them in its own code; false when it can't (yet):
+    // the evaluator then renders them into strip buffers. The pixels must be the same.
+    virtual bool renderFused(const RenderContext&, const FusedReads&, image::ImageBuffer&, const core::Box2i&, int) const {
+        return false;
+    }
+
 protected:
     explicit ViewNode(int numInputs) : Node(numInputs, InputAccess::Views) {}
 
