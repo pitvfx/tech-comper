@@ -336,16 +336,19 @@ TEST_CASE("Write EXR", "[!benchmark][io]") {
     for (const bool fast : {true, false}) {
         tc::io::setFastExrWrite(fast);
         const std::string who = fast ? "ours: " : "OIIO: ";
-        for (const char* comp : {"zip", "zips", "none"}) {
+        for (const char* comp : {"zip", "zips", "piz", "none"}) {
             tc::io::WriteOptions opt;
             opt.format = hd;
             opt.compression = comp;
             const std::string a = (dir / "a.exr").string();
             BENCHMARK(who + "1080p 5 float, " + comp) { return tc::io::writeImage(a, img, opt).size(); };
+            WARN(who << comp << " sizes: 1080p float " << fs::file_size(a));
             opt.half = true;
             BENCHMARK(who + "1080p 5 half, " + comp) { return tc::io::writeImage(a, img, opt).size(); };
+            WARN(who << comp << " sizes: 1080p half " << fs::file_size(a));
             opt.format = uhd;
             BENCHMARK(who + "4K 24 half, " + comp) { return tc::io::writeImage(a, big, opt).size(); };
+            WARN(who << comp << " sizes: 4K 24 half " << fs::file_size(a));
         }
     }
     tc::io::setFastExrWrite(true);
