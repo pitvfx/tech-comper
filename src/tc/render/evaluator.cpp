@@ -443,7 +443,7 @@ void Evaluator::renderInterleaved(const std::vector<Source>& sources, const core
     }
 }
 
-void Evaluator::renderStrip(const std::vector<Source>& sources, const core::Box2i& strip, std::vector<TileView>& views, bool interleavedDone) {
+void Evaluator::renderStrip(const std::vector<Source>& sources, const core::Box2i& strip, std::vector<TileView>& views) {
     views.resize(sources.size());
     for (std::size_t k = 0; k < sources.size(); ++k) {
         const Source& s = sources[k];
@@ -451,12 +451,8 @@ void Evaluator::renderStrip(const std::vector<Source>& sources, const core::Box2
             views[k] = s.view;
             continue;
         }
-        if (s.buffer && interleavedDone) {
-            views[k] = s.view;
-            continue;
-        }
         std::vector<TileView> inner;
-        renderStrip(s.inputs, strip, inner, interleavedDone);
+        renderStrip(s.inputs, strip, inner);
         if (s.buffer) {  // interleaved: the strip of its tile
             s.node->renderTileViews(s.ctx, inner, *s.buffer, strip);
             views[k] = s.view;
@@ -794,7 +790,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::renderSampled(const graph::ViewNo
     if (!fused)
         for (const Source& s : sources) shared.push_back(s.view);
     graph::ViewNode::FusedReads fusedReads;
-    const bool oneKernel = fused && fusedTree(sources, fusedReads);
+    const auto prepared = fused && fusedTree(sources, fusedReads) ? node.prepareFused(ctx, fusedReads, channels, step) : nullptr;
     auto out = node.writesEveryPixel(ctx) ? std::make_shared<image::ImageBuffer>(box, channels, image::ImageBuffer::Uninitialized{})
                                           : std::make_shared<image::ImageBuffer>(box, channels);
     const int strips = (box.height() + kStripRows - 1) / kStripRows;
@@ -803,7 +799,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::renderSampled(const graph::ViewNo
         const int y1 = box.y1 + i * kStripRows;
         const core::Box2i strip{box.x1, y1, box.x2, std::min(y1 + kStripRows, box.y2)};
         if (!fused) return node.renderSampledViews(ctx, shared, *out, strip, step);
-        if (oneKernel && node.renderFused(ctx, fusedReads, *out, strip, step)) return;
+        if (prepared) return node.renderFused(ctx, prepared.get(), *out, strip, step);
         std::vector<TileView> views;
         renderSampledStrip(sources, strip, step, views);
         node.renderSampledViews(ctx, views, *out, strip, step);
@@ -845,19 +841,16 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
         if (!interleaved)
             for (const Source& s : sources) shared.push_back(s.view);
         graph::ViewNode::FusedReads fusedReads;
-        const bool fused = interleaved && fusedTree(sources, fusedReads);
+        const auto prepared = interleaved && fusedTree(sources, fusedReads) ? viewNode.prepareFused(ctx, fusedReads, channels, 1) : nullptr;
         const int strips = (box.height() + kStripRows - 1) / kStripRows;
         detail::parallelFor(strips, [&](int i) {
             ctx.throwIfCancelled();
             const int y1 = box.y1 + i * kStripRows;
             const core::Box2i strip{box.x1, y1, box.x2, std::min(y1 + kStripRows, box.y2)};
             if (!interleaved) return viewNode.renderTileViews(ctx, shared, *out, strip);
-            if (fused) {
+            if (prepared) {
                 renderInterleaved(sources, strip);
-                if (viewNode.renderFused(ctx, fusedReads, *out, strip, 1)) return;
-                std::vector<TileView> views;
-                renderStrip(sources, strip, views, true);
-                return viewNode.renderTileViews(ctx, views, *out, strip);
+                return viewNode.renderFused(ctx, prepared.get(), *out, strip, 1);
             }
             std::vector<TileView> views;
             renderStrip(sources, strip, views);
