@@ -200,6 +200,7 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
     a.zeroPlane = kZeroPlane;
     a.sampleFilteredF = static_cast<decltype(a.sampleFilteredF)>(&sampleFiltered);
     a.sampleFilteredD = static_cast<decltype(a.sampleFilteredD)>(&sampleFiltered);
+    allowSplit_ = out && !splat && step == 1;
     buildWindows(samples, ctx, box);
 }
 
@@ -224,7 +225,17 @@ KernelCall::Scratch::~Scratch() {
     if (buf) tScratch.emplace_back(buf);
 }
 
-void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const ExecContext& ctx, const core::Box2i& box) {
+KernelArgs KernelCall::edgeArgs(const core::Box2i& edge) const {
+    KernelArgs a = args_;
+    a.x1 = edge.x1;
+    a.y1 = edge.y1;
+    a.x2 = edge.x2;
+    a.y2 = edge.y2;
+    a.windowStride = noWindows_.data();
+    return a;
+}
+
+void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const ExecContext& ctx, core::Box2i box) {
     const std::size_t n = samples.size();
     windowPlanes_.assign(n * 4, 0);
     windowStride_.assign(n, 0);
@@ -245,52 +256,51 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
         std::int64_t dxLo, dxHi, dyLo, dyHi;  // the union of the sites' offsets
     };
     std::vector<Group> groups;
-    for (std::size_t s = 0; s < n; ++s) {
-        const ir::SampleRef& r = samples[s];
-        const std::size_t in = static_cast<std::size_t>(r.input);
-        if (!r.bounded() || in >= ctx.inputs.size() || r.channels.size() > 4) continue;
-        const auto dxLo = ir::evaluate(r.bounds, r.dxLo, bc), dxHi = ir::evaluate(r.bounds, r.dxHi, bc);
-        const auto dyLo = ir::evaluate(r.bounds, r.dyLo, bc), dyHi = ir::evaluate(r.bounds, r.dyHi, bc);
-        if (!dxLo || !dxHi || !dyLo || !dyHi || *dxLo > *dxHi || *dyLo > *dyHi) continue;
-        const std::int64_t x1 = box.x1 + *dxLo, y1 = box.y1 + *dyLo, x2 = std::int64_t(box.x2) + *dxHi, y2 = std::int64_t(box.y2) + *dyHi;
-        if (x1 < -(1 << 30) || y1 < -(1 << 30) || x2 > (1 << 30) || y2 > (1 << 30)) continue;
-        const core::Box2i w{int(x1), int(y1), int(x2), int(y2)};
-        const InputFrames& frames = ctx.inputs[in];
-        const int frame = ctx.frame + r.frameOffset;
-        int view = -1;
-        for (std::size_t k = 0; k < frames.frames.size() && k < frames.views.size(); ++k)
-            if (frames.frames[k] == frame) view = static_cast<int>(k);
-        auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return x.input == in && x.view == view; });
-        if (g == groups.end()) {
-            groups.push_back({in, view, w, {}, {}, *dxLo, *dxHi, *dyLo, *dyHi});
-            g = groups.end() - 1;
+    auto makeGroups = [&] {
+        groups.clear();
+        for (std::size_t s = 0; s < n; ++s) {
+            const ir::SampleRef& r = samples[s];
+            const std::size_t in = static_cast<std::size_t>(r.input);
+            if (!r.bounded() || in >= ctx.inputs.size() || r.channels.size() > 4) continue;
+            const auto dxLo = ir::evaluate(r.bounds, r.dxLo, bc), dxHi = ir::evaluate(r.bounds, r.dxHi, bc);
+            const auto dyLo = ir::evaluate(r.bounds, r.dyLo, bc), dyHi = ir::evaluate(r.bounds, r.dyHi, bc);
+            if (!dxLo || !dxHi || !dyLo || !dyHi || *dxLo > *dxHi || *dyLo > *dyHi) continue;
+            const std::int64_t x1 = box.x1 + *dxLo, y1 = box.y1 + *dyLo, x2 = std::int64_t(box.x2) + *dxHi, y2 = std::int64_t(box.y2) + *dyHi;
+            if (x1 < -(1 << 30) || y1 < -(1 << 30) || x2 > (1 << 30) || y2 > (1 << 30)) continue;
+            const core::Box2i w{int(x1), int(y1), int(x2), int(y2)};
+            const InputFrames& frames = ctx.inputs[in];
+            const int frame = ctx.frame + r.frameOffset;
+            int view = -1;
+            for (std::size_t k = 0; k < frames.frames.size() && k < frames.views.size(); ++k)
+                if (frames.frames[k] == frame) view = static_cast<int>(k);
+            auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return x.input == in && x.view == view; });
+            if (g == groups.end()) {
+                groups.push_back({in, view, w, {}, {}, *dxLo, *dxHi, *dyLo, *dyHi});
+                g = groups.end() - 1;
+            }
+            g->window = g->window.unite(w);
+            g->dxLo = std::min(g->dxLo, *dxLo), g->dxHi = std::max(g->dxHi, *dxHi);
+            g->dyLo = std::min(g->dyLo, *dyLo), g->dyHi = std::max(g->dyHi, *dyHi);
+            for (std::size_t i = 0; i < r.channels.size(); ++i) {
+                const int c = view >= 0 ? channels_[static_cast<std::size_t>(channelBase_[s]) + static_cast<std::size_t>(view) * r.channels.size() + i] : -1;
+                if (std::find(g->channels.begin(), g->channels.end(), c) == g->channels.end()) g->channels.push_back(c);
+            }
+            g->sites.push_back(s);
         }
-        g->window = g->window.unite(w);
-        g->dxLo = std::min(g->dxLo, *dxLo), g->dxHi = std::max(g->dxHi, *dxHi);
-        g->dyLo = std::min(g->dyLo, *dyLo), g->dyHi = std::max(g->dyHi, *dyHi);
-        for (std::size_t i = 0; i < r.channels.size(); ++i) {
-            const int c = view >= 0 ? channels_[static_cast<std::size_t>(channelBase_[s]) + static_cast<std::size_t>(view) * r.channels.size() + i] : -1;
-            if (std::find(g->channels.begin(), g->channels.end(), c) == g->channels.end()) g->channels.push_back(c);
-        }
-        g->sites.push_back(s);
-    }
+    };
+    makeGroups();
 
-    // One buffer for every group's planes: first the sizes, then the copies.
-    std::vector<std::size_t> offset(groups.size(), 0);
-    std::size_t total = 0;
-    std::vector<bool> use(groups.size(), false);
-    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
-        const Group& g = groups[gi];
-        if (borrowWindow(samples, g.input, g.view, g.window, g.sites, ctx)) continue;
+    // Whether a group that can't borrow its window gets a copy (else its reads take the views).
+    auto copies = [&](const Group& g, const core::Box2i& callBox) {
         // Reads of one pixel per output pixel (`in`, s(x + 2, y)): the view path is as fast. A
         // sampled call (step > 1) copies every pixel of its box but runs only every step^2-th:
         // windows only for footprints of 8 step^2 pixels or more (1080p, 9x9 blur: step 2 with
         // windows 14 ms vs 23 without; 4K at step 4: 69 vs 57).
         const std::int64_t footprint = (g.dxHi - g.dxLo + 1) * (g.dyHi - g.dyLo + 1);
         const std::int64_t step = args_.step;
-        if (footprint <= 1 || (step > 1 && footprint < 8 * step * step)) continue;
+        if (footprint <= 1 || (step > 1 && footprint < 8 * step * step)) return false;
         // A window much larger than the call (offsets of hundreds of pixels): not worth the copy.
-        if (g.window.area() > 4 * box.area() + 65536) continue;
+        if (g.window.area() > 4 * callBox.area() + 65536) return false;
         // Many threads and reads outside loops with few taps per pixel for the copy (warps by a
         // declared radius): the copy costs more memory traffic than the view path's row tables.
         // Skipped when the sites' taps per pixel are under 8 x (window pixels / call pixels)
@@ -304,8 +314,55 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
                 const int t = samples[s].filter == Filter::None ? 1 : filterTaps(samples[s].filter);
                 taps += std::int64_t(t) * t;
             }
-            if (taps * box.area() < 8 * g.window.area()) continue;
+            if (taps * callBox.area() < 8 * g.window.area()) return false;
         }
+        return true;
+    };
+
+    // Split (gathers at step 1, 2026-12-09): a group whose window can't be borrowed only because
+    // it crosses the edges of the call's tile (neighbourhood reads near them) borrows it over the
+    // interior box where the window stays inside; the rest runs as edge bands through the views.
+    // The interior is common to every such group, and kept only when it is at least half the call.
+    if (allowSplit_) {
+        const int tx = image::floorDiv(box.x1, image::kTileSize) * image::kTileSize;
+        const int ty = image::floorDiv(box.y1, image::kTileSize) * image::kTileSize;
+        core::Box2i inner = box;
+        bool split = false;
+        if (box.x2 <= tx + image::kTileSize && box.y2 <= ty + image::kTileSize)
+            for (const Group& g : groups) {
+                // Only groups the call would read through the views: a copy beats the split.
+                if (g.view < 0 || borrowWindow(samples, g.input, g.view, g.window, g.sites, ctx, false) || copies(g, box)) continue;
+                const core::Box2i cand = box.intersect(core::Box2i{int(tx - g.dxLo), int(ty - g.dyLo), int(tx + image::kTileSize - g.dxHi),
+                                                                   int(ty + image::kTileSize - g.dyHi)});
+                if (cand.empty()) continue;
+                const core::Box2i w{int(cand.x1 + g.dxLo), int(cand.y1 + g.dyLo), int(cand.x2 + g.dxHi), int(cand.y2 + g.dyHi)};
+                if (!borrowWindow(samples, g.input, g.view, w, g.sites, ctx, false)) continue;
+                inner = inner.intersect(cand);
+                split = true;
+            }
+        if (split && !inner.empty() && 2 * inner.area() >= box.area() && inner != box) {
+            if (inner.y1 > box.y1) edges_.push_back({box.x1, box.y1, box.x2, inner.y1});
+            if (inner.y2 < box.y2) edges_.push_back({box.x1, inner.y2, box.x2, box.y2});
+            if (inner.x1 > box.x1) edges_.push_back({box.x1, inner.y1, inner.x1, inner.y2});
+            if (inner.x2 < box.x2) edges_.push_back({inner.x2, inner.y1, box.x2, inner.y2});
+            noWindows_.assign(n, 0);
+            box = inner;
+            args_.x1 = box.x1;
+            args_.y1 = box.y1;
+            args_.x2 = box.x2;
+            args_.y2 = box.y2;
+            makeGroups();
+        }
+    }
+
+    // One buffer for every group's planes: first the sizes, then the copies.
+    std::vector<std::size_t> offset(groups.size(), 0);
+    std::size_t total = 0;
+    std::vector<bool> use(groups.size(), false);
+    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+        const Group& g = groups[gi];
+        if (borrowWindow(samples, g.input, g.view, g.window, g.sites, ctx)) continue;
+        if (!copies(g, box)) continue;
         use[gi] = true;
         offset[gi] = total;
         total += static_cast<std::size_t>(g.window.area()) * g.channels.size();
@@ -361,7 +418,7 @@ void KernelCall::buildWindows(std::span<const ir::SampleRef> samples, const Exec
 }
 
 bool KernelCall::borrowWindow(std::span<const ir::SampleRef> samples, std::size_t input, int view, const core::Box2i& window,
-                              std::span<const std::size_t> sites, const ExecContext& ctx) {
+                              std::span<const std::size_t> sites, const ExecContext& ctx, bool write) {
     if (view < 0) return false;
     const image::TileView& v = ctx.inputs[input].views[static_cast<std::size_t>(view)];
     if (v.channels().empty() || window.empty() || window.intersect(v.bounds()) != window) return false;
@@ -386,6 +443,7 @@ bool KernelCall::borrowWindow(std::span<const ir::SampleRef> samples, std::size_
     for (std::size_t s : sites)
         for (std::size_t i = 0; i < samples[s].channels.size(); ++i)
             if (channels_[static_cast<std::size_t>(channelBase_[s]) + static_cast<std::size_t>(view) * samples[s].channels.size() + i] < 0) return false;
+    if (!write) return true;
     const std::int64_t stride = first.stride;
     for (std::size_t s : sites) {
         const ir::SampleRef& r = samples[s];

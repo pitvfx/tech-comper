@@ -192,9 +192,11 @@ The sections below hold everything open, in no fixed order.
   their lanes would be gathered). Done 2026-12-09: strided loads at steps 2 and 4; zoomed out the
   vector body still lost to scalar (9x9 blur at step 2: 34 ms scalar, 42 strided, 80 gathered),
   which the first version did (a regression of 23c04fd), so kernels that gain only at step 1 get a
-  vector and a scalar version chosen per call (compile 9x9 blur 47 -> 80 ms). Later: borrowing
-  windows across tile edges (a strip's neighbourhood window crosses them, so on many threads lone
-  reads outside loops get no window and run scalar).
+  vector and a scalar version chosen per call (compile 9x9 blur 47 -> 80 ms). Done 2026-12-09:
+  calls that would get no window split into a borrowing interior and edge bands through the views
+  (12 threads: three taps 11 -> 5.4 ms, picks with `max 16` 24.3 -> 20.2). Later: one block for
+  neighbouring tiles (a cache layout where a tile row's tiles are one allocation would let any
+  neighbourhood borrow, copies included).
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
