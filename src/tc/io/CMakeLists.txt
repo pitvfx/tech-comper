@@ -2,7 +2,7 @@
 # no OIIO types in tc/io headers.
 
 tc_add_module(io
-  SOURCES chan.cpp channel_names.cpp exr_fast.cpp read.cpp write.cpp
+  SOURCES chan.cpp channel_names.cpp exr_fast.cpp exr_write.cpp read.cpp write.cpp
   DEPS tc::graph tc::render tc::color)
 target_link_libraries(tc_io PRIVATE OpenImageIO::OpenImageIO)
 # exr_fast.cpp's DWA inverse DCT gives OpenEXR's bits only with a * b + c rounded twice (-march=native

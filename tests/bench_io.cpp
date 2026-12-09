@@ -310,3 +310,45 @@ TEST_CASE("Read PXR24 EXR, cold", "[!benchmark][io]") {
     tc::io::Read::setFastExr(was);
     fs::remove_all(dir);
 }
+
+// Writing EXRs: 1080p 5 float channels and 4K 24 half AOVs, per compression.
+TEST_CASE("Write EXR", "[!benchmark][io]") {
+    const fs::path dir = fs::temp_directory_path() / ("tc_bench_write_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const Box2i hd{0, 0, 1920, 1080};
+    tc::image::ImageBuffer img(hd, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"});
+    for (int c = 0; c < 5; ++c)
+        for (int y = 0; y < 1080; ++y)
+            for (int x = 0; x < 1920; ++x) img.at(c, x, y) = std::sin(float(x * (c + 1)) * 0.01f) * 0.5f + float(y) / 1080.0f;
+    const Box2i uhd{0, 0, 3840, 2160};
+    std::vector<std::string> names;
+    for (const char* l : {"rgba", "diffuse", "specular", "sss", "emission", "indirect", "volume"})
+        for (const char* c : {"red", "green", "blue"}) names.push_back(std::string(l) + "." + c);
+    names.insert(names.begin() + 3, "rgba.alpha");
+    names.push_back("motion.u");
+    names.push_back("motion.v");
+    tc::image::ChannelSet bigSet;
+    for (const std::string& n : names) bigSet.insert(n);
+    tc::image::ImageBuffer big(uhd, bigSet);
+    for (int c = 0; c < big.channelCount(); ++c)
+        for (int y = 0; y < 2160; ++y)
+            for (int x = 0; x < 3840; ++x) big.at(c, x, y) = std::sin(float(x + 3 * c) * 0.003f) * float(y % 97) * 0.01f;
+    for (const bool fast : {true, false}) {
+        tc::io::setFastExrWrite(fast);
+        const std::string who = fast ? "ours: " : "OIIO: ";
+        for (const char* comp : {"zip", "zips", "none"}) {
+            tc::io::WriteOptions opt;
+            opt.format = hd;
+            opt.compression = comp;
+            const std::string a = (dir / "a.exr").string();
+            BENCHMARK(who + "1080p 5 float, " + comp) { return tc::io::writeImage(a, img, opt).size(); };
+            opt.half = true;
+            BENCHMARK(who + "1080p 5 half, " + comp) { return tc::io::writeImage(a, img, opt).size(); };
+            opt.format = uhd;
+            BENCHMARK(who + "4K 24 half, " + comp) { return tc::io::writeImage(a, big, opt).size(); };
+        }
+    }
+    tc::io::setFastExrWrite(true);
+    fs::remove_all(dir);
+}
+

@@ -32,6 +32,11 @@ struct WriteOptions {
     bool multipart = false;
 };
 
+// Whether EXRs compressed none, rle, zips or zip are written by our own writer (exr_write.h; default
+// on; env TC_FAST_EXR=off) or through OpenImageIO (A/B).
+void setFastExrWrite(bool on);
+bool fastExrWrite();
+
 // Whether a path's file format keeps float pixels (EXR, HDR, TIFF, PFM) by its extension.
 bool isFloatFormat(const std::string& path);
 // What an automatic Write colorspace is for `path`: empty (no conversion) for float formats,

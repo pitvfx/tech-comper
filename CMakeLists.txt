@@ -65,7 +65,7 @@ if(TC_ENABLE_IO)
 endif()
 
 if(TC_ENABLE_IO)
-  # libdeflate inflates EXR zip chunks (~2x zlib). An installed one (vcpkg, a system package with
+  # libdeflate inflates EXR zip chunks (~2x zlib) and deflates them for our EXR writer. An installed one (vcpkg, a system package with
   # its CMake config), else fetched and built static.
   find_package(libdeflate 1.15 CONFIG QUIET)
   if(NOT libdeflate_FOUND)
@@ -80,7 +80,7 @@ if(TC_ENABLE_IO)
       FetchContent_Populate(libdeflate)
       set(LIBDEFLATE_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
       set(LIBDEFLATE_BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)
-      set(LIBDEFLATE_COMPRESSION_SUPPORT OFF CACHE BOOL "" FORCE)
+      set(LIBDEFLATE_COMPRESSION_SUPPORT ON CACHE BOOL "" FORCE)
       set(LIBDEFLATE_GZIP_SUPPORT OFF CACHE BOOL "" FORCE)
       set(LIBDEFLATE_BUILD_GZIP OFF CACHE BOOL "" FORCE)
       set(LIBDEFLATE_BUILD_TESTS OFF CACHE BOOL "" FORCE)

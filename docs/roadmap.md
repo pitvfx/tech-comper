@@ -291,7 +291,10 @@ The sections below hold everything open, in no fixed order.
   operation by operation, the same bits as OIIO here; bands of at least a chunk, so DWAB's 256-line
   chunks are decoded once): 1080p 5 half channels DWAA 29 -> 22 ms (1 thread 114 -> ~70), DWAB 83 ->
   31.5, 4K 24 AOVs DWAA all 587 -> 334, rgba 174 -> 88. PXR24 (done 2026-12-09): 1080p 5 float channels 38 -> 21 ms (1 thread 145 -> 55). Next there: B44 (rare).
-  Later: mip levels; `--threads 1` reads
+  Done 2026-12-09: our own EXR writer (none, rle, zips, zip; chunks filled and deflated by libdeflate in
+  parallel, written in order by a thread of its own; OIIO's pixels and files no larger): 1080p 5
+  half zip 169 -> 43 ms, 5 float zip 302 -> 152, 4K 24 half AOVs zip 2.58 s -> 0.32 s, zips 1.43 s ->
+  0.33 s. Next there: PIZ and DWAA writes (still OIIO). Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 
 ## Pipeline

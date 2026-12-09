@@ -3,7 +3,9 @@
 #include <OpenImageIO/imageio.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -12,11 +14,22 @@
 
 #include "tc/color/color.h"
 #include "tc/io/channel_names.h"
+#include "tc/io/exr_write.h"
 #include "tc/render/evaluator.h"
 
 namespace tc::io {
 
 namespace fs = std::filesystem;
+
+namespace {
+std::atomic<bool> gFastExrWrite{[] {
+    const char* v = std::getenv("TC_FAST_EXR");
+    return !(v && std::string(v) == "off");
+}()};
+}  // namespace
+
+void setFastExrWrite(bool on) { gFastExrWrite = on; }
+bool fastExrWrite() { return gFastExrWrite; }
 
 bool isFloatFormat(const std::string& path) {
     std::string ext = fs::path(path).extension().string();
@@ -130,6 +143,56 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     // by it), then rename over the destination.
     const fs::path dest(path);
     const fs::path tmp = dest.parent_path() / ("." + dest.stem().string() + ".tmp" + dest.extension().string());
+    const int alpha = options.premultiplied ? image.channels().indexOf("rgba.alpha") : -1;
+    const std::size_t w = static_cast<std::size_t>(data.width());
+
+    std::string ext = dest.extension().string();
+    for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+    const int fastCompression = exr::compressionId(options.compression);
+    if (gFastExrWrite && ext == ".exr" && fastCompression >= 0) {
+        // Our writer: each scanline filled (flipped, converted) on the thread compressing it.
+        exr::WriteSpec ws;
+        ws.compression = fastCompression;
+        ws.minX = data.x1 - format.x1;
+        ws.minY = flip - (data.y2 - 1);
+        ws.maxX = ws.minX + data.width() - 1;
+        ws.maxY = ws.minY + data.height() - 1;
+        ws.displayMaxX = format.width() - 1;
+        ws.displayMaxY = format.height() - 1;
+        ws.multipart = options.multipart && parts.size() > 1;
+        ws.software = "tech-comper";
+        for (std::size_t p = 0; p < parts.size(); ++p) {
+            exr::WriteSpec::Part wp;
+            wp.name = specs[p].get_string_attribute("name");
+            for (const std::string& n : specs[p].channelnames) wp.channels.push_back({n, options.half});
+            ws.parts.push_back(std::move(wp));
+        }
+        const std::string err = exr::writeScanlines(tmp.string(), ws, [&](int p, int fileY, float* const* rows) {
+            const int y = flip - fileY;
+            const std::vector<int>& pp = parts[std::size_t(p)].planes;
+            for (std::size_t i = 0; i < pp.size(); ++i) std::copy_n(image.row(pp[i], y), w, rows[i]);
+            const int* rgb = &rgbOf[3 * std::size_t(p)];
+            if (!fromWorking.isNoOp() && rgb[0] >= 0) {
+                float* r = rows[std::size_t(rgb[0])];
+                float* g = rows[std::size_t(rgb[1])];
+                float* b = rows[std::size_t(rgb[2])];
+                if (alpha >= 0) fromWorking.applyPremultiplied(r, g, b, image.row(alpha, y), w);
+                else fromWorking.apply(r, g, b, w);
+            }
+        });
+        std::error_code ec;
+        if (!err.empty()) {
+            fs::remove(tmp, ec);
+            return "can't write " + path + ": " + err;
+        }
+        fs::rename(tmp, dest, ec);
+        if (ec) {
+            fs::remove(tmp, ec);
+            return "can't write " + path + ": " + ec.message();
+        }
+        bumpFileWriteGeneration();
+        return {};
+    }
     // OpenEXR compresses on its own thread pool, which Read keeps off (it decompresses on the
     // evaluator's threads): on for this write. OIIO applies it when a file is opened, so a read
     // opening meanwhile uses the pool too: slower, not wrong.
@@ -147,9 +210,7 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
 
     // Each part in one call, interleaved and in file row order: OpenEXR then compresses blocks of
     // lines on several threads (one scanline per call would serialise it).
-    const std::size_t w = static_cast<std::size_t>(data.width());
     std::vector<float> converted(fromWorking.isNoOp() ? 0 : 3 * w);  // one row of r, g, b
-    const int alpha = options.premultiplied ? image.channels().indexOf("rgba.alpha") : -1;
     std::string err;
     for (std::size_t p = 0; p < parts.size() && err.empty(); ++p) {
         const std::vector<int>& pp = parts[p].planes;

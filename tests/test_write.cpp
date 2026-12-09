@@ -3,11 +3,13 @@
 #include <OpenImageIO/imageio.h>
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
 
+#include "tc/color/color.h"
 #include "tc/graph/graph.h"
 #include "tc/io/chan.h"
 #include "tc/io/channel_names.h"
@@ -343,4 +345,131 @@ TEST_CASE("Column (.chan) files of keys", "[io][write]") {
     }
     CHECK(tc::io::readChanFile(path, t).find(":1: expected a number") != std::string::npos);
     CHECK(tc::io::readChanFile(dir.file("none.chan"), t).find("can't read") == 0);
+}
+
+// Our EXR writer (none, rle, zips, zip) against OpenImageIO's: read back through OIIO, the same
+// parts, windows, channel names and types, attributes that matter, and the same pixel bits.
+TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, channels, parts)", "[io][write][exr]") {
+    TempDir dir;
+    const tc::image::ChannelSet channels{"rgba.red",     "rgba.green", "rgba.blue",  "rgba.alpha", "depth.Z",
+                                         "diffuse.red",  "diffuse.green", "diffuse.blue", "motion.u", "other.mask"};
+    const Box2i format{0, 0, 333, 211};
+    std::mt19937 rng(7);
+    std::uniform_int_distribution<std::uint32_t> bits;
+    auto fillImage = [&](tc::image::ImageBuffer& img, bool special) {
+        for (int c = 0; c < img.channelCount(); ++c)
+            for (int y = img.bounds().y1; y < img.bounds().y2; ++y)
+                for (int x = img.bounds().x1; x < img.bounds().x2; ++x) {
+                    float v = std::sin(float(x) * 0.05f + float(c)) * float(y % 37) * 0.1f;
+                    if (special && (x + y + c) % 7 == 0) {  // any bit pattern: NaN payloads, inf, denormals, huge
+                        const std::uint32_t b = bits(rng);
+                        std::memcpy(&v, &b, 4);
+                    }
+                    if (x % 50 < 20 && c == 3) v = 1.0f;  // runs (RLE)
+                    img.at(c, x, y) = v;
+                }
+    };
+    struct Case {
+        Box2i data;
+        bool special;
+        std::vector<std::string> channels;
+    };
+    const std::vector<Case> cases = {
+        {{-7, -3, 340, 215}, true, {}},
+        {{5, 9, 6, 10}, true, {}},                           // 1x1
+        {{0, 0, 333, 1}, false, {"rgba.red", "depth.Z"}},    // one row, a subset
+        {{10, 0, 11, 211}, false, {"motion.u"}},             // one column
+        {{0, 0, 333, 211}, false, {"other.mask", "rgba.blue", "rgba.red"}},
+    };
+    auto readBack = [](const std::string& path, std::vector<OIIO::ImageSpec>& specs, std::vector<std::vector<char>>& pixels) {
+        auto in = OIIO::ImageInput::open(path);
+        REQUIRE(in);
+        for (int s = 0; in->seek_subimage(s, 0); ++s) {
+            const OIIO::ImageSpec spec = in->spec();
+            std::vector<char> px(spec.image_bytes(true));
+            REQUIRE(in->read_image(s, 0, 0, spec.nchannels, OIIO::TypeUnknown, px.data()));
+            specs.push_back(spec);
+            pixels.push_back(std::move(px));
+        }
+        in->close();
+    };
+    int n = 0;
+    for (const Case& cs : cases) {
+        tc::image::ImageBuffer img(cs.data, channels);
+        fillImage(img, cs.special);
+        for (const char* comp : {"none", "rle", "zips", "zip"})
+            for (const bool half : {false, true})
+                for (const bool multipart : {false, true}) {
+                    tc::io::WriteOptions opt;
+                    opt.format = format;
+                    opt.compression = comp;
+                    opt.half = half;
+                    opt.multipart = multipart;
+                    opt.channels = cs.channels;
+                    INFO(comp << (half ? " half" : " float") << (multipart ? " multipart" : "") << " case " << n);
+                    const std::string ours = dir.file("ours.exr"), theirs = dir.file("theirs.exr");
+                    tc::io::setFastExrWrite(true);
+                    REQUIRE(tc::io::writeImage(ours, img, opt).empty());
+                    tc::io::setFastExrWrite(false);
+                    REQUIRE(tc::io::writeImage(theirs, img, opt).empty());
+                    tc::io::setFastExrWrite(true);
+                    std::vector<OIIO::ImageSpec> a, b;
+                    std::vector<std::vector<char>> pa, pb;
+                    readBack(ours, a, pa);
+                    readBack(theirs, b, pb);
+                    REQUIRE(a.size() == b.size());
+                    for (std::size_t s = 0; s < a.size(); ++s) {
+                        CHECK(a[s].x == b[s].x);
+                        CHECK(a[s].y == b[s].y);
+                        CHECK(a[s].width == b[s].width);
+                        CHECK(a[s].height == b[s].height);
+                        CHECK(a[s].full_x == b[s].full_x);
+                        CHECK(a[s].full_y == b[s].full_y);
+                        CHECK(a[s].full_width == b[s].full_width);
+                        CHECK(a[s].full_height == b[s].full_height);
+                        CHECK(a[s].channelnames == b[s].channelnames);
+                        CHECK(a[s].channelformats == b[s].channelformats);
+                        CHECK(a[s].format == b[s].format);
+                        CHECK(a[s].get_string_attribute("compression") == b[s].get_string_attribute("compression"));
+                        CHECK(a[s].get_string_attribute("name") == b[s].get_string_attribute("name"));
+                        CHECK(a[s].get_string_attribute("Software") == b[s].get_string_attribute("Software"));
+                        CHECK(a[s].get_float_attribute("PixelAspectRatio") == b[s].get_float_attribute("PixelAspectRatio"));
+                        REQUIRE(pa[s].size() == pb[s].size());
+                        CHECK(std::memcmp(pa[s].data(), pb[s].data(), pa[s].size()) == 0);
+                    }
+                    ++n;
+                }
+    }
+}
+
+// Colour conversion and premultiplied alpha go through our writer the same way.
+TEST_CASE("Write: our EXR writer converts colour as OpenImageIO's path does", "[io][write][exr]") {
+    TempDir dir;
+    const Box2i box{0, 0, 97, 41};
+    tc::image::ImageBuffer img(box, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});
+    for (int c = 0; c < 4; ++c)
+        for (int y = 0; y < 41; ++y)
+            for (int x = 0; x < 97; ++x) img.at(c, x, y) = c == 3 ? float(x % 5) * 0.25f : float(x + y * c) * 0.01f;
+    const auto config = tc::color::Config::current();
+    const std::string space = config->workingSpace() == "linear" ? "sRGB" : config->autoSpace(false);
+    for (const bool premult : {false, true}) {
+        tc::io::WriteOptions opt;
+        opt.format = box;
+        opt.colorspace = space;
+        opt.premultiplied = premult;
+        tc::io::setFastExrWrite(true);
+        REQUIRE(tc::io::writeImage(dir.file("a.exr"), img, opt).empty());
+        tc::io::setFastExrWrite(false);
+        REQUIRE(tc::io::writeImage(dir.file("b.exr"), img, opt).empty());
+        tc::io::setFastExrWrite(true);
+        std::vector<float> pa(97 * 41 * 4), pb(pa.size());
+        auto a = OIIO::ImageInput::open(dir.file("a.exr"));
+        auto b = OIIO::ImageInput::open(dir.file("b.exr"));
+        REQUIRE(a);
+        REQUIRE(b);
+        REQUIRE(a->read_image(0, 0, 0, 4, OIIO::TypeDesc::FLOAT, pa.data()));
+        REQUIRE(b->read_image(0, 0, 0, 4, OIIO::TypeDesc::FLOAT, pb.data()));
+        CHECK(std::memcmp(pa.data(), pb.data(), pa.size() * 4) == 0);
+        CHECK(pa[4 * 50 + 0] != img.at(0, 50, 40));  // converted
+    }
 }
