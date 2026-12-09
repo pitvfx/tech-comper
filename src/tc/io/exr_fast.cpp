@@ -116,20 +116,6 @@ bool readHeader(Reader& r, PartHeader& h, bool& end) {
     }
 }
 
-// Inverse of OpenEXR's zip / rle preparation: the predictor (bytes as differences from the one
-// before, + 128), then the two halves interleaved again.
-void unpredictReorder(unsigned char* tmp, std::size_t n, unsigned char* out) {
-    for (std::size_t i = 1; i < n; ++i) tmp[i] = static_cast<unsigned char>(int(tmp[i - 1]) + int(tmp[i]) - 128);
-    const unsigned char* t1 = tmp;
-    const unsigned char* t2 = tmp + (n + 1) / 2;
-    std::size_t i = 0;
-    for (; i + 1 < n; i += 2) {
-        out[i] = *t1++;
-        out[i + 1] = *t2++;
-    }
-    if (i < n) out[i] = *t1;
-}
-
 // TC_INFLATE=zlib inflates through zlib (A/B).
 bool useLibdeflate() {
     static const bool on = [] {
@@ -639,8 +625,9 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path) 
 }
 
 std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::vector<unsigned char>& out,
-                              const std::vector<char>* needed) {
-    thread_local std::vector<unsigned char> packed, tmp;
+                              const std::vector<char>* needed, bool& split) {
+    split = false;
+    thread_local std::vector<unsigned char> packed;
     if (i < 0 || std::size_t(i) >= layout.offsets.size()) return "chunk out of range";
     const std::uint64_t at = layout.offsets[std::size_t(i)];
     if (at == 0 || at > std::uint64_t(std::numeric_limits<long long>::max())) return "the file is incomplete (a chunk is missing)";
@@ -675,26 +662,51 @@ std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::ve
         if (const char* err = pizDecode(packed.data(), packed.size(), out.data(), layout, lines, needed)) return err;
         return {};
     }
-    tmp.resize(expect);
+    // Inflated as they are: the caller undoes OpenEXR's predictor and byte reorder line by line
+    // (LineDecoder), so the chunk isn't written a second time.
     if (layout.compression == 1) {
-        if (!rleDecode(packed.data(), packed.size(), tmp.data(), expect)) return "a damaged RLE chunk";
+        if (!rleDecode(packed.data(), packed.size(), out.data(), expect)) return "a damaged RLE chunk";
     } else if (useLibdeflate()) {
         // One decompressor per thread (~32 KB), kept for the thread's life.
         thread_local std::unique_ptr<libdeflate_decompressor, void (*)(libdeflate_decompressor*)> d(
             libdeflate_alloc_decompressor(), libdeflate_free_decompressor);
         if (!d) return "out of memory";
         std::size_t len = 0;
-        if (libdeflate_zlib_decompress(d.get(), packed.data(), packed.size(), tmp.data(), expect, &len) !=
+        if (libdeflate_zlib_decompress(d.get(), packed.data(), packed.size(), out.data(), expect, &len) !=
                 LIBDEFLATE_SUCCESS ||
             len != expect)
             return "a damaged zip chunk";
     } else {
         uLongf len = static_cast<uLongf>(expect);
-        if (uncompress(tmp.data(), &len, packed.data(), static_cast<uLong>(packed.size())) != Z_OK || len != expect)
+        if (uncompress(out.data(), &len, packed.data(), static_cast<uLong>(packed.size())) != Z_OK ||
+            len != expect)
             return "a damaged zip chunk";
     }
-    unpredictReorder(tmp.data(), expect, out.data());
+    split = true;
     return {};
+}
+
+detail::LineDecoder::LineDecoder(const unsigned char* data, std::size_t n) : t1_(data), t2_(data + (n + 1) / 2) {
+    // The predictor's value just before the second half: 128 + the sum of (byte - 128) over the
+    // first half, mod 256 (so that the first byte comes out as itself: 128 + t[0] - 128).
+    unsigned sum = 0;
+    const std::size_t h = (n + 1) / 2;
+    for (std::size_t k = 0; k < h; ++k) sum += data[k] ^ 0x80u;
+    p2_ = (128u + sum) & 0xff;
+}
+
+void detail::LineDecoder::next(std::size_t m, unsigned char* line) {
+    // Byte b of a line is the first half's next byte (b even) or the second's (b odd), each
+    // through the running predictor: v = prev + byte - 128.
+    unsigned p1 = p1_, p2 = p2_;
+    for (std::size_t j = 0; j < m; ++j) {
+        p1 = (p1 + (t1_[j] ^ 0x80u)) & 0xff;
+        p2 = (p2 + (t2_[j] ^ 0x80u)) & 0xff;
+        line[2 * j] = static_cast<unsigned char>(p1);
+        line[2 * j + 1] = static_cast<unsigned char>(p2);
+    }
+    p1_ = p1, p2_ = p2;
+    t1_ += m, t2_ += m;
 }
 
 }  // namespace tc::io::exr
