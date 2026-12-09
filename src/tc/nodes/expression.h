@@ -218,10 +218,12 @@ public:
                          image::ImageBuffer& out, const core::Box2i& region) const override;
     // One kernel for a fused chain (2026-12-09): the fused Expressions this gather reads at its own
     // pixels (and theirs, recursively) merged into its kernel (expr::fuse), compiled once per chain
-    // of scripts (knob values are uniforms) and cached for the process. False while the merged kernel
+    // of scripts (knob values are uniforms) and cached for the process. Null while the merged kernel
     // compiles (in the background, FusedKernels::Background) or when the chain can't be merged.
-    bool renderFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, image::ImageBuffer& out,
-                     const core::Box2i& region, int step) const override;
+    std::shared_ptr<const void> prepareFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads,
+                                             const image::ChannelSet& channels, int step) const override;
+    void renderFused(const graph::RenderContext& ctx, const void* prepared, image::ImageBuffer& out, const core::Box2i& region,
+                     int step) const override;
     // How merged chain kernels compile: Background (default: renders go node by node until the
     // kernel is ready), Now (the first render compiles it: tests), Off (never merged: A/B). The
     // environment's TC_FUSE_KERNELS=off|now sets the start value.
@@ -235,6 +237,7 @@ public:
 
 private:
     struct FusePlan;
+    struct FusedCall;
     // Describes this node with the fused reads merged in (renderFused), wanting `needed` from it.
     bool describeFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, const image::ChannelSet& needed,
                        FusePlan& plan) const;

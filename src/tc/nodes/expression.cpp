@@ -1373,25 +1373,46 @@ bool Expression::describeFused(const graph::RenderContext& ctx, const graph::Vie
     return true;
 }
 
-bool Expression::renderFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, image::ImageBuffer& out,
-                             const core::Box2i& region, int step) const {
+// What a tile's strips share when they run a merged kernel (prepareFused).
+struct Expression::FusedCall {
+    FusePlan plan;
+    std::shared_ptr<const expr::Program> merged;
+    std::unique_ptr<CallSetup> call;
+    std::vector<std::string> pass;  // channels nothing in the chain writes
+    const image::TileView* passView = nullptr;  // where they pass through from (null: 0)
+};
+
+std::shared_ptr<const void> Expression::prepareFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads,
+                                                     const image::ChannelSet& channels, int) const {
     const FusedKernels mode = fusedMode;
     if (mode == FusedKernels::Off || !program_ || isScatter() || program_->function.outputs.empty() ||
-        !out.channels().contains(program_->function.outputs.front()))
-        return false;
-    FusePlan plan;
-    if (!describeFused(ctx, reads, out.channels(), plan) || plan.recipe->children.empty()) return false;
+        !channels.contains(program_->function.outputs.front()))
+        return nullptr;
+    auto f = std::make_shared<FusedCall>();
+    FusePlan& plan = f->plan;
+    if (!describeFused(ctx, reads, channels, plan) || plan.recipe->children.empty()) return nullptr;
     const bool jit = program_->jit != nullptr;
     const auto recipe = plan.recipe;
-    const auto merged = FusedKernelCache::get().find(plan.key + (jit ? "|jit" : "|interp"), [&] { return recipe; }, jit,
-                                                     mode == FusedKernels::Now);
-    if (!merged) return false;
+    f->merged = FusedKernelCache::get().find(plan.key + (jit ? "|jit" : "|interp"), [&] { return recipe; }, jit, mode == FusedKernels::Now);
+    if (!f->merged) return nullptr;
+    f->call = std::make_unique<CallSetup>(*this, ctx, reads.views);
+    f->call->exec.inputs = plan.inputs;
+    f->call->exec.uniforms = &plan.uniforms;
+    for (const std::string& c : passThroughChannels(ctx))
+        if (std::find(plan.outputs.begin(), plan.outputs.end(), c) == plan.outputs.end()) f->pass.push_back(c);
+    if (plan.passInput >= 0 && static_cast<std::size_t>(plan.passInput) < plan.inputs.size()) {
+        const expr::InputFrames& a = plan.inputs[static_cast<std::size_t>(plan.passInput)];
+        const auto it = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
+        if (it != a.frames.end()) f->passView = &a.views[static_cast<std::size_t>(it - a.frames.begin())];
+    }
+    return f;
+}
 
-    CallSetup call(*this, ctx, reads.views);
-    call.exec.inputs = plan.inputs;
-    call.exec.uniforms = &plan.uniforms;
+void Expression::renderFused(const graph::RenderContext&, const void* prepared, image::ImageBuffer& out, const core::Box2i& region,
+                             int step) const {
+    const auto& f = *static_cast<const FusedCall*>(prepared);
     const core::Box2i pixels{region.x1 * step, region.y1 * step, (region.x2 - 1) * step + 1, (region.y2 - 1) * step + 1};
-    expr::execute(*merged, call.exec, pixels, out, backend_, step);
+    expr::execute(*f.merged, f.call->exec, pixels, out, backend_, step);
     for (const std::string& name : program_->function.outputs) {
         const auto [lo, hi] = clampRange(name);
         if (lo == -kInf && hi == kInf) continue;
@@ -1399,19 +1420,7 @@ bool Expression::renderFused(const graph::RenderContext& ctx, const graph::ViewN
         if (oc < 0) continue;
         for (int y = region.y1; y < region.y2; ++y) clampRow(out.row(oc, y) + (region.x1 - out.bounds().x1), region.width(), lo, hi);
     }
-    // The channels nothing in the chain writes: from the input they pass through from.
-    std::vector<std::string> pass;
-    for (const std::string& c : passThroughChannels(ctx))
-        if (std::find(plan.outputs.begin(), plan.outputs.end(), c) == plan.outputs.end()) pass.push_back(c);
-    if (pass.empty()) return true;
-    const image::TileView* view = nullptr;
-    if (plan.passInput >= 0 && static_cast<std::size_t>(plan.passInput) < plan.inputs.size()) {
-        const expr::InputFrames& a = plan.inputs[static_cast<std::size_t>(plan.passInput)];
-        const auto f = std::find(a.frames.begin(), a.frames.end(), kernelFrame(ctx));
-        if (f != a.frames.end()) view = &a.views[static_cast<std::size_t>(f - a.frames.begin())];
-    }
-    copyPassThrough(view, pass, out, region, step);
-    return true;
+    if (!f.pass.empty()) copyPassThrough(f.passView, f.pass, out, region, step);
 }
 
 void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,

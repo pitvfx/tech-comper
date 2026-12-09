@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -244,12 +245,14 @@ public:
         std::vector<RenderContext> ctxs;
         std::vector<FusedReads> inputs;
     };
-    // Renders `region` of `out` (sample units when step > 1) as renderTileViews / renderSampledViews
-    // would from the fused inputs' strips, computing them in its own code; false when it can't (yet):
-    // the evaluator then renders them into strip buffers. The pixels must be the same.
-    virtual bool renderFused(const RenderContext&, const FusedReads&, image::ImageBuffer&, const core::Box2i&, int) const {
-        return false;
+    // One kernel for a fused chain, per tile: what its strips share (`channels`: the tile's), or null
+    // when the node can't compute its fused inputs itself (yet): the evaluator then renders them
+    // into strip buffers. renderFused then renders `region` of `out` (sample units when step > 1)
+    // as renderTileViews / renderSampledViews would from the fused inputs' strips: the same pixels.
+    virtual std::shared_ptr<const void> prepareFused(const RenderContext&, const FusedReads&, const image::ChannelSet&, int) const {
+        return nullptr;
     }
+    virtual void renderFused(const RenderContext&, const void*, image::ImageBuffer&, const core::Box2i&, int) const {}
 
 protected:
     explicit ViewNode(int numInputs) : Node(numInputs, InputAccess::Views) {}
