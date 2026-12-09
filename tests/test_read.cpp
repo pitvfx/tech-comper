@@ -427,7 +427,7 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
         std::vector<bool> ours;  // per part: our decoder reads it
     };
     std::vector<File> files;
-    for (const char* comp : {"none", "rle", "zips", "zip", "piz"}) {
+    for (const char* comp : {"none", "rle", "zips", "zip", "piz", "pxr24"}) {
         // Mixed half and float channels, an odd data window off the origin, 3 rows of tiles.
         files.push_back({comp, {{"", comp, {"A", "B", "G", "R", "Z"}, {H, F, H, H, F}, -7, 5, 277, 531}}, {true}});
     }
@@ -458,6 +458,8 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
         files.push_back({std::string(comp) + "-pixel", {{"", comp, {"B", "G", "R"}, {F, F, F}, 2, 2, 1, 1}}, {true}});
         files.push_back({std::string(comp) + "-odd", {{"", comp, {"B", "G", "R", "Y"}, {H, H, H, H}, 1, 1, 9, 300, 1}}, {true}});
     }
+    files.push_back({"pxr24-smooth", {{"", "pxr24", {"R", "Z"}, {H, F}, 3, 1, 33, 40, 1}}, {true}});
+    files.push_back({"pxr24-pixel", {{"", "pxr24", {"Z"}, {F}, 0, 0, 1, 1}}, {true}});
     files.push_back({"dwa-parts",
                      {{"rgba", "dwaa", {"R", "G", "B", "A"}, {H, H, H, H}, 0, 0, 300, 260},
                       {"diffuse", "dwab", {"R", "G", "B"}, {H, H, H}, 20, 10, 150, 240}},
