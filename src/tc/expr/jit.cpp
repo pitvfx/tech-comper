@@ -2731,12 +2731,67 @@ private:
         return r;
     }
 
+    // Lane 0's x when v is X plus or minus values that are the same for every lane (scalars in
+    // the vector body), else null.
+    llvm::Value* laneZeroX(ir::ValueId v, int depth = 0) {
+        const ir::Inst& I = f_[v];
+        if (I.op == Op::Builtin && static_cast<BuiltinVar>(I.imm) == BuiltinVar::X) return x_;
+        if (depth > 8 || (I.op != Op::Add && I.op != Op::Sub) || I.type != Type::intType()) return nullptr;
+        auto scalar = [&](ir::ValueId o) -> llvm::Value* {
+            const Comps& c = vals_[o];
+            return c.size() == 1 && c[0] && !c[0]->getType()->isVectorTy() ? c[0] : nullptr;
+        };
+        if (llvm::Value* l = laneZeroX(I.operands[0], depth + 1))
+            if (llvm::Value* r = scalar(I.operands[1])) return I.op == Op::Add ? b.CreateAdd(l, r) : b.CreateSub(l, r);
+        if (I.op == Op::Add)
+            if (llvm::Value* r = laneZeroX(I.operands[1], depth + 1))
+                if (llvm::Value* l = scalar(I.operands[0])) return b.CreateAdd(l, r);
+        return nullptr;
+    }
     // sampleWindowLanes in the step-1 vector version: the window is there, lanes are consecutive
     // except in a row's partial last chunk or at data-dependent positions (gathered).
     Comps windowLanesAtStepOne(const ir::Inst& I) {
         const std::size_t site = static_cast<std::size_t>(I.imm);
         const int n = I.type.components();
         auto* vf = llvm::FixedVectorType::get(f32, kLanes);
+        // x = X + (a value every lane shares) and y the same for every lane (s(x + i, y + j) in
+        // loops over uniform counters): lane l reads lane 0's address + l, the window holds every
+        // pixel's reads (proven), so one load per channel with no check, clamp or gather; masked
+        // to the row's pixels (a partial last chunk's other lanes get 0 and are never stored).
+        if (!curMask_) {
+            llvm::Value* x0 = laneZeroX(I.operands[0]);
+            llvm::Value* y = vals_[I.operands[1]][0];
+            if (x0 && !y->getType()->isVectorTy()) {
+                llvm::Value* first = b.CreateAdd(b.CreateMul(b.CreateSExt(y, i64), winStride_[site]), b.CreateSExt(x0, i64));
+                llvm::Value* zero = llvm::Constant::getNullValue(vf);
+                auto* whole = llvm::BasicBlock::Create(C, "v1.whole", fn_);
+                auto* part = llvm::BasicBlock::Create(C, "v1.part", fn_);
+                auto* done = llvm::BasicBlock::Create(C, "v1.adone", fn_);
+                b.CreateCondBr(full_, whole, part);
+                Comps w, pt;
+                b.SetInsertPoint(whole);
+                for (int c = 0; c < n; ++c) {
+                    llvm::Value* p = b.CreateBitCast(b.CreateGEP(f32, winPtr_[site][static_cast<std::size_t>(c)], first), ptrTo(vf));
+                    w.push_back(b.CreateAlignedLoad(vf, p, llvm::Align(4)));
+                }
+                b.CreateBr(done);
+                b.SetInsertPoint(part);
+                for (int c = 0; c < n; ++c) {
+                    llvm::Value* p = b.CreateBitCast(b.CreateGEP(f32, winPtr_[site][static_cast<std::size_t>(c)], first), ptrTo(vf));
+                    pt.push_back(b.CreateMaskedLoad(vf, p, llvm::Align(4), mask_, zero));
+                }
+                b.CreateBr(done);
+                b.SetInsertPoint(done);
+                Comps r;
+                for (int c = 0; c < n; ++c) {
+                    llvm::PHINode* phi = b.CreatePHI(vf, 2);
+                    phi->addIncoming(w[static_cast<std::size_t>(c)], whole);
+                    phi->addIncoming(pt[static_cast<std::size_t>(c)], part);
+                    r.push_back(phi);
+                }
+                return r;
+            }
+        }
         auto* vi64 = llvm::FixedVectorType::get(i64, kLanes);
         const std::vector<llvm::Value*>& box = winBox_[site];
         auto clampLanes = [&](llvm::Value* v, llvm::Value* lo, llvm::Value* end) {
