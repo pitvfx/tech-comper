@@ -19,6 +19,8 @@
 
 namespace tc::graph {
 
+class HashMemo;
+
 // Thrown by a render that was cancelled (RenderContext::cancel set). Nothing it rendered is cached.
 class RenderCancelled : public std::runtime_error {
 public:
@@ -31,6 +33,9 @@ struct RenderContext {
     // before every tile and strip, nodes between their own work items (bands of rows), and throws
     // RenderCancelled. Null: can't be cancelled. Not hashed (it doesn't change pixels).
     const std::atomic<bool>* cancel = nullptr;
+    // The request's memo of node hashes (graph/hash_memo.h), set by the evaluator's public calls and
+    // passed down with the context; null outside them. Not hashed.
+    HashMemo* hashes = nullptr;
 
     bool cancelled() const { return cancel && cancel->load(std::memory_order_relaxed); }
     void throwIfCancelled() const {

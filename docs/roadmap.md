@@ -204,6 +204,10 @@ The sections below hold everything open, in no fixed order.
   18, three taps ~3.2 of 9.8; 12 threads: ~0.6 of 15 and ~1.2 of 5.7. Borrowing would keep the
   copy's read of the input from memory (the kernel would do it), so it saves less than that:
   5-15% on 1 thread, nearly nothing on 12, for a new cache layout.
+- Done 2026-12-09: node hashes memoised per request (each level had hashed its whole upstream:
+  ~N^2 / 2 per tile). 96 grades, 1080p, 12 threads: a 64x64 region after an edit 9.6 -> 3.5 ms
+  (interleaved), the whole frame 71 -> 32 ms. Still growing per node without interleaving (0.11
+  -> 0.15 ms per node from 8 to 96 nodes for the small region): not looked at.
 - Done 2026-12-09: a disk cache of compiled kernels (object files keyed by the generated IR and the
   target, in the user's cache directory, 512 MB; `TC_KERNEL_CACHE`): a script compiled once, by any
   process, loads in ~1.5-2.5 ms instead of 50-90 ms (reprojection 61 -> 2.3 ms, 9x9 blur 91 -> 1.4,

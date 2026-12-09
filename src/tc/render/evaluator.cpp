@@ -1,5 +1,7 @@
 #include "tc/render/evaluator.h"
 
+#include "tc/graph/hash_memo.h"
+
 #include <algorithm>
 #include <cassert>
 #include <cstdlib>
@@ -21,6 +23,15 @@ graph::RenderContext atFrame(const graph::RenderContext& ctx, double frame) {
     c.frame = frame;
     return c;
 }
+
+// A public call's context with a hash memo (the caller's if it passed one).
+struct WithMemo {
+    graph::HashMemo memo;
+    graph::RenderContext ctx;
+    explicit WithMemo(const graph::RenderContext& c) : ctx(c) {
+        if (!ctx.hashes) ctx.hashes = &memo;
+    }
+};
 
 // Resolved getFramesNeeded(): frames(i) is the list for input i. Without an override (the common
 // case) every input reads ctx.frame and nothing is allocated.
@@ -101,32 +112,38 @@ void Evaluator::parallelFor(int n, const std::function<void(int)>& body) {
 image::ImageBuffer Evaluator::readRegion(const graph::Node* node, const graph::RenderContext& ctx,
                                          const core::Box2i& roi) {
     image::ImageBuffer out;
-    arena_->execute([&] { out = readRegionIn(node, ctx, roi, nullptr); });
+    const WithMemo m(ctx);
+    arena_->execute([&] { out = readRegionIn(node, m.ctx, roi, nullptr); });
     return out;
 }
 
 image::ImageBuffer Evaluator::readRegion(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi,
                                          const image::ChannelSet& channels) {
     image::ImageBuffer out;
-    arena_->execute([&] { out = readRegionIn(node, ctx, roi, &channels); });
+    const WithMemo m(ctx);
+    arena_->execute([&] { out = readRegionIn(node, m.ctx, roi, &channels); });
     return out;
 }
 
 TileView Evaluator::view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi) {
     TileView v;
-    arena_->execute([&] { v = viewIn(node, ctx, roi, nullptr); });
+    const WithMemo m(ctx);
+    arena_->execute([&] { v = viewIn(node, m.ctx, roi, nullptr); });
     return v;
 }
 
 TileView Evaluator::view(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi,
                          const image::ChannelSet& channels) {
     TileView v;
-    arena_->execute([&] { v = viewIn(node, ctx, roi, &channels); });
+    const WithMemo m(ctx);
+    arena_->execute([&] { v = viewIn(node, m.ctx, roi, &channels); });
     return v;
 }
 
-float Evaluator::sample(const graph::Node& node, const graph::RenderContext& ctx, int x, int y,
+float Evaluator::sample(const graph::Node& node, const graph::RenderContext& ctx0, int x, int y,
                         std::string_view channel) {
+    const WithMemo m(ctx0);
+    const graph::RenderContext& ctx = m.ctx;
     // Single-tile fast path: no buffer, no view, just the cached tile of that channel.
     const graph::Node* n = resolveIdentity(&node, ctx);
     if (!n || !n->getRegionOfDefinition(ctx).contains(x, y)) return 0.0f;
@@ -210,8 +227,14 @@ const graph::Node* Evaluator::resolveIdentity(const graph::Node* node, const gra
 }
 
 core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderContext& ctx) const {
-    // TODO: memoise per request; diamond-shaped graphs and multi-frame nodes rehash shared upstream
-    // nodes (a node reading 21 frames hashes its upstream chain 21 times).
+    // Memoised per request (RenderContext::hashes): each upstream node is hashed once per frame
+    // however many readers, levels and frames reach it.
+    if (!ctx.hashes) {
+        const WithMemo m(ctx);
+        return nodeHash(node, m.ctx);
+    }
+    core::Hash memo;
+    if (ctx.hashes->find(&node, ctx.frame, memo)) return memo;
     core::Hasher h;
     h.add(node.typeName());
     h.add(ctx.frame);
@@ -226,6 +249,7 @@ core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderConte
         // hash already includes its frame, so the frame value itself isn't hashed again.
         for (double f : fs) h.add(in ? nodeHash(*in, atFrame(ctx, f)) : core::Hash{0});
     }
+    ctx.hashes->insert(&node, ctx.frame, h.value());
     return h.value();
 }
 
@@ -592,20 +616,24 @@ TileView Evaluator::stridedSamples(const graph::Node& node, const graph::RenderC
 
 image::ImageBuffer Evaluator::sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step) {
     image::ImageBuffer out;
-    arena_->execute([&] { out = sampledIn(node, ctx, roi, step, nullptr); });
+    const WithMemo m(ctx);
+    arena_->execute([&] { out = sampledIn(node, m.ctx, roi, step, nullptr); });
     return out;
 }
 
 image::ImageBuffer Evaluator::sampled(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step,
                                       const image::ChannelSet& channels) {
     image::ImageBuffer out;
-    arena_->execute([&] { out = sampledIn(node, ctx, roi, step, &channels); });
+    const WithMemo m(ctx);
+    arena_->execute([&] { out = sampledIn(node, m.ctx, roi, step, &channels); });
     return out;
 }
 
-TileView Evaluator::sampledTiles(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, int step,
+TileView Evaluator::sampledTiles(const graph::Node* node, const graph::RenderContext& ctx0, const core::Box2i& roi, int step,
                                  const image::ChannelSet& want) {
     if (step < 1) throw std::invalid_argument("Evaluator::sampledTiles: step must be >= 1");
+    const WithMemo m(ctx0);
+    const graph::RenderContext& ctx = m.ctx;
     if (step == 1) return view(node, ctx, roi, want);
     TileView v;
     arena_->execute([&] {
