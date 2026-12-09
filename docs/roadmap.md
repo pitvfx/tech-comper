@@ -294,7 +294,9 @@ The sections below hold everything open, in no fixed order.
   Done 2026-12-09: our own EXR writer (none, rle, zips, zip; chunks filled and deflated by libdeflate in
   parallel, written in order by a thread of its own; OIIO's pixels and files no larger): 1080p 5
   half zip 169 -> 43 ms, 5 float zip 302 -> 152, 4K 24 half AOVs zip 2.58 s -> 0.32 s, zips 1.43 s ->
-  0.33 s. Next there: PIZ and DWAA writes (still OIIO). Later: mip levels; `--threads 1` reads
+  0.33 s. PIZ writes (done 2026-12-09): 1080p half 123 -> 44 ms, 4K 24 AOVs 3.15 s -> 0.69 s; zip at
+  libdeflate level 7 (level 6 made files up to 37% larger than OpenEXR's on repetitive AOVs). Next
+  there: DWAA writes (lossy: OpenEXR's quantisation to match), still OIIO. Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 
 ## Pipeline

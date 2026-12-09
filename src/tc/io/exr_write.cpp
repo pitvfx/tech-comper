@@ -20,9 +20,10 @@ namespace tc::io::exr {
 
 namespace {
 
-// libdeflate's level for zip chunks: files no larger than OpenEXR's (zlib's default level 6) in the
-// cases measured; level 4 was up to 4% larger on half data for ~10% less time.
-constexpr int kZipLevel = 6;
+// libdeflate's level for zip chunks: files smaller than OpenEXR's (zlib's default level 6) in the
+// cases measured; level 6 was up to 37% larger on repetitive 4K AOVs (level 4 up to 4% on 1080p
+// half data) for 5-10% less time.
+constexpr int kZipLevel = 7;
 // Lines per work item (a whole number of chunks): fewer, larger items for one-line chunks.
 constexpr int kItemLines = 32;
 
@@ -70,9 +71,269 @@ std::size_t rleEncode(const unsigned char* in, std::size_t n, unsigned char* out
     return o;
 }
 
+// ---- PIZ (OpenEXR's format; see the decoder in exr_fast.cpp) ----
+// A chunk's words per channel (lines one after another; a float is two words, its little-endian
+// halves, transformed as two interleaved planes), numbered densely through a table of the values
+// that occur, a Haar-like wavelet per channel and word plane, then Huffman codes.
+
+// The wavelet's pair step (14-bit values: plain averages; else modulo 2^16).
+inline void wenc14(std::uint16_t a, std::uint16_t b, std::uint16_t& l, std::uint16_t& h) {
+    const short as = static_cast<short>(a), bs = static_cast<short>(b);
+    l = static_cast<std::uint16_t>(static_cast<short>((as + bs) >> 1));
+    h = static_cast<std::uint16_t>(static_cast<short>(as - bs));
+}
+inline void wenc16(std::uint16_t a, std::uint16_t b, std::uint16_t& l, std::uint16_t& h) {
+    const int ao = (a + 0x8000) & 0xffff;
+    int m = (ao + b) >> 1;
+    int d = ao - b;
+    if (d < 0) m = (m + 0x8000) & 0xffff;
+    l = static_cast<std::uint16_t>(m);
+    h = static_cast<std::uint16_t>(d & 0xffff);
+}
+
+template <bool W14>
+void wav2EncodeT(std::uint16_t* in, int nx, int ox, int ny, int oy) {
+    auto enc = [](std::uint16_t a, std::uint16_t b, std::uint16_t& l, std::uint16_t& h) {
+        if constexpr (W14) wenc14(a, b, l, h);
+        else wenc16(a, b, l, h);
+    };
+    const int n = nx > ny ? ny : nx;
+    for (int p = 1, p2 = 2; p2 <= n; p = p2, p2 <<= 1) {
+        std::uint16_t* py = in;
+        std::uint16_t* const ey = in + std::ptrdiff_t(oy) * (ny - p2);
+        const std::ptrdiff_t oy1 = std::ptrdiff_t(oy) * p, oy2 = std::ptrdiff_t(oy) * p2;
+        const std::ptrdiff_t ox1 = std::ptrdiff_t(ox) * p, ox2 = std::ptrdiff_t(ox) * p2;
+        std::uint16_t i00, i01, i10, i11;
+        for (; py <= ey; py += oy2) {
+            std::uint16_t* px = py;
+            std::uint16_t* const ex = py + std::ptrdiff_t(ox) * (nx - p2);
+            for (; px <= ex; px += ox2) {
+                std::uint16_t* p01 = px + ox1;
+                std::uint16_t* p10 = px + oy1;
+                std::uint16_t* p11 = p10 + ox1;
+                enc(*px, *p01, i00, i01);
+                enc(*p10, *p11, i10, i11);
+                enc(i00, i10, *px, *p10);
+                enc(i01, i11, *p01, *p11);
+            }
+            if (nx & p) {  // the odd column
+                std::uint16_t* p10 = px + oy1;
+                enc(*px, *p10, i00, *p10);
+                *px = i00;
+            }
+        }
+        if (ny & p) {  // the odd line
+            std::uint16_t* px = py;
+            std::uint16_t* const ex = py + std::ptrdiff_t(ox) * (nx - p2);
+            for (; px <= ex; px += ox2) {
+                std::uint16_t* p01 = px + ox1;
+                enc(*px, *p01, i00, *p01);
+                *px = i00;
+            }
+        }
+    }
+}
+
+constexpr int kHufSize = (1 << 16) + 1;  // symbols, the last one the run-length code at most
+constexpr int kShortZeroRun = 59, kLongZeroRun = 63, kShortestLongRun = 2 + kLongZeroRun - kShortZeroRun,
+              kLongestLongRun = 255 + kShortestLongRun;
+
+// Code lengths of a Huffman code for freq[im..iM] (0 for symbols that don't occur).
+void hufLengths(const std::uint64_t* freq, int im, int iM, std::uint8_t* len) {
+    thread_local std::vector<std::pair<std::uint64_t, int>> heap;
+    thread_local std::vector<int> parent;
+    heap.clear();
+    const int n = iM - im + 1;
+    parent.assign(std::size_t(2 * n), -1);
+    for (int i = 0; i < n; ++i)
+        if (freq[im + i]) heap.push_back({freq[im + i], i});
+    auto cmp = [](const std::pair<std::uint64_t, int>& a, const std::pair<std::uint64_t, int>& b) { return a > b; };
+    std::make_heap(heap.begin(), heap.end(), cmp);
+    int next = n;
+    while (heap.size() > 1) {
+        std::pop_heap(heap.begin(), heap.end(), cmp);
+        const auto a = heap.back();
+        heap.pop_back();
+        std::pop_heap(heap.begin(), heap.end(), cmp);
+        const auto b = heap.back();
+        heap.pop_back();
+        parent[std::size_t(a.second)] = parent[std::size_t(b.second)] = next;
+        heap.push_back({a.first + b.first, next++});
+        std::push_heap(heap.begin(), heap.end(), cmp);
+    }
+    // Depths: parents are numbered after their children, so one pass from the root down.
+    thread_local std::vector<std::uint8_t> depth;
+    depth.assign(std::size_t(next), 0);
+    for (int i = next - 2; i >= 0; --i)
+        if (parent[std::size_t(i)] >= 0) depth[std::size_t(i)] = std::uint8_t(depth[std::size_t(parent[std::size_t(i)])] + 1);
+    for (int i = 0; i < n; ++i) len[im + i] = freq[im + i] ? depth[std::size_t(i)] : 0;
+}
+
+struct BitOut {  // MSB first
+    std::vector<unsigned char>& o;
+    std::uint64_t c = 0;
+    int lc = 0;
+    void put(std::uint64_t code, int len) {
+        if (len > 32) {
+            put(code >> 32, len - 32);
+            code &= 0xffffffffu;
+            len = 32;
+        }
+        c = (c << len) | code;
+        lc += len;
+        while (lc >= 8) {
+            lc -= 8;
+            o.push_back(static_cast<unsigned char>(c >> lc));
+        }
+    }
+    void flush() {
+        if (lc > 0) o.push_back(static_cast<unsigned char>(c << (8 - lc)));
+        lc = 0;
+    }
+};
+
+void putLe32(std::vector<unsigned char>& o, std::size_t at, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) o[at + std::size_t(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xff);
+}
+
+// OpenEXR's hufCompress layout: im, iM, table length, bit count, 0, the packed code lengths, the codes.
+void hufCompress(const std::uint16_t* raw, std::size_t nRaw, std::vector<unsigned char>& o) {
+    thread_local std::vector<std::uint64_t> freq(kHufSize), code(kHufSize);
+    thread_local std::vector<std::uint8_t> len(kHufSize);
+    std::fill(freq.begin(), freq.end(), 0);
+    for (std::size_t i = 0; i < nRaw; ++i) ++freq[raw[i]];
+    int im = 0;
+    while (!freq[std::size_t(im)]) ++im;
+    int iM = 65535;
+    while (!freq[std::size_t(iM)]) --iM;
+    ++iM;  // the run-length symbol
+    freq[std::size_t(iM)] = 1;
+    hufLengths(freq.data(), im, iM, len.data());
+    // Canonical codes as OpenEXR's hufCanonicalCodeTable (longer codes first, numerically).
+    std::uint64_t count[59] = {};
+    for (int i = im; i <= iM; ++i) ++count[len[std::size_t(i)]];
+    std::uint64_t c = 0;
+    for (int l = 58; l > 0; --l) {
+        const std::uint64_t nc = (c + count[l]) >> 1;
+        count[l] = c;
+        c = nc;
+    }
+    for (int i = im; i <= iM; ++i)
+        if (len[std::size_t(i)]) code[std::size_t(i)] = count[len[std::size_t(i)]]++;
+
+    const std::size_t base = o.size();
+    o.resize(base + 20);
+    BitOut b{o};
+    for (int i = im; i <= iM; ++i) {  // the packed table, with zero runs
+        if (len[std::size_t(i)] == 0) {
+            int run = 1;
+            while (i < iM && run < kLongestLongRun && len[std::size_t(i + 1)] == 0) ++i, ++run;
+            if (run >= 2) {
+                if (run >= kShortestLongRun) {
+                    b.put(std::uint64_t(kLongZeroRun), 6);
+                    b.put(std::uint64_t(run - kShortestLongRun), 8);
+                } else {
+                    b.put(std::uint64_t(kShortZeroRun + run - 2), 6);
+                }
+                continue;
+            }
+        }
+        b.put(len[std::size_t(i)], 6);
+    }
+    b.flush();
+    const std::size_t tableLength = o.size() - base - 20, dataStart = o.size();
+    // The codes; a run of one value after its first is the run-length code and 8 bits of count
+    // when that is shorter (as OpenEXR's sendCode).
+    const std::uint64_t rCode = code[std::size_t(iM)];
+    const int rLen = len[std::size_t(iM)];
+    auto send = [&](int sym, int run) {
+        const int l = len[std::size_t(sym)];
+        if (l + rLen + 8 < l * run) {
+            b.put(code[std::size_t(sym)], l);
+            b.put(rCode, rLen);
+            b.put(std::uint64_t(run), 8);
+        } else {
+            for (int k = 0; k <= run; ++k) b.put(code[std::size_t(sym)], l);
+        }
+    };
+    o.reserve(dataStart + nRaw * 2);
+    int sym = raw[0], run = 0;
+    for (std::size_t i = 1; i < nRaw; ++i) {
+        if (raw[i] == sym && run < 255) {
+            ++run;
+        } else {
+            send(sym, run);
+            run = 0;
+        }
+        sym = raw[i];
+    }
+    send(sym, run);
+    const std::uint64_t nBits = (o.size() - dataStart) * 8 + std::uint64_t(b.lc);
+    b.flush();
+    putLe32(o, base, std::uint32_t(im));
+    putLe32(o, base + 4, std::uint32_t(iM));
+    putLe32(o, base + 8, std::uint32_t(tableLength));
+    putLe32(o, base + 12, std::uint32_t(nBits));
+    putLe32(o, base + 16, 0);
+}
+
+// A PIZ chunk of `lines` scanlines (raw: scanline layout, channels in file order, `half` per
+// channel) into o (cleared).
+void pizEncode(const unsigned char* raw, int lines, std::size_t w, const std::vector<char>& half, std::size_t lineBytes,
+               std::vector<unsigned char>& o) {
+    const std::size_t nCh = half.size();
+    thread_local std::vector<std::uint16_t> words;
+    thread_local std::vector<std::size_t> starts;
+    starts.assign(nCh + 1, 0);
+    for (std::size_t c = 0; c < nCh; ++c) starts[c + 1] = starts[c] + w * std::size_t(lines) * (half[c] ? 1 : 2);
+    words.resize(starts[nCh]);
+    std::size_t off = 0;
+    for (std::size_t c = 0; c < nCh; ++c) {
+        const std::size_t n = w * (half[c] ? 1 : 2);
+        for (int y = 0; y < lines; ++y)
+            std::memcpy(words.data() + starts[c] + std::size_t(y) * n, raw + std::size_t(y) * lineBytes + off, 2 * n);
+        off += 2 * n;
+    }
+    // The values that occur (0 always counts, unstored), numbered densely.
+    unsigned char bitmap[8192] = {};
+    for (std::uint16_t v : words) bitmap[v >> 3] |= static_cast<unsigned char>(1 << (v & 7));
+    bitmap[0] &= ~1;
+    int minNonZero = 8191, maxNonZero = 0;
+    for (int i = 0; i < 8192; ++i)
+        if (bitmap[i]) {
+            minNonZero = std::min(minNonZero, i);
+            maxNonZero = i;
+        }
+    thread_local std::vector<std::uint16_t> lut(65536);
+    int k = 0;
+    for (int i = 0; i < 65536; ++i)
+        lut[std::size_t(i)] = (i == 0 || (bitmap[i >> 3] & (1 << (i & 7)))) ? std::uint16_t(k++) : 0;
+    const int maxValue = k - 1;
+    for (std::uint16_t& v : words) v = lut[v];
+    o.clear();
+    o.push_back(static_cast<unsigned char>(minNonZero & 0xff));
+    o.push_back(static_cast<unsigned char>(minNonZero >> 8));
+    o.push_back(static_cast<unsigned char>(maxNonZero & 0xff));
+    o.push_back(static_cast<unsigned char>(maxNonZero >> 8));
+    if (minNonZero <= maxNonZero) o.insert(o.end(), bitmap + minNonZero, bitmap + maxNonZero + 1);
+    for (std::size_t c = 0; c < nCh; ++c) {
+        const int size = half[c] ? 1 : 2;
+        for (int j = 0; j < size; ++j) {
+            std::uint16_t* p = words.data() + starts[c] + std::size_t(j);
+            if (maxValue < (1 << 14)) wav2EncodeT<true>(p, int(w), size, lines, int(w) * size);
+            else wav2EncodeT<false>(p, int(w), size, lines, int(w) * size);
+        }
+    }
+    const std::size_t lengthAt = o.size();
+    o.resize(o.size() + 4);
+    hufCompress(words.data(), words.size(), o);
+    putLe32(o, lengthAt, std::uint32_t(o.size() - lengthAt - 4));
+}
+
 struct Sorted {  // a part's channels in file (name) order
     std::vector<int> order;            // caller index of file channel k
     std::vector<std::size_t> offset;   // bytes into a scanline, per file channel
+    std::vector<char> half;            // per file channel
     std::size_t lineBytes = 0;
 };
 
@@ -85,6 +346,7 @@ int compressionId(const std::string& name) {
     if (n == "rle") return 1;
     if (n == "zips") return 2;
     if (n == "zip") return 3;
+    if (n == "piz") return 4;
     return -1;
 }
 
@@ -111,10 +373,10 @@ void floatToHalfExr(const float* in, unsigned short* out, std::size_t n) {
 
 std::string writeScanlines(const std::string& path, const WriteSpec& spec, const FillLine& fill) {
     if (spec.parts.empty()) return "nothing to write";
-    if (spec.compression < 0 || spec.compression > 3) return "unsupported compression";
+    if (spec.compression < 0 || spec.compression > 4) return "unsupported compression";
     const int width = spec.maxX - spec.minX + 1, height = spec.maxY - spec.minY + 1;
     if (width <= 0 || height <= 0) return "an empty data window";
-    const int chunkLines = spec.compression == 3 ? 16 : 1;
+    const int chunkLines = spec.compression == 4 ? 32 : spec.compression == 3 ? 16 : 1;
     const int chunks = (height + chunkLines - 1) / chunkLines;
     const std::size_t w = static_cast<std::size_t>(width);
 
@@ -129,6 +391,7 @@ std::string writeScanlines(const std::string& path, const WriteSpec& spec, const
         std::stable_sort(s.order.begin(), s.order.end(), [&](int a, int b) { return ch[std::size_t(a)].name < ch[std::size_t(b)].name; });
         for (int k : s.order) {
             s.offset.push_back(s.lineBytes);
+            s.half.push_back(ch[std::size_t(k)].half);
             s.lineBytes += w * (ch[std::size_t(k)].half ? 2 : 4);
             longNames = longNames || ch[std::size_t(k)].name.size() > 31;
         }
@@ -264,7 +527,15 @@ std::string writeScanlines(const std::string& path, const WriteSpec& spec, const
                 out.resize(start + std::size_t(headBytes));
                 unsigned char* h = out.data() + start;
                 std::size_t n = 0;
-                if (spec.compression != 0) {
+                if (spec.compression == 4) {
+                    thread_local std::vector<unsigned char> packed;
+                    pizEncode(raw.data(), lines, w, s.half, s.lineBytes, packed);
+                    if (packed.size() < rawSize) {
+                        out.resize(start + std::size_t(headBytes) + packed.size());
+                        std::memcpy(out.data() + start + std::size_t(headBytes), packed.data(), packed.size());
+                        n = packed.size();
+                    }
+                } else if (spec.compression != 0) {
                     // OpenEXR's byte reorder (even bytes, then odd ones) and predictor.
                     tmp.resize(rawSize);
                     const std::size_t half = (rawSize + 1) / 2;

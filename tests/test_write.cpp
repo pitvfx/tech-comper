@@ -347,7 +347,7 @@ TEST_CASE("Column (.chan) files of keys", "[io][write]") {
     CHECK(tc::io::readChanFile(dir.file("none.chan"), t).find("can't read") == 0);
 }
 
-// Our EXR writer (none, rle, zips, zip) against OpenImageIO's: read back through OIIO, the same
+// Our EXR writer (none, rle, zips, zip, piz) against OpenImageIO's: read back through OIIO, the same
 // parts, windows, channel names and types, attributes that matter, and the same pixel bits.
 TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, channels, parts)", "[io][write][exr]") {
     TempDir dir;
@@ -397,7 +397,7 @@ TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, cha
     for (const Case& cs : cases) {
         tc::image::ImageBuffer img(cs.data, channels);
         fillImage(img, cs.special);
-        for (const char* comp : {"none", "rle", "zips", "zip"})
+        for (const char* comp : {"none", "rle", "zips", "zip", "piz"})
             for (const bool half : {false, true})
                 for (const bool multipart : {false, true}) {
                     tc::io::WriteOptions opt;
