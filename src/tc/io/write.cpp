@@ -166,6 +166,7 @@ std::string writeSource(const std::string& path, const Source& src, const WriteO
         // Our writer: each scanline filled (flipped, converted) on the thread compressing it.
         exr::WriteSpec ws;
         ws.compression = fastCompression;
+        ws.dwaLevel = exr::dwaLevel(options.compression);
         ws.minX = data.x1 - format.x1;
         ws.minY = flip - (data.y2 - 1);
         ws.maxX = ws.minX + data.width() - 1;
@@ -180,6 +181,10 @@ std::string writeSource(const std::string& path, const Source& src, const WriteO
             for (const std::string& n : specs[p].channelnames) wp.channels.push_back({n, options.half});
             ws.parts.push_back(std::move(wp));
         }
+        // OIIO writes a single-channel DWA file as zip (a lone matte stays lossless): so do we.
+        // (Its multipart files are always zip; ours keep DWA, whose non-colour channels are lossless.)
+        if ((ws.compression == 8 || ws.compression == 9) && ws.parts.size() == 1 && ws.parts[0].channels.size() == 1)
+            ws.compression = 3;
         const std::string err = exr::writeScanlines(tmp.string(), ws, [&](int p, int fileY, float* const* rows) {
             const int y = flip - fileY;
             const std::vector<int>& pp = parts[std::size_t(p)].planes;

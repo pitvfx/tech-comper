@@ -1,3 +1,4 @@
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 
 #include <OpenImageIO/imageio.h>
@@ -380,6 +381,7 @@ TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, cha
         {{0, 0, 333, 1}, false, {"rgba.red", "depth.Z"}},    // one row, a subset
         {{10, 0, 11, 211}, false, {"motion.u"}},             // one column
         {{0, 0, 333, 211}, false, {"other.mask", "rgba.blue", "rgba.red"}},
+        {{-3, -5, 330, 600}, true, {}},  // several DWAB chunks, the last one partial; odd sizes (mirrored blocks)
     };
     auto readBack = [](const std::string& path, std::vector<OIIO::ImageSpec>& specs, std::vector<std::vector<char>>& pixels) {
         auto in = OIIO::ImageInput::open(path);
@@ -397,7 +399,7 @@ TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, cha
     for (const Case& cs : cases) {
         tc::image::ImageBuffer img(cs.data, channels);
         fillImage(img, cs.special);
-        for (const char* comp : {"none", "rle", "zips", "zip", "piz"})
+        for (const char* comp : {"none", "rle", "zips", "zip", "piz", "dwaa", "dwab", "dwaa:150"})
             for (const bool half : {false, true})
                 for (const bool multipart : {false, true}) {
                     tc::io::WriteOptions opt;
@@ -411,6 +413,37 @@ TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, cha
                     tc::io::setFastExrWrite(true);
                     REQUIRE(tc::io::writeImage(ours, img, opt).empty());
                     tc::io::setFastExrWrite(false);
+                    const bool dwa = std::string(comp).rfind("dwa", 0) == 0;
+                    if (dwa && multipart) {
+                        // OIIO writes multipart DWA files as zip: compare with its single-part file,
+                        // channel by channel (a DWA channel's pixels don't depend on the other parts).
+                        opt.multipart = false;
+                        REQUIRE(tc::io::writeImage(theirs, img, opt).empty());
+                        tc::io::setFastExrWrite(true);
+                        auto in = OIIO::ImageInput::open(ours);
+                        REQUIRE(in);
+                        const bool lone = cs.channels.size() == 1;  // one channel: zip, as OIIO
+                        CHECK(in->spec().get_string_attribute("compression") == (lone ? std::string("zip") : std::string(comp).substr(0, 4)));
+                        in->close();
+                        tc::io::Read ra(ours), rb(theirs);
+                        REQUIRE(ra.header(0)->error.empty());
+                        REQUIRE(rb.header(0)->error.empty());
+                        REQUIRE(ra.header(0)->channels.size() == rb.header(0)->channels.size());
+                        tc::render::TileCache cache(256ull << 20);
+                        tc::render::Evaluator ev(cache);
+                        const auto va = ev.readRegion(&ra, RenderContext{0.0}, cs.data);
+                        const auto vb = ev.readRegion(&rb, RenderContext{0.0}, cs.data);
+                        for (int c = 0; c < va.channelCount(); ++c) {
+                            const int cb = vb.channels().indexOf(va.channels()[std::size_t(c)]);
+                            REQUIRE(cb >= 0);
+                            for (int y = cs.data.y1; y < cs.data.y2; ++y)
+                                for (int x = cs.data.x1; x < cs.data.x2; ++x)
+                                    if (std::bit_cast<std::uint32_t>(va.at(c, x, y)) != std::bit_cast<std::uint32_t>(vb.at(cb, x, y)))
+                                        FAIL_CHECK("channel " << c << " differs at " << x << ", " << y);
+                        }
+                        ++n;
+                        continue;
+                    }
                     REQUIRE(tc::io::writeImage(theirs, img, opt).empty());
                     tc::io::setFastExrWrite(true);
                     std::vector<OIIO::ImageSpec> a, b;
