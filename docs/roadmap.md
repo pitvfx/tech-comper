@@ -189,8 +189,12 @@ The sections below hold everything open, in no fixed order.
   Done 2026-12-08: SPMD vector loads from windows (borrowed or copied) for exact reads, chosen for
   neighbourhoods: 1080p 9x9 blur 129 -> 86 ms on 1 thread (17.8 -> 16 on 12), three taps 16.3 ->
   11.0, the five grades in one script 15.7 -> 7.4; lone pointwise reads stay scalar (zoomed out
-  their lanes would be gathered). Later: strided loads for sampled renders (step 2, 4) instead of
-  gathers.
+  their lanes would be gathered). Done 2026-12-09: strided loads at steps 2 and 4; zoomed out the
+  vector body still lost to scalar (9x9 blur at step 2: 34 ms scalar, 42 strided, 80 gathered),
+  which the first version did (a regression of 23c04fd), so kernels that gain only at step 1 get a
+  vector and a scalar version chosen per call (compile 9x9 blur 47 -> 80 ms). Later: borrowing
+  windows across tile edges (a strip's neighbourhood window crosses them, so on many threads lone
+  reads outside loops get no window and run scalar).
 - Done 2026-11-26: background rendering with cancellation (priorities measured 2026-11-29: not
   needed; single-thread scatters cancellable 2026-11-29).
 - Done 2026-11-28: sampled chains (zoomed out and coarse previews): inputs a gather reads only at
