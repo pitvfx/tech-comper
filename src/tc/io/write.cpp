@@ -6,7 +6,9 @@
 #include <atomic>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -56,18 +58,29 @@ std::string layerOf(const std::string& name) {
 
 }  // namespace
 
-std::string writeImage(const std::string& path, const image::ImageBuffer& image, const WriteOptions& options) {
-    const core::Box2i& data = image.bounds();
+namespace {
+
+// Pixels to write: bounds, channels, and a copy of one row of a channel (bounds' width floats).
+// Called from several threads at once.
+struct Source {
+    core::Box2i bounds;
+    const image::ChannelSet* channels = nullptr;
+    std::function<void(int c, int y, float* dst)> row;
+};
+
+std::string writeSource(const std::string& path, const Source& src, const WriteOptions& options) {
+    const core::Box2i& data = src.bounds;
+    const image::ChannelSet& names = *src.channels;
     if (data.empty()) return "nothing to write to " + path + ": the image is empty";
     const core::Box2i format = options.format.empty() ? core::Box2i{0, 0, std::max(data.x2, 1), std::max(data.y2, 1)} : options.format;
 
     // Channels to write, in the image's order unless a list is given.
     std::vector<int> planes;
     if (options.channels.empty()) {
-        for (int c = 0; c < image.channelCount(); ++c) planes.push_back(c);
+        for (int c = 0; c < int(names.size()); ++c) planes.push_back(c);
     } else {
         for (const std::string& name : options.channels) {
-            const int c = image.channels().indexOf(name);
+            const int c = names.indexOf(name);
             if (c < 0) return "can't write channel '" + name + "' to " + path + ": the image doesn't have it";
             planes.push_back(c);
         }
@@ -84,7 +97,7 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
         parts.push_back({std::string(), planes});
     } else {
         for (int c : planes) {
-            const std::string layer = layerOf(image.channels()[static_cast<std::size_t>(c)]);
+            const std::string layer = layerOf(names[static_cast<std::size_t>(c)]);
             auto it = std::find_if(parts.begin(), parts.end(), [&](const Part& p) { return p.name == layer; });
             if (it == parts.end()) parts.push_back({layer, {}}), it = parts.end() - 1;
             it->planes.push_back(c);
@@ -120,7 +133,7 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
         spec.full_height = format.height();
         spec.channelnames.clear();
         for (std::size_t i = 0; i < part.planes.size(); ++i) {
-            const std::string name = fileChannelName(image.channels()[static_cast<std::size_t>(part.planes[i])]);
+            const std::string name = fileChannelName(names[static_cast<std::size_t>(part.planes[i])]);
             spec.channelnames.push_back(name);
             if (name == "A") spec.alpha_channel = static_cast<int>(i);
             if (name == "Z") spec.z_channel = static_cast<int>(i);
@@ -130,11 +143,11 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
         if (options.multipart) spec.attribute("name", part.name.empty() ? std::string("other") : part.name);
         specs.push_back(spec);
         int rgb[3] = {-1, -1, -1};
-        const char* names[3] = {"rgba.red", "rgba.green", "rgba.blue"};
+        const char* rgbNames[3] = {"rgba.red", "rgba.green", "rgba.blue"};
         if (!fromWorking.isNoOp())
             for (std::size_t i = 0; i < part.planes.size(); ++i)
                 for (int k = 0; k < 3; ++k)
-                    if (image.channels()[static_cast<std::size_t>(part.planes[i])] == names[k]) rgb[k] = int(i);
+                    if (names[static_cast<std::size_t>(part.planes[i])] == rgbNames[k]) rgb[k] = int(i);
         const bool isRgb = rgb[0] >= 0 && rgb[1] >= 0 && rgb[2] >= 0;
         rgbOf.insert(rgbOf.end(), {isRgb ? rgb[0] : -1, isRgb ? rgb[1] : -1, isRgb ? rgb[2] : -1});
     }
@@ -143,7 +156,7 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     // by it), then rename over the destination.
     const fs::path dest(path);
     const fs::path tmp = dest.parent_path() / ("." + dest.stem().string() + ".tmp" + dest.extension().string());
-    const int alpha = options.premultiplied ? image.channels().indexOf("rgba.alpha") : -1;
+    const int alpha = options.premultiplied ? names.indexOf("rgba.alpha") : -1;
     const std::size_t w = static_cast<std::size_t>(data.width());
 
     std::string ext = dest.extension().string();
@@ -170,14 +183,20 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
         const std::string err = exr::writeScanlines(tmp.string(), ws, [&](int p, int fileY, float* const* rows) {
             const int y = flip - fileY;
             const std::vector<int>& pp = parts[std::size_t(p)].planes;
-            for (std::size_t i = 0; i < pp.size(); ++i) std::copy_n(image.row(pp[i], y), w, rows[i]);
+            for (std::size_t i = 0; i < pp.size(); ++i) src.row(pp[i], y, rows[i]);
             const int* rgb = &rgbOf[3 * std::size_t(p)];
             if (!fromWorking.isNoOp() && rgb[0] >= 0) {
                 float* r = rows[std::size_t(rgb[0])];
                 float* g = rows[std::size_t(rgb[1])];
                 float* b = rows[std::size_t(rgb[2])];
-                if (alpha >= 0) fromWorking.applyPremultiplied(r, g, b, image.row(alpha, y), w);
-                else fromWorking.apply(r, g, b, w);
+                if (alpha >= 0) {
+                    thread_local std::vector<float> a;
+                    a.resize(w);
+                    src.row(alpha, y, a.data());
+                    fromWorking.applyPremultiplied(r, g, b, a.data(), w);
+                } else {
+                    fromWorking.apply(r, g, b, w);
+                }
             }
         });
         std::error_code ec;
@@ -211,6 +230,7 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     // Each part in one call, interleaved and in file row order: OpenEXR then compresses blocks of
     // lines on several threads (one scanline per call would serialise it).
     std::vector<float> converted(fromWorking.isNoOp() ? 0 : 3 * w);  // one row of r, g, b
+    std::vector<float> rowBuf(w), alphaRow(alpha >= 0 ? w : 0);
     std::string err;
     for (std::size_t p = 0; p < parts.size() && err.empty(); ++p) {
         const std::vector<int>& pp = parts[p].planes;
@@ -226,15 +246,20 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
             float* dst = pixels.data() + static_cast<std::size_t>(fy) * w * nch;
             const bool convert = !converted.empty() && rgb[0] >= 0;
             if (convert) {
-                for (int k = 0; k < 3; ++k) std::copy_n(image.row(pp[std::size_t(rgb[k])], y), w, converted.data() + std::size_t(k) * w);
-                if (alpha >= 0) fromWorking.applyPremultiplied(converted.data(), converted.data() + w, converted.data() + 2 * w, image.row(alpha, y), w);
+                for (int k = 0; k < 3; ++k) src.row(pp[std::size_t(rgb[k])], y, converted.data() + std::size_t(k) * w);
+                if (alpha >= 0) src.row(alpha, y, alphaRow.data());
+                if (alpha >= 0) fromWorking.applyPremultiplied(converted.data(), converted.data() + w, converted.data() + 2 * w, alphaRow.data(), w);
                 else fromWorking.apply(converted.data(), converted.data() + w, converted.data() + 2 * w, w);
             }
             for (std::size_t i = 0; i < nch; ++i) {
-                const float* src = image.row(pp[i], y);
+                const float* from = nullptr;
                 for (int k = 0; k < 3; ++k)
-                    if (convert && int(i) == rgb[k]) src = converted.data() + std::size_t(k) * w;
-                for (std::size_t x = 0; x < w; ++x) dst[x * nch + i] = src[x];
+                    if (convert && int(i) == rgb[k]) from = converted.data() + std::size_t(k) * w;
+                if (!from) {
+                    src.row(pp[i], y, rowBuf.data());
+                    from = rowBuf.data();
+                }
+                for (std::size_t x = 0; x < w; ++x) dst[x * nch + i] = from[x];
             }
         }
         if (!out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) err = "can't write " + path + ": " + out->geterror();
@@ -250,6 +275,14 @@ std::string writeImage(const std::string& path, const image::ImageBuffer& image,
     return err;
 }
 
+}  // namespace
+
+std::string writeImage(const std::string& path, const image::ImageBuffer& image, const WriteOptions& options) {
+    const std::size_t w = static_cast<std::size_t>(image.bounds().width());
+    return writeSource(path, {image.bounds(), &image.channels(), [&](int c, int y, float* dst) { std::copy_n(image.row(c, y), w, dst); }},
+                       options);
+}
+
 std::string writeFrame(render::Evaluator& evaluator, const graph::Node& node, double frame, const std::string& pathPattern,
                        const WriteOptions& options, const std::atomic<bool>* cancel) {
     const graph::RenderContext ctx{frame, cancel};
@@ -258,8 +291,22 @@ std::string writeFrame(render::Evaluator& evaluator, const graph::Node& node, do
     image::ChannelSet want;
     for (const std::string& c : options.channels) want.insert(c);
     if (options.premultiplied) want.insert("rgba.alpha");  // un-premultiplies rgb, even when not written
-    const image::ImageBuffer image = options.channels.empty() ? evaluator.readRegion(&node, ctx, rod) : evaluator.readRegion(&node, ctx, rod, want);
-    return writeImage(resolveFramePath(pathPattern, frame), image, options);
+    // The cached tiles, pinned and read in place: each scanline is copied from them by the thread
+    // writing it (a copy of the whole image first cost more than the write at 4K).
+    if (rod.empty()) return writeImage(resolveFramePath(pathPattern, frame), image::ImageBuffer(rod, {}), options);
+    const image::TileView view = options.channels.empty() ? evaluator.view(&node, ctx, rod) : evaluator.view(&node, ctx, rod, want);
+    const core::Box2i b = view.bounds();
+    return writeSource(resolveFramePath(pathPattern, frame),
+                       {b, &view.channels(),
+                        [&](int c, int y, float* dst) {
+                            for (int x = b.x1; x < b.x2;) {
+                                const int end = std::min(b.x2, ((x >> image::kTileShift) + 1) << image::kTileShift);
+                                const image::TileView::Pixel px = view.pixel(x, y);
+                                std::memcpy(dst + (x - b.x1), px.planes[c] + px.offset, std::size_t(end - x) * sizeof(float));
+                                x = end;
+                            }
+                        }},
+                       options);
 }
 
 void Write::setPath(std::string path) {
