@@ -54,21 +54,49 @@ void halfToFloat(const std::uint16_t* in, float* out, std::size_t n);
 
 namespace detail {
 // One chunk's uncompressed bytes (chunk index i), into `out` (resized); error message or empty.
+// Zip and rle chunks come as inflated, OpenEXR's predictor and byte halves still in (split set
+// true): a LineDecoder gives their scanlines in order. Others are scanlines one after another.
 std::string readChunk(std::FILE* f, const Layout& layout, int i, std::vector<unsigned char>& out,
-                      const std::vector<char>* needed = nullptr);
+                      const std::vector<char>* needed, bool& split);
+// Scanlines of a split chunk of n bytes, first to last: each next() undoes the predictor and the
+// byte reorder for one line of 2 m bytes, written into `line` (a buffer that stays in cache; the
+// whole chunk isn't written again).
+class LineDecoder {
+public:
+    LineDecoder(const unsigned char* data, std::size_t n);
+    void next(std::size_t m, unsigned char* line);
+
+private:
+    const unsigned char* t1_;
+    const unsigned char* t2_;
+    unsigned p1_ = 128, p2_ = 0;
+};
 }  // namespace detail
 
 template <class LineFn>
 std::string decodeRows(std::FILE* f, const Layout& layout, int y1, int y2, const std::vector<char>* needed, LineFn&& line) {
-    thread_local std::vector<unsigned char> chunk;
+    thread_local std::vector<unsigned char> chunk, one;
     const int first = (y1 - layout.minY) / layout.linesPerChunk, last = (y2 - 1 - layout.minY) / layout.linesPerChunk;
     for (int i = first; i <= last; ++i) {
-        if (std::string err = detail::readChunk(f, layout, i, chunk, needed); !err.empty()) return err;
+        bool split = false;
+        if (std::string err = detail::readChunk(f, layout, i, chunk, needed, split); !err.empty()) return err;
         const int c1 = layout.minY + i * layout.linesPerChunk;
         const int lines = static_cast<int>(chunk.size() / layout.lineBytes);
+        if (split) {  // lines decoded one at a time into a buffer that stays in cache
+            one.resize(layout.lineBytes);
+            detail::LineDecoder dec(chunk.data(), chunk.size());
+            for (int k = 0; k < lines; ++k) {
+                const int y = c1 + k;
+                if (y >= y2) break;
+                dec.next(layout.lineBytes / 2, one.data());  // lines before y1 too: the predictor runs on
+                if (y >= y1) line(y, one.data());
+            }
+            continue;
+        }
         for (int k = 0; k < lines; ++k) {
             const int y = c1 + k;
-            if (y >= y1 && y < y2) line(y, chunk.data() + std::size_t(k) * layout.lineBytes);
+            if (y < y1 || y >= y2) continue;
+            line(y, chunk.data() + std::size_t(k) * layout.lineBytes);
         }
     }
     return {};

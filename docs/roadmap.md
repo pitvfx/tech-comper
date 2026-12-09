@@ -281,7 +281,9 @@ The sections below hold everything open, in no fixed order.
   Done 2026-12-09: our own EXR decoder for scanline parts (NONE, RLE, ZIPS, ZIP; half and float),
   straight into the tiles, OIIO for the rest: cold 1080p 5 float channels 77 -> 45 ms, 4K 24 AOVs
   all 732 -> 402, rgba of a part per layer 94 -> 55 (12 threads). Inflate through libdeflate
-  (done 2026-12-09): one thread 171 -> 127 ms, 4K one part rgba 236 -> 180, one row 36 -> 25.5. PIZ (done
+  (done 2026-12-09): one thread 171 -> 127 ms, 4K one part rgba 236 -> 180, one row 36 -> 25.5. The predictor
+  and reorder per scanline into a cached line buffer (done 2026-12-09; whole chunks spilled out of
+  cache with 12 threads): 4K 24 AOVs one part rgba 180 -> 146 ms, all 377 -> 321. PIZ (done
   2026-12-09, only the channels asked for decoded): 1080p 74 -> 51 ms, 4K 24 AOVs in one part all
   663 -> 434, rgba 266 -> 86. Measured 2026-12-09, not built: a faster predictor pass without SIMD
   (8 bytes at a time, several chains, word stores: at best ~10% of that pass, under 2% of a read;
