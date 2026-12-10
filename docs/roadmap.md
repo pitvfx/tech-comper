@@ -211,8 +211,11 @@ The sections below hold everything open, in no fixed order.
   5-15% on 1 thread, nearly nothing on 12, for a new cache layout.
 - Done 2026-12-09: node hashes memoised per request (each level had hashed its whole upstream:
   ~N^2 / 2 per tile). 96 grades, 1080p, 12 threads: a 64x64 region after an edit 9.6 -> 3.5 ms
-  (interleaved), the whole frame 71 -> 32 ms. Still growing per node without interleaving (0.11
-  -> 0.15 ms per node from 8 to 96 nodes for the small region): not looked at.
+  (interleaved), the whole frame 71 -> 32 ms. Done 2026-12-10: the request's memo also keeps
+  each node's RoD, format and channels (Expression's followed the first input down the whole chain
+  at every query). 96 grades: a cached view 0.25 -> 0.10 ms, the 64x64 region after an edit
+  3.7 -> 2.3-2.6 ms interleaved, 14.7 -> 12.8 node by node; whole frames unchanged. Node by node
+  the region still costs 0.11 -> 0.13 ms per node from 8 to 96 nodes (one 256x256 tile per node).
 - Done 2026-12-09: a disk cache of compiled kernels (object files keyed by the generated IR and the
   target, in the user's cache directory, 512 MB; `TC_KERNEL_CACHE`): a script compiled once, by any
   process, loads in ~1.5-2.5 ms instead of 50-90 ms (reprojection 61 -> 2.3 ms, 9x9 blur 91 -> 1.4,
