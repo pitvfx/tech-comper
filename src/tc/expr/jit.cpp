@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -629,7 +630,11 @@ public:
                 case Op::Insert: case Op::Builtin: break;
                 case Op::Sample: {
                     const ir::SampleRef& ref = f_.samples[std::size_t(I.imm)];
-                    if (windowedExact(I) && neighbourhood)
+                    if (windowLoads && !diverges && windowedFiltered(I) && rowOfX(I.operands[0], true) && rowOfX(I.operands[1], false)) {
+                        // Weights 8 wide, a vector load per tap and channel (calls at step 1).
+                        const double t = filterTaps(ref.filter);
+                        gain += weight * (8.0 + 0.5 * t * t * n);
+                    } else if (windowedExact(I) && neighbourhood)
                         gain += weight * 1.0 * n;  // vector loads instead of loads and inserts per lane
                     else if (windowLoads && windowedExact(I) && !diverges)
                         break;  // one vector load: as cheap as the scalar body's
@@ -674,9 +679,41 @@ public:
         const ir::SampleRef& ref = f_.samples[std::size_t(I.imm)];
         return !windowsOnly_ && ref.filter == Filter::None && ref.bounded();
     }
+    // A filtered read with a proven range and a frame the same for every lane: weights 8 wide,
+    // taps loaded or gathered from the window (sampleFilteredLanes).
+    bool windowedFiltered(const ir::Inst& I) const {
+        const ir::SampleRef& ref = f_.samples[std::size_t(I.imm)];
+        return !windowsOnly_ && ref.filter != Filter::None && ref.bounded() && (I.operands.size() < 3 || f_[I.operands[2]].uniform);
+    }
+    // stepX: v is X plus a value every lane shares (converted to a real, or not); else: v is
+    // the same in every lane of a row (uniform values and y). A filtered read at (rowOfX(px,
+    // true), rowOfX(py, false)) has its lanes' footprints one pixel apart on one row (step 1),
+    // so its taps load as vectors; others gather and gain nothing over the scalar body (a sinc4
+    // wobble with a fraction per pixel ran 216 -> 322 ms on 1 thread).
+    bool rowOfX(ir::ValueId v, bool stepX, int depth = 0) const {
+        const ir::Inst& I = f_[v];
+        if (!stepX && I.uniform) return true;
+        if (depth > 12) return false;
+        if (I.op == Op::Builtin) {
+            const auto v = static_cast<BuiltinVar>(I.imm);
+            return stepX ? v == BuiltinVar::X : v != BuiltinVar::X;
+        }
+        if (I.op == Op::Convert) return I.operands.size() == 1 && rowOfX(I.operands[0], stepX, depth + 1);
+        if (!stepX) {  // anything built from row-constant values
+            if (I.op == Op::Phi || I.op == Op::Sample || I.op == Op::Load || I.op == Op::Call || I.operands.empty()) return false;
+            for (ir::ValueId o : I.operands)
+                if (!rowOfX(o, false, depth + 1)) return false;
+            return true;
+        }
+        if (I.op == Op::Add)
+            return (rowOfX(I.operands[0], true, depth + 1) && rowOfX(I.operands[1], false, depth + 1)) ||
+                   (rowOfX(I.operands[1], true, depth + 1) && rowOfX(I.operands[0], false, depth + 1));
+        if (I.op == Op::Sub) return rowOfX(I.operands[0], true, depth + 1) && rowOfX(I.operands[1], false, depth + 1);
+        return false;
+    }
     bool vectorizable(const ir::Inst& I) const {
         switch (I.op) {
-        case Op::Sample: return windowedExact(I);  // window loads 8 wide (sampleWindowLanes)
+        case Op::Sample: return windowedExact(I) || windowedFiltered(I);  // 8 wide (sampleWindowLanes, sampleFilteredLanes)
         case Op::Splat: return false;
         case Op::Uniform: return I.operands.empty();
         case Op::Call:
@@ -692,7 +729,9 @@ public:
         }
     }
     // I once per lane, its operands' lanes extracted; the results gathered into vectors.
-    Comps scalarized(const ir::Inst& I) {
+    Comps scalarized(const ir::Inst& I) { return scalarized(I, [&] { return emit(I); }); }
+    // The same with another emitter for one lane (vals_ holds that lane's operands meanwhile).
+    Comps scalarized(const ir::Inst& I, const std::function<Comps()>& one) {
         std::vector<std::pair<ir::ValueId, Comps>> saved;
         for (ir::ValueId o : I.operands) {
             bool seen = false;
@@ -707,7 +746,7 @@ public:
                     if (v->getType()->isVectorTy()) v = b.CreateExtractElement(v, static_cast<std::uint64_t>(l));
                 vals_[o] = std::move(lane);
             }
-            const Comps r = emit(I);
+            const Comps r = one();
             for (std::size_t k = 0; k < out.size(); ++k) {
                 if (!out[k]) out[k] = llvm::UndefValue::get(llvm::FixedVectorType::get(r[k]->getType(), kLanes));
                 out[k] = b.CreateInsertElement(out[k], r[k], static_cast<std::uint64_t>(l));
@@ -2498,10 +2537,12 @@ private:
     }
 
     // tapIndex() of filters.h: saturating, NaN -> 0, limited to +-2^30.
+    // (Lane by lane when floored is a vector.)
     llvm::Value* tapIndex(llvm::Value* floored) {
-        llvm::Value* s = b.CreateCall(intrinsic(&M, llvm::Intrinsic::fptosi_sat, {i32, floored->getType()}), {floored});
-        llvm::Value* hi = b.getInt32(1 << 30);
-        llvm::Value* lo = b.getInt32(-(1 << 30));
+        llvm::Type* it = intLike(floored);
+        llvm::Value* s = b.CreateCall(intrinsic(&M, llvm::Intrinsic::fptosi_sat, {it, floored->getType()}), {floored});
+        llvm::Value* hi = llvm::ConstantInt::get(it, std::uint64_t(1 << 30));
+        llvm::Value* lo = llvm::ConstantInt::getSigned(it, -(1 << 30));
         return b.CreateSelect(b.CreateICmpSGT(s, hi), hi, b.CreateSelect(b.CreateICmpSLT(s, lo), lo, s));
     }
 
@@ -2509,6 +2550,12 @@ private:
     // Mirrors filterWeights(). memo: the weights (cubics and sincs) are kept per call site in stack
     // slots with the fraction they were computed for, and computed again only when the fraction's
     // bits change (they depend on nothing else): a translate computes them once per row and call.
+    // i32, or a vector of i32 as wide as v.
+    llvm::Type* intLike(llvm::Value* v) const {
+        if (auto* vt = llvm::dyn_cast<llvm::FixedVectorType>(v->getType())) return llvm::FixedVectorType::get(i32, vt->getNumElements());
+        return i32;
+    }
+    // t and u may be vectors (SPMD lanes): every operation then runs lane by lane, the same bits.
     llvm::Value* filterWeightsIR(Filter f, llvm::Type* t, llvm::Value* u, std::vector<llvm::Value*>& w, bool memo = false) {
         w.clear();
         auto c = [&](double v) { return realConst(t, v); };
@@ -2521,7 +2568,8 @@ private:
         llvm::Value* base = b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, tt);
         llvm::Value* frac = b.CreateFSub(tt, base);
         const int r = filterRadius(f);
-        llvm::Value* first = b.CreateAdd(b.CreateSub(tapIndex(base), b.getInt32(r)), b.getInt32(1));
+        llvm::Value* first = b.CreateAdd(b.CreateSub(tapIndex(base), llvm::ConstantInt::get(intLike(base), std::uint64_t(r))),
+                                         llvm::ConstantInt::get(intLike(base), 1));
         if (f == Filter::Bilinear) {
             w.push_back(b.CreateFSub(c(1.0), frac));
             w.push_back(frac);
@@ -2577,7 +2625,8 @@ private:
             return first;
         }
         const int taps = 2 * r;
-        llvm::Type* bitsTy = t == f64 ? static_cast<llvm::Type*>(i64) : static_cast<llvm::Type*>(i32);
+        llvm::Type* bitsTy = t->getScalarType() == f64 ? static_cast<llvm::Type*>(i64) : static_cast<llvm::Type*>(i32);
+        if (auto* vt = llvm::dyn_cast<llvm::FixedVectorType>(t)) bitsTy = llvm::FixedVectorType::get(bitsTy, vt->getNumElements());
         llvm::Type* arr = llvm::ArrayType::get(t, static_cast<std::uint64_t>(taps));
         llvm::Value *lastBits, *lastW;
         {
@@ -2593,7 +2642,9 @@ private:
         llvm::Value* bits = b.CreateBitCast(frac, bitsTy);
         auto* miss = llvm::BasicBlock::Create(C, "w.miss", fn_);
         auto* join = llvm::BasicBlock::Create(C, "w.join", fn_);
-        b.CreateCondBr(b.CreateICmpEQ(bits, b.CreateLoad(bitsTy, lastBits)), join, miss);
+        llvm::Value* same = b.CreateICmpEQ(bits, b.CreateLoad(bitsTy, lastBits));
+        if (same->getType()->isVectorTy()) same = b.CreateAndReduce(same);  // every lane's fraction as last time
+        b.CreateCondBr(same, join, miss);
         b.SetInsertPoint(miss);
         const std::vector<llvm::Value*> fresh = weightsOf(frac);
         for (int k = 0; k < taps; ++k) b.CreateStore(fresh[static_cast<std::size_t>(k)], b.CreateConstInBoundsGEP2_32(arr, lastW, 0, static_cast<unsigned>(k)));
@@ -2770,7 +2821,7 @@ private:
     Comps sample(const ir::Inst& I) {
         const int site = I.imm;
         const ir::SampleRef& ref = f_.samples[static_cast<std::size_t>(site)];
-        if (ref.filter != Filter::None) return sampleFiltered(I);
+        if (ref.filter != Filter::None) return lanes_ ? sampleFilteredLanes(I) : sampleFiltered(I);
         if (!winStride_[static_cast<std::size_t>(site)]) return sampleView(I);
         // A proven range: when this call has the site's window, one load per channel, no clamp.
         const int n = I.type.components();
@@ -2810,6 +2861,110 @@ private:
             llvm::PHINode* phi = b.CreatePHI(f32, 2);
             phi->addIncoming(fast[static_cast<std::size_t>(c)], win);
             phi->addIncoming(slow[static_cast<std::size_t>(c)], viewEnd);
+            r.push_back(phi);
+        }
+        return r;
+    }
+
+    // A filtered read with a proven range in an SPMD body (2026-12-10): weights lane by lane (the
+    // cubic and sinc ones kept while every lane's fraction stays the same: translates compute
+    // them once per row), then, when the row's lanes have footprints one pixel apart on one row
+    // inside the call's window (step 1: translates, filtered neighbourhoods), one vector load per
+    // tap and channel (masked to the row's pixels at its end). The sums run tap by tap in
+    // sampleFiltered's order, lane by lane: the same bits. Otherwise (NaN positions, rounding
+    // that breaks the step, idle lanes of a masked body) the reference call per lane. Gathers
+    // for the other cases doubled the code (lanczos6: 576 of them) for the rare case.
+    Comps sampleFilteredLanes(const ir::Inst& I) {
+        const std::size_t site = static_cast<std::size_t>(I.imm);
+        const ir::SampleRef& ref = f_.samples[site];
+        const int n = I.type.components();
+        llvm::Value* stride = winStride_[site];
+        // Lane by lane: the whole scalar read (no window this call), or, for lanes outside the
+        // window (NaN positions; rare), the reference call per lane: eight inlined copies of the
+        // scalar read's paths made compiles 10x longer (translate lanczos6 97 -> 1117 ms).
+        auto perLane = [&](bool reference) {
+            const int saved = lanes_;
+            lanes_ = 0;
+            Comps r = reference ? scalarized(I, [&] { return sampleFilteredCall(I); }) : scalarized(I);
+            lanes_ = saved;
+            return r;
+        };
+        // Only the step-1 vector version (windows present: the dispatcher checked); a vector body
+        // for every step keeps the scalar read per lane (zoomed out its lanes are strided).
+        if (!stride || !windowsAtStepOne_) return perLane(false);
+        llvm::Type* t = I.type.scalar == Scalar::Double ? f64 : f32;
+        auto* vtT = llvm::FixedVectorType::get(t, kLanes);
+        auto* vf = llvm::FixedVectorType::get(f32, kLanes);
+        auto* vi32 = llvm::FixedVectorType::get(i32, kLanes);
+        auto lanesOf = [&](llvm::Value* v) { return v->getType()->isVectorTy() ? v : b.CreateVectorSplat(kLanes, v); };
+        const Input& in = inputs_[static_cast<std::size_t>(ref.input)];
+        llvm::Value* frame = I.operands.size() > 2 ? operand(I, 2)[0] : frame_;  // uniform (vectorizable)
+        const View v = viewLookup(static_cast<int>(site), in, n, frame);
+        std::vector<llvm::Value*> wx, wy;
+        llvm::Value* ix0 = filterWeightsIR(ref.filter, vtT, lanesOf(operand(I, 0)[0]), wx, true);
+        llvm::Value* iy0 = filterWeightsIR(ref.filter, vtT, lanesOf(operand(I, 1)[0]), wy, true);
+        const int taps = filterTaps(ref.filter);
+        llvm::Value* ix1 = b.CreateAdd(ix0, llvm::ConstantInt::get(vi32, std::uint64_t(taps - 1)));
+        llvm::Value* iy1 = b.CreateAdd(iy0, llvm::ConstantInt::get(vi32, std::uint64_t(taps - 1)));
+        const std::vector<llvm::Value*>& box = winBox_[site];
+        auto splat = [&](llvm::Value* x) { return b.CreateVectorSplat(kLanes, x); };
+        llvm::Value* inBox = b.CreateAnd(b.CreateAnd(b.CreateICmpSGE(ix0, splat(box[0])), b.CreateICmpSLT(ix1, splat(box[2]))),
+                                         b.CreateAnd(b.CreateICmpSGE(iy0, splat(box[1])), b.CreateICmpSLT(iy1, splat(box[3]))));
+        // The row's pixels (masked at its end; every lane in a masked body, whose idle lanes may
+        // hold anything: they fall back).
+        llvm::Value* rowLanes = curMask_ ? llvm::Constant::getAllOnesValue(llvm::FixedVectorType::get(b.getInt1Ty(), kLanes)) : mask_;
+        std::vector<llvm::Constant*> steps;
+        for (int l = 0; l < kLanes; ++l) steps.push_back(b.getInt32(static_cast<std::uint32_t>(l)));
+        llvm::Value* x0 = b.CreateExtractElement(ix0, std::uint64_t(0));
+        llvm::Value* y0 = b.CreateExtractElement(iy0, std::uint64_t(0));
+        llvm::Value* ok = b.CreateAnd(b.CreateAnd(inBox, b.CreateICmpEQ(ix0, b.CreateAdd(splat(x0), llvm::ConstantVector::get(steps)))),
+                                      b.CreateICmpEQ(iy0, splat(y0)));
+        ok = b.CreateOr(ok, b.CreateNot(rowLanes));
+        llvm::Value* useWin = b.CreateAnd(b.CreateICmpNE(stride, b.getInt64(0)), b.CreateAndReduce(ok));
+        auto* seq = llvm::BasicBlock::Create(C, "fv.seq", fn_);
+        auto* lanes = llvm::BasicBlock::Create(C, "fv.lanes", fn_);
+        auto* done = llvm::BasicBlock::Create(C, "fv.done", fn_);
+        b.CreateCondBr(useWin, seq, lanes);
+
+        b.SetInsertPoint(seq);
+        Comps seqValues;
+        {
+            llvm::Value* zero = llvm::Constant::getNullValue(vf);
+            llvm::Value* first = b.CreateAdd(b.CreateMul(b.CreateSExt(y0, i64), stride), b.CreateSExt(x0, i64));
+            for (int c = 0; c < n; ++c) {
+                llvm::Value* acc = nullptr;
+                for (int j = 0; j < taps; ++j) {
+                    llvm::Value* row = nullptr;
+                    for (int i = 0; i < taps; ++i) {
+                        llvm::Value* index = b.CreateAdd(first, b.CreateAdd(b.CreateMul(stride, b.getInt64(j)), b.getInt64(i)));
+                        llvm::Value* ptr = b.CreateBitCast(b.CreateGEP(f32, winPtr_[site][static_cast<std::size_t>(c)], index), ptrTo(vf));
+                        llvm::Value* p = b.CreateMaskedLoad(vf, ptr, llvm::Align(4), rowLanes, zero);
+                        if (t == f64) p = b.CreateFPExt(p, vtT);
+                        llvm::Value* term = b.CreateFMul(wx[static_cast<std::size_t>(i)], p);
+                        row = i == 0 ? term : b.CreateFAdd(row, term);
+                    }
+                    llvm::Value* term = b.CreateFMul(wy[static_cast<std::size_t>(j)], row);
+                    acc = j == 0 ? term : b.CreateFAdd(acc, term);
+                }
+                // No view, an empty one or a missing channel: +0, as in sampleFiltered.
+                llvm::Value* valid = b.CreateAnd(v.nonEmpty, b.CreateICmpSGE(v.channel[static_cast<std::size_t>(c)], b.getInt32(0)));
+                seqValues.push_back(b.CreateSelect(valid, acc, llvm::Constant::getNullValue(vtT)));
+            }
+        }
+        llvm::BasicBlock* seqEnd = b.GetInsertBlock();
+        b.CreateBr(done);
+
+        b.SetInsertPoint(lanes);
+        const Comps laneValues = perLane(true);
+        llvm::BasicBlock* lanesEnd = b.GetInsertBlock();
+        b.CreateBr(done);
+
+        b.SetInsertPoint(done);
+        Comps r;
+        for (int c = 0; c < n; ++c) {
+            llvm::PHINode* phi = b.CreatePHI(vtT, 2);
+            phi->addIncoming(seqValues[static_cast<std::size_t>(c)], seqEnd);
+            phi->addIncoming(laneValues[static_cast<std::size_t>(c)], lanesEnd);
             r.push_back(phi);
         }
         return r;
@@ -4018,9 +4173,11 @@ std::unique_ptr<llvm::Module> generate(llvm::LLVMContext& ctx, const ir::Functio
                                        const llvm::DataLayout* layout) {
     auto m = std::make_unique<llvm::Module>(name, ctx);
     if (layout) m->setDataLayout(*layout);
-    std::vector<int> proven;  // exact reads with proven ranges
-    for (std::size_t s = 0; s < f.samples.size(); ++s)
+    std::vector<int> proven, windowed;  // exact reads with proven ranges; any read with one
+    for (std::size_t s = 0; s < f.samples.size(); ++s) {
         if (f.samples[s].bounded() && f.samples[s].filter == Filter::None) proven.push_back(static_cast<int>(s));
+        if (f.samples[s].bounded()) windowed.push_back(static_cast<int>(s));
+    }
     // The SPMD body only at step 1 (2026-12-09): kernels that gain from vector window loads only
     // (neighbourhoods) get a vector version for calls at step 1 and a scalar one for the others.
     std::pair<bool, bool> spmd{false, false};
@@ -4053,7 +4210,7 @@ std::unique_ptr<llvm::Module> generate(llvm::LLVMContext& ctx, const ir::Functio
         llvm::Value* ok = b.CreateICmpEQ(step, b.getInt32(1));
         llvm::Value* sp = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), args, static_cast<std::uint64_t>(off::windowStride));
         llvm::Value* strides = b.CreateLoad(bytePtr, b.CreateBitCast(sp, llvm::PointerType::getUnqual(bytePtr)));
-        for (int site : proven) {
+        for (int site : windowed) {  // filtered ones too: without their windows they would go lane by lane
             llvm::Value* e = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), strides, 8 * static_cast<std::uint64_t>(site));
             ok = b.CreateAnd(ok, b.CreateICmpNE(b.CreateLoad(b.getInt64Ty(), b.CreateBitCast(e, llvm::PointerType::getUnqual(b.getInt64Ty()))), b.getInt64(0)));
         }

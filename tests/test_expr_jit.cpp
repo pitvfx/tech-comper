@@ -325,6 +325,17 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
         // window reads as vector loads (step 1) or gathers: a neighbourhood loop, taps outside loops
         "input A; vec3 a = vec3(0.0); for (int j = -1; j <= 1; ++j) for (int i = -2; i <= 2; ++i) a += A(x + i, y + j).rgb;\n"
         "vec4 c = A(x - 1, y) + A(x, y + 1) * 0.5; out.rgb = a * 0.1 + c.rgb; out.a = c.a;",
+        // filtered reads with proven footprints (sampleFilteredLanes): translates (vector loads
+        // per tap at step 1, a fraction the same in every lane), float and double positions
+        "input A; vec4 b = A(float(x) - 1.8, float(y) + 0.3); vec4 c = A(float(x) + 2.7, float(y) - 1.1, cubic);\n"
+        "dvec4 l = A(double(x) + 0.5 - 3.25, double(y) + 0.5, lanczos4); out = b * 0.3 + c * 0.5 + vec4(l) * 0.2;",
+        // a fraction per lane under a declared radius (gathers), impulse, mitchell
+        "input A max 3; vec4 w = A(float(x) + fract(float(x) * 0.37) * 2.0, float(y) + fract(float(y) * 0.29) * 2.0, sinc4);\n"
+        "vec4 i = A(float(x) + 0.5, float(y) - 0.75, impulse); vec4 m = A(float(x) + 0.1, float(y) + 0.2, mitchell);\n"
+        "out = w + i * 0.5 + m * 0.25;",
+        // a filtered neighbourhood loop
+        "input A; vec4 a = vec4(0.0); for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i)\n"
+        "a += A(float(x + i) + 0.75, float(y + j) + 0.25, lanczos6); out = a / 25.0;",
     };
     tc::graph::Graph g;
     auto& src = g.create<tc::nodes::Expression>();
@@ -367,6 +378,8 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
                 if (mode != SpmdMode::Auto) CHECK((ir.find("v.chunk") != std::string::npos) == (mode == SpmdMode::Always));
                 if (mode == SpmdMode::Auto && std::string(script).find("int i = -2; i <= 2") != std::string::npos)
                     CHECK(ir.find(".vector") != std::string::npos);
+                if (mode == SpmdMode::Auto && std::string(script).find("lanczos6") != std::string::npos)
+                    CHECK(ir.find("fv.seq") != std::string::npos);  // filtered reads 8 wide (the step-1 version)
                 results.emplace_back(outBox, tc::image::rgbaChannels());
                 execute(*r.program, ctx, box, results.back(), Backend::Jit, step);
             }
