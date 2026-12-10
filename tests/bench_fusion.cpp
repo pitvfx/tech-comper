@@ -154,6 +154,58 @@ TEST_CASE("Fusion 1080p: grades under an interleaved script", "[!benchmark][rend
     tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
 }
 
+// A reader of three frames (a temporal blend) over two grades, the first edited: one copy of the
+// grades per frame in the merged kernel.
+TEST_CASE("Fusion 1080p: a temporal blend over grades", "[!benchmark][render][fusion]") {
+    const Box2i hd{0, 0, 1920, 1080};
+    const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+    for (int threads : {0, 1})
+        for (bool merged : {false, true}) {
+            tc::nodes::Expression::setFusedKernels(merged ? tc::nodes::Expression::FusedKernels::Now : tc::nodes::Expression::FusedKernels::Off);
+            tc::render::TileCache cache(std::size_t{3} << 30);
+            tc::render::Evaluator ev(cache, {threads});
+            tc::graph::Graph g;
+            auto& src = g.create<tc::nodes::Expression>();
+            src.setFormat(hd);
+            REQUIRE(src.setSource("vec4 c = vec4(0.0);\n"
+                                  "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, float(frame) * 0.01, 0.5);\nout = c;")
+                        .empty());
+            const char* grade = "input s; param float k = 1.0; out.rgb = s(x, y).rgb * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);";
+            auto& g1 = g.create<tc::nodes::Expression>();
+            auto& g2 = g.create<tc::nodes::Expression>();
+            auto& blend = g.create<tc::nodes::Expression>();
+            REQUIRE(g1.setSource(grade).empty());
+            REQUIRE(g2.setSource(grade).empty());
+            REQUIRE(blend.setSource("input s; out.rgb = s(x, y, frame - 1).rgb * 0.25 + s(x, y).rgb * 0.5 + s(x, y, frame + 1).rgb * 0.25;").empty());
+            REQUIRE(g.connect(g1, 0, &src));
+            REQUIRE(g.connect(g2, 0, &g1));
+            REQUIRE(g.connect(blend, 0, &g2));
+            for (int f = 9; f <= 11; ++f) (void)ev.view(&src, {double(f)}, hd, rgba);
+            (void)ev.view(&blend, {10}, hd, rgba);
+            double best = 1e9;
+            for (int i = 0; i < 10; ++i) {
+                g1.setParam("k", {1.0 + 0.001 * (i + 1)});
+                const auto t0 = std::chrono::steady_clock::now();
+                (void)ev.view(&blend, {10}, hd, rgba);
+                best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+            double sampled[2] = {1e9, 1e9};
+            for (int s = 0; s < 2; ++s) {
+                const int step = s == 0 ? 2 : 4;
+                (void)ev.sampledTiles(&blend, {10}, hd, step, rgba);
+                for (int i = 0; i < 10; ++i) {
+                    g1.setParam("k", {1.1 + 0.001 * (i + 1) + 0.1 * s});
+                    const auto t0 = std::chrono::steady_clock::now();
+                    (void)ev.sampledTiles(&blend, {10}, hd, step, rgba);
+                    sampled[s] = std::min(sampled[s], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                }
+            }
+            std::printf("%-8s %s: edit the first grade %6.2f ms, step 2 %6.2f ms, step 4 %6.2f ms\n", threads ? "1 thread" : "threads",
+                        merged ? "merged" : "strips", best, sampled[0], sampled[1]);
+        }
+    tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
+}
+
 // Long chains: the cost per node of a cached view and of re-rendering every node, as the chain
 // grows (hashing and lookups per level should stay linear in the chain's length).
 TEST_CASE("Long chains 1080p: cost per node", "[!benchmark][render][fusion]") {

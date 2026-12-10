@@ -39,6 +39,18 @@ struct FuseUpstream {
 // `function` set: finishFused() completes the last one.
 std::shared_ptr<Program> fuse(const Program& reader, int slot, const FuseUpstream& up, const std::vector<std::string>& extra);
 
+// The same for a reader that reads `slot` at several frames (each read exact at (x, y) and at
+// frame + c): one copy of the upstream per frame offset, run at frame + offset (its frame built-in
+// and the frame its reads default to shifted; its uniforms are its own, evaluated at that frame by
+// the caller). Inputs and uniforms of the copies follow one another in `copies` order. With slot 0
+// the first copy must be at offset 0 (channels pass through from it). null when a read of the slot
+// is at a frame no copy has.
+struct FuseCopy {
+    int frameOffset = 0;
+    FuseUpstream up;
+};
+std::shared_ptr<Program> fuse(const Program& reader, int slot, const std::vector<FuseCopy>& copies, const std::vector<std::string>& extra);
+
 // Runs the analyses on a fuse() result and prepares the interpreter and (with `jit`) machine
 // code, cached by `key` (which must name the programs and settings merged).
 void finishFused(Program& p, const std::string& key, bool jit);

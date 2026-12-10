@@ -169,3 +169,58 @@ TEST_CASE("Fused kernels: fused inputs of an interleaved node merge into its ker
         }
     }
 }
+
+TEST_CASE("Fused kernels: a reader of several frames merges a copy of its input per frame", "[render][interleave][fusion]") {
+    const FusedMode mode(Expression::FusedKernels::Now);
+    tc::graph::Graph g;
+    auto& plate = script(g, "vec4 c = vec4(0.0);\n"
+                            "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 300.0 - 0.1, float(y) / 200.0, float(frame) * 0.1, 0.5);\n"
+                            "out = c; out.depth.Z = float(x + frame);");
+    plate.setFormat({0, 0, 310, 190});
+    // Animated knob, `frame` in the code, a read of its own input at another frame and a clamp:
+    // each copy must run at its own frame.
+    auto& g1 = script(g, "input s; param float k = 1.0; out.rgb = s(x, y).rgb * k + vec3(float(frame) * 0.01) - s(x, y, frame - 1).bgr * 0.25;");
+    g1.setParam("k", {1.0});
+    g1.setParamKey("k", 1, {0.5});
+    g1.setParamKey("k", 9, {2.0});
+    g1.setClampBlack(true);
+    auto& g2 = script(g, "input s; out.a = s(x, y).g * 1.5; out.motion.u = s(x, y).r;");
+    auto& gen = script(g, "param float k = 0.5; out = vec4(float(x) * 0.001 * k, float(y + frame) * 0.002, 0.3, 0.8);");
+    gen.setFormat({0, 0, 310, 190});
+    gen.setParamKey("k", 2, {0.25});
+    gen.setParamKey("k", 8, {1.0});
+    auto& tint = script(g, "input s; out.rgb = s(x, y).rgb * vec3(1.0, 0.8, 1.1) + vec3(float(frame) * 0.003);");
+    auto& reader = script(g, "input a, b;\n"
+                             "out.rgb = a(x, y, frame - 1).rgb * 0.25 + a(x, y).rgb * 0.5 + a(x, y, frame + 2).rgb * 0.25 +\n"
+                             "          (b(x, y, frame + 1).rgb - b(x, y, frame - 2).rgb);\n"
+                             "out.motion.v = a(x, y, frame + 2).motion.u;");
+    REQUIRE(g.connect(g1, 0, &plate));
+    REQUIRE(g.connect(g2, 0, &g1));
+    REQUIRE(g.connect(reader, 0, &g2));
+    REQUIRE(g.connect(tint, 0, &gen));
+    REQUIRE(g.connect(reader, 1, &tint));
+    // A reader of input 0 at other frames only: its passed-through channels come from frame + 0.
+    auto& late = script(g, "input s; out.rgb = s(x, y, frame - 1).rgb;");
+    REQUIRE(g.connect(late, 0, &g2));
+
+    const Box2i rod{0, 0, 310, 190};
+    for (tc::expr::Backend backend : {tc::expr::Backend::Auto, tc::expr::Backend::Interpreter}) {
+        for (Expression* e : {&plate, &g1, &g2, &gen, &tint, &reader, &late}) e->setBackend(backend);
+        for (int threads : {0, 1}) {
+            if (backend == tc::expr::Backend::Interpreter && threads == 1) continue;
+            TileCache cacheA(std::size_t{1} << 30), cacheB(std::size_t{1} << 30);
+            Evaluator plain(cacheA, {threads, false}), fused(cacheB, {threads, true});
+            for (int f = 0; f <= 9; ++f) (void)fused.view(&plate, {f}, rod);
+            const int before = Expression::fusedKernelCompiles();
+            for (int f : {3, 5}) {
+                const RenderContext ctx{f};
+                for (const tc::graph::Node* n : {static_cast<const tc::graph::Node*>(&reader), static_cast<const tc::graph::Node*>(&late)}) {
+                    requireSame(plain.readRegion(n, ctx, rod), fused.readRegion(n, ctx, rod), "full");
+                    requireSame(plain.readRegion(n, ctx, {21, 13, 290, 170}), fused.readRegion(n, ctx, {21, 13, 290, 170}), "a region");
+                    for (int step : {2, 4}) requireSame(plain.sampled(n, ctx, rod, step), fused.sampled(n, ctx, rod, step), "sampled");
+                }
+            }
+            if (backend == tc::expr::Backend::Auto && threads == 0) CHECK(Expression::fusedKernelCompiles() >= before + 2);
+        }
+    }
+}
