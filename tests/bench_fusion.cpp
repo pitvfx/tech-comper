@@ -112,6 +112,48 @@ TEST_CASE("Fusion 1080p sampled: a chain of five grades vs one script", "[!bench
     tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
 }
 
+// Fused inputs under an interleaved node: plate -> g1 -> g2 -> heavy (a loop: not fused, interleaved)
+// -> g3 -> g4, the first grade edited. g1 and g2 render inside heavy's strips, g3 inside g4's.
+TEST_CASE("Fusion 1080p: grades under an interleaved script", "[!benchmark][render][fusion]") {
+    const Box2i hd{0, 0, 1920, 1080};
+    const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+    for (int threads : {0, 1})
+        for (bool merged : {false, true}) {
+            tc::nodes::Expression::setFusedKernels(merged ? tc::nodes::Expression::FusedKernels::Now : tc::nodes::Expression::FusedKernels::Off);
+            tc::render::TileCache cache(std::size_t{2} << 30);
+            tc::render::Evaluator ev(cache, {threads});
+            tc::graph::Graph g;
+            auto& src = g.create<tc::nodes::Expression>();
+            src.setFormat(hd);
+            REQUIRE(src.setSource("param float k = 1.0; vec4 c = vec4(0.0);\n"
+                                  "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 0.5) * k;\nout = c;")
+                        .empty());
+            const char* grade = "input s; param float k = 1.0; out.rgb = s(x, y).rgb * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);";
+            const tc::graph::Node* prev = &src;
+            std::vector<tc::nodes::Expression*> nodes;
+            for (int i = 0; i < 5; ++i) {
+                auto& e = g.create<tc::nodes::Expression>();
+                REQUIRE(e.setSource(i == 2 ? "input s; vec3 c = s(x, y).rgb;\n"
+                                             "for (int i = 0; i < 3; ++i) c = c * 0.9 + vec3(0.05) * c * c;\nout.rgb = c;"
+                                           : grade)
+                            .empty());
+                REQUIRE(g.connect(e, 0, prev));
+                nodes.push_back(&e);
+                prev = &e;
+            }
+            (void)ev.view(prev, {1}, hd, rgba);
+            double best = 1e9;
+            for (int i = 0; i < 10; ++i) {
+                nodes.front()->setParam("k", {1.0 + 0.001 * (i + 1)});
+                const auto t0 = std::chrono::steady_clock::now();
+                (void)ev.view(prev, {1}, hd, rgba);
+                best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+            std::printf("%-8s %s: edit the first grade %6.2f ms\n", threads ? "1 thread" : "threads", merged ? "merged" : "strips", best);
+        }
+    tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
+}
+
 // Long chains: the cost per node of a cached view and of re-rendering every node, as the chain
 // grows (hashing and lookups per level should stay linear in the chain's length).
 TEST_CASE("Long chains 1080p: cost per node", "[!benchmark][render][fusion]") {

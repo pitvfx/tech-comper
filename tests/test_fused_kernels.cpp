@@ -122,3 +122,50 @@ TEST_CASE("Fused kernels: compiled in the background, renders go node by node me
     Expression::waitForFusedKernels();
     CHECK(Expression::fusedKernelCompiles() == before + 1);
 }
+
+TEST_CASE("Fused kernels: fused inputs of an interleaved node merge into its kernel", "[render][interleave][fusion]") {
+    const FusedMode mode(Expression::FusedKernels::Now);
+    tc::graph::Graph g;
+    auto& plate = script(g, "param float k = 1.0; vec4 c = vec4(0.0);\n"
+                            "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 400.0 - 0.2, float(y) / 300.0, 0.25, 0.5) * k;\n"
+                            "out = c; out.depth.Z = float(x - y);");
+    plate.setFormat({0, 0, 410, 290});
+    auto& g1 = script(g, "input s; param float k = 1.2; out.rgb = s(x, y).rgb * k - vec3(0.05);");
+    g1.setClampBlack(true);
+    auto& g2 = script(g, "input s; out.a = s(x, y).r * 1.7 - 0.2; out.motion.u = s(x, y).g;");
+    // Loops: not cheap, so interleaved, not fused. heavy2 sits on top of another fused grade over heavy.
+    auto& heavy = script(g, "input s; vec3 c = s(x, y).rgb;\nfor (int i = 0; i < 3; ++i) c = c * 0.9 + vec3(0.05) * c * c;\nout.rgb = c;");
+    auto& g3 = script(g, "input s; param float k = 0.9; out.rgb = s(x, y).rgb * k; out.depth.Z = s(x, y).depth.Z * 2.0;");
+    auto& heavy2 = script(g, "input s; vec4 c = s(x, y);\nfor (int i = 0; i < 2; ++i) c = c * 0.95 + vec4(0.01);\nout = c;");
+    auto& g4 = script(g, "input s; out.g = s(x, y).g * 0.5 + s(x, y).motion.u * 0.1;");
+    REQUIRE(g.connect(g1, 0, &plate));
+    REQUIRE(g.connect(g2, 0, &g1));
+    REQUIRE(g.connect(heavy, 0, &g2));
+    REQUIRE(g.connect(g3, 0, &heavy));
+    REQUIRE(g.connect(heavy2, 0, &g3));
+    REQUIRE(g.connect(g4, 0, &heavy2));
+
+    const RenderContext ctx{3};
+    const Box2i rod{0, 0, 410, 290};
+    for (tc::expr::Backend backend : {tc::expr::Backend::Auto, tc::expr::Backend::Interpreter}) {
+        for (Expression* e : {&plate, &g1, &g2, &heavy, &g3, &heavy2, &g4}) e->setBackend(backend);
+        for (int threads : {0, 1}) {
+            if (backend == tc::expr::Backend::Interpreter && threads == 1) continue;
+            TileCache cacheA(std::size_t{1} << 30), cacheB(std::size_t{1} << 30);
+            Evaluator plain(cacheA, {threads, false}), fused(cacheB, {threads, true});
+            (void)fused.view(&plate, ctx, rod);
+            const int before = Expression::fusedKernelCompiles();
+            for (int i = 0; i < 2; ++i) {
+                g1.setParam("k", {1.2 + 0.1 * i});
+                requireSame(plain.readRegion(&g4, ctx, rod), fused.readRegion(&g4, ctx, rod), "full");
+                g1.setParam("k", {1.25 + 0.1 * i});
+                requireSame(plain.readRegion(&g4, ctx, {33, 7, 300, 280}), fused.readRegion(&g4, ctx, {33, 7, 300, 280}), "a region");
+                // heavy's and heavy2's tiles were cached by the interleaved renders: the same as plain ones.
+                requireSame(plain.readRegion(&heavy, ctx, rod), fused.readRegion(&heavy, ctx, rod), "heavy cached");
+                requireSame(plain.readRegion(&heavy2, ctx, rod), fused.readRegion(&heavy2, ctx, rod), "heavy2 cached");
+            }
+            // Two merged kernels (g4 has no fused input: heavy2 is interleaved): heavy2 + g3, heavy + g2 + g1.
+            if (backend == tc::expr::Backend::Auto && threads == 0) CHECK(Expression::fusedKernelCompiles() >= before + 2);
+        }
+    }
+}
