@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <random>
@@ -125,6 +126,87 @@ TEST_CASE("Own math: special values as C's", "[expr][math]") {
     CHECK(std::bit_cast<std::uint32_t>(ownAtan2F(1.0f, payload)) == 0x7fc12345u);
 }
 
+namespace {
+// Distance from a long double reference in units of the double's last place.
+double ulpsD(double got, long double want) {
+    const double w = static_cast<double>(want);
+    if (std::isnan(got) || std::isnan(w)) return std::isnan(got) && std::isnan(w) ? 0.0 : 1e9;
+    if (std::isinf(got) || std::isinf(w)) return got == w ? 0.0 : 1e9;
+    const long double ulp = static_cast<long double>(std::nextafter(std::fabs(w), std::numeric_limits<double>::infinity())) - std::fabs(w);
+    return static_cast<double>(std::fabs(static_cast<long double>(got) - want) / ulp);
+}
+double anyScaleD(std::mt19937_64& rng, int lo, int hi) {
+    const double m = std::uniform_real_distribution<double>(1.0, 2.0)(rng);
+    const double v = std::ldexp(m, std::uniform_int_distribution<int>(lo, hi)(rng));
+    return rng() & 1 ? -v : v;
+}
+}  // namespace
+
+TEST_CASE("Own math: doubles within one ulp", "[expr][math]") {
+    if (std::numeric_limits<long double>::digits <= 53) SKIP("no wider long double for a reference");
+    std::mt19937_64 rng(77);
+    auto uni = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
+    double worst[7] = {};
+    for (int i = 0; i < 300000; ++i) {
+        const double x = i % 2 ? uni(-50.0, 50.0) : anyScaleD(rng, -30, 20);
+        const long double t = tanl(x);
+        worst[0] = std::max(worst[0], ulpsD(ownSinD(x), sinl(x)));
+        worst[1] = std::max(worst[1], ulpsD(ownCosD(x), cosl(x)));
+        if (fabsl(t) < 1e8L) worst[2] = std::max(worst[2], ulpsD(ownTanD(x), t));
+        const double e = uni(-745.0, 709.7);
+        worst[3] = std::max(worst[3], ulpsD(ownExpD(e), expl(e)));
+        const double l = i % 4 ? std::fabs(anyScaleD(rng, -1074, 1023)) : 1.0 + uni(-0.01, 0.01);
+        worst[4] = std::max(worst[4], ulpsD(ownLogD(l), logl(l)));
+        double px = i % 3 == 0 ? std::fabs(anyScaleD(rng, -20, 20)) : uni(0.0, 4.0);
+        double py = i % 5 == 0 ? std::round(uni(-60.0, 60.0)) : uni(-40.0, 40.0);
+        if (i % 7 == 0) px = 1.0 + uni(-1e-6, 1e-6), py = uni(-1e6, 1e6);
+        const long double pw = powl(px, py);
+        if (fabsl(pw) < 1e300L && fabsl(pw) > 1e-300L) worst[5] = std::max(worst[5], ulpsD(ownPowD(px, py), pw));
+        const double ay = anyScaleD(rng, -40, 40), ax = anyScaleD(rng, -40, 40);
+        worst[6] = std::max(worst[6], ulpsD(ownAtan2D(ay, ax), atan2l(ay, ax)));
+    }
+    INFO("sin " << worst[0] << " cos " << worst[1] << " tan " << worst[2] << " exp " << worst[3] << " log " << worst[4] << " pow " << worst[5]
+                << " atan2 " << worst[6] << " (worst ulps)");
+    for (double w : worst) CHECK(w < 1.0);
+    // Huge arguments: approximate, but in range.
+    for (int i = 0; i < 10000; ++i) {
+        const double x = anyScaleD(rng, 21, 1023);
+        CHECK(std::fabs(ownSinD(x)) <= 1.0);
+        CHECK(std::fabs(ownCosD(x)) <= 1.0);
+    }
+}
+
+TEST_CASE("Own math: double special values as C's", "[expr][math]") {
+    const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+    const double vals[] = {0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, -3.0, 1.5, -1.5, inf, -inf, nan, 5e-324, -5e-324, 1.7e308, -1.7e308,
+                           1e-300, 709.7, -745.0, 1e15, -1e15, 2.2250738585072014e-308, 9007199254740993.0};
+    auto same = [](double a, double b) {
+        if (std::isnan(a) || std::isnan(b)) return std::isnan(a) && std::isnan(b);
+        if (std::signbit(a) != std::signbit(b)) return false;
+        if (a == b) return true;
+        return std::nextafter(a, b) == b;  // within one ulp
+    };
+    for (double x : vals) {
+        INFO("x " << x);
+        if (std::fabs(x) < 1e6 || !std::isfinite(x)) {
+            CHECK(same(ownSinD(x), std::sin(x)));
+            CHECK(same(ownCosD(x), std::cos(x)));
+            CHECK(same(ownTanD(x), std::tan(x)));
+        }
+        CHECK(same(ownExpD(x), std::exp(x)));
+        CHECK(same(ownLogD(x), std::log(x)));
+        for (double y : vals) {
+            INFO("y " << y);
+            CHECK(same(ownPowD(x, y), std::pow(x, y)));
+            CHECK(same(ownAtan2D(x, y), std::atan2(x, y)));
+        }
+    }
+    const double payload = std::bit_cast<double>(0x7ff8000000012345ull);
+    CHECK(std::bit_cast<std::uint64_t>(ownSinD(payload)) == 0x7ff8000000012345ull);
+    CHECK(std::bit_cast<std::uint64_t>(ownPowD(payload, 2.0)) == 0x7ff8000000012345ull);
+    CHECK(std::bit_cast<std::uint64_t>(ownAtan2D(1.0, payload)) == 0x7ff8000000012345ull);
+}
+
 #if defined(TC_HAS_JIT)
 TEST_CASE("Own math: the JIT (scalar and 8 lanes) gives the interpreter's bits", "[expr][math][jit]") {
     struct Restore {
@@ -145,6 +227,15 @@ TEST_CASE("Own math: the JIT (scalar and 8 lanes) gives the interpreter's bits",
         "input A; vec4 a = A(x, y); float s = 0.0; if (a.r > 0.0) s = pow(a.r, a.g); else s = atan2(a.b, a.r);\n"
         "for (int i = 0; i < 3; ++i) s += sin(s * float(i) + a.a); out = vec4(s, tan(a.g), a.b, 1.0);",
     };
+    // Doubles: one function per script, its result's 53 bits as three floats (hi, mid, lo); the
+    // arguments get full mantissas from the input's floats. One in a varying branch (masked body).
+    std::vector<std::string> all(std::begin(scripts), std::end(scripts));
+    const char* dfns[] = {"sin(u)", "cos(u)", "tan(u)", "exp(u)", "log(u)", "pow(u, w)", "atan2(u, w)", "pow(abs(u), w * 0.25)",
+                          "a.r > 0.0 ? atan2(w, u) : exp(w * 0.01)"};
+    for (const char* f : dfns)
+        all.push_back(std::string("input A; vec4 a = A(x, y); double u = double(a.r) * 1.2345678901234567 + double(a.g) * 1e-9;\n"
+                                  "double w = double(a.b) + double(a.a) * 3e-10; double v = ") +
+                      f + ";\nfloat h = float(v); float m = float(v - double(h)); out = vec4(h, m, float((v - double(h)) - double(m)), 1.0);");
     for (int round = 0; round < 6; ++round) {
         for (int c = 0; c < 4; ++c)
             for (int y = box.y1; y < box.y2; ++y)
@@ -164,7 +255,7 @@ TEST_CASE("Own math: the JIT (scalar and 8 lanes) gives the interpreter's bits",
         ctx.width = box.width();
         ctx.height = box.height();
         ctx.inputs = std::span<const InputFrames>(&in, 1);
-        for (const char* script : scripts) {
+        for (const std::string& script : all) {
             INFO(script);
             std::vector<tc::image::ImageBuffer> results;
             for (int run = 0; run < 3; ++run) {  // interpreter, JIT scalar, JIT 8 lanes

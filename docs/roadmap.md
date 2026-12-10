@@ -280,7 +280,12 @@ The sections below hold everything open, in no fixed order.
   vector load per tap and channel when the lanes' footprints step by one pixel on a row): 1080p,
   1 / 12 threads, translate lanczos6 97 -> 36 / 22 -> 14 ms, cubic 67 -> 29 / 18 -> 14, a 5x5
   filtered blur 590 -> 191 / 107 -> 40; warps unchanged; compile ~2x for those kernels (two
-  versions). Next: own double math.
+  versions). Own double math done 2026-12-10 (sin cos tan exp log pow atan2 within 1 ulp,
+  double-double ln / exp, fma; 8 wide in SPMD bodies): 1080p as Auto runs them, 12 / 1 threads,
+  double sin/cos pattern 26 -> 9.8 / 95 -> 55 ms, pow/exp/log grade 74 -> 42 / 285 -> 164, polar
+  warp 34 -> 16 / 246 -> 47; compile +40-80 ms for such kernels. Next: own math compiled once per
+  process (a shared module of the scalar and 8-lane functions, disk cached, called by name)
+  instead of in every kernel's module, to give that compile time back.
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version
@@ -318,8 +323,9 @@ The sections below hold everything open, in no fixed order.
   as OIIO's files; DWAB chunks split across threads): 4K 24 AOVs DWAA 3.6 s -> 0.41-0.51 s, DWAB
   6.5 s -> 0.49-0.57 s, 1080p half DWAA 208 -> 45 ms. PXR24 writes (done 2026-12-10, OpenEXR's 24-bit rounding, the same
   decoded bits as OIIO's files): 1080p 5 float 197 -> 63 ms, 5 half 144 -> 41, 4K 24 AOVs 2.41 s -> 0.35 s. B44 / B44A writes (done 2026-12-10): 1080p 5 half 107 -> 29 ms, 4K 24 AOVs 3.3 s -> 0.5 s. Every EXR compression is now ours, reading and writing (scanline files). writeFrame reads the
-  cached tiles in place (done 2026-12-09; was a whole-image copy first): 4K 24 AOVs zip 784 -> 352 ms. Later: mip levels; `--threads 1` reads
-  decompress on that one thread.
+  cached tiles in place (done 2026-12-09; was a whole-image copy first): 4K 24 AOVs zip 784 -> 352 ms. Later: mip levels. (`--threads 1` reads
+  decompress on that one thread: kept, the user's choice 2026-12-10: `--threads` limits file I/O
+  too, so a farm slot stays within its cores.)
 
 ## Pipeline
 - Done 2026-11-26: undo/redo (`scene::History`, node snapshots, one step per gesture) and

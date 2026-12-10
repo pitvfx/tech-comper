@@ -1,4 +1,5 @@
 #include "tc/expr/camera.h"
+#include "tc/expr/own_math.h"
 
 #include <cmath>
 #include <iterator>
@@ -28,9 +29,9 @@ M3 mul(const M3& a, const M3& b) {
 
 std::array<double, 9> rotationMatrix(const double degrees[3], RotOrder order) {
     const double rx = degrees[0] * kDegToRad, ry = degrees[1] * kDegToRad, rz = degrees[2] * kDegToRad;
-    const double cx = std::cos(rx), sx = std::sin(rx);
-    const double cy = std::cos(ry), sy = std::sin(ry);
-    const double cz = std::cos(rz), sz = std::sin(rz);
+    const double cx = ownCosD(rx), sx = ownSinD(rx);  // own math: rotation() in scripts gives the same bits
+    const double cy = ownCosD(ry), sy = ownSinD(ry);
+    const double cz = ownCosD(rz), sz = ownSinD(rz);
     const M3 m[3] = {
         {1.0, 0.0, 0.0, 0.0, cx, -sx, 0.0, sx, cx},
         {cy, 0.0, sy, 0.0, 1.0, 0.0, -sy, 0.0, cy},
