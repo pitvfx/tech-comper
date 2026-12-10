@@ -283,9 +283,10 @@ The sections below hold everything open, in no fixed order.
   versions). Own double math done 2026-12-10 (sin cos tan exp log pow atan2 within 1 ulp,
   double-double ln / exp, fma; 8 wide in SPMD bodies): 1080p as Auto runs them, 12 / 1 threads,
   double sin/cos pattern 26 -> 9.8 / 95 -> 55 ms, pow/exp/log grade 74 -> 42 / 285 -> 164, polar
-  warp 34 -> 16 / 246 -> 47; compile +40-80 ms for such kernels. Next: own math compiled once per
-  process (a shared module of the scalar and 8-lane functions, disk cached, called by name)
-  instead of in every kernel's module, to give that compile time back.
+  warp 34 -> 16 / 246 -> 47; compile +40-80 ms for such kernels. Own math compiled once per process
+  done 2026-12-10 (a module per function and type in the main JITDylib, disk cached, called by
+  name): a kernel calling functions already made compiles in 10-12 ms instead of 27-37 ms.
+  Later: noise and fbm the same way (still per kernel).
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version

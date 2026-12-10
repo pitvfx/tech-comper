@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "tc/expr/compile.h"
 #include "tc/expr/jit.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
@@ -125,6 +126,36 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
             std::printf("%-30s %s: scalar %7.1f ms, SPMD %7.1f ms (%.2fx); compile %.0f -> %.0f ms\n", c.name,
                         threads == 1 ? "1 thread  " : "all threads", ms[0], ms[1], ms[0] / ms[1], compile[0], compile[1]);
         }
+    }
+}
+#endif
+
+#if defined(TC_HAS_JIT)
+// Own math in kernels (2026-12-10): compile time of several different kernels calling the same
+// functions (each its own script: a constant differs), the first and the median of the rest.
+TEST_CASE("Compile time of kernels calling own math", "[!benchmark][expr][spmd]") {
+    const char* scripts[] = {
+        "param float k = 1.0; vec3 c = vec3(float(x), float(y), 0.5) * 0.001 * k * K;\n"
+        "c = pow(c, vec3(1.0 / 2.2)); c = log(1.0 + exp(c * 3.0)) * 0.3; out.rgb = c;",
+        "param float k = 1.0; dvec3 c = dvec3(double(x), double(y), 0.5) * 0.001 * double(k) * K;\n"
+        "c = pow(c, dvec3(1.0 / 2.2)); c = log(1.0 + exp(c * 3.0)) * 0.3; out.rgb = vec3(c);",
+        "param float k = 1.0; double a = double(x) * 0.01 * double(k) * K; double b = double(y) * 0.013;\n"
+        "out = vec4(float(sin(a) * cos(b) + atan2(a, b) * tan(b * 0.1)));",
+    };
+    const char* names[] = {"float pow/exp/log", "double pow/exp/log", "double sin cos tan atan2"};
+    for (int s = 0; s < 3; ++s) {
+        std::vector<double> ms;
+        for (int i = 0; i < 6; ++i) {
+            std::string src = scripts[s];
+            src.replace(src.find(" K"), 2, " " + std::to_string(1.0 + 0.001 * (i + 1000 * s)));
+            const auto r = tc::expr::compile(src, {});
+            REQUIRE(r.ok());
+            REQUIRE(r.program->jit);
+            ms.push_back(r.program->jit->compileMs);
+        }
+        std::vector<double> rest(ms.begin() + 1, ms.end());
+        std::sort(rest.begin(), rest.end());
+        std::printf("%-26s compile: first %5.1f ms, then %5.1f ms (median of %zu)\n", names[s], ms[0], rest[rest.size() / 2], rest.size());
     }
 }
 #endif
