@@ -1,6 +1,7 @@
 #include "tc/nodes/expression.h"
 
 #include "tc/graph/graph.h"
+#include "tc/graph/hash_memo.h"
 
 #include "tc/render/parallel.h"
 
@@ -630,9 +631,16 @@ std::vector<std::string> Expression::passThroughChannels(const graph::RenderCont
     return out;
 }
 
+// RoD, format and channels follow the first input: within a request they come from its memo
+// (RenderContext::hashes), so a chain doesn't walk everything below it at every level.
 core::Box2i Expression::getRegionOfDefinition(const graph::RenderContext& ctx) const {
     if (hasMissingInputs()) return {};  // a required input isn't connected: nothing renders
-    return firstInput() ? firstInput()->getRegionOfDefinition(ctx) : format_;
+    if (!firstInput()) return format_;
+    core::Box2i b;
+    if (ctx.hashes && ctx.hashes->findRod(this, ctx.frame, b)) return b;
+    b = firstInput()->getRegionOfDefinition(ctx);
+    if (ctx.hashes) ctx.hashes->insertRod(this, ctx.frame, b);
+    return b;
 }
 
 std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderContext& ctx,
@@ -924,11 +932,25 @@ expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) cons
 }
 
 core::Box2i Expression::getFormat(const graph::RenderContext& ctx) const {
-    return firstInput() ? firstInput()->getFormat(ctx) : format_;
+    if (!firstInput()) return format_;
+    core::Box2i b;
+    if (ctx.hashes && ctx.hashes->findFormat(this, ctx.frame, b)) return b;
+    b = firstInput()->getFormat(ctx);
+    if (ctx.hashes) ctx.hashes->insertFormat(this, ctx.frame, b);
+    return b;
 }
 
 image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const {
     if (!program_) return image::rgbaChannels();  // a compile error renders black rgba
+    if (!firstInput() || !ctx.hashes) return channelsOf(ctx);
+    image::ChannelSet out;
+    if (ctx.hashes->findChannels(this, ctx.frame, out)) return out;
+    out = channelsOf(ctx);
+    ctx.hashes->insertChannels(this, ctx.frame, out);
+    return out;
+}
+
+image::ChannelSet Expression::channelsOf(const graph::RenderContext& ctx) const {
     if (isScatter()) {
         // Every channel a write adds: the source's (warped with it), the script's new ones, then
         // the summed weight and nearest depth.
