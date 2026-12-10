@@ -81,3 +81,38 @@ TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") 
         }
     }
 }
+
+// A knob edit after the viewer prefetched other frames (2026-12-10): a costly generator under a
+// grade at frame 1, then 11 other frames rendered through a 300 MB cache (more than it holds), then
+// the grade edited at frame 1. Rendered as background work the prefetch only evicts its own tiles,
+// so the generator's tiles at frame 1 are still there; as ordinary work it evicted them.
+TEST_CASE("Knob edit after a prefetch of other frames", "[!benchmark][expr][cache]") {
+    const Box2i hd{0, 0, 1920, 1080};
+    for (const bool background : {false, true}) {
+        tc::render::TileCache cache(std::size_t{300} << 20);
+        tc::render::Evaluator ev(cache);
+        tc::graph::Graph g;
+        auto& gen = g.create<tc::nodes::Expression>();
+        gen.setFormat(hd);
+        REQUIRE(gen.setSource("out = vec4(fbm(vec3(float(x), float(y), float(frame) * 7.0) * 0.01, 5) * 0.5 + 0.5);").empty());
+        auto& grade = g.create<tc::nodes::Expression>();
+        REQUIRE(grade.setSource("input s; param float k = 1.0; out.rgb = s(x, y).rgb * k;").empty());
+        REQUIRE(g.connect(grade, 0, &gen));
+        std::vector<double> ts;
+        for (int i = 0; i < 5; ++i) {
+            (void)ev.view(&grade, {1}, hd);
+            for (int f = 2; f <= 12; ++f) {
+                tc::graph::RenderContext ctx{double(f)};
+                ctx.background = background;
+                (void)ev.view(&grade, ctx, hd);
+            }
+            grade.setParam("k", {1.0 + 0.01 * (i + 1)});
+            const auto t0 = std::chrono::steady_clock::now();
+            (void)ev.view(&grade, {1}, hd);
+            ts.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        std::sort(ts.begin(), ts.end());
+        std::printf("prefetch as %s work: knob edit at frame 1 %7.2f ms (median of 5), cache %zu MB, background %zu MB\n",
+                    background ? "background" : "ordinary  ", ts[ts.size() / 2], cache.bytesUsed() >> 20, cache.backgroundBytes() >> 20);
+    }
+}

@@ -202,7 +202,7 @@ TileView Evaluator::viewIn(const graph::Node* node, const graph::RenderContext& 
     for (std::size_t k = 0; k < coords.size(); ++k)
         for (std::size_t c = 0; c < nch; ++c) keys[k * nch + c] = planeKey(key, coords[k], channels[c]);
     std::vector<std::size_t> missing;
-    if (cache_.findAll(keys, planes.data()) != planes.size())  // one lock for all of them
+    if (cache_.findAll(keys, planes.data(), ctx.background) != planes.size())  // one lock for all of them
         for (std::size_t k = 0; k < coords.size(); ++k)
             for (std::size_t c = 0; c < nch; ++c)
                 if (!planes[k * nch + c]) {
@@ -260,7 +260,7 @@ void Evaluator::getPlanes(const graph::Node& node, const graph::RenderContext& c
     for (std::size_t c = 0; c < nch; ++c) keys[c] = planeKey(nodeKey, t, channels[c], step);
     auto lookup = [&] {  // the channels still missing (one lock for all)
         image::ChannelSet missing;
-        if (cache_.findAll(keys, out) == nch) return missing;
+        if (cache_.findAll(keys, out, ctx.background) == nch) return missing;
         for (std::size_t c = 0; c < nch; ++c)
             if (!out[c]) missing.insert(channels[c]);
         return missing;
@@ -344,7 +344,7 @@ void Evaluator::getPlanes(const graph::Node& node, const graph::RenderContext& c
         entries.reserve(coords.size() * n);
         for (std::size_t k = 0; k < coords.size(); ++k)
             for (std::size_t c = 0; c < n; ++c) entries.emplace_back(planeKey(nodeKey, coords[k], render[c], step), cut[k][c]);
-        cache_.insertAll(entries, ownerKey(node, ctx), nodeKey);  // one lock
+        cache_.insertAll(entries, ownerKey(node, ctx), nodeKey, ctx.background);  // one lock
         for (std::size_t k = 0; k < coords.size(); ++k) flight->tiles.emplace_back(coords[k], std::move(cut[k]));
     });
 
@@ -567,7 +567,7 @@ void Evaluator::cacheSources(std::vector<Source>& sources) {
         for (int c = 0; c < static_cast<int>(channels.size()); ++c)
             entries.emplace_back(planeKey(s.key, s.tile, channels[static_cast<std::size_t>(c)]),
                                  std::make_shared<image::ImageBuffer>(s.buffer->takeChannel(c)));
-        cache_.insertAll(entries, ownerKey(*s.node, s.ctx), s.key);
+        cache_.insertAll(entries, ownerKey(*s.node, s.ctx), s.key, s.ctx.background);
         s.buffer.reset();
     }
 }
@@ -591,7 +591,7 @@ bool Evaluator::cached(const graph::Node* node, const graph::RenderContext& ctx,
     for (const image::TileCoord& t : coords)
         for (const std::string& c : channels) keys.push_back(planeKey(key, t, c));
     std::vector<TilePtr> found(keys.size());
-    return cache_.findAll(keys, found.data()) == keys.size();
+    return cache_.findAll(keys, found.data(), ctx.background) == keys.size();
 }
 
 TileView Evaluator::stridedSamples(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& full, int step,
@@ -677,7 +677,7 @@ TileView Evaluator::sampledTiles(const graph::Node* node, const graph::RenderCon
             std::vector<core::Hash> keys(planes.size());
             for (std::size_t k = 0; k < coords.size(); ++k)
                 for (std::size_t c = 0; c < nch; ++c) keys[k * nch + c] = planeKey(key, coords[k], channels[c], step);
-            if (cache_.findAll(keys, planes.data()) != planes.size()) {
+            if (cache_.findAll(keys, planes.data(), ctx.background) != planes.size()) {
                 std::vector<std::size_t> missing;
                 for (std::size_t k = 0; k < coords.size(); ++k)
                     for (std::size_t c = 0; c < nch; ++c)

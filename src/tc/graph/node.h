@@ -36,6 +36,9 @@ struct RenderContext {
     // The request's memo of node hashes (graph/hash_memo.h), set by the evaluator's public calls and
     // passed down with the context; null outside them. Not hashed.
     HashMemo* hashes = nullptr;
+    // Background work (the viewer's prefetch): the tiles it renders go into the cache's background
+    // class (TileCache: their own budget, evicted first, never evicting interactive tiles). Not hashed.
+    bool background = false;
 
     bool cancelled() const { return cancel && cancel->load(std::memory_order_relaxed); }
     void throwIfCancelled() const {
