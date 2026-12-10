@@ -1107,11 +1107,15 @@ namespace {
 // (inputs > 0 first, so the others keep their indices; input 0 last).
 struct FuseRecipe {
     std::shared_ptr<const expr::Program> program;
-    struct Child {
-        int slot = 0;
+    struct Copy {  // the upstream at frame + frameOffset
+        int frameOffset = 0;
         std::shared_ptr<const FuseRecipe> recipe;
         std::vector<std::pair<float, float>> clamps;  // per output of the child's merged program
         int passInput = 0;
+    };
+    struct Child {
+        int slot = 0;
+        std::vector<Copy> copies;  // the one at offset 0 first, when there is one
         std::vector<std::string> extra;
     };
     std::vector<Child> children;
@@ -1120,9 +1124,13 @@ struct FuseRecipe {
 std::shared_ptr<const expr::Program> buildFused(const FuseRecipe& r) {
     std::shared_ptr<const expr::Program> cur = r.program;
     for (const FuseRecipe::Child& c : r.children) {
-        auto up = buildFused(*c.recipe);
-        if (!up) return nullptr;
-        cur = expr::fuse(*cur, c.slot, {up, c.clamps, c.passInput}, c.extra);
+        std::vector<expr::FuseCopy> copies;
+        for (const FuseRecipe::Copy& k : c.copies) {
+            auto up = buildFused(*k.recipe);
+            if (!up) return nullptr;
+            copies.push_back({k.frameOffset, {up, k.clamps, k.passInput}});
+        }
+        cur = expr::fuse(*cur, c.slot, copies, c.extra);
         if (!cur) return nullptr;
     }
     return cur;
@@ -1305,29 +1313,39 @@ bool Expression::describeFused(const graph::RenderContext& ctx, const graph::Vie
     }
     plan.passInput = firstInput() && programInputs() > 0 ? 0 : -1;
 
-    // The fused inputs: one read each, at this frame, read (if at all) only at the pixel.
-    std::vector<std::pair<int, std::size_t>> fused;  // (input, read index)
+    // The fused inputs: read (if at all) only at the pixel, at frames frame + c; every frame of
+    // such an input fused (a copy of the upstream per frame).
+    struct Fused {
+        int input;
+        std::vector<std::pair<int, std::size_t>> reads;  // (frame offset, read index), offset 0 first
+    };
+    std::vector<Fused> fused;
     next = 0;
     for (std::size_t i = 0; i < n; ++i) {
-        for (std::size_t k = 0; k < plan.frames[i].size(); ++k)
-            if (reads.nodes[next + k]) {
-                if (plan.frames[i].size() != 1 || plan.frames[i][0] != frame || i >= plan.inputs.size()) return false;
-                const expr::InputAccess& a = program_->access[i];
-                if (a.read && (!a.roiBounded || a.dxMin || a.dxMax || a.dyMin || a.dyMax || !a.framesBounded ||
-                               a.frameOffsets != std::vector<int>{0}))
-                    return false;
-                fused.emplace_back(static_cast<int>(i), next + k);
+        const std::size_t count = plan.frames[i].size();
+        std::size_t nodes = 0;
+        for (std::size_t k = 0; k < count; ++k) nodes += reads.nodes[next + k] != nullptr;
+        if (nodes > 0) {
+            if (nodes != count || i >= plan.inputs.size()) return false;
+            const expr::InputAccess& a = program_->access[i];
+            if (a.read && (!a.roiBounded || a.dxMin || a.dxMax || a.dyMin || a.dyMax || !a.framesBounded)) return false;
+            Fused f{static_cast<int>(i), {}};
+            for (std::size_t k = 0; k < count; ++k) {
+                const int offset = plan.frames[i][k] - frame;
+                if (a.read && offset != 0 && std::find(a.frameOffsets.begin(), a.frameOffsets.end(), offset) == a.frameOffsets.end()) return false;
+                f.reads.emplace_back(offset, next + k);
             }
-        next += plan.frames[i].size();
+            std::stable_sort(f.reads.begin(), f.reads.end(), [](const auto& a, const auto& b) { return (a.first == 0) > (b.first == 0); });
+            if (i == 0 && f.reads.front().first != 0) return false;  // channels pass through from frame + 0
+            fused.push_back(std::move(f));
+        }
+        next += count;
     }
     if (fused.empty()) return true;
-    std::stable_sort(fused.begin(), fused.end(), [](const auto& a, const auto& b) { return (a.first == 0) < (b.first == 0); });
+    std::stable_sort(fused.begin(), fused.end(), [](const Fused& a, const Fused& b) { return (a.input == 0) < (b.input == 0); });
     const core::Box2i rod = getRegionOfDefinition(ctx), format = getFormat(ctx);
-    for (const auto& [input, k] : fused) {
-        const auto* child = dynamic_cast<const Expression*>(reads.nodes[k]);
-        if (!child) return false;
-        const graph::RenderContext& cctx = reads.ctxs[k];
-        if (kernelFrame(cctx) != frame) return false;
+    for (const Fused& f : fused) {
+        const int input = f.input;
         // What this node takes from it: what its reads name, and (input 0) what it passes through.
         image::ChannelSet want;
         for (const expr::ir::SampleRef& s : program_->function.samples)
@@ -1337,37 +1355,59 @@ bool Expression::describeFused(const graph::RenderContext& ctx, const graph::Vie
         if (input == 0)
             for (const std::string& c : needed)
                 if (std::find(written.begin(), written.end(), c) == written.end()) want.insert(c);
-        FusePlan sub;
-        if (!child->describeFused(cctx, reads.inputs[k], want, sub)) return false;
-        // Its width / height / format must be this node's (they aren't passed apart).
-        if (usesSize(child->program_->function) && (child->getRegionOfDefinition(cctx) != rod || child->getFormat(cctx) != format)) return false;
         FuseRecipe::Child c;
         c.slot = input;
-        c.recipe = sub.recipe;
-        c.clamps = sub.clamps;
-        c.passInput = sub.passInput;
-        if (input == 0)
-            for (const std::string& ch : needed)
-                if (std::find(written.begin(), written.end(), ch) == written.end() &&
-                    std::find(sub.outputs.begin(), sub.outputs.end(), ch) != sub.outputs.end())
-                    c.extra.push_back(ch);
-        plan.key += "|fuse " + std::to_string(input) + " pass " + std::to_string(sub.passInput) + " extra ";
+        plan.key += "|fuse " + std::to_string(input);
+        std::vector<expr::InputFrames> copyInputs;
+        for (std::size_t j = 0; j < f.reads.size(); ++j) {
+            const auto [offset, k] = f.reads[j];
+            const auto* child = dynamic_cast<const Expression*>(reads.nodes[k]);
+            if (!child) return false;
+            const graph::RenderContext& cctx = reads.ctxs[k];
+            if (child->kernelFrame(cctx) != frame + offset) return false;
+            FusePlan sub;
+            // Only the copy at the reader's frame gives the passed-through channels.
+            image::ChannelSet wantHere = want;
+            if (offset != 0) {
+                wantHere = {};
+                for (const expr::ir::SampleRef& s : program_->function.samples)
+                    if (s.input == input)
+                        for (const std::string& ch : s.channels) wantHere.insert(ch);
+            }
+            if (!child->describeFused(cctx, reads.inputs[k], wantHere, sub)) return false;
+            // Its width / height / format must be this node's (they aren't passed apart).
+            if (usesSize(child->program_->function) && (child->getRegionOfDefinition(cctx) != rod || child->getFormat(cctx) != format))
+                return false;
+            FuseRecipe::Copy copy;
+            copy.frameOffset = offset;
+            copy.recipe = sub.recipe;
+            copy.clamps = sub.clamps;
+            copy.passInput = sub.passInput;
+            if (input == 0 && j == 0)
+                for (const std::string& ch : needed)
+                    if (std::find(written.begin(), written.end(), ch) == written.end() &&
+                        std::find(sub.outputs.begin(), sub.outputs.end(), ch) != sub.outputs.end())
+                        c.extra.push_back(ch);
+            plan.key += " at " + std::to_string(offset) + " pass " + std::to_string(sub.passInput) + " {" + sub.key + "}";
+            for (auto& u : sub.uniforms) plan.uniforms.push_back(std::move(u));
+            if (input == 0 && j == 0) plan.passInput = sub.passInput;
+            copyInputs.insert(copyInputs.end(), sub.inputs.begin(), sub.inputs.end());
+            // The frame lists the spans point to: keep them alive with the plan.
+            for (auto& fl : sub.frames) plan.frames.push_back(std::move(fl));
+            c.copies.push_back(std::move(copy));
+        }
+        plan.key += " extra ";
         for (const std::string& ch : c.extra) plan.key += ch + ",";
-        plan.key += " {" + sub.key + "}";
-        for (auto& u : sub.uniforms) plan.uniforms.push_back(std::move(u));
         if (input == 0) {
-            sub.inputs.insert(sub.inputs.end(), plan.inputs.begin() + 1, plan.inputs.end());
-            plan.inputs = std::move(sub.inputs);
-            plan.passInput = sub.passInput;
+            copyInputs.insert(copyInputs.end(), plan.inputs.begin() + 1, plan.inputs.end());
+            plan.inputs = std::move(copyInputs);
             for (const std::string& ch : c.extra) {
                 plan.outputs.push_back(ch);
                 plan.clamps.emplace_back(-kInf, kInf);
             }
         } else {
-            plan.inputs.insert(plan.inputs.end(), sub.inputs.begin(), sub.inputs.end());
+            plan.inputs.insert(plan.inputs.end(), copyInputs.begin(), copyInputs.end());
         }
-        // The frame lists the spans point to: keep them alive with the plan.
-        for (auto& f : sub.frames) plan.frames.push_back(std::move(f));
         plan.recipe->children.push_back(std::move(c));
     }
     return true;

@@ -191,7 +191,10 @@ The sections below hold everything open, in no fixed order.
   the five: 4.0 / 1.7 / 0.65); 1 thread 1:1 21.7 -> 7.9 (planned once per tile). Done 2026-12-10: fused inputs under
   interleaved ones (an interleaved node merges its fused inputs into its own kernel; plate -> two
   grades -> a loop script -> two grades, the first edited, 1080p: 12 threads 7.9 -> 6.8 ms, 1 thread
-  18.5 -> 12.6). Later there: readers whose fused input is read at several frames (a merged copy per frame).
+  18.5 -> 12.6). Done 2026-12-10: readers of several frames (a
+  copy of the fused upstream per frame offset in the merged kernel, run at frame + offset): a
+  three-frame blend over two grades, the first edited, 1080p, 12 threads 10.2 -> 5.9 ms, step 2
+  7.9 -> 4.1, step 4 5.6 -> 1.8 (1 thread 30.4 -> 10.2).
   Done 2026-12-08: SPMD vector loads from windows (borrowed or copied) for exact reads, chosen for
   neighbourhoods: 1080p 9x9 blur 129 -> 86 ms on 1 thread (17.8 -> 16 on 12), three taps 16.3 ->
   11.0, the five grades in one script 15.7 -> 7.4; lone pointwise reads stay scalar (zoomed out
