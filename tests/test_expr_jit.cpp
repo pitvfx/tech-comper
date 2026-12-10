@@ -90,7 +90,7 @@ struct DiskCacheDir {
         std::vector<std::filesystem::path> v;
         std::error_code ec;
         for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-            if (it->path().extension() == ".o") v.push_back(it->path());
+            if (it->path().extension() == ".o" && it->path().filename().string().rfind("own-", 0) != 0) v.push_back(it->path());  // kernels, not own math
         return v;
     }
 };
@@ -265,6 +265,21 @@ TEST_CASE("Compile time of the reprojection kernel", "[!benchmark][expr][jit]") 
     BENCHMARK("front end + JIT, cached kernel") {
         return compile(src, h).ok();
     };
+}
+
+TEST_CASE("JIT: own math is compiled once per process, not per kernel", "[expr][jit][math]") {
+    // Two different kernels calling the same functions: the second compiles none of them.
+    const HostInterface h{.inputs = {}, .uniforms = {}};
+    const CompileResult a = compile("double u = double(x) * 0.1; return vec4(float(pow(u, 1.5) + atan2(u, 2.0)), float(" +
+                                        std::to_string(__LINE__) + "), 0.0, 1.0);", h);
+    REQUIRE(a.program->jit);
+    const int made = jitStats().ownFunctions;
+    CHECK(made > 0);
+    const CompileResult b = compile("double u = double(y) * 0.3; return vec4(float(atan2(2.0, u) - pow(u, 0.5)), float(" +
+                                        std::to_string(__LINE__) + "), 1.0, 1.0);", h);
+    REQUIRE(b.program->jit);
+    CHECK(jitStats().ownFunctions == made);
+    CHECK(sameBits(runRgba(*b.program, Backend::Jit), runRgba(*b.program, Backend::Interpreter)));
 }
 
 #endif

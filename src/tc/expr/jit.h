@@ -56,6 +56,7 @@ struct JitStats {
     int cacheHits = 0;   // jitCompile calls answered from the memory cache
     int diskHits = 0;    // kernels loaded from the disk cache
     int diskWrites = 0;  // kernels written to it
+    int ownFunctions = 0;  // own-math functions (sin, pow, ... per type) made for kernels to call: once per process
 };
 JitStats jitStats();
 

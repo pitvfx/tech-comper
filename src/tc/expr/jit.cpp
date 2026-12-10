@@ -24,6 +24,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <set>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -119,6 +120,7 @@ public:
 
     std::mutex mutex;  // serialises compiles, module adds and cache access
     std::map<std::string, std::shared_ptr<const JitKernel>> cache;
+    std::set<std::string> ownDefined;  // own-math functions in the main JITDylib (ensureOwnMath)
     JitStats stats;
     int counter = 0;
 
@@ -261,10 +263,10 @@ std::uint64_t fnv1a(std::uint64_t h, const std::string& s) {
     return h;
 }
 
-std::filesystem::path diskPath(const std::string& identity, const std::string& ir) {
+std::filesystem::path diskPath(const std::string& identity, const std::string& ir, const char* prefix = "") {
     const std::uint64_t h = fnv1a(fnv1a(0xcbf29ce484222325ull, identity), ir);
-    char name[32];
-    std::snprintf(name, sizeof name, "%016llx.o", static_cast<unsigned long long>(h));
+    char name[40];
+    std::snprintf(name, sizeof name, "%s%016llx.o", prefix, static_cast<unsigned long long>(h));
     return DiskCache::get().dir / name;
 }
 
@@ -1949,25 +1951,48 @@ private:
         }
     }
     // A float or double built-in (y the second argument of pow / atan2).
-    // Own math as internal functions of the module, one per function and type (scalar or 8 lanes),
-    // called where scripts use them: inlined at every use, a pow took ~25 ms of compile time each.
-    std::map<std::pair<int, llvm::Type*>, llvm::Function*> ownFns_;
+    // Own math lives in a module of its own, compiled once per process (Engine::ensureOwnMath, disk
+    // cached like kernels): kernels declare the function by name (ownMathSymbol) and call it. Each
+    // kernel had compiled its own copies (internal, not inlined: inlined at every use a pow cost
+    // ~25 ms of compile time each), 40-80 ms per kernel for double math.
     llvm::Value* ownMath(BuiltinFn fn, llvm::Value* x, llvm::Value* y) {
         llvm::Type* t = x->getType();
-        llvm::Function*& F = ownFns_[{static_cast<int>(fn), t}];
+        const std::string name = ownMathSymbol(fn, t);
+        llvm::Function* F = M.getFunction(name);
         if (!F) {
             std::vector<llvm::Type*> params(y ? 2 : 1, t);
-            F = llvm::Function::Create(llvm::FunctionType::get(t, params, false), llvm::GlobalValue::InternalLinkage, "own.math", &M);
-            F->addFnAttr(llvm::Attribute::NoInline);
-            F->addFnAttr(llvm::Attribute::NoUnwind);
-            F->addFnAttr(llvm::Attribute::WillReturn);
-            F->setOnlyReadsMemory();
-            llvm::IRBuilderBase::InsertPointGuard guard(b);
-            b.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", F));
-            b.CreateRet(ownMathBody(fn, F->getArg(0), y ? F->getArg(1) : nullptr));
+            F = llvm::Function::Create(llvm::FunctionType::get(t, params, false), llvm::GlobalValue::ExternalLinkage, name, &M);
+            ownMathAttributes(F);
         }
         return b.CreateCall(F, y ? std::vector<llvm::Value*>{x, y} : std::vector<llvm::Value*>{x});
     }
+    static void ownMathAttributes(llvm::Function* F) {
+        F->addFnAttr(llvm::Attribute::NoInline);
+        F->addFnAttr(llvm::Attribute::NoUnwind);
+        F->addFnAttr(llvm::Attribute::WillReturn);
+        F->setOnlyReadsMemory();
+    }
+
+public:
+    // "tc_own_<fn>_<f|d>[x8]": the function's symbol for a value type (scalar or lanes).
+    static std::string ownMathSymbol(BuiltinFn fn, llvm::Type* t) {
+        std::string s = "tc_own_" + std::to_string(static_cast<int>(fn)) + (t->getScalarType()->isDoubleTy() ? "_d" : "_f");
+        if (auto* v = llvm::dyn_cast<llvm::FixedVectorType>(t)) s += "x" + std::to_string(v->getNumElements());
+        return s;
+    }
+    // Own-math function `name` (ownMathSymbol) of type `ty`, defined in this module. The Codegen
+    // was made for an empty function: its kernel function is dropped.
+    void defineOwnMath(const std::string& name, llvm::FunctionType* ty) {
+        fn_->eraseFromParent();
+        fn_ = nullptr;
+        const int id = std::stoi(name.substr(7, name.find('_', 7) - 7));
+        llvm::Function* F = llvm::Function::Create(ty, llvm::GlobalValue::ExternalLinkage, name, &M);
+        ownMathAttributes(F);
+        b.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", F));
+        b.CreateRet(ownMathBody(static_cast<BuiltinFn>(id), F->getArg(0), F->arg_size() > 1 ? F->getArg(1) : nullptr));
+    }
+
+private:
     llvm::Value* clampUnitIR(llvm::Value* v) {
         v = b.CreateSelect(b.CreateFCmpOLT(v, K(-1.0, v)), K(-1.0, v), v);
         return b.CreateSelect(b.CreateFCmpOLT(K(1.0, v), v), K(1.0, v), v);
@@ -4492,6 +4517,60 @@ void setTargetTriple(llvm::Module& m, const llvm::TargetMachine& tm) {
 #endif
 }
 
+// Object code for a module: from the disk cache when it holds this IR, else optimised and
+// compiled (and stored there). `source` says which; `prefix` starts the file's name.
+enum class ObjectSource { Compiled, CompiledAndStored, Disk };
+std::unique_ptr<llvm::MemoryBuffer> objectFor(Engine& e, llvm::Module& m, ObjectSource& source, const char* prefix = "") {
+    const std::filesystem::path& dir = DiskCache::get().dir;
+    std::string ir;
+    std::filesystem::path path;
+    if (!dir.empty()) {
+        llvm::raw_string_ostream os(ir);
+        m.print(os, nullptr);
+        os.flush();
+        path = diskPath(e.codeIdentity(), ir, prefix);
+        if (auto obj = diskLoad(path, e.codeIdentity(), ir)) {
+            source = ObjectSource::Disk;
+            return obj;
+        }
+    }
+    optimize(m, e.targetMachine());
+    auto obj = e.compileObject(m);
+    source = !dir.empty() && diskStore(path, e.codeIdentity(), ir, *obj) ? ObjectSource::CompiledAndStored : ObjectSource::Compiled;
+    return obj;
+}
+
+// Defines the own-math functions `m` declares (Codegen::ownMath) that this process hasn't yet: a
+// module each, compiled once (or loaded from the disk cache) into the main JITDylib, which every
+// kernel's JITDylib links against. Under e.mutex.
+void ensureOwnMath(Engine& e, const llvm::Module& m) {
+    static const ir::Function empty;
+    for (const llvm::Function& decl : m.functions()) {
+        const std::string name = decl.getName().str();
+        if (!decl.isDeclaration() || name.rfind("tc_own_", 0) != 0) continue;
+        if (e.ownDefined.count(name)) continue;
+        auto ctx = std::make_unique<llvm::LLVMContext>();
+        llvm::Module own(name, *ctx);
+        own.setDataLayout(e.jit().getDataLayout());
+        setTargetTriple(own, e.targetMachine());
+        // The declaration's types belong to the kernel's context: rebuild them in this one.
+        llvm::Type* t = decl.getReturnType();
+        llvm::Type* el = t->getScalarType()->isDoubleTy() ? llvm::Type::getDoubleTy(*ctx) : llvm::Type::getFloatTy(*ctx);
+        if (auto* v = llvm::dyn_cast<llvm::FixedVectorType>(t)) el = llvm::FixedVectorType::get(el, v->getNumElements());
+        Codegen(*ctx, own, empty, "tc_own_unused", false, true)
+            .defineOwnMath(name, llvm::FunctionType::get(el, std::vector<llvm::Type*>(decl.arg_size(), el), false));
+        std::string err;
+        llvm::raw_string_ostream os(err);
+        if (llvm::verifyModule(own, &os)) throw std::runtime_error("JIT: generated invalid own-math IR: " + os.str());
+        ObjectSource source;
+        auto obj = objectFor(e, own, source, "own-");  // (own- files: tests count kernels apart)
+        if (auto error = e.jit().addObjectFile(e.jit().getMainJITDylib(), std::move(obj)))
+            throw std::runtime_error("JIT: " + errorText(std::move(error)));
+        e.ownDefined.insert(name);
+        ++e.stats.ownFunctions;
+    }
+}
+
 }  // namespace
 
 std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::string& key) {
@@ -4511,25 +4590,14 @@ std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::st
     auto m = generate(*ctx, f, name, &e.jit().getDataLayout());
     setTargetTriple(*m, e.targetMachine());
     auto kernel = std::make_shared<JitKernel>();
-    const std::filesystem::path& dir = DiskCache::get().dir;
-    std::string ir;
-    std::filesystem::path path;
-    std::unique_ptr<llvm::MemoryBuffer> obj;
-    if (!dir.empty()) {
-        llvm::raw_string_ostream os(ir);
-        m->print(os, nullptr);
-        os.flush();
-        path = diskPath(e.codeIdentity(), ir);
-        obj = diskLoad(path, e.codeIdentity(), ir);
-        if (obj) {
-            ++e.stats.diskHits;
-            kernel->fromDisk = true;
-        }
-    }
-    if (!obj) {
-        optimize(*m, e.targetMachine());
-        obj = e.compileObject(*m);
-        if (!dir.empty() && diskStore(path, e.codeIdentity(), ir, *obj)) ++e.stats.diskWrites;
+    ensureOwnMath(e, *m);
+    ObjectSource source;
+    auto obj = objectFor(e, *m, source);
+    if (source == ObjectSource::Disk) {
+        ++e.stats.diskHits;
+        kernel->fromDisk = true;
+    } else if (source == ObjectSource::CompiledAndStored) {
+        ++e.stats.diskWrites;
     }
     kernel->fn = e.addObject<KernelFn>(std::move(obj), name);
     kernel->compileMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
