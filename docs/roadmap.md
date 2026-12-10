@@ -245,8 +245,10 @@ The sections below hold everything open, in no fixed order.
   tiles (RenderContext::background: TileCache keeps them in an LRU of their own, at most half the
   budget, evicted first, never evicting interactive tiles; an interactive hit promotes them). A grade
   edit at frame 1 after 11 other frames went through a 300 MB cache: 20.1 -> 4.2 ms (the generator
-  under it stays cached). Seen while measuring, not caused by this: the 4K zoom / pan after an edit
-  with region prefetch read 5.0 / 2.0 / 2.2 ms on main (recorded 2.2 / 0.4 / 1.0 on 2026-12-08).
+  under it stays cached). The 4K zoom / pan after an edit with region prefetch had gone 2.2 / 0.4 /
+  1.0 -> 4.4 / 1.5 / 2.1 ms: bisected to 567d119, where every render job uploaded its image as a
+  texture when the GPU display existed, also in viewers without a canvas to draw it (hidden, compare
+  B viewers, the benchmarks); fixed 2026-12-10 (`jobTextures`): back to 2.4 / 0.6 / 1.0 ms.
 - Scatter: overlap of record and replay done 2026-11-29 (with the 4K-aliasing fix). Measured 2026-11-30 (thread time per 2K render, 12 threads, summed): record 186 ms, the
   sort into bins 76, replay 366, against ~141 ms for the whole serial render. Recording with an
   empty recorder takes 61 of the 186 (the kernel and the call): the rest is writing 88-byte
