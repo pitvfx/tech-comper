@@ -564,6 +564,12 @@ TEST_CASE("Read radius: the same bits as the clamp written by hand (unproven), N
 
 #include <catch2/benchmark/catch_benchmark.hpp>
 
+#include <cstdio>
+
+#if defined(TC_HAS_JIT)
+#include "tc/expr/jit.h"
+#endif
+
 #include "fixtures/constant.h"
 
 TEST_CASE("Variable-radius blur 1080p: a radius from the image, capped with min", "[!benchmark][expr][ranges]") {
@@ -646,8 +652,27 @@ TEST_CASE("Filtered reads 1080p: translate and a filtered blur, 1 and 12 threads
                 e.setParam("gen", {double(++gen)});
                 return ev.readRegion(&e, {1.0}, full).byteSize();
             };
+            // Zoomed out (the viewer fitted): sampled renders.
+            if (std::string(c.name).rfind("translate", 0) == 0 || std::string(c.name).rfind("blur", 0) == 0)
+                for (const int step : {2, 4})
+                    BENCHMARK(std::string(c.name) + ", step " + std::to_string(step) + ", " + std::to_string(threads) + "t") {
+                        e.setParam("gen", {double(++gen)});
+                        return ev.sampled(&e, {1.0}, full, step).byteSize();
+                    };
         }
     }
+#if defined(TC_HAS_JIT)
+    // JIT compile time per apply (a comment makes each a new kernel).
+    for (const Case& c : cases) {
+        double best = 1e9;
+        for (int k = 0; k < 3; ++k) {
+            const CompileResult r = compile(c.src + "\n// " + std::to_string(k) + c.name, HostInterface{});
+            REQUIRE(r.ok());
+            if (r.program->jit) best = std::min(best, r.program->jit->compileMs);
+        }
+        std::printf("compile %-28s %6.1f ms\n", c.name, best);
+    }
+#endif
 }
 
 TEST_CASE("Read radius 1080p: warps by motion vectors, with and without a declared radius", "[!benchmark][expr][ranges]") {

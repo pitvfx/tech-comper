@@ -276,8 +276,11 @@ The sections below hold everything open, in no fixed order.
   to SPMD). Noise out of line when a kernel calls it more than once (compile: curl 300 -> 38 ms,
   a chain of 4 noises 112 -> 28; noises at one position share their cell work in one call: curl
   renders 31.6 -> 37.8 ms on 12 threads, the rest is sharing across positions, which brings back
-  the big function). Next: vector reads (windows, filter weights; little
-  on 12 threads), own double math.
+  the big function). Vector filtered reads done 2026-12-10 (step-1 version: weights 8 wide, one
+  vector load per tap and channel when the lanes' footprints step by one pixel on a row): 1080p,
+  1 / 12 threads, translate lanczos6 97 -> 36 / 22 -> 14 ms, cubic 67 -> 29 / 18 -> 14, a 5x5
+  filtered blur 590 -> 191 / 107 -> 40; warps unchanged; compile ~2x for those kernels (two
+  versions). Next: own double math.
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version
