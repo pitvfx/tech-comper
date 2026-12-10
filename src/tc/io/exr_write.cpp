@@ -891,6 +891,101 @@ void pxr24Planes(const unsigned char* raw, int lines, std::size_t w, const Sorte
     o.resize(std::size_t(t - o.data()));
 }
 
+// B44 / B44A (OpenEXR's format, as its B44Compressor writes it): channel after channel, a half
+// channel as 4x4 blocks (the chunk's last row and column of blocks padded by repeating the last
+// line and column), a float channel as its lines' values. A block: its values in an ordered code
+// (NaN and infinities become 0), differences from the largest value rounded off by the smallest
+// shift that fits them in 6 bits, then t[0] (adjusted so the largest value comes out exactly), the
+// shift and 15 running differences in 14 bytes; with `flat` (B44A) a block of one value in 3.
+inline int b44ShiftAndRound(int x, int shift) {  // x / 2^shift rounded to nearest even
+    x <<= 1;
+    const int a = (1 << shift) - 1;
+    shift += 1;
+    const int b = (x >> shift) & 1;
+    return (x + a + b) >> shift;
+}
+
+int b44Pack(const std::uint16_t s[16], unsigned char b[14], bool flat) {
+    unsigned t[16];
+    unsigned tMax = 0;
+    for (int i = 0; i < 16; ++i) {
+        t[i] = (s[i] & 0x7c00) == 0x7c00 ? 0x8000u : s[i] & 0x8000 ? unsigned(~s[i]) & 0xffffu : s[i] | 0x8000u;
+        tMax = std::max(tMax, t[i]);
+    }
+    constexpr int bias = 0x20;
+    int shift = -1, d[16], r[15], rMin, rMax;
+    do {
+        ++shift;
+        for (int i = 0; i < 16; ++i) d[i] = b44ShiftAndRound(int(tMax - t[i]), shift);
+        r[0] = d[0] - d[4] + bias;
+        r[1] = d[4] - d[8] + bias;
+        r[2] = d[8] - d[12] + bias;
+        r[3] = d[0] - d[1] + bias;
+        r[4] = d[4] - d[5] + bias;
+        r[5] = d[8] - d[9] + bias;
+        r[6] = d[12] - d[13] + bias;
+        r[7] = d[1] - d[2] + bias;
+        r[8] = d[5] - d[6] + bias;
+        r[9] = d[9] - d[10] + bias;
+        r[10] = d[13] - d[14] + bias;
+        r[11] = d[2] - d[3] + bias;
+        r[12] = d[6] - d[7] + bias;
+        r[13] = d[10] - d[11] + bias;
+        r[14] = d[14] - d[15] + bias;
+        rMin = rMax = r[0];
+        for (int i = 1; i < 15; ++i) rMin = std::min(rMin, r[i]), rMax = std::max(rMax, r[i]);
+    } while (rMin < 0 || rMax > 0x3f);
+    if (rMin == bias && rMax == bias && flat) {
+        b[0] = static_cast<unsigned char>(t[0] >> 8);
+        b[1] = static_cast<unsigned char>(t[0]);
+        b[2] = 0xfc;
+        return 3;
+    }
+    const unsigned t0 = (tMax - (unsigned(d[0]) << shift)) & 0xffffu;
+    auto u8 = [](int v) { return static_cast<unsigned char>(v); };
+    b[0] = static_cast<unsigned char>(t0 >> 8);
+    b[1] = static_cast<unsigned char>(t0);
+    b[2] = u8((shift << 2) | (r[0] >> 4));
+    b[3] = u8((r[0] << 4) | (r[1] >> 2));
+    b[4] = u8((r[1] << 6) | r[2]);
+    b[5] = u8((r[3] << 2) | (r[4] >> 4));
+    b[6] = u8((r[4] << 4) | (r[5] >> 2));
+    b[7] = u8((r[5] << 6) | r[6]);
+    b[8] = u8((r[7] << 2) | (r[8] >> 4));
+    b[9] = u8((r[8] << 4) | (r[9] >> 2));
+    b[10] = u8((r[9] << 6) | r[10]);
+    b[11] = u8((r[11] << 2) | (r[12] >> 4));
+    b[12] = u8((r[12] << 4) | (r[13] >> 2));
+    b[13] = u8((r[13] << 6) | r[14]);
+    return 14;
+}
+
+void b44Encode(const unsigned char* raw, int lines, std::size_t w, const Sorted& s, bool flat, std::vector<unsigned char>& o) {
+    std::size_t bound = 0;
+    for (std::size_t j = 0; j < s.half.size(); ++j)
+        bound += s.half[j] ? ((w + 3) / 4) * ((std::size_t(lines) + 3) / 4) * 14 : 4 * w * std::size_t(lines);
+    o.resize(bound);
+    unsigned char* p = o.data();
+    for (std::size_t j = 0; j < s.half.size(); ++j) {
+        const unsigned char* base = raw + s.offset[j];
+        if (!s.half[j]) {
+            for (int l = 0; l < lines; ++l, p += 4 * w) std::memcpy(p, base + std::size_t(l) * s.lineBytes, 4 * w);
+            continue;
+        }
+        for (int y = 0; y < lines; y += 4) {
+            const unsigned char* row[4];
+            for (int r = 0; r < 4; ++r) row[r] = base + std::size_t(std::min(y + r, lines - 1)) * s.lineBytes;
+            for (std::size_t x = 0; x < w; x += 4) {
+                std::uint16_t v[16];
+                for (int r = 0; r < 4; ++r)
+                    for (std::size_t i = 0; i < 4; ++i) std::memcpy(&v[4 * r + int(i)], row[r] + 2 * std::min(x + i, w - 1), 2);
+                p += b44Pack(v, p, flat);
+            }
+        }
+    }
+    o.resize(std::size_t(p - o.data()));
+}
+
 }  // namespace
 
 int compressionId(const std::string& name) {
@@ -902,6 +997,8 @@ int compressionId(const std::string& name) {
     if (n == "zip") return 3;
     if (n == "piz") return 4;
     if (n == "pxr24") return 5;
+    if (n == "b44") return 6;
+    if (n == "b44a") return 7;
     if (n.rfind("dwaa", 0) == 0 || n.rfind("dwab", 0) == 0) {  // "dwaa", "dwaa:45" (OIIO's level suffix)
         if (n.size() > 4 && (n[4] != ':' || dwaLevel(name) < 0)) return -1;
         return n[3] == 'a' ? 8 : 9;
@@ -940,13 +1037,12 @@ void floatToHalfExr(const float* in, unsigned short* out, std::size_t n) {
 
 std::string writeScanlines(const std::string& path, const WriteSpec& spec, const FillLine& fill) {
     if (spec.parts.empty()) return "nothing to write";
-    if (spec.compression < 0 || (spec.compression > 5 && spec.compression != 8 && spec.compression != 9))
-        return "unsupported compression";
+    if (spec.compression < 0 || spec.compression > 9) return "unsupported compression";
     const bool dwa = spec.compression == 8 || spec.compression == 9;
     if (dwa && !(spec.dwaLevel >= 0 && std::isfinite(spec.dwaLevel))) return "a bad DWA compression level";
     const int width = spec.maxX - spec.minX + 1, height = spec.maxY - spec.minY + 1;
     if (width <= 0 || height <= 0) return "an empty data window";
-    const int chunkLines = spec.compression == 9 ? 256 : spec.compression == 4 || spec.compression == 8 ? 32 : spec.compression == 3 || spec.compression == 5 ? 16 : 1;
+    const int chunkLines = spec.compression == 9 ? 256 : (spec.compression >= 4 && spec.compression <= 8 && spec.compression != 5) ? 32 : spec.compression == 3 || spec.compression == 5 ? 16 : 1;
     const int chunks = (height + chunkLines - 1) / chunkLines;
     const std::size_t w = static_cast<std::size_t>(width);
 
@@ -1120,14 +1216,16 @@ std::string writeScanlines(const std::string& path, const WriteSpec& spec, const
                 out.resize(start + std::size_t(headBytes));
                 unsigned char* h = out.data() + start;
                 std::size_t n = 0;
-                if (spec.compression == 4 || dwa) {
+                if (spec.compression == 4 || spec.compression == 6 || spec.compression == 7 || dwa) {
                     thread_local std::vector<unsigned char> packedMine;
                     std::vector<unsigned char> packedLocal;
                     std::vector<unsigned char>& packed = split ? packedLocal : packedMine;
                     if (dwa) {
                         dwaEncode(raw.data(), lines, w, s, tolerance, packed, split);
-                    } else {
+                    } else if (spec.compression == 4) {
                         pizEncode(raw.data(), lines, w, s.half, s.lineBytes, packed);
+                    } else {
+                        b44Encode(raw.data(), lines, w, s, spec.compression == 7, packed);
                     }
                     if (packed.size() < rawSize) {
                         out.resize(start + std::size_t(headBytes) + packed.size());

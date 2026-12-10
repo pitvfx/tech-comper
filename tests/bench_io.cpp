@@ -275,6 +275,66 @@ TEST_CASE("Read DWA EXR, cold", "[!benchmark][io]") {
     fs::remove_all(dir);
 }
 
+TEST_CASE("Read B44 EXR, cold", "[!benchmark][io]") {
+    const fs::path dir = fs::temp_directory_path() / ("tc_bench_b44_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const Box2i hd{0, 0, 1920, 1080};
+    tc::image::ImageBuffer img(hd, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha", "depth.Z"});
+    for (int c = 0; c < 5; ++c)
+        for (int y = 0; y < 1080; ++y)
+            for (int x = 0; x < 1920; ++x) img.at(c, x, y) = std::sin(float(x * (c + 1)) * 0.01f) * 0.5f + float(y) / 1080.0f;
+    const std::string b44 = (dir / "plate_b44.exr").string(), b44a = (dir / "plate_b44a.exr").string(),
+                      aovs = (dir / "aovs.exr").string();
+    tc::io::WriteOptions opt;
+    opt.format = hd;
+    opt.half = true;
+    opt.compression = "b44";
+    REQUIRE(tc::io::writeImage(b44, img, opt).empty());
+    opt.compression = "b44a";
+    REQUIRE(tc::io::writeImage(b44a, img, opt).empty());
+    const int W = 3840, H = 2160;
+    writeAovs(aovs, W, H, false, "b44");
+
+    tc::graph::Graph g;
+    auto& a = g.create<tc::io::Read>(b44);
+    auto& b = g.create<tc::io::Read>(b44a);
+    auto& c = g.create<tc::io::Read>(aovs);
+    REQUIRE(a.header(1.0)->parts[0].exr);
+    REQUIRE(b.header(1.0)->parts[0].exr);
+    REQUIRE(c.header(1.0)->parts[0].exr);
+    tc::render::TileCache cache(8ull << 30);
+    tc::render::Evaluator ev(cache), one(cache, {1});
+    const tc::graph::RenderContext ctx{1.0};
+    const tc::image::ChannelSet rgba = tc::image::rgbaChannels();
+    const bool was = tc::io::Read::fastExr();
+    for (const bool fast : {true, false}) {
+        tc::io::Read::setFastExr(fast);
+        const std::string who = fast ? "ours: " : "OIIO: ";
+        BENCHMARK(who + "1080p 5 half channels, b44") {
+            cache.clear();
+            return ev.view(&a, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "1080p 5 half channels, b44, 1 thread") {
+            cache.clear();
+            return one.view(&a, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "1080p 5 half channels, b44a") {
+            cache.clear();
+            return ev.view(&b, ctx, hd).tileCount();
+        };
+        BENCHMARK(who + "4K 24 half AOVs b44: all") {
+            cache.clear();
+            return ev.view(&c, ctx, Box2i{0, 0, W, H}).tileCount();
+        };
+        BENCHMARK(who + "4K 24 half AOVs b44: rgba") {
+            cache.clear();
+            return ev.view(&c, ctx, Box2i{0, 0, W, H}, rgba).tileCount();
+        };
+    }
+    tc::io::Read::setFastExr(was);
+    fs::remove_all(dir);
+}
+
 TEST_CASE("Read PXR24 EXR, cold", "[!benchmark][io]") {
     const fs::path dir = fs::temp_directory_path() / ("tc_bench_pxr24_" + std::to_string(std::random_device{}()));
     fs::create_directories(dir);
@@ -312,7 +372,7 @@ TEST_CASE("Read PXR24 EXR, cold", "[!benchmark][io]") {
 }
 
 // Writing EXRs: 1080p 5 float channels and 4K 24 half AOVs, per compression.
-TEST_CASE("Write EXR", "[!benchmark][io]") {
+static void benchWrites(const std::vector<const char*>& compressions) {
     const fs::path dir = fs::temp_directory_path() / ("tc_bench_write_" + std::to_string(std::random_device{}()));
     fs::create_directories(dir);
     const Box2i hd{0, 0, 1920, 1080};
@@ -336,7 +396,7 @@ TEST_CASE("Write EXR", "[!benchmark][io]") {
     for (const bool fast : {true, false}) {
         tc::io::setFastExrWrite(fast);
         const std::string who = fast ? "ours: " : "OIIO: ";
-        for (const char* comp : {"zip", "zips", "piz", "pxr24", "none", "dwaa", "dwab"}) {
+        for (const char* comp : compressions) {
             tc::io::WriteOptions opt;
             opt.format = hd;
             opt.compression = comp;
@@ -354,6 +414,10 @@ TEST_CASE("Write EXR", "[!benchmark][io]") {
     tc::io::setFastExrWrite(true);
     fs::remove_all(dir);
 }
+
+TEST_CASE("Write EXR", "[!benchmark][io]") { benchWrites({"zip", "zips", "piz", "pxr24", "none", "dwaa", "dwab"}); }
+
+TEST_CASE("Write B44 EXR", "[!benchmark][io]") { benchWrites({"b44", "b44a"}); }
 
 
 // writeFrame of a cached node (a Read of a 4K 24-channel file, then 1080p 5 channels): the copy out

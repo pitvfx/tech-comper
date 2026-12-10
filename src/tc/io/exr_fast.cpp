@@ -614,6 +614,81 @@ const char* pxr24Decode(const unsigned char* in, std::size_t inLen, unsigned cha
     return nullptr;
 }
 
+// ---- B44 / B44A (fixed-rate 4x4 blocks of half channels; float channels stored as they are) ----
+// Channel after channel: a half channel as its 4x4 blocks, rows of blocks top first (the chunk's
+// last block row and column padded by repeating), each 14 bytes (the first value, a 6-bit shift
+// and 15 6-bit differences, in OpenEXR's ordered form: sign-magnitude turned into an increasing
+// code) or, B44A, 3 bytes for a flat block (byte 2 >= 52: a shift no 14-byte block has); a float
+// channel as its lines' values. Not for pLinear half channels (readLayouts: OIIO reads those).
+inline std::uint16_t b44Value(unsigned t) {  // the ordered code back to half bits
+    return std::uint16_t(t & 0x8000 ? t & 0x7fff : ~t);
+}
+
+const char* b44Decode(const unsigned char* in, std::size_t inLen, unsigned char* out, const Layout& layout, int lines,
+                      const std::vector<char>* needed) {
+    const int w = layout.width();
+    const unsigned char* p = in;
+    const unsigned char* end = in + inLen;
+    for (std::size_t c = 0; c < layout.channels.size(); ++c) {
+        const Layout::Channel& ch = layout.channels[c];
+        const bool want = !needed || (*needed)[c];
+        if (!ch.half) {
+            const std::size_t row = std::size_t(w) * 4;
+            if (std::size_t(end - p) < row * std::size_t(lines)) return "a B44 chunk shorter than its data";
+            if (want)
+                for (int y = 0; y < lines; ++y) std::memcpy(out + std::size_t(y) * layout.lineBytes + ch.offset, p + row * y, row);
+            p += row * std::size_t(lines);
+            continue;
+        }
+        for (int y = 0; y < lines; y += 4) {
+            const int rows = std::min(4, lines - y);
+            for (int x = 0; x < w; x += 4) {
+                if (end - p < 3) return "a B44 chunk shorter than its data";
+                std::uint16_t s[16];
+                if (p[2] >= (13 << 2)) {
+                    if (want) {
+                        const std::uint16_t v = b44Value(unsigned(p[0]) << 8 | p[1]);
+                        for (std::uint16_t& e : s) e = v;
+                    }
+                    p += 3;
+                } else {
+                    if (end - p < 14) return "a B44 chunk shorter than its data";
+                    if (want) {
+                        const unsigned char* b = p;
+                        const unsigned shift = b[2] >> 2, bias = 0x20u << shift;
+                        unsigned t[16];
+                        t[0] = unsigned(b[0]) << 8 | b[1];
+                        auto next = [&](unsigned prev, unsigned r) { return (prev + (r << shift) - bias) & 0xffff; };
+                        t[4] = next(t[0], ((b[2] << 4) | (b[3] >> 4)) & 0x3fu);
+                        t[8] = next(t[4], ((b[3] << 2) | (b[4] >> 6)) & 0x3fu);
+                        t[12] = next(t[8], b[4] & 0x3fu);
+                        t[1] = next(t[0], unsigned(b[5] >> 2));
+                        t[5] = next(t[4], ((b[5] << 4) | (b[6] >> 4)) & 0x3fu);
+                        t[9] = next(t[8], ((b[6] << 2) | (b[7] >> 6)) & 0x3fu);
+                        t[13] = next(t[12], b[7] & 0x3fu);
+                        t[2] = next(t[1], unsigned(b[8] >> 2));
+                        t[6] = next(t[5], ((b[8] << 4) | (b[9] >> 4)) & 0x3fu);
+                        t[10] = next(t[9], ((b[9] << 2) | (b[10] >> 6)) & 0x3fu);
+                        t[14] = next(t[13], b[10] & 0x3fu);
+                        t[3] = next(t[2], unsigned(b[11] >> 2));
+                        t[7] = next(t[6], ((b[11] << 4) | (b[12] >> 4)) & 0x3fu);
+                        t[11] = next(t[10], ((b[12] << 2) | (b[13] >> 6)) & 0x3fu);
+                        t[15] = next(t[14], b[13] & 0x3fu);
+                        for (int k = 0; k < 16; ++k) s[k] = b44Value(t[k]);
+                    }
+                    p += 14;
+                }
+                if (!want) continue;
+                const std::size_t n = std::size_t(std::min(4, w - x)) * 2;
+                for (int r = 0; r < rows; ++r)
+                    std::memcpy(out + std::size_t(y + r) * layout.lineBytes + ch.offset + std::size_t(x) * 2, s + 4 * r, n);
+            }
+        }
+    }
+    if (p != end) return "a B44 chunk longer than its data";
+    return nullptr;
+}
+
 // ---- DWAA / DWAB (OpenEXR's lossy DCT format) ----
 // A chunk holds a header of 11 sizes, the channel rules (version 2), then four streams: UNKNOWN
 // (zlib: channels stored as they are), AC (Huffman as PIZ's, or zlib: the 63 AC coefficients of
@@ -1238,7 +1313,7 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path) 
         std::vector<std::uint64_t> offsets(static_cast<std::size_t>(chunks));
         if (!r.bytes(offsets.data(), offsets.size() * 8)) break;
         bool ok = scanline && h.hasChannels && h.hasWindow && !h.subsampled &&
-                  ((h.compression >= 0 && h.compression <= 5) || h.compression == 8 || h.compression == 9) &&
+                  h.compression >= 0 && h.compression <= 9 &&
                   h.maxX >= h.minX && h.maxY >= h.minY && chunks == (h.maxY - h.minY + lines) / lines;
         auto layout = std::make_shared<Layout>();
         if (ok) {
@@ -1250,6 +1325,7 @@ std::vector<std::shared_ptr<const Layout>> readLayouts(const std::string& path) 
             const std::size_t w = std::size_t(layout->width());
             for (const PartHeader::Channel& c : h.channels) {
                 if (c.type != 1 && c.type != 2) ok = false;  // uint: OIIO's conversion
+                if ((h.compression == 6 || h.compression == 7) && c.type == 1 && c.pLinear) ok = false;  // B44's exp table
                 layout->channels.push_back({c.name, c.type == 1, layout->lineBytes, c.pLinear});
                 layout->lineBytes += w * (c.type == 1 ? 2 : 4);
             }
@@ -1303,6 +1379,10 @@ std::string detail::readChunk(std::FILE* f, const Layout& layout, int i, std::ve
     }
     if (layout.compression == 5) {
         if (const char* err = pxr24Decode(packed.data(), packed.size(), out.data(), layout, lines, needed)) return err;
+        return {};
+    }
+    if (layout.compression == 6 || layout.compression == 7) {
+        if (const char* err = b44Decode(packed.data(), packed.size(), out.data(), layout, lines, needed)) return err;
         return {};
     }
     if (layout.compression == 8 || layout.compression == 9) {
