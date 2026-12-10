@@ -13,7 +13,7 @@
 namespace tc::io::exr {
 
 struct WriteSpec {
-    int compression = 3;  // 0 NONE, 1 RLE, 2 ZIPS, 3 ZIP, 4 PIZ, 8 DWAA, 9 DWAB (compressionId)
+    int compression = 3;  // 0 NONE, 1 RLE, 2 ZIPS, 3 ZIP, 4 PIZ, 5 PXR24, 8 DWAA, 9 DWAB (compressionId)
     float dwaLevel = 45.0f;  // DWAA / DWAB: OpenEXR's dwaCompressionLevel (its default 45)
     // Windows in file coordinates (y down), inclusive.
     int minX = 0, minY = 0, maxX = 0, maxY = 0;  // data window
@@ -35,7 +35,7 @@ struct WriteSpec {
 // caller's order. Called from several threads at once.
 using FillLine = std::function<void(int part, int fileY, float* const* rows)>;
 
-// The compression's id for this writer (OIIO names: none, rle, zips, zip, piz, dwaa, dwab, with
+// The compression's id for this writer (OIIO names: none, rle, zips, zip, piz, pxr24, dwaa, dwab, with
 // OIIO's level suffix "dwaa:45"; any case), -1 for others.
 int compressionId(const std::string& name);
 

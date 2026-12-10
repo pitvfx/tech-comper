@@ -303,7 +303,8 @@ The sections below hold everything open, in no fixed order.
   libdeflate level 7 (level 6 made files up to 37% larger than OpenEXR's on repetitive AOVs). DWAA / DWAB
   writes (done 2026-12-10: OpenEXR's quantisation, tables and SSE2 forward DCT, the same decoded bits
   as OIIO's files; DWAB chunks split across threads): 4K 24 AOVs DWAA 3.6 s -> 0.41-0.51 s, DWAB
-  6.5 s -> 0.49-0.57 s, 1080p half DWAA 208 -> 45 ms. Still OIIO: b44, pxr24 writes (rare). writeFrame reads the
+  6.5 s -> 0.49-0.57 s, 1080p half DWAA 208 -> 45 ms. PXR24 writes (done 2026-12-10, OpenEXR's 24-bit rounding, the same
+  decoded bits as OIIO's files): 1080p 5 float 197 -> 63 ms, 5 half 144 -> 41, 4K 24 AOVs 2.41 s -> 0.35 s. Still OIIO: b44 writes (rare). writeFrame reads the
   cached tiles in place (done 2026-12-09; was a whole-image copy first): 4K 24 AOVs zip 784 -> 352 ms. Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 

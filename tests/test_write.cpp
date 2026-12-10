@@ -399,7 +399,7 @@ TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, cha
     for (const Case& cs : cases) {
         tc::image::ImageBuffer img(cs.data, channels);
         fillImage(img, cs.special);
-        for (const char* comp : {"none", "rle", "zips", "zip", "piz", "dwaa", "dwab", "dwaa:150"})
+        for (const char* comp : {"none", "rle", "zips", "zip", "piz", "pxr24", "dwaa", "dwab", "dwaa:150"})
             for (const bool half : {false, true})
                 for (const bool multipart : {false, true}) {
                     tc::io::WriteOptions opt;
