@@ -169,7 +169,7 @@ private:
 #endif
         tm_ = orThrow(jtmb.createTargetMachine());
         jit_ = orThrow(llvm::orc::LLJITBuilder().setJITTargetMachineBuilder(std::move(jtmb)).create());
-        // Kernels call libm (tan, atan2, and what LLVM lowers sin/exp/... to).
+        // Kernels call libm (what LLVM lowers the sinc filters' sin / cos to).
         auto gen = orThrow(llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
             jit_->getDataLayout().getGlobalPrefix()));
         jit_->getMainJITDylib().addGenerator(std::move(gen));
@@ -654,13 +654,10 @@ public:
                         break;
                     }
                     switch (static_cast<BuiltinFn>(I.imm)) {
-                    // Libm calls stay one per lane (LLVM scalarizes them): no gain.
+                    // Own math, 8 at a time (doubles: two registers per 8 lanes).
                     case BuiltinFn::Sin: case BuiltinFn::Cos: case BuiltinFn::Tan: case BuiltinFn::Exp: case BuiltinFn::Log:
                     case BuiltinFn::Pow: case BuiltinFn::Atan2:
-                        if (f_[I.operands[0]].type.scalar == Scalar::Float)
-                            gain += weight * 20.0 * n;  // own math, 8 at a time
-                        else
-                            cost += weight * 1.0 * n;  // libm, one lane at a time
+                        gain += weight * (f_[I.operands[0]].type.scalar == Scalar::Float ? 20.0 : 14.0) * n;
                         break;
                     case BuiltinFn::Noise: gain += weight * 60.0; break;
                     case BuiltinFn::Fbm: gain += weight * 250.0; break;
@@ -718,7 +715,6 @@ public:
         case Op::Uniform: return I.operands.empty();
         case Op::Call:
             switch (static_cast<BuiltinFn>(I.imm)) {
-            case BuiltinFn::Tan: case BuiltinFn::Atan2: return f_[I.operands[0]].type.scalar == Scalar::Float;  // own math (doubles: libm)
             case BuiltinFn::Inverse: case BuiltinFn::ColorCall:
             case BuiltinFn::PathDraw: case BuiltinFn::PathFill: case BuiltinFn::PathDistance: case BuiltinFn::PathAt:
             case BuiltinFn::PathTangent: case BuiltinFn::PathLength: case BuiltinFn::PathShapes: return false;
@@ -1602,15 +1598,6 @@ private:
         return r;
     }
 
-    llvm::Value* libmCall(const char* dbl, const char* flt, llvm::Value* a, llvm::Value* c = nullptr) {
-        llvm::Type* t = a->getType();
-        const bool isF = t == f32;
-        std::vector<llvm::Type*> params(c ? 2 : 1, t);
-        llvm::FunctionCallee fn = M.getOrInsertFunction(isF ? flt : dbl, llvm::FunctionType::get(t, params, false));
-        if (c) return b.CreateCall(fn, {a, c});
-        return b.CreateCall(fn, {a});
-    }
-
     // ---- own math (2026-12-08): own_math.cpp's operations, in the same order ------------------
     // Values are double scalars or vectors (the lanes), floats on the way in and out.
     llvm::Value* K(double c, llvm::Value* like) { return llvm::ConstantFP::get(shaped(f64, like), c); }
@@ -1716,7 +1703,252 @@ private:
         llvm::Value* us = b.CreateFMul(u, b.CreateFAdd(s1, s2));
         return b.CreateSelect(c0, b.CreateFSub(u, us), b.CreateFSub(hi, b.CreateFSub(b.CreateFSub(us, lo), u)));
     }
-    // A float built-in (x float, y the second argument of pow / atan2).
+    // ---- own double math (own_math.cpp's doubles, operation for operation) ----
+    using Pair = std::pair<llvm::Value*, llvm::Value*>;
+    Pair twoSumIR(llvm::Value* a, llvm::Value* c) {
+        llvm::Value* s = b.CreateFAdd(a, c);
+        llvm::Value* bb = b.CreateFSub(s, a);
+        return {s, b.CreateFAdd(b.CreateFSub(a, b.CreateFSub(s, bb)), b.CreateFSub(c, bb))};
+    }
+    Pair fastTwoSumIR(llvm::Value* a, llvm::Value* c) {
+        llvm::Value* s = b.CreateFAdd(a, c);
+        return {s, b.CreateFSub(c, b.CreateFSub(s, a))};
+    }
+    llvm::Value* fmaIR(llvm::Value* a, llvm::Value* c, llvm::Value* d) {
+        return b.CreateCall(intrinsic(&M, llvm::Intrinsic::fma, {a->getType()}), {a, c, d});
+    }
+    llvm::Value* pow2iIR(llvm::Value* n) {  // n: i64 (or lanes) in [-1022, 1023]
+        llvm::Type* it = n->getType();
+        return b.CreateBitCast(b.CreateShl(b.CreateAdd(n, llvm::ConstantInt::get(it, 1023)), llvm::ConstantInt::get(it, 52)), shaped(f64, n));
+    }
+    struct ReducedDIR {
+        llvm::Value *y0, *y1, *q;
+    };
+    ReducedDIR reduceDIR(llvm::Value* d) {
+        using namespace own;
+        llvm::Value* n = flo(b.CreateFAdd(b.CreateFMul(d, K(kInvPio2, d)), K(0.5, d)));
+        llvm::Value* a = b.CreateFSub(d, b.CreateFMul(n, K(kDPio2_1, d)));
+        Pair s1 = twoSumIR(a, b.CreateFNeg(b.CreateFMul(n, K(kDPio2_2, d))));
+        Pair s2 = twoSumIR(s1.first, b.CreateFNeg(b.CreateFMul(n, K(kDPio2_3, d))));
+        llvm::Value* lo = b.CreateFSub(b.CreateFAdd(s1.second, s2.second), b.CreateFMul(n, K(kDPio2_3t, d)));
+        Pair y = twoSumIR(s2.first, lo);
+        llvm::Value* q = b.CreateFSub(n, b.CreateFMul(K(4.0, d), flo(b.CreateFMul(n, K(0.25, d)))));
+        llvm::Value* kept = b.CreateFCmpOLE(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, y.first), K(1.0, d));
+        return {b.CreateSelect(kept, y.first, K(0.0, d)), b.CreateSelect(kept, y.second, K(0.0, d)), q};
+    }
+    Pair sinKDIR(llvm::Value* x, llvm::Value* y) {
+        using namespace own;
+        llvm::Value* z = b.CreateFMul(x, x);
+        llvm::Value* v = b.CreateFMul(z, x);
+        llvm::Value* r = horner(z, kS, 1, 5, 1);
+        llvm::Value* inner = b.CreateFSub(b.CreateFMul(z, b.CreateFSub(b.CreateFMul(K(0.5, x), y), b.CreateFMul(v, r))), y);
+        return fastTwoSumIR(x, b.CreateFNeg(b.CreateFSub(inner, b.CreateFMul(v, K(kS[0], x)))));
+    }
+    Pair cosKDIR(llvm::Value* x, llvm::Value* y) {
+        using namespace own;
+        llvm::Value* z = b.CreateFMul(x, x);
+        llvm::Value* r = b.CreateFMul(z, horner(z, kC, 0, 5, 1));
+        llvm::Value* hz = b.CreateFMul(K(0.5, x), z);
+        llvm::Value* w = b.CreateFSub(K(1.0, x), hz);
+        llvm::Value* rest = b.CreateFAdd(b.CreateFSub(b.CreateFSub(K(1.0, x), w), hz), b.CreateFSub(b.CreateFMul(z, r), b.CreateFMul(x, y)));
+        return fastTwoSumIR(w, rest);
+    }
+    Pair atanDDIR(llvm::Value* t, llvm::Value* tl) {
+        using namespace own;
+        const double inf = std::numeric_limits<double>::infinity();
+        llvm::Value* c0 = b.CreateFCmpOLT(t, K(0.4375, t));
+        llvm::Value* c1 = b.CreateFCmpOLT(t, K(0.6875, t));
+        llvm::Value* c2 = b.CreateFCmpOLT(t, K(1.1875, t));
+        llvm::Value* c3 = b.CreateFCmpOLT(t, K(2.4375, t));
+        auto pick = [&](llvm::Value* v0, llvm::Value* v1, llvm::Value* v2, llvm::Value* v3, llvm::Value* v4) {
+            return b.CreateSelect(c0, v0, b.CreateSelect(c1, v1, b.CreateSelect(c2, v2, b.CreateSelect(c3, v3, v4))));
+        };
+        llvm::Value* num = pick(t, b.CreateFSub(b.CreateFMul(K(2.0, t), t), K(1.0, t)), b.CreateFSub(t, K(1.0, t)), b.CreateFSub(t, K(1.5, t)), K(-1.0, t));
+        llvm::Value* den = pick(K(1.0, t), b.CreateFAdd(K(2.0, t), t), b.CreateFAdd(t, K(1.0, t)), b.CreateFAdd(K(1.0, t), b.CreateFMul(K(1.5, t), t)), t);
+        llvm::Value* hi = pick(K(0.0, t), K(kAtanHi[0], t), K(kAtanHi[1], t), K(kAtanHi[2], t), K(kAtanHi[3], t));
+        llvm::Value* lo = pick(K(0.0, t), K(kAtanLo[0], t), K(kAtanLo[1], t), K(kAtanLo[2], t), K(kAtanLo[3], t));
+        llvm::Value* u = b.CreateFDiv(num, den);
+        llvm::Value* z = b.CreateFMul(u, u);
+        llvm::Value* w = b.CreateFMul(z, z);
+        llvm::Value* s1 = b.CreateFMul(z, horner(w, kAT, 0, 10, 2));
+        llvm::Value* s2 = b.CreateFMul(w, horner(w, kAT, 1, 9, 2));
+        llvm::Value* us = b.CreateFMul(u, b.CreateFAdd(s1, s2));
+        llvm::Value* finite = b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, tl), K(inf, t));
+        llvm::Value* c = b.CreateFDiv(b.CreateSelect(finite, tl, K(0.0, t)), b.CreateFAdd(K(1.0, t), b.CreateFMul(t, t)));
+        Pair a = twoSumIR(hi, u);
+        return fastTwoSumIR(a.first, b.CreateFAdd(b.CreateFSub(b.CreateFAdd(a.second, lo), us), c));
+    }
+    Pair logDDIR(llvm::Value* d) {
+        using namespace own;
+        llvm::Type* it = shaped(i64, d);
+        auto I64 = [&](std::uint64_t v) { return llvm::ConstantInt::get(it, v); };
+        llvm::Value* sub = b.CreateFCmpOLT(d, K(0x1p-1022, d));
+        llvm::Value* d2 = b.CreateSelect(sub, b.CreateFMul(d, K(0x1p54, d)), d);
+        llvm::Value* bits = b.CreateBitCast(d2, it);
+        llvm::Value* k = b.CreateFAdd(b.CreateSIToFP(b.CreateSub(b.CreateLShr(bits, I64(52)), I64(1023)), d->getType()), b.CreateSelect(sub, K(-54.0, d), K(0.0, d)));
+        llvm::Value* m = b.CreateBitCast(b.CreateOr(b.CreateAnd(bits, I64(0x000FFFFFFFFFFFFFull)), I64(0x3FF0000000000000ull)), d->getType());
+        llvm::Value* big = b.CreateFCmpOGE(m, K(1.5, d));
+        m = b.CreateSelect(big, b.CreateFMul(m, K(0.5, d)), m);
+        k = b.CreateSelect(big, b.CreateFAdd(k, K(1.0, d)), k);
+        llvm::Value* i = b.CreateFPToSI(flo(b.CreateFAdd(b.CreateFMul(b.CreateFSub(m, K(0.75, d)), K(128.0, d)), K(0.5, d))), it);
+        llvm::Value* ic = tableAt(kDLogInvC, 97, i);
+        llvm::Value* p = b.CreateFMul(m, ic);
+        llvm::Value* e = fmaIR(m, ic, b.CreateFNeg(p));
+        Pair r = twoSumIR(b.CreateFSub(p, K(1.0, d)), e);
+        llvm::Value *rh = r.first, *rl = r.second;
+        llvm::Value* r2h = b.CreateFMul(rh, rh);
+        llvm::Value* r2l = b.CreateFAdd(fmaIR(rh, rh, b.CreateFNeg(r2h)), b.CreateFMul(b.CreateFMul(K(2.0, d), rh), rl));
+        // kThird - rh * (0.25 - rh * (0.2 - rh * (1/6 - rh * (1/7 - rh * (0.125 - rh * (1/9 - rh * 0.1))))))
+        const double co[8] = {kThird, 0.25, 0.2, 1.0 / 6.0, 1.0 / 7.0, 0.125, 1.0 / 9.0, 0.1};
+        llvm::Value* poly = b.CreateFSub(K(co[6], d), b.CreateFMul(rh, K(co[7], d)));
+        for (int c = 5; c >= 0; --c) poly = b.CreateFSub(K(co[c], d), b.CreateFMul(rh, poly));
+        llvm::Value* q = b.CreateFMul(b.CreateFMul(rh, r2h), poly);
+        Pair s1 = twoSumIR(b.CreateFMul(k, K(kDLn2Hi, d)), tableAt(kDLogCH, 97, i));
+        Pair s2 = twoSumIR(s1.first, rh);
+        Pair s3 = twoSumIR(s2.first, b.CreateFMul(K(-0.5, d), r2h));
+        llvm::Value* lo = b.CreateFAdd(b.CreateFMul(k, K(kDLn2Lo, d)), tableAt(kDLogCL, 97, i));
+        lo = b.CreateFAdd(lo, rl);
+        lo = b.CreateFSub(lo, b.CreateFMul(K(0.5, d), r2l));
+        lo = b.CreateFAdd(lo, q);
+        lo = b.CreateFAdd(lo, b.CreateFAdd(b.CreateFAdd(s1.second, s2.second), s3.second));
+        return fastTwoSumIR(s3.first, lo);
+    }
+    llvm::Value* expDDIR(llvm::Value* hi, llvm::Value* lo) {
+        using namespace own;
+        llvm::Type* it = shaped(i64, hi);
+        hi = b.CreateSelect(b.CreateFCmpOEQ(hi, hi), hi, K(0.0, hi));  // NaN: anything defined (the callers' selects decide)
+        llvm::Value* t = b.CreateSelect(b.CreateFCmpOLT(hi, K(kDExpLo, hi)), K(kDExpLo, hi), hi);
+        t = b.CreateSelect(b.CreateFCmpOLT(K(kDExpHi, hi), t), K(kDExpHi, hi), t);
+        llvm::Value* l = b.CreateSelect(b.CreateFCmpOEQ(t, hi), lo, K(0.0, hi));
+        llvm::Value* kd = flo(b.CreateFAdd(b.CreateFMul(t, K(kDInvLn2_32, hi)), K(0.5, hi)));
+        llvm::Value* rh = b.CreateFSub(t, b.CreateFMul(kd, K(kDLn2_32Hi, hi)));
+        llvm::Value* rl = b.CreateFSub(l, b.CreateFMul(kd, K(kDLn2_32Lo, hi)));
+        llvm::Value* k = b.CreateFPToSI(kd, it);
+        llvm::Value* j = b.CreateAnd(k, llvm::ConstantInt::get(it, 31));
+        llvm::Value* e = b.CreateAShr(k, llvm::ConstantInt::get(it, 5));
+        Pair r = twoSumIR(rh, rl);
+        const double co[6] = {0.5, 1.0 / 6.0, 1.0 / 24.0, 1.0 / 120.0, 1.0 / 720.0, 1.0 / 5040.0};
+        llvm::Value* poly = horner(r.first, co, 0, 5, 1);
+        llvm::Value* p = b.CreateFAdd(r.first, b.CreateFAdd(r.second, b.CreateFMul(b.CreateFMul(r.first, r.first), poly)));
+        llvm::Value* th = tableAt(kDExpTH, 32, j);
+        llvm::Value* v = b.CreateFAdd(th, b.CreateFAdd(tableAt(kDExpTL, 32, j), b.CreateFMul(th, p)));
+        llvm::Value* e1 = b.CreateAShr(e, llvm::ConstantInt::get(it, 1));
+        return b.CreateFMul(b.CreateFMul(v, pow2iIR(e1)), pow2iIR(b.CreateSub(e, e1)));
+    }
+    llvm::Value* ownMathBodyD(BuiltinFn fn, llvm::Value* x, llvm::Value* y) {
+        using namespace own;
+        const double inf = std::numeric_limits<double>::infinity();
+        llvm::Value* nan = llvm::ConstantFP::getNaN(x->getType());
+        auto isNaN = [&](llvm::Value* v) { return b.CreateFCmpUNO(v, v); };
+        llvm::Value* isInf = b.CreateOr(b.CreateFCmpOEQ(x, K(inf, x)), b.CreateFCmpOEQ(x, K(-inf, x)));
+        switch (fn) {
+        case BuiltinFn::Sin: case BuiltinFn::Cos: case BuiltinFn::Tan: {
+            ReducedDIR r = reduceDIR(x);
+            llvm::Value* odd = b.CreateOr(b.CreateFCmpOEQ(r.q, K(1.0, x)), b.CreateFCmpOEQ(r.q, K(3.0, x)));
+            llvm::Value* v;
+            if (fn == BuiltinFn::Tan) {
+                Pair s = sinKDIR(r.y0, r.y1), c = cosKDIR(r.y0, r.y1);
+                llvm::Value* nh = b.CreateSelect(odd, c.first, s.first);
+                llvm::Value* nl = b.CreateSelect(odd, c.second, s.second);
+                llvm::Value* dh = b.CreateSelect(odd, b.CreateFNeg(s.first), c.first);
+                llvm::Value* dl = b.CreateSelect(odd, b.CreateFNeg(s.second), c.second);
+                llvm::Value* t = b.CreateFDiv(nh, dh);
+                llvm::Value* rem = b.CreateFSub(b.CreateFAdd(fmaIR(b.CreateFNeg(t), dh, nh), nl), b.CreateFMul(t, dl));
+                v = b.CreateFAdd(t, b.CreateFDiv(rem, dh));
+            } else {
+                const bool cosFirst = fn == BuiltinFn::Cos;  // cos: the cos kernel on even quadrants
+                llvm::Value* useCos = cosFirst ? b.CreateNot(odd) : odd;
+                llvm::Value* p;
+                if (!x->getType()->isVectorTy()) {  // one kernel, by a branch
+                    llvm::Function* F = b.GetInsertBlock()->getParent();
+                    llvm::BasicBlock* bc = llvm::BasicBlock::Create(C, "cos", F);
+                    llvm::BasicBlock* bs = llvm::BasicBlock::Create(C, "sin", F);
+                    llvm::BasicBlock* join = llvm::BasicBlock::Create(C, "join", F);
+                    b.CreateCondBr(useCos, bc, bs);
+                    b.SetInsertPoint(bc);
+                    llvm::Value* cv = cosKDIR(r.y0, r.y1).first;
+                    llvm::BasicBlock* ec = b.GetInsertBlock();
+                    b.CreateBr(join);
+                    b.SetInsertPoint(bs);
+                    llvm::Value* sv = sinKDIR(r.y0, r.y1).first;
+                    llvm::BasicBlock* es = b.GetInsertBlock();
+                    b.CreateBr(join);
+                    b.SetInsertPoint(join);
+                    llvm::PHINode* phi = b.CreatePHI(x->getType(), 2);
+                    phi->addIncoming(cv, ec);
+                    phi->addIncoming(sv, es);
+                    p = phi;
+                } else {
+                    p = b.CreateSelect(useCos, cosKDIR(r.y0, r.y1).first, sinKDIR(r.y0, r.y1).first);
+                }
+                llvm::Value* neg = fn == BuiltinFn::Sin ? b.CreateFCmpOGE(r.q, K(2.0, x))
+                                                        : b.CreateOr(b.CreateFCmpOEQ(r.q, K(1.0, x)), b.CreateFCmpOEQ(r.q, K(2.0, x)));
+                v = clampUnitIR(b.CreateSelect(neg, b.CreateFNeg(p), p));
+            }
+            if (fn != BuiltinFn::Cos) v = b.CreateSelect(b.CreateFCmpOEQ(x, K(0.0, x)), x, v);  // keeps -0
+            v = b.CreateSelect(isInf, nan, v);
+            return b.CreateSelect(isNaN(x), x, v);
+        }
+        case BuiltinFn::Exp: return b.CreateSelect(isNaN(x), x, expDDIR(x, K(0.0, x)));
+        case BuiltinFn::Log: {
+            llvm::Value* v = logDDIR(x).first;
+            v = b.CreateSelect(b.CreateFCmpOEQ(x, K(inf, x)), K(inf, x), v);
+            v = b.CreateSelect(b.CreateFCmpOEQ(x, K(0.0, x)), K(-inf, x), v);
+            v = b.CreateSelect(b.CreateFCmpOLT(x, K(0.0, x)), nan, v);
+            return b.CreateSelect(isNaN(x), x, v);
+        }
+        case BuiltinFn::Pow: {
+            llvm::Value* ax = b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, x);
+            llvm::Value* yInt = b.CreateFCmpOEQ(flo(y), y);
+            llvm::Value* h = b.CreateFMul(y, K(0.5, x));
+            llvm::Value* yOdd = b.CreateAnd(yInt, b.CreateFCmpUNE(flo(h), h));
+            Pair l = logDDIR(ax);
+            llvm::Value* zero = b.CreateFCmpOEQ(ax, K(0.0, x));
+            llvm::Value* big = b.CreateFCmpOEQ(ax, K(inf, x));
+            llvm::Value* lh = b.CreateSelect(zero, K(-inf, x), b.CreateSelect(big, K(inf, x), l.first));
+            llvm::Value* ll = b.CreateSelect(b.CreateOr(zero, big), K(0.0, x), l.second);
+            llvm::Value* th = b.CreateFMul(y, lh);
+            llvm::Value* tl = b.CreateFAdd(fmaIR(y, lh, b.CreateFNeg(th)), b.CreateFMul(y, ll));
+            llvm::Value* r = expDDIR(th, tl);
+            llvm::Value* v = b.CreateSelect(b.CreateAnd(signBit(x), yOdd), b.CreateFNeg(r), r);
+            llvm::Value* one = K(1.0, x);
+            v = b.CreateSelect(b.CreateAnd(b.CreateAnd(b.CreateFCmpOLT(x, K(0.0, x)), b.CreateFCmpUNE(x, K(-inf, x))), b.CreateNot(yInt)), nan, v);
+            v = b.CreateSelect(b.CreateAnd(b.CreateFCmpOEQ(ax, one), b.CreateOr(b.CreateFCmpOEQ(y, K(inf, x)), b.CreateFCmpOEQ(y, K(-inf, x)))), one, v);
+            v = b.CreateSelect(isNaN(y), y, v);
+            v = b.CreateSelect(isNaN(x), x, v);
+            v = b.CreateSelect(b.CreateFCmpOEQ(x, one), one, v);
+            return b.CreateSelect(b.CreateFCmpOEQ(y, K(0.0, x)), one, v);
+        }
+        case BuiltinFn::Atan2: {  // atan2(first, second): x is the first (the y coordinate), y the second
+            llvm::Value* yc = x;
+            llvm::Value* xc = y;
+            llvm::Value* ay = b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, yc);
+            llvm::Value* ax = b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, xc);
+            llvm::Value* t = b.CreateFDiv(ay, ax);
+            llvm::Value* tl = b.CreateFDiv(fmaIR(b.CreateFNeg(t), ax, ay), ax);
+            Pair a = atanDDIR(t, tl);
+            llvm::Value* ah = a.first;
+            llvm::Value* al = a.second;
+            llvm::Value* z = b.CreateFCmpOEQ(ay, K(0.0, x));
+            ah = b.CreateSelect(z, K(0.0, x), ah);
+            al = b.CreateSelect(z, K(0.0, x), al);
+            llvm::Value* both = b.CreateAnd(b.CreateFCmpOEQ(ay, K(inf, x)), b.CreateFCmpOEQ(ax, K(inf, x)));
+            ah = b.CreateSelect(both, K(kPio4, x), ah);
+            al = b.CreateSelect(both, K(0.0, x), al);
+            Pair d = twoSumIR(K(own::kPi, x), b.CreateFNeg(ah));
+            llvm::Value* neg = signBit(xc);
+            llvm::Value* dl = b.CreateFAdd(d.second, b.CreateFSub(K(kDPiLo, x), al));
+            ah = b.CreateSelect(neg, d.first, ah);
+            al = b.CreateSelect(neg, dl, al);
+            llvm::Value* v = b.CreateFAdd(ah, al);
+            v = b.CreateSelect(signBit(yc), b.CreateFNeg(v), v);
+            v = b.CreateSelect(isNaN(yc), yc, v);
+            return b.CreateSelect(isNaN(xc), xc, v);  // ownAtan2D returns a NaN x coordinate first
+        }
+        default: throw std::logic_error("JIT: not an own-math function");
+        }
+    }
+    // A float or double built-in (y the second argument of pow / atan2).
     // Own math as internal functions of the module, one per function and type (scalar or 8 lanes),
     // called where scripts use them: inlined at every use, a pow took ~25 ms of compile time each.
     std::map<std::pair<int, llvm::Type*>, llvm::Function*> ownFns_;
@@ -1741,6 +1973,7 @@ private:
         return b.CreateSelect(b.CreateFCmpOLT(K(1.0, v), v), K(1.0, v), v);
     }
     llvm::Value* ownMathBody(BuiltinFn fn, llvm::Value* x, llvm::Value* y) {
+        if (x->getType()->getScalarType()->isDoubleTy()) return ownMathBodyD(fn, x, y);
         using namespace own;
         const double inf = std::numeric_limits<double>::infinity();
         llvm::Value* nanF = llvm::ConstantFP::getNaN(x->getType());
@@ -2214,7 +2447,7 @@ private:
             for (int i = 0; i < n; ++i) r[i] = b.CreateUnaryIntrinsic(id, a[i]);
             return r;
         };
-        if (k == Scalar::Float) {  // own math (own_math.h), not libm
+        if (k == Scalar::Float || k == Scalar::Double) {  // own math (own_math.h), not libm
             switch (fn) {
             case BuiltinFn::Sin: case BuiltinFn::Cos: case BuiltinFn::Tan: case BuiltinFn::Exp: case BuiltinFn::Log:
                 for (int i = 0; i < n; ++i) r[i] = ownMath(fn, a[i], nullptr);
@@ -2226,22 +2459,9 @@ private:
             }
         }
         switch (fn) {
-        case BuiltinFn::Sin: return unary(llvm::Intrinsic::sin);
-        case BuiltinFn::Cos: return unary(llvm::Intrinsic::cos);
         case BuiltinFn::Sqrt: return unary(llvm::Intrinsic::sqrt);
-        case BuiltinFn::Exp: return unary(llvm::Intrinsic::exp);
-        case BuiltinFn::Log: return unary(llvm::Intrinsic::log);
         case BuiltinFn::Floor: return unary(llvm::Intrinsic::floor);
         case BuiltinFn::Ceil: return unary(llvm::Intrinsic::ceil);
-        case BuiltinFn::Tan:
-            for (int i = 0; i < n; ++i) r[i] = libmCall("tan", "tanf", a[i]);
-            return r;
-        case BuiltinFn::Atan2:
-            for (int i = 0; i < n; ++i) r[i] = libmCall("atan2", "atan2f", a[i], operand(I, 1)[i]);
-            return r;
-        case BuiltinFn::Pow:
-            for (int i = 0; i < n; ++i) r[i] = b.CreateBinaryIntrinsic(llvm::Intrinsic::pow, a[i], operand(I, 1)[i]);
-            return r;
         case BuiltinFn::Abs:
             if (isReal(k)) return unary(llvm::Intrinsic::fabs);
             for (int i = 0; i < n; ++i)

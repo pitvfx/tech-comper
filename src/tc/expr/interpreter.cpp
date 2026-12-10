@@ -22,7 +22,7 @@ using ir::Op;
 
 namespace {
 
-// Floats: the DSL's own math (own_math.h, as the JIT); doubles: libm.
+// The DSL's own math (own_math.h, as the JIT), floats and doubles.
 inline float mathSin(float x) { return ownSinF(x); }
 inline float mathCos(float x) { return ownCosF(x); }
 inline float mathTan(float x) { return ownTanF(x); }
@@ -30,13 +30,13 @@ inline float mathExp(float x) { return ownExpF(x); }
 inline float mathLog(float x) { return ownLogF(x); }
 inline float mathPow(float x, float y) { return ownPowF(x, y); }
 inline float mathAtan2(float y, float x) { return ownAtan2F(y, x); }
-inline double mathSin(double x) { return std::sin(x); }
-inline double mathCos(double x) { return std::cos(x); }
-inline double mathTan(double x) { return std::tan(x); }
-inline double mathExp(double x) { return std::exp(x); }
-inline double mathLog(double x) { return std::log(x); }
-inline double mathPow(double x, double y) { return std::pow(x, y); }
-inline double mathAtan2(double y, double x) { return std::atan2(y, x); }
+inline double mathSin(double x) { return ownSinD(x); }
+inline double mathCos(double x) { return ownCosD(x); }
+inline double mathTan(double x) { return ownTanD(x); }
+inline double mathExp(double x) { return ownExpD(x); }
+inline double mathLog(double x) { return ownLogD(x); }
+inline double mathPow(double x, double y) { return ownPowD(x, y); }
+inline double mathAtan2(double y, double x) { return ownAtan2D(y, x); }
 
 // One component of a value. Floats stay floats (float math is done in float, never promoted).
 union Slot {

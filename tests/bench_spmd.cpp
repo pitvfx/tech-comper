@@ -41,6 +41,14 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
         {"polar warp (atan2, tan)", "param float k = 1.0; vec2 p = vec2(float(x) - 960.0, float(y) - 540.0) * 0.01 * k;\n"
                                     "float a = atan2(p.y, p.x); float r = length(p);\n"
                                     "out = vec4(sin(a * 5.0 + r), cos(r * 3.0), tan(a * 0.3), 1.0);"},
+        // The same in double (own double math since 2026-12-10; libm before).
+        {"sin/cos pattern (double)", "param float k = 1.0; double a = double(x) * 0.01 * double(k); double b = double(y) * 0.013;\n"
+                                     "out = vec4(float(sin(a) * cos(b) + sin(a * 2.1 + b) * 0.5 + cos(a - b * 3.0) * sin(b * 1.7)));"},
+        {"pow/exp/log grade (double)", "input s; param float k = 1.0; dvec3 c = max(dvec3(s(x, y).rgb * k), dvec3(0.0));\n"
+                                       "c = pow(c, dvec3(1.0 / 2.2)); c = log(1.0 + exp(c * 3.0)) * 0.3; out.rgb = vec3(c);"},
+        {"polar warp (double)", "param float k = 1.0; dvec2 p = dvec2(double(x) - 960.0, double(y) - 540.0) * 0.01 * double(k);\n"
+                                "double a = atan2(p.y, p.x); double r = length(p);\n"
+                                "out = vec4(float(sin(a * 5.0 + r)), float(cos(r * 3.0)), float(tan(a * 0.3)), 1.0);"},
         // Loops whose trip count varies per pixel (lanes leave at different iterations).
         {"mandelbrot (64 iterations)", "param float k = 1.0; vec2 c = vec2(float(x) / 1920.0 * 3.0 - 2.2, float(y) / 1080.0 * 2.0 - 1.0) * k;\n"
                                        "vec2 z = vec2(0.0); int i = 0;\n"
@@ -73,6 +81,9 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
     };
     const char* modeEnv = std::getenv("TC_SPMD_BENCH");  // "always": the SPMD column forces the vector body
     const tc::expr::SpmdMode onMode = modeEnv && std::string(modeEnv) == "always" ? tc::expr::SpmdMode::Always : tc::expr::SpmdMode::Auto;
+    const char* stepEnv = std::getenv("TC_BENCH_STEP");  // 2 or 4: sampled renders (the fitted viewer) instead of 1:1
+    const int step = stepEnv ? std::max(1, std::atoi(stepEnv)) : 1;
+    const char* only = std::getenv("TC_BENCH_ONLY");     // run the cases whose name contains this
     double v = 1.0;
     for (int threads : {0, 1}) {
         tc::render::TileCache cache(std::size_t{2} << 30);
@@ -83,6 +94,7 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
         REQUIRE(src.setSource("out = vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 1.0);").empty());
         (void)ev.view(&src, {1}, hd);
         for (const Case& c : cases) {
+            if (only && std::string(c.name).find(only) == std::string::npos) continue;
             double ms[2] = {0, 0}, compile[2] = {0, 0};
             tc::nodes::Expression* nodes[2];
             for (int on : {0, 1}) {
@@ -100,7 +112,10 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
                 for (int on : {0, 1}) {
                     nodes[on]->setParam("k", {v += 1e-7});
                     const auto t0 = std::chrono::steady_clock::now();
-                    (void)ev.view(nodes[on], {1}, hd);
+                    if (step > 1)
+                        (void)ev.sampled(nodes[on], {1}, hd, step);
+                    else
+                        (void)ev.view(nodes[on], {1}, hd);
                     t[on].push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
                 }
             for (int on : {0, 1}) {
