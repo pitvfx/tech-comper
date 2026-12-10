@@ -1082,7 +1082,9 @@ void ViewerWidget::startPrefetch() {
             const auto [f, key] = frames[std::size_t(i)];
             Result r;
             try {
-                r = renderResult(evaluator, node, graph::RenderContext{double(f), &cancel}, want, step, look);
+                graph::RenderContext ctx{double(f), &cancel};
+                ctx.background = true;  // its tiles never evict the interactive ones (TileCache)
+                r = renderResult(evaluator, node, ctx, want, step, look);
             } catch (const graph::RenderCancelled&) {
                 return;  // an interactive request took over
             } catch (const std::exception& e) {
@@ -1138,7 +1140,8 @@ void ViewerWidget::startRegionJob(int step, const core::Box2i& region, core::Has
     // display cache and raster paints) is read back after it is up.
     const bool textureFirst = textureFirst_ && canvasWindow_ && compare_ != Compare::Difference;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
-        const graph::RenderContext ctx{frame, &cancel};
+        graph::RenderContext ctx{frame, &cancel};
+        ctx.background = true;  // its tiles never evict the interactive ones (TileCache)
         bool ok = true;
         try {
             const image::ChannelSet fetch = fetchChannels(channel, node->getChannels(ctx));
