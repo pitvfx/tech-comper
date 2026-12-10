@@ -295,7 +295,7 @@ The sections below hold everything open, in no fixed order.
   SIMD would need the SIMD layer). DWAA / DWAB (done 2026-12-09: OpenEXR's AVX inverse DCT
   operation by operation, the same bits as OIIO here; bands of at least a chunk, so DWAB's 256-line
   chunks are decoded once): 1080p 5 half channels DWAA 29 -> 22 ms (1 thread 114 -> ~70), DWAB 83 ->
-  31.5, 4K 24 AOVs DWAA all 587 -> 334, rgba 174 -> 88. PXR24 (done 2026-12-09): 1080p 5 float channels 38 -> 21 ms (1 thread 145 -> 55). Next there: B44 (rare).
+  31.5, 4K 24 AOVs DWAA all 587 -> 334, rgba 174 -> 88. PXR24 (done 2026-12-09): 1080p 5 float channels 38 -> 21 ms (1 thread 145 -> 55). B44 / B44A (done 2026-12-10): 1080p 5 half 27 -> 16 ms, 4K 24 AOVs all 584 -> 313, rgba 179 -> 73; pLinear B44 channels stay with OIIO (never seen in practice).
   Done 2026-12-09: our own EXR writer (none, rle, zips, zip; chunks filled and deflated by libdeflate in
   parallel, written in order by a thread of its own; OIIO's pixels and files no larger): 1080p 5
   half zip 169 -> 43 ms, 5 float zip 302 -> 152, 4K 24 half AOVs zip 2.58 s -> 0.32 s, zips 1.43 s ->
@@ -304,7 +304,7 @@ The sections below hold everything open, in no fixed order.
   writes (done 2026-12-10: OpenEXR's quantisation, tables and SSE2 forward DCT, the same decoded bits
   as OIIO's files; DWAB chunks split across threads): 4K 24 AOVs DWAA 3.6 s -> 0.41-0.51 s, DWAB
   6.5 s -> 0.49-0.57 s, 1080p half DWAA 208 -> 45 ms. PXR24 writes (done 2026-12-10, OpenEXR's 24-bit rounding, the same
-  decoded bits as OIIO's files): 1080p 5 float 197 -> 63 ms, 5 half 144 -> 41, 4K 24 AOVs 2.41 s -> 0.35 s. Still OIIO: b44 writes (rare). writeFrame reads the
+  decoded bits as OIIO's files): 1080p 5 float 197 -> 63 ms, 5 half 144 -> 41, 4K 24 AOVs 2.41 s -> 0.35 s. B44 / B44A writes (done 2026-12-10): 1080p 5 half 107 -> 29 ms, 4K 24 AOVs 3.3 s -> 0.5 s. Every EXR compression is now ours, reading and writing (scanline files). writeFrame reads the
   cached tiles in place (done 2026-12-09; was a whole-image copy first): 4K 24 AOVs zip 784 -> 352 ms. Later: mip levels; `--threads 1` reads
   decompress on that one thread.
 

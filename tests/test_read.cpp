@@ -458,6 +458,21 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
         files.push_back({std::string(comp) + "-pixel", {{"", comp, {"B", "G", "R"}, {F, F, F}, 2, 2, 1, 1}}, {true}});
         files.push_back({std::string(comp) + "-odd", {{"", comp, {"B", "G", "R", "Y"}, {H, H, H, H}, 1, 1, 9, 300, 1}}, {true}});
     }
+    // B44: mixed half and float channels (floats stored as they are), flat blocks (B44A's 3-byte
+    // ones: smooth values), partial blocks at the right and at a chunk's bottom, tiny windows.
+    for (const char* comp : {"b44", "b44a"}) {
+        files.push_back({comp, {{"", comp, {"A", "B", "G", "R", "Z"}, {H, F, H, H, F}, -7, 5, 277, 531}}, {true}});
+        files.push_back({std::string(comp) + "-smooth", {{"", comp, {"B", "G", "R", "Z"}, {H, H, H, F}, 3, -2, 300, 263, 1}}, {true}});
+        files.push_back({std::string(comp) + "-ramp", {{"", comp, {"G", "R"}, {H, H}, -3, 0, 701, 70, 2}}, {true}});
+        files.push_back({std::string(comp) + "-column", {{"", comp, {"R", "Z"}, {H, F}, 5, 0, 1, 77, 1}}, {true}});
+        files.push_back({std::string(comp) + "-row", {{"", comp, {"R", "Z"}, {H, F}, 0, 9, 131, 1}}, {true}});
+        files.push_back({std::string(comp) + "-pixel", {{"", comp, {"R"}, {H}, 2, 2, 1, 1}}, {true}});
+        files.push_back({std::string(comp) + "-odd", {{"", comp, {"B", "G", "R", "Y"}, {H, H, H, H}, 1, 1, 9, 301, 1}}, {true}});
+    }
+    files.push_back({"b44-parts",
+                     {{"rgba", "b44a", {"R", "G", "B", "A"}, {H, H, H, H}, 0, 0, 300, 260, 1},
+                      {"diffuse", "b44", {"R", "G", "B"}, {H, H, H}, 20, 10, 150, 240}},
+                     {true, true}});
     files.push_back({"pxr24-smooth", {{"", "pxr24", {"R", "Z"}, {H, F}, 3, 1, 33, 40, 1}}, {true}});
     files.push_back({"pxr24-pixel", {{"", "pxr24", {"Z"}, {F}, 0, 0, 1, 1}}, {true}});
     files.push_back({"dwa-parts",
