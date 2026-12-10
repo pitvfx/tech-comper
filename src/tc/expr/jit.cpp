@@ -1980,16 +1980,36 @@ public:
         if (auto* v = llvm::dyn_cast<llvm::FixedVectorType>(t)) s += "x" + std::to_string(v->getNumElements());
         return s;
     }
-    // Own-math function `name` (ownMathSymbol) of type `ty`, defined in this module. The Codegen
-    // was made for an empty function: its kernel function is dropped.
-    void defineOwnMath(const std::string& name, llvm::FunctionType* ty) {
+    // Shared function `name` (ownMathSymbol, or noiseShared's) of type `ty`, defined in this
+    // module (as `as` when given: an internal copy of the kernel's). The Codegen was made for an
+    // empty function: its kernel function is dropped.
+    llvm::Function* defineShared(const std::string& name, llvm::FunctionType* ty, const std::string& as = "") {
         fn_->eraseFromParent();
         fn_ = nullptr;
-        const int id = std::stoi(name.substr(7, name.find('_', 7) - 7));
-        llvm::Function* F = llvm::Function::Create(ty, llvm::GlobalValue::ExternalLinkage, name, &M);
-        ownMathAttributes(F);
+        llvm::Function* F = llvm::Function::Create(ty, as.empty() ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage,
+                                                   as.empty() ? name : as, &M);
         b.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", F));
-        b.CreateRet(ownMathBody(static_cast<BuiltinFn>(id), F->getArg(0), F->arg_size() > 1 ? F->getArg(1) : nullptr));
+        if (name.rfind("tc_own_", 0) == 0) {
+            ownMathAttributes(F);
+            const int id = std::stoi(name.substr(7, name.find('_', 7) - 7));
+            b.CreateRet(ownMathBody(static_cast<BuiltinFn>(id), F->getArg(0), F->arg_size() > 1 ? F->getArg(1) : nullptr));
+            return F;
+        }
+        noiseAttributes(F);
+        std::vector<llvm::Value*> q, seeds;
+        for (llvm::Argument& a : F->args()) (a.getType()->isFPOrFPVectorTy() ? q : seeds).push_back(&a);
+        llvm::Type* t = q[0]->getType();
+        auto* v = llvm::dyn_cast<llvm::FixedVectorType>(t);
+        lanes_ = v ? static_cast<int>(v->getNumElements()) : 0;  // ci() constants in t's shape
+        std::vector<llvm::Value*> vs = noiseIR(t, q, seeds);
+        if (vs.size() == 1) {
+            b.CreateRet(vs[0]);
+            return F;
+        }
+        llvm::Value* r = llvm::UndefValue::get(ty->getReturnType());
+        for (unsigned k = 0; k < vs.size(); ++k) r = b.CreateInsertValue(r, vs[k], k);
+        b.CreateRet(r);
+        return F;
     }
 
 private:
@@ -2234,36 +2254,45 @@ private:
         }
         return out;
     }
-    // noiseIR as an internal function of the module, one per dimension and types (scalar or 8
-    // lanes). LLVM inlines it where it has one call (as before); several calls share one copy:
-    // inlined at every use, 3D curl's twelve noises made a ~3000-instruction kernel that took
-    // ~260 ms to optimise and register-allocate (29 ms now). Chained calls render as fast either
-    // way; curl's independent ones lose their overlap (1080p, 1 thread, SPMD 170 -> 247 ms).
-    std::map<std::tuple<std::size_t, llvm::Type*, llvm::Type*>, llvm::Function*> noiseFns_;
-    llvm::Value* noiseCall(llvm::Type* t, const std::vector<llvm::Value*>& q, llvm::Value* seed) {
-        llvm::Function*& F = noiseFns_[{q.size(), t, seed->getType()}];
+    // noiseIR as a shared function (2026-12-10, as own math: compiled once per process by
+    // ensureShared, disk cached, called by name), one per dimension, seed count and types (scalar
+    // or 8 lanes): "tc_noise_<dims>_<seeds>_<f|d>[x8]_i[x8]". Before, an internal function of each
+    // kernel (inlined at every use, 3D curl's twelve noises made a ~3000-instruction kernel that
+    // took ~260 ms to optimise and register-allocate).
+    static std::string lanesTag(llvm::Type* t) {
+        auto* v = llvm::dyn_cast<llvm::FixedVectorType>(t);
+        return v ? "x" + std::to_string(v->getNumElements()) : std::string();
+    }
+    std::vector<llvm::Value*> noiseShared(llvm::Type* t, const std::vector<llvm::Value*>& q, const std::vector<llvm::Value*>& seeds) {
+        llvm::Type* st = seeds[0]->getType();
+        const std::string name = "tc_noise_" + std::to_string(q.size()) + "_" + std::to_string(seeds.size()) + "_" +
+                                 (t->getScalarType() == f64 ? "d" : "f") + lanesTag(t) + "_i" + lanesTag(st);
+        llvm::Function* F = M.getFunction(name);
         if (!F) {
             std::vector<llvm::Type*> params(q.size(), t);
-            params.push_back(seed->getType());
-            F = llvm::Function::Create(llvm::FunctionType::get(t, params, false), llvm::GlobalValue::InternalLinkage, "noise", &M);
-            F->addFnAttr(llvm::Attribute::NoUnwind);
-            F->addFnAttr(llvm::Attribute::WillReturn);
-            F->setDoesNotAccessMemory();
-            llvm::IRBuilderBase::InsertPointGuard guard(b);
-            b.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", F));
-            std::vector<llvm::Value*> args;
-            for (std::size_t k = 0; k < q.size(); ++k) args.push_back(F->getArg(static_cast<unsigned>(k)));
-            b.CreateRet(noiseIR(t, args, F->getArg(static_cast<unsigned>(q.size()))));
+            params.insert(params.end(), seeds.size(), st);
+            llvm::Type* rt = seeds.size() == 1 ? t : static_cast<llvm::Type*>(llvm::StructType::get(C, std::vector<llvm::Type*>(seeds.size(), t)));
+            F = llvm::Function::Create(llvm::FunctionType::get(rt, params, false), llvm::GlobalValue::ExternalLinkage, name, &M);
+            noiseAttributes(F);
         }
         std::vector<llvm::Value*> args(q.begin(), q.end());
-        args.push_back(seed);
-        return b.CreateCall(F, args);
+        args.insert(args.end(), seeds.begin(), seeds.end());
+        llvm::Value* r = b.CreateCall(F, args);
+        if (seeds.size() == 1) return {r};
+        std::vector<llvm::Value*> out;
+        for (unsigned k = 0; k < seeds.size(); ++k) out.push_back(b.CreateExtractValue(r, k));
+        return out;
     }
+    static void noiseAttributes(llvm::Function* F) {
+        F->addFnAttr(llvm::Attribute::NoUnwind);
+        F->addFnAttr(llvm::Attribute::WillReturn);
+        F->setDoesNotAccessMemory();
+    }
+    llvm::Value* noiseCall(llvm::Type* t, const std::vector<llvm::Value*>& q, llvm::Value* seed) { return noiseShared(t, q, {seed})[0]; }
     // Noises at one position with other seeds, next to each other in a block (curl's, as lowering
-    // orders them), run as one call sharing the cell, fractions and fades: inlined, LLVM shared
-    // those (3D curl, 1080p, SPMD on 1 thread: separate calls 247 ms, shared 170 inlined).
+    // orders them), run as one call sharing the cell, fractions and fades (3D curl, 1080p, SPMD on
+    // 1 thread: separate calls 247 ms, shared 170 inlined).
     std::map<ir::ValueId, llvm::Value*> pairedNoise_;
-    std::map<std::tuple<std::size_t, std::size_t, llvm::Type*, llvm::Type*>, llvm::Function*> noiseRunFns_;
     std::vector<const ir::Inst*> noiseRun(const ir::Inst& I) {
         std::vector<const ir::Inst*> run{&I};
         if (I.block == ir::kNone) return run;
@@ -2284,31 +2313,7 @@ private:
         return run;
     }
     std::vector<llvm::Value*> noiseRunCall(llvm::Type* t, const std::vector<llvm::Value*>& q, const std::vector<llvm::Value*>& seeds) {
-        llvm::Function*& F = noiseRunFns_[{q.size(), seeds.size(), t, seeds[0]->getType()}];
-        if (!F) {
-            std::vector<llvm::Type*> params(q.size(), t);
-            params.insert(params.end(), seeds.size(), seeds[0]->getType());
-            llvm::StructType* rt = llvm::StructType::get(C, std::vector<llvm::Type*>(seeds.size(), t));
-            F = llvm::Function::Create(llvm::FunctionType::get(rt, params, false), llvm::GlobalValue::InternalLinkage, "noise.seeds", &M);
-            F->addFnAttr(llvm::Attribute::NoUnwind);
-            F->addFnAttr(llvm::Attribute::WillReturn);
-            F->setDoesNotAccessMemory();
-            llvm::IRBuilderBase::InsertPointGuard guard(b);
-            b.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", F));
-            std::vector<llvm::Value*> qa, sa;
-            for (unsigned k = 0; k < q.size(); ++k) qa.push_back(F->getArg(k));
-            for (unsigned k = 0; k < seeds.size(); ++k) sa.push_back(F->getArg(static_cast<unsigned>(q.size()) + k));
-            std::vector<llvm::Value*> vs = noiseIR(t, qa, sa);
-            llvm::Value* r = llvm::UndefValue::get(rt);
-            for (unsigned k = 0; k < vs.size(); ++k) r = b.CreateInsertValue(r, vs[k], k);
-            b.CreateRet(r);
-        }
-        std::vector<llvm::Value*> args(q.begin(), q.end());
-        args.insert(args.end(), seeds.begin(), seeds.end());
-        llvm::Value* r = b.CreateCall(F, args);
-        std::vector<llvm::Value*> out;
-        for (unsigned k = 0; k < seeds.size(); ++k) out.push_back(b.CreateExtractValue(r, k));
-        return out;
+        return noiseShared(t, q, seeds);
     }
     llvm::Value* canonicalNaN(llvm::Value* v) { return b.CreateSelect(b.CreateFCmpUNO(v, v), llvm::ConstantFP::getNaN(v->getType()), v); }
     llvm::Value* noise(const ir::Inst& I, bool fbm) {
@@ -4402,6 +4407,35 @@ private:
     std::vector<llvm::Value*> siteBase_, uPtr_, uLen_;
 };
 
+// A noise function called once by a kernel body gets an internal copy that LLVM inlines, as
+// before noise was shared: called out of line, lone noises rendered 25-37% slower on 1 thread
+// (1080p SPMD noise(vec3) 17.7 -> 24.1 ms, noise(vec2) 9.8 -> 13.5). Bodies with several calls
+// keep calling the shared function (compiled once per process, ensureShared).
+void inlineLoneNoise(llvm::LLVMContext& ctx, llvm::Module& m) {
+    static const ir::Function empty;
+    std::vector<llvm::Function*> bodies;
+    for (llvm::Function& F : m.functions())
+        if (!F.isDeclaration()) bodies.push_back(&F);
+    for (llvm::Function* F : bodies) {
+        std::map<llvm::Function*, std::vector<llvm::CallInst*>> calls;
+        for (llvm::BasicBlock& bb : *F)
+            for (llvm::Instruction& i : bb)
+                if (auto* call = llvm::dyn_cast<llvm::CallInst>(&i))
+                    if (llvm::Function* callee = call->getCalledFunction(); callee && callee->getName().str().rfind("tc_noise_", 0) == 0)
+                        calls[callee].push_back(call);
+        for (auto& [callee, list] : calls) {
+            if (list.size() != 1) continue;
+            llvm::Function* copy = Codegen(ctx, m, empty, "tc_shared_unused", false, true)
+                                       .defineShared(callee->getName().str(), callee->getFunctionType(), callee->getName().str() + ".inline");
+            list[0]->setCalledFunction(copy);
+        }
+    }
+    std::vector<llvm::Function*> unused;
+    for (llvm::Function& F : m.functions())
+        if (F.isDeclaration() && F.use_empty() && F.getName().str().rfind("tc_noise_", 0) == 0) unused.push_back(&F);
+    for (llvm::Function* F : unused) F->eraseFromParent();
+}
+
 // The vectorising experiment (2026-11-27): kernels with proven exact reads also get a
 // windows-only version (no view fallback, step 1, GEP loads, llvm.loop.parallel_accesses), chosen
 // per call by a dispatcher. LLVM's loop vectorizer then widens x 8 wide (AVX2) when the
@@ -4502,6 +4536,7 @@ std::unique_ptr<llvm::Module> generate(llvm::LLVMContext& ctx, const ir::Functio
         b.CreateCall(m->getFunction(name + ".general"), {args});
         b.CreateRetVoid();
     }
+    inlineLoneNoise(ctx, *m);
     std::string err;
     llvm::raw_string_ostream os(err);
     if (llvm::verifyModule(*m, &os)) throw std::runtime_error("JIT: generated invalid IR: " + os.str());
@@ -4540,28 +4575,45 @@ std::unique_ptr<llvm::MemoryBuffer> objectFor(Engine& e, llvm::Module& m, Object
     return obj;
 }
 
-// Defines the own-math functions `m` declares (Codegen::ownMath) that this process hasn't yet: a
-// module each, compiled once (or loaded from the disk cache) into the main JITDylib, which every
-// kernel's JITDylib links against. Under e.mutex.
-void ensureOwnMath(Engine& e, const llvm::Module& m) {
+// A type of another context (float, double, ints, fixed vectors, literal structs and functions of them) in
+// `ctx`.
+llvm::Type* typeIn(llvm::Type* t, llvm::LLVMContext& ctx) {
+    if (t->isFloatTy()) return llvm::Type::getFloatTy(ctx);
+    if (t->isDoubleTy()) return llvm::Type::getDoubleTy(ctx);
+    if (t->isIntegerTy()) return llvm::IntegerType::get(ctx, t->getIntegerBitWidth());
+    if (auto* v = llvm::dyn_cast<llvm::FixedVectorType>(t)) return llvm::FixedVectorType::get(typeIn(v->getElementType(), ctx), v->getNumElements());
+    if (auto* f = llvm::dyn_cast<llvm::FunctionType>(t)) {
+        std::vector<llvm::Type*> params;
+        for (llvm::Type* p : f->params()) params.push_back(typeIn(p, ctx));
+        return llvm::FunctionType::get(typeIn(f->getReturnType(), ctx), params, false);
+    }
+    if (auto* s = llvm::dyn_cast<llvm::StructType>(t)) {
+        std::vector<llvm::Type*> el;
+        for (llvm::Type* e : s->elements()) el.push_back(typeIn(e, ctx));
+        return llvm::StructType::get(ctx, el);
+    }
+    throw std::logic_error("JIT: unexpected type in a shared function");
+}
+
+// Defines the shared functions `m` declares (own math, Codegen::ownMath; noise,
+// Codegen::noiseShared) that this process hasn't yet: a module each, compiled once (or loaded from
+// the disk cache) into the main JITDylib, which every kernel's JITDylib links against. Under
+// e.mutex.
+void ensureShared(Engine& e, const llvm::Module& m) {
     static const ir::Function empty;
     for (const llvm::Function& decl : m.functions()) {
         const std::string name = decl.getName().str();
-        if (!decl.isDeclaration() || name.rfind("tc_own_", 0) != 0) continue;
+        if (!decl.isDeclaration() || (name.rfind("tc_own_", 0) != 0 && name.rfind("tc_noise_", 0) != 0)) continue;
         if (e.ownDefined.count(name)) continue;
         auto ctx = std::make_unique<llvm::LLVMContext>();
         llvm::Module own(name, *ctx);
         own.setDataLayout(e.jit().getDataLayout());
         setTargetTriple(own, e.targetMachine());
-        // The declaration's types belong to the kernel's context: rebuild them in this one.
-        llvm::Type* t = decl.getReturnType();
-        llvm::Type* el = t->getScalarType()->isDoubleTy() ? llvm::Type::getDoubleTy(*ctx) : llvm::Type::getFloatTy(*ctx);
-        if (auto* v = llvm::dyn_cast<llvm::FixedVectorType>(t)) el = llvm::FixedVectorType::get(el, v->getNumElements());
-        Codegen(*ctx, own, empty, "tc_own_unused", false, true)
-            .defineOwnMath(name, llvm::FunctionType::get(el, std::vector<llvm::Type*>(decl.arg_size(), el), false));
+        Codegen(*ctx, own, empty, "tc_shared_unused", false, true)
+            .defineShared(name, llvm::cast<llvm::FunctionType>(typeIn(decl.getFunctionType(), *ctx)));
         std::string err;
         llvm::raw_string_ostream os(err);
-        if (llvm::verifyModule(own, &os)) throw std::runtime_error("JIT: generated invalid own-math IR: " + os.str());
+        if (llvm::verifyModule(own, &os)) throw std::runtime_error("JIT: generated invalid shared IR: " + os.str());
         ObjectSource source;
         auto obj = objectFor(e, own, source, "own-");  // (own- files: tests count kernels apart)
         if (auto error = e.jit().addObjectFile(e.jit().getMainJITDylib(), std::move(obj)))
@@ -4590,7 +4642,7 @@ std::shared_ptr<const JitKernel> jitCompile(const ir::Function& f, const std::st
     auto m = generate(*ctx, f, name, &e.jit().getDataLayout());
     setTargetTriple(*m, e.targetMachine());
     auto kernel = std::make_shared<JitKernel>();
-    ensureOwnMath(e, *m);
+    ensureShared(e, *m);
     ObjectSource source;
     auto obj = objectFor(e, *m, source);
     if (source == ObjectSource::Disk) {

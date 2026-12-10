@@ -286,7 +286,9 @@ The sections below hold everything open, in no fixed order.
   warp 34 -> 16 / 246 -> 47; compile +40-80 ms for such kernels. Own math compiled once per process
   done 2026-12-10 (a module per function and type in the main JITDylib, disk cached, called by
   name): a kernel calling functions already made compiles in 10-12 ms instead of 27-37 ms.
-  Later: noise and fbm the same way (still per kernel).
+  Noise the same way done 2026-12-10: functions a kernel body calls several times are shared
+  (six noise(vec3) calls: compile 35 -> 12 ms); a lone call (and fbm's) keeps an inlined copy,
+  as shared calls rendered 25-37% slower on 1 thread.
 - Done 2026-11-27: filtered reads with proven footprints (translates by knobs, filtered loops)
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version

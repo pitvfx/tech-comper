@@ -131,9 +131,9 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
 #endif
 
 #if defined(TC_HAS_JIT)
-// Own math in kernels (2026-12-10): compile time of several different kernels calling the same
-// functions (each its own script: a constant differs), the first and the median of the rest.
-TEST_CASE("Compile time of kernels calling own math", "[!benchmark][expr][spmd]") {
+// Own math and noise in kernels (2026-12-10): compile time of several different kernels calling
+// the same functions (each its own script: a constant differs), the first and the median of the rest.
+TEST_CASE("Compile time of kernels calling shared functions", "[!benchmark][expr][spmd]") {
     const char* scripts[] = {
         "param float k = 1.0; vec3 c = vec3(float(x), float(y), 0.5) * 0.001 * k * K;\n"
         "c = pow(c, vec3(1.0 / 2.2)); c = log(1.0 + exp(c * 3.0)) * 0.3; out.rgb = c;",
@@ -141,9 +141,13 @@ TEST_CASE("Compile time of kernels calling own math", "[!benchmark][expr][spmd]"
         "c = pow(c, dvec3(1.0 / 2.2)); c = log(1.0 + exp(c * 3.0)) * 0.3; out.rgb = vec3(c);",
         "param float k = 1.0; double a = double(x) * 0.01 * double(k) * K; double b = double(y) * 0.013;\n"
         "out = vec4(float(sin(a) * cos(b) + atan2(a, b) * tan(b * 0.1)));",
+        "param float k = 1.0; vec2 p = vec2(float(x), float(y)) * 0.01 * k * K; out = vec4(noise(p) * 0.5 + 0.5);",
+        "param float k = 1.0; vec3 p = vec3(float(x), float(y), float(frame)) * 0.01 * k * K; out = vec4(fbm(p, 5) * 0.5 + 0.5);",
+        "param float k = 1.0; vec3 p = vec3(float(x), float(y), float(frame)) * 0.01 * k * K;\n"
+        "out.rgb = vec3(noise(p, 1) + noise(p * 2.0, 2), noise(p, 3) - noise(p * 3.0, 4), noise(p, 5) * noise(p * 0.5, 6));",
     };
-    const char* names[] = {"float pow/exp/log", "double pow/exp/log", "double sin cos tan atan2"};
-    for (int s = 0; s < 3; ++s) {
+    const char* names[] = {"float pow/exp/log", "double pow/exp/log", "double sin cos tan atan2", "noise(vec2)", "fbm(vec3, 5)", "six noise(vec3)"};
+    for (int s = 0; s < 6; ++s) {
         std::vector<double> ms;
         for (int i = 0; i < 6; ++i) {
             std::string src = scripts[s];
