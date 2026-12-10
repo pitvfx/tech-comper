@@ -81,6 +81,10 @@ struct Program {
         std::string param;
     };
     std::vector<FrameRadius> frameRadius;
+    // `feedback prev start 1001;` (2026-12-10): its input slot (host.feedback, the last) and start
+    // frame (a constant, or an int param's name). Its reads are all at frame - k, k >= 1 (checked).
+    int feedback = -1;
+    FrameRadius feedbackStart;  // constant: the frame (any int) when param is empty
     // Per input: may it stay unconnected? The script's `optional input`s, array elements and the
     // host's own inputs; plain `input`s are required.
     std::vector<bool> inputOptional;

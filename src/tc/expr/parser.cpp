@@ -36,18 +36,22 @@ public:
                 continue;
             }
             const bool optionalInput = at(Tok::Ident) && cur().text == "optional" && peekTok(1).kind == Tok::Input;
-            if (at(Tok::Param) || at(Tok::Input) || optionalInput) {
+            const bool feedback = at(Tok::Ident) && cur().text == "feedback" && peekTok(1).kind == Tok::Ident;
+            if (at(Tok::Param) || at(Tok::Input) || optionalInput || feedback) {
                 const bool code = std::any_of(root->body.begin(), root->body.end(), [](const Stmt* s) { return s->kind != StmtKind::FuncDef; });
                 if (code)
                     diags_.error(cur().loc, std::string(at(Tok::Param) ? "params" : "inputs") +
                                                 " go at the top of the script, before the code");
                 if (at(Tok::Param)) paramOrRecover();
+                else if (feedback) feedbackOrRecover();
                 else inputOrRecover(optionalInput);
                 continue;
             }
             if (Stmt* s = statementOrRecover()) root->body.push_back(s);
         }
         ast_.root = root;
+        // The feedback input is the last slot, wherever it was declared.
+        std::stable_partition(ast_.inputs.begin(), ast_.inputs.end(), [](const InputDecl& d) { return !d.feedback; });
         return std::move(ast_);
     }
 
@@ -347,6 +351,61 @@ private:
                 }
                 ast_.inputs.push_back(d);
             } while (accept(Tok::Comma));
+            expect(Tok::Semi);
+        } catch (const ParseError&) {
+            if (pos_ == start && !at(Tok::End)) ++pos_;
+            synchronize();
+        }
+    }
+
+    // feedback name {start (N | -N | param) | max (N | param) | "Label" | tooltip "text"} ';'
+    void feedbackOrRecover() {
+        const std::size_t start = pos_;
+        try {
+            ++pos_;  // feedback
+            InputDecl d{cur().text, cur().loc, true, false};
+            d.feedback = true;
+            ++pos_;
+            for (;;) {
+                if (at(Tok::StringLit)) {
+                    const std::string_view q = cur().text.substr(1, cur().text.size() - 2);
+                    for (std::size_t i = 0; i < q.size(); ++i) d.label += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
+                    ++pos_;
+                    continue;
+                }
+                if (at(Tok::Ident) && cur().text == "tooltip") {
+                    ++pos_;
+                    if (!at(Tok::StringLit)) error(cur().loc, "`tooltip` takes its text in quotes: tooltip \"The last frame\", found " + found());
+                    const std::string_view q = cur().text.substr(1, cur().text.size() - 2);
+                    for (std::size_t i = 0; i < q.size(); ++i) d.tooltip += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
+                    ++pos_;
+                    continue;
+                }
+                if (!(at(Tok::Ident) && ((cur().text == "start" && !d.hasStart) || (cur().text == "max" && !d.hasRadius)))) break;
+                const bool isStart = cur().text == "start";
+                ++pos_;
+                (isStart ? d.hasStart : d.hasRadius) = true;
+                (isStart ? d.startLoc : d.radiusLoc) = cur().loc;
+                const bool negative = isStart && accept(Tok::Minus);
+                if (at(Tok::IntLit)) {
+                    std::int64_t& value = isStart ? d.start : d.radius;
+                    const auto [ptr, ec] = std::from_chars(cur().text.data(), cur().text.data() + cur().text.size(), value);
+                    if (ec != std::errc() || ptr != cur().text.data() + cur().text.size()) {
+                        if (isStart) error(cur().loc, "this start frame is out of range");
+                        value = -1;  // sema reports it
+                    }
+                    if (negative) value = -value;
+                } else if (at(Tok::Ident) && !negative) {
+                    (isStart ? d.startName : d.radiusName) = cur().text;
+                } else {
+                    error(cur().loc, isStart ? "a start frame is a whole number or an int param, like 'start 1001', found " + found()
+                                             : "a read radius is a whole number of pixels or an int param, like 'max 20', found " + found());
+                }
+                ++pos_;
+            }
+            if (!d.hasStart)
+                error(cur().loc, "a feedback input needs the frame it starts at: feedback " + std::string(d.name) + " start 1001;");
+            ast_.inputs.push_back(d);
             expect(Tok::Semi);
         } catch (const ParseError&) {
             if (pos_ == start && !at(Tok::End)) ++pos_;

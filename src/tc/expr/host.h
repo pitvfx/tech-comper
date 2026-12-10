@@ -39,6 +39,11 @@ struct HostInterface {
     // node sets them from its connections.
     std::map<std::string, int> inputArrayLengths;
     std::vector<UniformDecl> uniforms;
+    // Set by compile(): the slot of the script's `feedback` input (always the last), or -1.
+    int feedback = -1;
+    // The first input `in`, pass-through and out's start values come from: slot 0, unless that is
+    // the feedback input (a script whose only input is its feedback is a generator).
+    bool hasFirstInput() const { return numInputs() > 0 && feedback != 0; }
 };
 
 // Read-only int values every pixel sees.

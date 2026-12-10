@@ -171,6 +171,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     std::vector<Program::InputArray> arrays;
     for (const InputDecl& d : ast.inputs) {
         if (!d.array) {
+            if (d.feedback) full.feedback = full.numInputs();
             full.inputs.emplace_back(d.name);
             optional.push_back(d.optional);
             continue;
@@ -219,6 +220,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         const bool isArray = a->kind == ExprKind::Index && a->operands[0]->kind == ExprKind::Name;
         const std::string name(isArray ? a->operands[0]->name : a->kind == ExprKind::Name ? a->name : std::string_view());
         if (name.empty() || name.find('@') != std::string::npos) continue;
+        if (full.feedback >= 0 && name == full.inputs[static_cast<std::size_t>(full.feedback)]) continue;  // sema reports it
         const bool known = name == "in" || std::find(full.inputs.begin(), full.inputs.end(), name) != full.inputs.end() ||
                            std::any_of(arrays.begin(), arrays.end(), [&](const Program::InputArray& x) { return x.name == name; });
         if (known) {
@@ -226,12 +228,12 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
             continue;
         }
         for (std::size_t i = 0; i < full.inputs.size(); ++i)
-            if (std::none_of(arrays.begin(), arrays.end(), [&](const Program::InputArray& x) { return int(i) >= x.first && int(i) < x.first + x.length; }))
+            if (static_cast<int>(i) != full.feedback && std::none_of(arrays.begin(), arrays.end(), [&](const Program::InputArray& x) { return int(i) >= x.first && int(i) < x.first + x.length; }))
                 asked.emplace_back(full.inputs[i], false);
         for (const Program::InputArray& x : arrays) asked.emplace_back(x.name, true);
     }
     for (const auto& [name, isArray] : asked) {
-        const std::string slot = name == "in" ? (full.inputs.empty() ? std::string() : full.inputs[0]) : name;
+        const std::string slot = name == "in" ? (!full.hasFirstInput() ? std::string() : full.inputs[0]) : name;
         const std::string uname = slot + "@connected";
         if (std::any_of(full.uniforms.begin(), full.uniforms.end(), [&](const UniformDecl& u) { return u.name == uname; })) continue;
         const auto array = std::find_if(arrays.begin(), arrays.end(), [&](const Program::InputArray& x) { return x.name == name; });
@@ -319,6 +321,27 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
             if (fr->kind == ExprKind::IntLit) p->frameRadius[i].constant = static_cast<int>(fr->intValue);
             else p->frameRadius[i].param = fr->name;
         }
+    if (full.feedback >= 0) {
+        // Its own output at earlier frames only: frame N reads N - k, N - k reads N - 2k, ... back
+        // to the start. Anything else would be a cycle (or a frame it can't tell).
+        p->feedback = full.feedback;
+        for (const InputDecl& d : ast.inputs)
+            if (d.feedback) {
+                if (d.startName.empty()) p->feedbackStart.constant = static_cast<int>(std::clamp<std::int64_t>(d.start, INT32_MIN / 2, INT32_MAX / 2));
+                else p->feedbackStart.param = std::string(d.startName);
+            }
+        const std::string& name = full.inputs[static_cast<std::size_t>(full.feedback)];
+        for (const ir::Inst& I : p->function.insts) {
+            if (I.op != ir::Op::Sample || p->function.samples[static_cast<std::size_t>(I.imm)].input != full.feedback) continue;
+            const std::optional<int> df = I.operands.size() > 2 ? exactFrameOffset(p->function, I.operands[2]) : std::optional<int>(0);
+            if (!df)
+                r.diagnostics.error(I.loc, "reads of " + name + " need a fixed earlier frame: " + name + "(x, y, frame - 1)");
+            else if (*df >= 0)
+                r.diagnostics.error(I.loc, name + " is this node's own output, so it can only be read at earlier frames: " + name +
+                                               "(x, y, frame - 1)" + (*df == 0 ? std::string() : " (this reads frame + " + std::to_string(*df) + ")"));
+        }
+        if (r.diagnostics.hasErrors()) return r;
+    }
     p->interp = prepareInterpreter(p->function, full);
     p->key = kernelKey(source, host);
     for (const ir::Inst& I : p->function.insts)

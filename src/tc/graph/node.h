@@ -133,6 +133,17 @@ public:
     // offsets, frame blends, reprojection) must list them all here.
     virtual std::optional<FramesNeeded> getFramesNeeded(const RenderContext&) const { return std::nullopt; }
 
+    // Feedback (2026-12-10): true for a node that reads its own output at earlier frames (an
+    // Expression's `feedback prev start 1001;`). Its reads then have one more entry after its
+    // inputs, index inputCount(): the node itself. getFramesNeeded, getRegionsOfInterest and
+    // getChannelsNeeded give that entry too (inputCount() + 1 of each), and its frames must be
+    // earlier than ctx.frame (none before the node's start): frame N's pixels depend on every
+    // frame back to the start. The evaluator renders such chains forward from the latest cached
+    // frame and keeps their tiles pinned in the cache (TileCache::Pin).
+    virtual bool readsItself() const { return false; }
+    // How many frames back it reads itself at most (the cache keeps that many in a row at checkpoints).
+    virtual int readsItselfDepth() const { return 1; }
+
     // True for nodes whose tiles can't be rendered independently, e.g. scatter (Splat): any output
     // pixel may depend on any input pixel. The evaluator then renders the whole RoD in one call
     // (renderTile / renderTileViews with out and region covering the RoD, and

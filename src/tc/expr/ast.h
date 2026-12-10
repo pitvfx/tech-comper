@@ -248,6 +248,13 @@ struct InputDecl {
     SourceLoc framesLoc;
     // UI hints (2026-12-08), as a param's: `input plate "Plate" tooltip "The background";`.
     std::string label, tooltip;
+    // `feedback prev start 1001;` (2026-12-10): the node's own output, read at earlier frames
+    // only (prev(x, y, frame - 1)); frames before the start read 0. Always the last input slot.
+    bool feedback = false;
+    bool hasStart = false;
+    std::int64_t start = 0;       // the constant, when startName is empty
+    std::string_view startName;   // an int param
+    SourceLoc startLoc;
 };
 
 // The parsed program: its inputs and params, then a Block of top-level statements (the body).

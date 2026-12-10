@@ -39,6 +39,7 @@ add_executable(tc_tests
   test_fused_kernels.cpp
   test_expr_filters.cpp
   test_scatter.cpp
+  test_feedback.cpp
   test_sampled.cpp
   test_expr_ranges.cpp
   test_expr_camera.cpp

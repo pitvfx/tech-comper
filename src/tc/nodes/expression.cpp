@@ -193,7 +193,7 @@ int Expression::inputIndex(std::string_view label) {
 std::vector<std::string> Expression::missingInputs() const {
     std::vector<std::string> out;
     if (!program_) return out;
-    for (int i = 0; i < programInputs() && i < inputCount(); ++i)
+    for (int i = 0; i < graphInputs() && i < inputCount(); ++i)
         if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) out.push_back(inputLabel(i));
     for (const expr::Program::InputArray& a : program_->inputArrays)
         if (!a.optional && a.length == 0) out.push_back(a.name + "[]");
@@ -202,7 +202,7 @@ std::vector<std::string> Expression::missingInputs() const {
 
 bool Expression::hasMissingInputs() const {
     if (!program_) return false;
-    for (int i = 0; i < programInputs() && i < inputCount(); ++i)
+    for (int i = 0; i < graphInputs() && i < inputCount(); ++i)
         if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) return true;
     return std::any_of(program_->inputArrays.begin(), program_->inputArrays.end(),
                        [](const expr::Program::InputArray& a) { return !a.optional && a.length == 0; });
@@ -252,6 +252,7 @@ void Expression::rebuildInputs() {
     // Connections follow the input's name: reordering keeps them, renaming drops them.
     std::vector<Slot> next;
     std::vector<std::string> names = program_->host.inputs;
+    if (program_->feedback >= 0) names.erase(names.begin() + program_->feedback);  // the node itself: no slot
     // Each array's free slot, after the program's inputs: connecting it adds the next element.
     for (const expr::Program::InputArray& a : program_->inputArrays) names.push_back(a.name + "[" + std::to_string(a.length) + "]");
     for (const std::string& name : names) {
@@ -645,19 +646,14 @@ core::Box2i Expression::getRegionOfDefinition(const graph::RenderContext& ctx) c
 
 std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderContext& ctx,
                                                           const core::Box2i& outRoi) const {
-    std::vector<core::Box2i> rois(static_cast<std::size_t>(inputCount()));
+    std::vector<core::Box2i> rois(static_cast<std::size_t>(readCount()));
     if (!program_) return rois;
     // Pass-through channels are copied from A at each output pixel.
     const bool passThrough = !passThroughChannels(ctx).empty();
-    for (int i = 0; i < programInputs() && i < inputCount(); ++i) {
+    // Kernel input i, reading an image with RoD `rod`.
+    auto roiOf = [&](int i, const core::Box2i& rod, bool copy) -> core::Box2i {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
-        const bool copy = i == 0 && passThrough;
-        if (!input(i) || (!a.read && !copy)) continue;
-        const core::Box2i rod = input(i)->getRegionOfDefinition(ctx);
-        if (!a.read) {
-            rois[static_cast<std::size_t>(i)] = outRoi.intersect(rod);
-            continue;
-        }
+        if (!a.read) return outRoi.intersect(rod);
         // The offsets of every read: constants, or ranges proven for loops (evaluated with the knobs).
         std::optional<core::Box2i> off;
         if (a.roiBounded) off = core::Box2i{a.dxMin, a.dyMin, a.dxMax + 1, a.dyMax + 1};
@@ -665,27 +661,52 @@ std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderCon
             const core::Box2i me = getRegionOfDefinition(ctx);
             off = expr::readOffsets(*program_, i, uniformsAt(ctx), kernelFrame(ctx), me.width(), me.height());
         }
-        if (!off || rod.empty()) {
-            rois[static_cast<std::size_t>(i)] = rod;
-            continue;
-        }
+        if (!off || rod.empty()) return rod;
         // Reads at x + dx, y + dy, each clamped into the RoD (the edge rule). Clamping is
         // monotonic, so clamping the box's corners bounds every clamped read.
         const core::Box2i r{outRoi.x1 + off->x1, outRoi.y1 + off->y1, outRoi.x2 + off->x2 - 1, outRoi.y2 + off->y2 - 1};
         core::Box2i roi{std::clamp(r.x1, rod.x1, rod.x2 - 1), std::clamp(r.y1, rod.y1, rod.y2 - 1),
                         std::clamp(r.x2 - 1, rod.x1, rod.x2 - 1) + 1, std::clamp(r.y2 - 1, rod.y1, rod.y2 - 1) + 1};
         if (copy) roi = roi.unite(outRoi.intersect(rod));
-        rois[static_cast<std::size_t>(i)] = roi;
+        return roi;
+    };
+    for (int i = 0; i < graphInputs() && i < inputCount(); ++i) {
+        const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
+        const bool copy = i == 0 && passThrough;
+        if (!input(i) || (!a.read && !copy)) continue;
+        rois[static_cast<std::size_t>(i)] = roiOf(i, input(i)->getRegionOfDefinition(ctx), copy);
     }
+    if (readsItself() && program_->access[static_cast<std::size_t>(program_->feedback)].read)
+        rois.back() = roiOf(program_->feedback, getRegionOfDefinition(ctx), false);
     return rois;
 }
 
+int Expression::readsItselfDepth() const {
+    int depth = 1;
+    if (readsItself())
+        for (int o : program_->access[static_cast<std::size_t>(program_->feedback)].frameOffsets) depth = std::max(depth, -o);
+    return depth;
+}
+
+int Expression::feedbackStart(const graph::RenderContext& ctx) const {
+    const expr::Program::FrameRadius& s = program_->feedbackStart;
+    if (s.param.empty()) return s.constant;
+    const graph::Knob* k = knob(s.param);
+    const double v = k ? k->value(ctx.frame, 0) : 0.0;
+    return v != v ? 0 : static_cast<int>(std::clamp(std::round(v), double(INT32_MIN / 2), double(INT32_MAX / 2)));  // as an int knob reads
+}
+
 std::vector<std::vector<int>> Expression::framesFor(const graph::RenderContext& ctx) const {
-    std::vector<std::vector<int>> frames(static_cast<std::size_t>(inputCount()));
+    std::vector<std::vector<int>> frames(static_cast<std::size_t>(readCount()));
     if (!program_) return frames;
     const int f0 = kernelFrame(ctx);
+    if (readsItself()) {  // itself at frame - k (k >= 1, checked by compile), from the start on
+        const int start = feedbackStart(ctx);
+        for (int o : program_->access[static_cast<std::size_t>(program_->feedback)].frameOffsets)
+            if (o < 0 && f0 + o >= start) frames.back().push_back(f0 + o);
+    }
     const bool passThrough = !passThroughChannels(ctx).empty();
-    for (int i = 0; i < programInputs() && i < inputCount(); ++i) {
+    for (int i = 0; i < graphInputs() && i < inputCount(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
         const bool copy = i == 0 && passThrough;
         if (!a.read && !copy) continue;
@@ -810,6 +831,12 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
         inputs[i].views = views.subspan(next, frames[i].size());
         inputs[i].frames = frames[i];
         next += frames[i].size();
+    }
+    if (node.readsItself()) {  // reads: graph inputs, then itself; the kernel's feedback input is its last
+        const std::size_t fb = static_cast<std::size_t>(node.program_->feedback);
+        expr::InputFrames self = inputs.back();
+        inputs.resize(std::max(inputs.size() - 1, fb + 1));
+        inputs[fb] = self;
     }
     const core::Box2i rod = node.getRegionOfDefinition(ctx);
     exec.frame = kernelFrame(ctx);
@@ -970,7 +997,8 @@ image::ChannelSet Expression::channelsOf(const graph::RenderContext& ctx) const 
 }
 
 bool Expression::readsAtSamples(const graph::RenderContext&, int input) const {
-    if (!program_ || isScatter() || input < 0 || input >= programInputs()) return false;
+    // Not the node itself (a feedback read): its earlier frames render full, as the state is.
+    if (!program_ || isScatter() || input < 0 || input >= graphInputs() || input >= inputCount()) return false;
     const expr::InputAccess& a = program_->access[static_cast<std::size_t>(input)];
     return !a.read || (a.roiBounded && a.dxMin == 0 && a.dxMax == 0 && a.dyMin == 0 && a.dyMax == 0);
 }
@@ -1007,14 +1035,16 @@ std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::Render
                 for (const std::string& c : s.channels) out[static_cast<std::size_t>(s.input)].insert(c);
         return out;
     }
-    std::vector<image::ChannelSet> out(static_cast<std::size_t>(inputCount()));
+    std::vector<image::ChannelSet> out(static_cast<std::size_t>(readCount()));
     if (!program_) return out;  // a compile error renders black: nothing to read
     const auto& written = program_->function.outputs;
     const bool kernel = std::any_of(written.begin(), written.end(), [&](const std::string& c) { return channels.contains(c); });
     if (kernel)
-        for (const expr::ir::SampleRef& s : program_->function.samples)
-            if (s.input >= 0 && s.input < inputCount())
-                for (const std::string& c : s.channels) out[static_cast<std::size_t>(s.input)].insert(c);
+        for (const expr::ir::SampleRef& s : program_->function.samples) {
+            const int r = readOf(s.input);
+            if (s.input >= 0 && r < readCount() && (r == inputCount() || s.input < graphInputs()))
+                for (const std::string& c : s.channels) out[static_cast<std::size_t>(r)].insert(c);
+        }
     if (inputCount() > 0)
         for (const std::string& c : channels)
             if (std::find(written.begin(), written.end(), c) == written.end()) out[0].insert(c);  // passed through
@@ -1447,7 +1477,7 @@ struct Expression::FusedCall {
 std::shared_ptr<const void> Expression::prepareFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads,
                                                      const image::ChannelSet& channels, int) const {
     const FusedKernels mode = fusedMode;
-    if (mode == FusedKernels::Off || !program_ || isScatter() || program_->function.outputs.empty() ||
+    if (mode == FusedKernels::Off || !program_ || isScatter() || program_->feedback >= 0 || program_->function.outputs.empty() ||
         !channels.contains(program_->function.outputs.front()))
         return nullptr;
     auto f = std::make_shared<FusedCall>();

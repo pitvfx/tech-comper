@@ -17,7 +17,7 @@ namespace {
 
 class Lowering {
 public:
-    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast), kind_(host.kind), numInputs_(host.numInputs()) {
+    Lowering(const Ast& ast, const HostInterface& host) : ast_(ast), kind_(host.kind), numInputs_(host.hasFirstInput() ? host.numInputs() : 0) {
         f_.inputNames = host.inputs;
         for (const UniformDecl& u : host.uniforms) f_.uniformNames.push_back(u.name);
     }

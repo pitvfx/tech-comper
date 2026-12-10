@@ -104,8 +104,16 @@ public:
 
     // Every tile of `want` of `node` over roi is in the cache.
     bool cached(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, const image::ChannelSet& want);
+
+    // Drops the pinned tiles of a feedback node (Node::readsItself): call it when the node goes.
+    void releaseFeedback(const graph::Node* node);
+
 private:
     struct InFlight;
+
+    core::Hash hashOne(const graph::Node& node, const graph::RenderContext& ctx) const;
+    // A feedback node's earlier frames this render reads, rendered forward from the newest cached.
+    void warmFeedback(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box, const image::ChannelSet& channels);
 
     // Follows isIdentity() upstream to the node that actually renders (may return null).
     static const graph::Node* resolveIdentity(const graph::Node* node, const graph::RenderContext& ctx);

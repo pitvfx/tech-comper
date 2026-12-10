@@ -33,13 +33,17 @@ struct WithMemo {
     }
 };
 
-// Resolved getFramesNeeded(): frames(i) is the list for input i. Without an override (the common
+// The reads of a node: its inputs, then (Node::readsItself) itself at earlier frames.
+int readCount(const graph::Node& node) { return node.inputCount() + (node.readsItself() ? 1 : 0); }
+const graph::Node* readNode(const graph::Node& node, int i) { return i < node.inputCount() ? node.input(i) : &node; }
+
+// Resolved getFramesNeeded(): frames(i) is the list for read i. Without an override (the common
 // case) every input reads ctx.frame and nothing is allocated.
 class InputFrames {
 public:
     InputFrames(const graph::Node& node, const graph::RenderContext& ctx)
         : custom_(node.getFramesNeeded(ctx)), self_(ctx.frame) {
-        assert(!custom_ || custom_->size() == static_cast<std::size_t>(node.inputCount()));
+        assert(!custom_ || custom_->size() == static_cast<std::size_t>(readCount(node)));
     }
     bool custom() const { return custom_.has_value(); }
     std::span<const double> operator()(int i) const {
@@ -77,6 +81,12 @@ image::ChannelSet channelsFor(const graph::Node& node, const graph::RenderContex
     for (const std::string& c : all)
         if (want->contains(c)) out.insert(c);
     return out;
+}
+
+// Feedback nodes' tiles are pinned (TileCache::Pin): the state later frames render from.
+std::optional<TileCache::Pin> pinOf(const graph::Node& node, const graph::RenderContext& ctx) {
+    if (!node.readsItself()) return std::nullopt;
+    return TileCache::Pin{reinterpret_cast<std::uintptr_t>(&node), ctx.frame, node.readsItselfDepth()};
 }
 
 // The cache's owner of a node's tiles at a frame: a new key for it (a knob edit) supersedes the
@@ -235,6 +245,34 @@ core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderConte
     }
     core::Hash memo;
     if (ctx.hashes->find(&node, ctx.frame, memo)) return memo;
+    if (node.readsItself()) {
+        // Frame N's key includes frame N - 1's, and so on back to the start: hashed from the
+        // bottom up (a recursion as deep as the frames since the start would overflow the stack).
+        std::vector<double> todo{ctx.frame};
+        while (!todo.empty()) {
+            const double g = todo.back();
+            if (ctx.hashes->find(&node, g, memo)) {
+                todo.pop_back();
+                continue;
+            }
+            const InputFrames frames(node, atFrame(ctx, g));
+            bool ready = true;
+            for (double f : frames(node.inputCount()))
+                if (f < g && !ctx.hashes->find(&node, f, memo)) {
+                    todo.push_back(f);
+                    ready = false;
+                }
+            if (!ready) continue;
+            todo.pop_back();
+            hashOne(node, atFrame(ctx, g));
+        }
+        ctx.hashes->find(&node, ctx.frame, memo);
+        return memo;
+    }
+    return hashOne(node, ctx);
+}
+
+core::Hash Evaluator::hashOne(const graph::Node& node, const graph::RenderContext& ctx) const {
     core::Hasher h;
     h.add(node.typeName());
     h.add(ctx.frame);
@@ -248,6 +286,11 @@ core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderConte
         // Upstream at every frame read: a change at frame-1 must change this key. The upstream
         // hash already includes its frame, so the frame value itself isn't hashed again.
         for (double f : fs) h.add(in ? nodeHash(*in, atFrame(ctx, f)) : core::Hash{0});
+    }
+    if (node.readsItself()) {  // itself at earlier frames (memoised by nodeHash before this runs)
+        const std::span<const double> fs = frames(node.inputCount());
+        h.add(fs.size());
+        for (double f : fs) h.add(f < ctx.frame ? nodeHash(node, atFrame(ctx, f)) : core::Hash{0});
     }
     ctx.hashes->insert(&node, ctx.frame, h.value());
     return h.value();
@@ -344,7 +387,8 @@ void Evaluator::getPlanes(const graph::Node& node, const graph::RenderContext& c
         entries.reserve(coords.size() * n);
         for (std::size_t k = 0; k < coords.size(); ++k)
             for (std::size_t c = 0; c < n; ++c) entries.emplace_back(planeKey(nodeKey, coords[k], render[c], step), cut[k][c]);
-        cache_.insertAll(entries, ownerKey(node, ctx), nodeKey, ctx.background);  // one lock
+        const auto pin = step == 1 ? pinOf(node, ctx) : std::nullopt;
+        cache_.insertAll(entries, ownerKey(node, ctx), nodeKey, ctx.background, pin ? &*pin : nullptr);  // one lock
         for (std::size_t k = 0; k < coords.size(); ++k) flight->tiles.emplace_back(coords[k], std::move(cut[k]));
     });
 
@@ -388,7 +432,7 @@ std::vector<TileView> Evaluator::inputViews(const graph::Node& node, const graph
     const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
     const InputFrames frames(node, ctx);
     std::vector<std::pair<int, double>> reads;  // (input, frame)
-    for (int i = 0; i < node.inputCount(); ++i)
+    for (int i = 0; i < readCount(node); ++i)
         for (double f : frames(i)) reads.emplace_back(i, f);
     std::vector<TileView> views(reads.size());
     static const image::ChannelSet kNone;
@@ -396,7 +440,7 @@ std::vector<TileView> Evaluator::inputViews(const graph::Node& node, const graph
         const auto [input, frame] = reads[static_cast<std::size_t>(k)];
         const std::size_t in = static_cast<std::size_t>(input);
         const core::Box2i roi = in < rois.size() ? rois[in] : core::Box2i{};
-        views[static_cast<std::size_t>(k)] = viewIn(node.input(input), atFrame(ctx, frame), roi, in < needed.size() ? &needed[in] : &kNone);
+        views[static_cast<std::size_t>(k)] = viewIn(readNode(node, input), atFrame(ctx, frame), roi, in < needed.size() ? &needed[in] : &kNone);
     });
     return views;
 }
@@ -407,7 +451,7 @@ std::vector<Evaluator::Source> Evaluator::inputSources(const graph::Node& node, 
     const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
     const InputFrames frames(node, ctx);
     std::vector<std::pair<int, double>> reads;  // (input, frame)
-    for (int i = 0; i < node.inputCount(); ++i)
+    for (int i = 0; i < readCount(node); ++i)
         for (double f : frames(i)) reads.emplace_back(i, f);
     std::vector<Source> sources(reads.size());
     static const image::ChannelSet kNone;
@@ -421,7 +465,7 @@ std::vector<Evaluator::Source> Evaluator::inputSources(const graph::Node& node, 
         const graph::RenderContext fctx = atFrame(ctx, frame);
         const image::ChannelSet& want = in < needed.size() ? needed[in] : kNone;
         Source& s = sources[static_cast<std::size_t>(k)];
-        const graph::Node* src = resolveIdentity(node.input(input), fctx);
+        const graph::Node* src = resolveIdentity(readNode(node, input), fctx);
         const auto* srcView = src && src->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(src) : nullptr;
         // Interleaved: a node this one reads only at its own pixels, rendering by strips, whose
         // tile box is this one's (so its strips are this one's) and that isn't cached there.
@@ -449,7 +493,7 @@ std::vector<Evaluator::Source> Evaluator::inputSources(const graph::Node& node, 
             }
         }
         const core::Box2i roi = in < rois.size() ? rois[in] : core::Box2i{};
-        s.view = viewIn(node.input(input), fctx, roi, &want);
+        s.view = viewIn(readNode(node, input), fctx, roi, &want);
     });
     return sources;
 }
@@ -567,7 +611,8 @@ void Evaluator::cacheSources(std::vector<Source>& sources) {
         for (int c = 0; c < static_cast<int>(channels.size()); ++c)
             entries.emplace_back(planeKey(s.key, s.tile, channels[static_cast<std::size_t>(c)]),
                                  std::make_shared<image::ImageBuffer>(s.buffer->takeChannel(c)));
-        cache_.insertAll(entries, ownerKey(*s.node, s.ctx), s.key, s.ctx.background);
+        const auto pin = pinOf(*s.node, s.ctx);
+        cache_.insertAll(entries, ownerKey(*s.node, s.ctx), s.key, s.ctx.background, pin ? &*pin : nullptr);
         s.buffer.reset();
     }
 }
@@ -760,7 +805,7 @@ std::vector<Evaluator::Source> Evaluator::sampledSources(const graph::ViewNode& 
     const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
     const InputFrames frames(node, ctx);
     std::vector<std::pair<int, double>> reads;  // (input, frame)
-    for (int i = 0; i < node.inputCount(); ++i)
+    for (int i = 0; i < readCount(node); ++i)
         for (double f : frames(i)) reads.emplace_back(i, f);
     std::vector<Source> sources(reads.size());
     static const image::ChannelSet kNone;
@@ -771,7 +816,7 @@ std::vector<Evaluator::Source> Evaluator::sampledSources(const graph::ViewNode& 
         const graph::RenderContext fctx = atFrame(ctx, frame);
         const image::ChannelSet& want = in < needed.size() ? needed[in] : kNone;
         Source& s = sources[static_cast<std::size_t>(k)];
-        const graph::Node* src = resolveIdentity(node.input(input), fctx);
+        const graph::Node* src = resolveIdentity(readNode(node, input), fctx);
         const auto* srcView = src && src->inputAccess() == graph::InputAccess::Views ? static_cast<const graph::ViewNode*>(src) : nullptr;
         // Read only at the samples, the samples all inside the input (the kernel's clamp to its
         // edge never moves a read off them), and not already cached at full resolution (then the
@@ -795,7 +840,7 @@ std::vector<Evaluator::Source> Evaluator::sampledSources(const graph::ViewNode& 
             return;
         }
         const core::Box2i roi = in < rois.size() ? rois[in] : core::Box2i{};
-        s.view = viewIn(node.input(input), fctx, roi, &want);
+        s.view = viewIn(readNode(node, input), fctx, roi, &want);
     });
     return sources;
 }
@@ -835,6 +880,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::renderSampled(const graph::ViewNo
                                                              int step, const image::ChannelSet& channels) {
     // The full-resolution box the samples span.
     const core::Box2i full{box.x1 * step, box.y1 * step, (box.x2 - 1) * step + 1, (box.y2 - 1) * step + 1};
+    if (node.readsItself()) warmFeedback(node, ctx, full, channels);
     const std::vector<Source> sources = sampledSources(node, ctx, full, step, channels, 0);
     const bool fused = std::any_of(sources.begin(), sources.end(), [](const Source& s) { return s.node != nullptr; });
     std::vector<TileView> shared;
@@ -858,8 +904,52 @@ std::shared_ptr<image::ImageBuffer> Evaluator::renderSampled(const graph::ViewNo
     return out;
 }
 
+void Evaluator::warmFeedback(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
+                             const image::ChannelSet& channels) {
+    // What this render reads of its earlier frames, frame by frame down to the newest one cached
+    // (or the start); then rendered forward from there, each frame reading the one before from the
+    // cache. Rendered from the top instead, frame N would render N - 1 inside its render, and so
+    // on: a recursion as deep as the frames since the start.
+    struct Need {
+        double frame;
+        core::Box2i roi;
+        image::ChannelSet channels;
+    };
+    std::vector<Need> chain;
+    const int self = node.inputCount();
+    graph::RenderContext c = ctx;
+    core::Box2i roi = box;
+    image::ChannelSet ch = channels;
+    for (;;) {
+        ctx.throwIfCancelled();
+        const InputFrames frames(node, c);
+        const std::span<const double> fs = frames(self);
+        if (fs.empty()) break;
+        const double g = *std::max_element(fs.begin(), fs.end());
+        if (!(g < c.frame)) break;
+        const graph::RenderContext gctx = atFrame(ctx, g);
+        const std::vector<core::Box2i> rois = node.getRegionsOfInterest(c, roi);
+        const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(c, ch);
+        if (rois.size() <= static_cast<std::size_t>(self) || needed.size() <= static_cast<std::size_t>(self)) break;
+        const core::Box2i r = rois[static_cast<std::size_t>(self)].intersect(node.getRegionOfDefinition(gctx));
+        const image::ChannelSet n = channelsFor(node, gctx, &needed[static_cast<std::size_t>(self)]);
+        if (r.empty() || n.empty() || cached(&node, gctx, r, n)) break;
+        chain.push_back({g, r, n});
+        c = gctx;
+        roi = r;
+        ch = n;
+    }
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        ctx.throwIfCancelled();
+        (void)viewIn(&node, atFrame(ctx, it->frame), it->roi, &it->channels);
+    }
+}
+
+void Evaluator::releaseFeedback(const graph::Node* node) { cache_.unpin(reinterpret_cast<std::uintptr_t>(node)); }
+
 std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, const graph::RenderContext& ctx,
                                                       const core::Box2i& box, const image::ChannelSet& channels) {
+    if (node.readsItself()) warmFeedback(node, ctx, box, channels);
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
     const InputFrames frames(node, ctx);
     auto roiOf = [&](int i) { return static_cast<std::size_t>(i) < rois.size() ? rois[static_cast<std::size_t>(i)] : core::Box2i{}; };
@@ -872,7 +962,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
         double frame;
     };
     std::vector<Read> reads;
-    for (int i = 0; i < node.inputCount(); ++i)
+    for (int i = 0; i < readCount(node); ++i)
         for (double f : frames(i)) reads.push_back({i, f});
     const int n = static_cast<int>(reads.size());
     auto readAt = [&](int k) { return reads[static_cast<std::size_t>(k)]; };
@@ -933,7 +1023,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
         std::vector<image::ImageBuffer> inputs(reads.size());
         detail::parallelFor(n, [&](int k) {
             const std::size_t in = static_cast<std::size_t>(readAt(k).input);
-            inputs[static_cast<std::size_t>(k)] = readRegionIn(node.input(readAt(k).input), atFrame(ctx, readAt(k).frame),
+            inputs[static_cast<std::size_t>(k)] = readRegionIn(readNode(node, readAt(k).input), atFrame(ctx, readAt(k).frame),
                                                                roiOf(readAt(k).input), in < needed.size() ? &needed[in] : &kNone);
         });
         out = outputBuffer(node, ctx, box, channels);

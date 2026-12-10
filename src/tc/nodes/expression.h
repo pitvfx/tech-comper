@@ -210,7 +210,10 @@ public:
                             image::ImageBuffer& out, const core::Box2i& region, int step) const override;
     // A compiled gather whose kernel is cheap per pixel (no loops, no noise, colour or path calls,
     // a few dozen operations).
-    bool fusable(const graph::RenderContext&) const override { return program_ && !isScatter() && cheap_; }
+    bool fusable(const graph::RenderContext&) const override { return program_ && !isScatter() && cheap_ && program_->feedback < 0; }
+    // `feedback prev start 1001;`: its reads end with the node itself (read index inputCount()).
+    bool readsItself() const override { return program_ && !isScatter() && program_->feedback >= 0; }
+    int readsItselfDepth() const override;
     // The source, every uniform declaration and value, every knob's value at the frame, the frame
     // window, the format, the clamps and the scatter settings.
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;
@@ -288,6 +291,12 @@ private:
     const graph::Node* firstInput() const { return inputCount() > 0 ? input(0) : nullptr; }
     // The compiled program's inputs (the node's slots, less an input array's free slot).
     int programInputs() const { return program_ ? program_->host.numInputs() : 0; }
+    // The kernel's inputs that are graph inputs: all but the feedback (the last kernel input).
+    int graphInputs() const { return programInputs() - (program_ && program_->feedback >= 0 ? 1 : 0); }
+    // The read index (graph inputs, then the node itself) of kernel input k.
+    int readOf(int k) const { return program_ && k == program_->feedback ? inputCount() : k; }
+    int readCount() const { return inputCount() + (readsItself() ? 1 : 0); }
+    int feedbackStart(const graph::RenderContext& ctx) const;
     bool hasMissingInputs() const;
     // An input array element's label -> its array's name and index ("plates[3]" -> ("plates", 3)).
     std::optional<std::pair<std::string, int>> arrayElement(std::string_view label) const;

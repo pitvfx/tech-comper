@@ -349,7 +349,7 @@ private:
         return -1;
     }
     int findInput(std::string_view name) const {
-        if (name == "in") return host_.numInputs() > 0 ? 0 : -1;  // `in` is the first input
+        if (name == "in") return host_.hasFirstInput() ? 0 : -1;  // `in` is the first input
         for (int i = 0; i < host_.numInputs(); ++i)
             if (host_.inputs[static_cast<std::size_t>(i)] == name) return i;
         return -1;
@@ -600,6 +600,21 @@ private:
                 for (int i = 0; i < n && static_cast<std::size_t>(slot + i) < ast_.inputRadius.size(); ++i)
                     ast_.inputRadius[static_cast<std::size_t>(slot + i)] = r;
             }
+            if (d.feedback) {
+                if (host_.kind == KernelKind::Splat)
+                    d_.error(d.loc, "a scatter (a script that calls write) can't read its own output; feedback works in gathers");
+                if (!d.startName.empty()) {
+                    const int u = findUniform(d.startName);
+                    const UniformDecl* decl = u >= 0 ? &host_.uniforms[static_cast<std::size_t>(u)] : nullptr;
+                    if (!decl || !decl->param || !(decl->type == Type::intType()) || decl->arrayLength > 0) {
+                        std::vector<std::string> ints;
+                        for (const UniformDecl& h : host_.uniforms)
+                            if (h.param && h.type == Type::intType() && h.arrayLength == 0) ints.push_back(h.name);
+                        d_.error(d.startLoc, "a start frame is a whole number or an int param, and " + quoted(d.startName) + " is " +
+                                                 (decl ? "not an int param" : "not a param") + didYouMean(d.startName, ints));
+                    }
+                }
+            }
             if (d.hasFrames) {
                 const Expr* r = radiusOf(d.frames, d.framesName, d.framesLoc, true);
                 for (int i = 0; i < n && static_cast<std::size_t>(slot + i) < ast_.inputFrameRadius.size(); ++i)
@@ -759,6 +774,9 @@ private:
             read->ref = NameRef::Uniform;
             read->refIndex = u;
             read->type = Type::intType();
+        } else if (a->kind == ExprKind::Name && findLocal(a->name) < 0 && findInput(a->name) >= 0 && findInput(a->name) == host_.feedback) {
+            fail(e, a->loc, quoted(a->name) + " is this node's own output, always there (0 before its start); 'connected' asks about inputs");
+            return;
         } else if (a->kind == ExprKind::Name && findLocal(a->name) < 0 && findInput(a->name) >= 0) {
             const std::string slot = host_.inputs[static_cast<std::size_t>(findInput(a->name))];
             read = uniformRead(findUniform(slot + "@connected"), a->loc);
@@ -1449,7 +1467,7 @@ private:
 
     // `in` is input A at this pixel: rewritten in place to the call A(x, y). False if e isn't `in`.
     bool desugarIn(Expr* e) {
-        if (e->kind != ExprKind::Name || e->name != "in" || host_.numInputs() == 0) return false;
+        if (e->kind != ExprKind::Name || e->name != "in" || !host_.hasFirstInput()) return false;
         Expr* px = ast_.newExpr(ExprKind::Name, e->loc);
         px->name = "x";
         Expr* py = ast_.newExpr(ExprKind::Name, e->loc);

@@ -186,6 +186,8 @@ MainWindow::MainWindow(QWidget* parent)
     // (its panel, if any, closed first: that refresh still listed it).
     // The refreshes of this removal (its graphChanged) still see the node, so it is skipped until
     // the removal is over.
+    // A feedback node's pinned state goes with it (renders are stopped by then: the edit guard).
+    connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, this, [this](graph::Node* n) { evaluator_->releaseFeedback(n); });
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, this, [this](graph::Node* n) {
         curveRemoving_ = n;
         const auto it = std::find(curveNodes_.begin(), curveNodes_.end(), dynamic_cast<nodes::Expression*>(n));

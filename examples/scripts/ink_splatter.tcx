@@ -1,0 +1,31 @@
+// Ink splatter: a white dot that spreads frame by frame, faster where a noise field says so.
+// Each frame reads the previous one (feedback): no render-and-read-back loop.
+//   tc-render --script ink_splatter.tcx --format 1920,1080 --frames 1-80 --out /tmp/ink.####.exr
+
+param int first = 1 "First frame";
+param vec2 center = vec2(960.0, 540.0) "Centre";
+param float radius = 14.0 [1, 100] "Start radius";
+param float speed = 1.0 [0, 3] "Speed" tooltip "How far the fastest parts run per frame (at most 3 pixels)";
+param float detail = 0.008 [0.001, 0.05] "Noise scale";
+param float sharpness = 4.0 [1, 8] "Sharpness" tooltip "Higher: fewer, longer runs";
+param float drying = 0.985 [0.9, 1] "Drying" tooltip "The speed's factor per frame";
+param int seed = 0 "Seed";
+param vec3 tint = vec3(1.0) "Colour" color;
+feedback ink start first;
+
+vec2 p = vec2(float(x), float(y)) + 0.5;
+float a = 0.0;
+if (frame <= first) {
+    a = clamp(radius - length(p - center) + 0.5, 0.0, 1.0);  // the dot, anti-aliased
+} else {
+    // How far ink may reach into this pixel this frame: the noise, sharpened, so some parts run.
+    float n = clamp(fbm(p * detail, 5, seed) * 0.5 + 0.5, 0.0, 1.0);
+    float reach = min(3.0 * speed * pow(n, sharpness) * pow(2.0, sharpness) * pow(drying, float(frame - first)), 3.0);
+    a = ink(x, y, frame - 1).a;
+    for (int j = -3; j <= 3; ++j)
+        for (int i = -3; i <= 3; ++i) {
+            float w = clamp(reach - length(vec2(float(i), float(j))) + 1.0, 0.0, 1.0);
+            a = max(a, ink(x + i, y + j, frame - 1).a * w);
+        }
+}
+return vec4(tint * a, a);

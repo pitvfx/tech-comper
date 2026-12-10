@@ -185,6 +185,8 @@ std::optional<int> offsetFrom(const Function& f, ValueId v, BuiltinVar which) {
 
 }  // namespace
 
+std::optional<int> exactFrameOffset(const ir::Function& f, ir::ValueId v) { return offsetFrom(f, v, BuiltinVar::Frame); }
+
 std::vector<InputAccess> analyzeAccess(const Function& f, int numInputs) {
     std::vector<InputAccess> out(static_cast<std::size_t>(std::max(numInputs, 0)));
     std::vector<bool> haveOffsets(out.size(), false);

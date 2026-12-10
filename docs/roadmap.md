@@ -121,6 +121,10 @@ The sections below hold everything open, in no fixed order.
   2026-11-27. Done 2026-12-07: cameras project onto the format, not the RoD (overscan
   and tight data windows; built-ins `format_width`, `format_height`). Later for cameras: window
   translate/scale, vertical or fill film fit, lens distortion.
+- Done 2026-12-10: feedback (`feedback prev start 1001;`, reads at earlier frames only, state pinned in
+  memory up to half the cache, then thinned to checkpoints; example `examples/scripts/ink_splatter.tcx`).
+  Later: the key chain hashed per request (1.4 ms 1000 frames deep: memoise across calls), checkpoints
+  on disk, Python releasing a removed node's state, feedback in scatters.
 - Done 2026-11-27: `write()` of every channel (`out` is the pixel a write adds, starting as the
   source pixel; `out.motion.u = ...; write(px, py);`). Later: a weight per layer (today one
   write.weight normalises every channel).

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include "tc/expr/ir.h"
@@ -55,5 +56,8 @@ struct InputAccess {
 };
 
 std::vector<InputAccess> analyzeAccess(const ir::Function& f, int numInputs);
+
+// `v` is `frame` plus a constant int: that constant (nullopt otherwise).
+std::optional<int> exactFrameOffset(const ir::Function& f, ir::ValueId v);
 
 }  // namespace tc::expr
