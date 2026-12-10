@@ -834,6 +834,63 @@ void dwaEncode(const unsigned char* raw, int lines, std::size_t w, const Sorted&
     for (int i = 0; i < 11; ++i) put64(o.data() + 8 * i, sizes[i]);
 }
 
+// PXR24 before deflate (OpenEXR's format): per scanline and channel, the differences of
+// consecutive samples as byte planes, most significant first: 2 for half, 3 for float rounded to
+// 24 bits (sign, exponent, 15 bits of significand; NaN keeps a payload, a rounding that would
+// overflow the exponent truncates instead).
+std::uint32_t float24(std::uint32_t b) {
+    const std::uint32_t s = b & 0x80000000u, e = b & 0x7f800000u, m = b & 0x007fffffu;
+    std::uint32_t i;
+    if (e == 0x7f800000u) {
+        if (m) {
+            const std::uint32_t t = m >> 8;
+            i = (e >> 8) | t | std::uint32_t(t == 0);
+        } else {
+            i = e >> 8;
+        }
+    } else {
+        i = ((e | m) + (m & 0x80u)) >> 8;
+        if (i >= 0x7f8000u) i = (e | m) >> 8;
+    }
+    return (s >> 8) | i;
+}
+
+void pxr24Planes(const unsigned char* raw, int lines, std::size_t w, const Sorted& s, std::vector<unsigned char>& o) {
+    o.resize(std::size_t(lines) * s.lineBytes);  // an upper bound (3 bytes per float, 2 per half)
+    unsigned char* t = o.data();
+    for (int l = 0; l < lines; ++l) {
+        const unsigned char* line = raw + std::size_t(l) * s.lineBytes;
+        for (std::size_t j = 0; j < s.half.size(); ++j) {
+            const unsigned char* in = line + s.offset[j];
+            if (s.half[j]) {
+                std::uint32_t prev = 0;
+                for (std::size_t i = 0; i < w; ++i) {
+                    std::uint16_t v;
+                    std::memcpy(&v, in + 2 * i, 2);
+                    const std::uint32_t d = v - prev;
+                    prev = v;
+                    t[i] = static_cast<unsigned char>(d >> 8);
+                    t[w + i] = static_cast<unsigned char>(d);
+                }
+                t += 2 * w;
+            } else {
+                std::uint32_t prev = 0;
+                for (std::size_t i = 0; i < w; ++i) {
+                    std::uint32_t b;
+                    std::memcpy(&b, in + 4 * i, 4);
+                    const std::uint32_t v = float24(b), d = v - prev;
+                    prev = v;
+                    t[i] = static_cast<unsigned char>(d >> 16);
+                    t[w + i] = static_cast<unsigned char>(d >> 8);
+                    t[2 * w + i] = static_cast<unsigned char>(d);
+                }
+                t += 3 * w;
+            }
+        }
+    }
+    o.resize(std::size_t(t - o.data()));
+}
+
 }  // namespace
 
 int compressionId(const std::string& name) {
@@ -844,6 +901,7 @@ int compressionId(const std::string& name) {
     if (n == "zips") return 2;
     if (n == "zip") return 3;
     if (n == "piz") return 4;
+    if (n == "pxr24") return 5;
     if (n.rfind("dwaa", 0) == 0 || n.rfind("dwab", 0) == 0) {  // "dwaa", "dwaa:45" (OIIO's level suffix)
         if (n.size() > 4 && (n[4] != ':' || dwaLevel(name) < 0)) return -1;
         return n[3] == 'a' ? 8 : 9;
@@ -882,13 +940,13 @@ void floatToHalfExr(const float* in, unsigned short* out, std::size_t n) {
 
 std::string writeScanlines(const std::string& path, const WriteSpec& spec, const FillLine& fill) {
     if (spec.parts.empty()) return "nothing to write";
-    if (spec.compression < 0 || (spec.compression > 4 && spec.compression != 8 && spec.compression != 9))
+    if (spec.compression < 0 || (spec.compression > 5 && spec.compression != 8 && spec.compression != 9))
         return "unsupported compression";
     const bool dwa = spec.compression == 8 || spec.compression == 9;
     if (dwa && !(spec.dwaLevel >= 0 && std::isfinite(spec.dwaLevel))) return "a bad DWA compression level";
     const int width = spec.maxX - spec.minX + 1, height = spec.maxY - spec.minY + 1;
     if (width <= 0 || height <= 0) return "an empty data window";
-    const int chunkLines = spec.compression == 9 ? 256 : spec.compression == 4 || spec.compression == 8 ? 32 : spec.compression == 3 ? 16 : 1;
+    const int chunkLines = spec.compression == 9 ? 256 : spec.compression == 4 || spec.compression == 8 ? 32 : spec.compression == 3 || spec.compression == 5 ? 16 : 1;
     const int chunks = (height + chunkLines - 1) / chunkLines;
     const std::size_t w = static_cast<std::size_t>(width);
 
@@ -1076,6 +1134,13 @@ std::string writeScanlines(const std::string& path, const WriteSpec& spec, const
                         std::memcpy(out.data() + start + std::size_t(headBytes), packed.data(), packed.size());
                         n = packed.size();
                     }
+                } else if (spec.compression == 5) {
+                    pxr24Planes(raw.data(), lines, w, s, tmp);
+                    if (!z) z.reset(libdeflate_alloc_compressor(kZipLevel));
+                    if (!z) throw std::bad_alloc();
+                    out.resize(start + std::size_t(headBytes) + libdeflate_zlib_compress_bound(z.get(), tmp.size()));
+                    n = libdeflate_zlib_compress(z.get(), tmp.data(), tmp.size(), out.data() + start + std::size_t(headBytes),
+                                                 out.size() - start - std::size_t(headBytes));
                 } else if (spec.compression != 0) {
                     // OpenEXR's byte reorder (even bytes, then odd ones) and predictor.
                     tmp.resize(rawSize);

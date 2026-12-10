@@ -336,7 +336,7 @@ TEST_CASE("Write EXR", "[!benchmark][io]") {
     for (const bool fast : {true, false}) {
         tc::io::setFastExrWrite(fast);
         const std::string who = fast ? "ours: " : "OIIO: ";
-        for (const char* comp : {"zip", "zips", "piz", "none", "dwaa", "dwab"}) {
+        for (const char* comp : {"zip", "zips", "piz", "pxr24", "none", "dwaa", "dwab"}) {
             tc::io::WriteOptions opt;
             opt.format = hd;
             opt.compression = comp;
