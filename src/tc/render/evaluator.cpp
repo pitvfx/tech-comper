@@ -461,9 +461,30 @@ void Evaluator::renderInterleaved(const std::vector<Source>& sources, const core
             renderInterleaved(s.inputs, strip);
             continue;
         }
-        std::vector<TileView> inner;
-        renderStrip(s.inputs, strip, inner);
-        s.node->renderTileViews(s.ctx, inner, *s.buffer, strip);
+        renderInterleavedSource(s, strip);
+    }
+}
+
+void Evaluator::renderInterleavedSource(const Source& s, const core::Box2i& strip) {
+    if (s.prepared) {
+        renderInterleaved(s.inputs, strip);
+        s.node->renderFused(s.ctx, s.prepared.get(), *s.buffer, strip, 1);
+        return;
+    }
+    std::vector<TileView> inner;
+    renderStrip(s.inputs, strip, inner);
+    s.node->renderTileViews(s.ctx, inner, *s.buffer, strip);
+}
+
+void Evaluator::prepareInterleaved(std::vector<Source>& sources) {
+    for (Source& s : sources) {
+        if (!s.node) continue;
+        prepareInterleaved(s.inputs);
+        if (!s.buffer) continue;
+        auto reads = std::make_shared<graph::ViewNode::FusedReads>();
+        if (!fusedTree(s.inputs, *reads)) continue;
+        s.prepared = s.node->prepareFused(s.ctx, *reads, s.buffer->channels(), 1);
+        if (s.prepared) s.reads = std::move(reads);
     }
 }
 
@@ -475,13 +496,13 @@ void Evaluator::renderStrip(const std::vector<Source>& sources, const core::Box2
             views[k] = s.view;
             continue;
         }
-        std::vector<TileView> inner;
-        renderStrip(s.inputs, strip, inner);
         if (s.buffer) {  // interleaved: the strip of its tile
-            s.node->renderTileViews(s.ctx, inner, *s.buffer, strip);
+            renderInterleavedSource(s, strip);
             views[k] = s.view;
             continue;
         }
+        std::vector<TileView> inner;
+        renderStrip(s.inputs, strip, inner);
         // Fused: the strip's pixels of every channel in one small buffer, every channel's plane
         // pointing into it.
         auto buf = std::make_shared<image::ImageBuffer>(strip, s.channels, image::ImageBuffer::Uninitialized{});
@@ -536,6 +557,8 @@ bool Evaluator::recentlyEdited(core::Hash owner) {
 void Evaluator::cacheSources(std::vector<Source>& sources) {
     for (Source& s : sources) {
         if (!s.node) continue;
+        s.prepared.reset();
+        s.reads.reset();
         cacheSources(s.inputs);
         if (!s.buffer) continue;  // fused
         s.view = {};  // the buffer's last user: its planes move into the cache
@@ -862,6 +885,7 @@ std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, c
         // (reprojection, warps) would leave threads idle with whole tiles (720p is 15 tiles for
         // 12 threads). Interleaved inputs render each strip just before this node's.
         std::vector<Source> sources = inputSources(node, ctx, box, channels, 0);
+        prepareInterleaved(sources);
         out = outputBuffer(node, ctx, box, channels);
         const auto& viewNode = static_cast<const graph::ViewNode&>(node);
         const bool interleaved = std::any_of(sources.begin(), sources.end(), [](const Source& s) { return s.node != nullptr; });

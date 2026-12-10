@@ -188,8 +188,10 @@ The sections below hold everything open, in no fixed order.
   2026-12-09: one kernel for a fused chain (the fused scripts' IR spliced into their reader's,
   compiled in the background, ~45 ms per chain of scripts; knob edits reuse it): edit the first
   of five grades, 12 threads, 1:1 6.1 -> 4.1 ms, 1:2 3.6 -> 1.8, 1:4 2.4 -> 0.7 (one script doing
-  the five: 4.0 / 1.7 / 0.65); 1 thread 1:1 21.7 -> 7.9 (planned once per tile). Later there: readers whose fused input
-  is read at several frames (a merged copy per frame), and fused inputs under interleaved ones.
+  the five: 4.0 / 1.7 / 0.65); 1 thread 1:1 21.7 -> 7.9 (planned once per tile). Done 2026-12-10: fused inputs under
+  interleaved ones (an interleaved node merges its fused inputs into its own kernel; plate -> two
+  grades -> a loop script -> two grades, the first edited, 1080p: 12 threads 7.9 -> 6.8 ms, 1 thread
+  18.5 -> 12.6). Later there: readers whose fused input is read at several frames (a merged copy per frame).
   Done 2026-12-08: SPMD vector loads from windows (borrowed or copied) for exact reads, chosen for
   neighbourhoods: 1080p 9x9 blur 129 -> 86 ms on 1 thread (17.8 -> 16 on 12), three taps 16.3 ->
   11.0, the five grades in one script 15.7 -> 7.4; lone pointwise reads stay scalar (zoomed out

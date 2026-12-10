@@ -136,6 +136,9 @@ private:
         std::shared_ptr<image::ImageBuffer> buffer;
         image::ChannelSet channels;
         std::vector<Source> inputs;
+        // Interleaved with fused inputs: its merged kernel (prepareFused) and the reads it points into.
+        std::shared_ptr<const void> prepared;
+        std::shared_ptr<graph::ViewNode::FusedReads> reads;
     };
     // inputViews, with the inputs `node` reads only at its own pixels interleaved when they render
     // by strips, have the same tile box and aren't cached there; recursively (up to kMaxInterleaved).
@@ -150,6 +153,10 @@ private:
     // The sources as a reader sees them for renderFused (one kernel for a fused chain): interleaved
     // ones as views of their tiles (renderInterleaved renders their strips first). True if any is fused.
     static bool fusedTree(const std::vector<Source>& sources, graph::ViewNode::FusedReads& out);
+    // Prepares a merged kernel for each interleaved source with fused inputs (once per tile).
+    static void prepareInterleaved(std::vector<Source>& sources);
+    // Renders `strip` of one interleaved source into its tile (its inputs first).
+    static void renderInterleavedSource(const Source& s, const core::Box2i& strip);
     // Sampled renders (step > 1, full: the full-resolution box the samples span): views of every
     // (input, frame), inputs read only at the samples rendered sampled when they aren't cached (a
     // strided view of their samples), and cheap ones of those fused (their samples rendered per strip, not
