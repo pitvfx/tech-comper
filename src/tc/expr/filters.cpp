@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
+#include <cstdlib>
 #include <limits>
 
 #include "tc/expr/kernel_args.h"
@@ -220,9 +222,10 @@ namespace {
 // A run of records of one kind and filter (Taps taps; 0: any), precision T and depth flag, N
 // channels (0: any): splatIntoN's arithmetic, in the same order, with the setup hoisted out of
 // the loop. Compact records hold floats that are exactly the write's numbers.
-template <int N, int Taps, class T, bool Depth, bool Compact>
-void replayRun(const KernelArgs& a, Filter filter, const SplatRecord* recs, const SplatRecordFull* full, const std::uint32_t* idx,
+template <int N, int Taps, class T, bool Depth, bool Compact, class Rec>
+void replayRun(const KernelArgs& a, Filter filter, const Rec* recs, const SplatRecordFull* full, const std::uint32_t* idx,
                std::size_t from, std::size_t to, const double* values) {
+    if constexpr (Compact && N > 4) return;  // compact records hold at most 4 values (never reached)
     const int nch = N > 0 ? N : a.numValues + a.numPass;
     double* planes[N > 0 ? N : kMaxSplatChannels];
     for (int c = 0; c < nch; ++c) planes[c] = a.accum[c];
@@ -233,13 +236,14 @@ void replayRun(const KernelArgs& a, Filter filter, const SplatRecord* recs, cons
     const std::int64_t stride = a.accStride;
     double local[4];
     for (std::size_t k = from; k < to; ++k) {
-        const SplatRecord& r = recs[idx[k]];
+        const Rec& r = recs[idx[k]];
         T px, py;
         double weight, z = 0.0;
         const double* value;
         if constexpr (Compact) {
-            px = static_cast<T>(r.px);
+            px = static_cast<T>(r.px);  // exact: a float position was stored from a float
             py = static_cast<T>(r.py);
+            if constexpr (std::is_same_v<Rec, SplatRecordD>) z = r.z;
             weight = double(r.weight);
             for (int c = 0; c < nch && c < 4; ++c) local[c] = double(r.value[c]);
             value = local;
@@ -256,6 +260,19 @@ void replayRun(const KernelArgs& a, Filter filter, const SplatRecord* recs, cons
         T wx[kMaxFilterTaps], wy[kMaxFilterTaps];
         const std::int32_t ix0 = filterWeights(filter, px, wx);
         const std::int32_t iy0 = filterWeights(filter, py, wy);
+        if (!Depth && Taps > 0 && ix0 >= ax1 && ix0 + Taps <= ax2 && iy0 >= ay1 && iy0 + Taps <= ay2) {
+            // The footprint inside the bin: no per-tap checks (the same operations in the same order).
+            const std::int64_t base = std::int64_t(iy0 - ay1) * stride + (ix0 - ax1);
+            for (int j = 0; j < Taps; ++j)
+                for (int ii = 0; ii < Taps; ++ii) {
+                    const T w = wx[ii] * wy[j];
+                    const std::int64_t off = base + std::int64_t(j) * stride + ii;
+                    const double wd = double(w) * weight;
+                    for (int c = 0; c < nch; ++c) planes[c][off] += wd * value[c];
+                    wacc[off] += wd;
+                }
+            continue;
+        }
         for (int j = 0; j < taps; ++j) {
             const std::int32_t y = iy0 + j;
             if (y < ay1 || y >= ay2) continue;
@@ -280,8 +297,8 @@ void replayRun(const KernelArgs& a, Filter filter, const SplatRecord* recs, cons
     }
 }
 
-template <int Taps, class T, bool Depth, bool Compact>
-void replayRunN(const KernelArgs& a, Filter f, const SplatRecord* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t from,
+template <int Taps, class T, bool Depth, bool Compact, class Rec>
+void replayRunN(const KernelArgs& a, Filter f, const Rec* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t from,
                 std::size_t to, const double* v) {
     switch (a.numValues + a.numPass) {
     case 4: return replayRun<4, Taps, T, Depth, Compact>(a, f, recs, full, idx, from, to, v);
@@ -290,8 +307,8 @@ void replayRunN(const KernelArgs& a, Filter f, const SplatRecord* recs, const Sp
     default: return replayRun<0, Taps, T, Depth, Compact>(a, f, recs, full, idx, from, to, v);
     }
 }
-template <class T, bool Depth, bool Compact>
-void replayRunTaps(const KernelArgs& a, Filter f, const SplatRecord* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t from,
+template <class T, bool Depth, bool Compact, class Rec>
+void replayRunTaps(const KernelArgs& a, Filter f, const Rec* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t from,
                    std::size_t to, const double* v) {
     switch (filterTaps(f)) {
     case 1: return replayRunN<1, T, Depth, Compact>(a, f, recs, full, idx, from, to, v);
@@ -300,31 +317,57 @@ void replayRunTaps(const KernelArgs& a, Filter f, const SplatRecord* recs, const
     default: return replayRunN<0, T, Depth, Compact>(a, f, recs, full, idx, from, to, v);
     }
 }
-// A record's kind for runs: filter, then compact (0) or full with its precision and depth (1-4).
+// A record's kind for runs: filter << 4, then 0 = compact float (SplatRecord), 1-4 = full with its
+// precision and depth, 8-11 = compact SplatRecordD with its precision and depth.
 std::int32_t kindOf(const SplatRecord& r, const SplatRecordFull* full) {
-    if (r.full < 0) return r.filter << 3;
+    if (r.full < 0) return r.filter << 4;
     const SplatRecordFull& f = full[r.full];
-    return (r.filter << 3) | (1 + f.isFloat + 2 * f.hasDepth);
+    return (r.filter << 4) | (1 + f.isFloat + 2 * f.hasDepth);
 }
-}  // namespace
-
-void replaySplats(const KernelArgs* a, const SplatRecord* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t n,
-                  const double* values) {
+std::int32_t kindOf(const SplatRecordD& r, const SplatRecordFull* full) {
+    if (r.full < 0) return (std::int32_t(r.filter) << 4) | (8 + r.isFloat + 2 * r.hasDepth);
+    const SplatRecordFull& f = full[r.full];
+    return (std::int32_t(r.filter) << 4) | (1 + f.isFloat + 2 * f.hasDepth);
+}
+template <class Rec>
+void replayAll(const KernelArgs* a, const Rec* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t n,
+               const double* values) {
     std::size_t k = 0;
     while (k < n) {
         const std::int32_t kind = kindOf(recs[idx[k]], full);
         std::size_t e = k + 1;
         while (e < n && kindOf(recs[idx[e]], full) == kind) ++e;
-        const Filter f = static_cast<Filter>(kind >> 3);
-        switch (kind & 7) {
-        case 0: replayRunTaps<float, false, true>(*a, f, recs, full, idx, k, e, values); break;
+        const Filter f = static_cast<Filter>(kind >> 4);
+        switch (kind & 15) {
         case 1: replayRunTaps<double, false, false>(*a, f, recs, full, idx, k, e, values); break;
         case 2: replayRunTaps<float, false, false>(*a, f, recs, full, idx, k, e, values); break;
         case 3: replayRunTaps<double, true, false>(*a, f, recs, full, idx, k, e, values); break;
-        default: replayRunTaps<float, true, false>(*a, f, recs, full, idx, k, e, values); break;
+        case 4: replayRunTaps<float, true, false>(*a, f, recs, full, idx, k, e, values); break;
+        default:
+            if constexpr (std::is_same_v<Rec, SplatRecord>) {
+                replayRunTaps<float, false, true>(*a, f, recs, full, idx, k, e, values);
+            } else {
+                switch (kind & 15) {
+                case 8: replayRunTaps<double, false, true>(*a, f, recs, full, idx, k, e, values); break;
+                case 9: replayRunTaps<float, false, true>(*a, f, recs, full, idx, k, e, values); break;
+                case 10: replayRunTaps<double, true, true>(*a, f, recs, full, idx, k, e, values); break;
+                default: replayRunTaps<float, true, true>(*a, f, recs, full, idx, k, e, values); break;
+                }
+            }
+            break;
         }
         k = e;
     }
+}
+}  // namespace
+
+void replaySplats(const KernelArgs* a, const SplatRecord* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t n,
+                  const double* values) {
+    replayAll(a, recs, full, idx, n, values);
+}
+void replaySplats(const KernelArgs* a, const SplatRecordD* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t n,
+                  const double* values) {
+    replayAll(a, recs, full, idx, n, values);
 }
 
 void sampleFiltered(const KernelArgs* a, std::int32_t site, std::int32_t input, std::int32_t n, float px, float py,

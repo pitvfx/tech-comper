@@ -168,4 +168,13 @@ struct Function {
 //     %9:int = phi [%3, b0], [%12, b4]   ; varying
 std::string print(const Function& f);
 
+// How a threaded scatter of `f` records its writes (SplatSink::layout): 0 = SplatRecord (36
+// bytes: float positions, no depth), when every write is float without a depth test; 1 =
+// SplatRecordD (56 bytes: double positions and depth). Generated code and the recorder agree.
+inline int splatRecordLayout(const Function& f) {
+    for (const Inst& I : f.insts)
+        if (I.op == Op::Splat && ((I.imm & kSplatDepth) != 0 || f[I.operands[0]].type.scalar == Scalar::Double)) return 1;
+    return 0;
+}
+
 }  // namespace tc::expr::ir

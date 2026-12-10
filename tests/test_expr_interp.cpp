@@ -668,6 +668,17 @@ TEST_CASE("Threaded scatter matches serial across chunks, bands and tile seams",
         fx.splat("double z = 10.0 + double((x * 7 + y * 3) % 11);\n"
                  "write(float(x % 64) + 255.5, float(y % 48) + 255.5, z, A(x, y).rgba, 1.0, " + f + ");",
                  source, target);
+        // Records written by JIT code (2026-12-10) next to the call's: double positions (SplatRecordD),
+        // float and double writes in one kernel, several writes per pixel (the record buffer grows),
+        // weights a float can't hold and NaN values (full records), in a float kernel too.
+        fx.splat("write(double(x) * 2.31 - 20.7, double(y) * 1.07 - 11.3, A(x, y).rgba, 0.75, " + f + ");", source, target);
+        fx.splat("write(float(x) * 0.5 + 3.25, float(y) + 0.5, A(x, y).rgba, 1.0, " + f + ");\n"
+                 "write(double(x) * 0.7 + 1.1, double(y) * 0.9, A(x, y).rgba * 0.5, double(x) * 0.1 + 0.3, " + f + ");\n"
+                 "if (x % 9 == 0) write(double(y) * 0.2, double(x) + 0.5, vec4(sqrt(float(x % 2) - 1.0)), 1.0, " + f + ");",
+                 source, target);
+        fx.splat("for (int k = 0; k < 3; ++k) write(float(x) * 0.5 + float(k) * 3.5, float(y) + 0.25, A(x, y).rgba, 1.0, " + f + ");\n"
+                 "if (x % 11 == 0) write(float(y), float(x), A(x, y).rgba, sqrt(-1.0 - float(x % 2)), " + f + ");",
+                 source, target);
     }
 }
 

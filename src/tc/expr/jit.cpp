@@ -398,7 +398,10 @@ constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t accum = 152, weightAcc = 160, passPlanes = 168, numPass = 180, passStride = 184, passX1 = 304, passY1 = 308;
 constexpr int64_t accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
 constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248, windowPlanes = 256, windowStride = 264, windowBox = 272;
-constexpr int64_t colorProcs = 280, colorApply = 288, formatWidth = 328, formatHeight = 332;
+constexpr int64_t colorProcs = 280, colorApply = 288, formatWidth = 328, formatHeight = 332, splatSink = 336;
+// SplatSink and SplatRecord (kernel_args.h).
+constexpr int64_t sinkRecords = 0, sinkBins = 8, sinkBinCounts = 16, sinkSize = 24, sinkCapacity = 32, sinkTx1 = 40, sinkTy1 = 44,
+                  sinkTx2 = 48, sinkTy2 = 52, sinkGx1 = 56, sinkGy1 = 60, sinkBinsX = 64, sinkBinShift = 68, sinkLayout = 72;
 constexpr int64_t inFrameBase = 0, inFrameCount = 4, inFrameToView = 8, inViews = 16, inSize = 24;
 constexpr int64_t descX1 = 0, descY1 = 4, descX2 = 8, descY2 = 12, descTx1 = 16, descTy1 = 20, descTilesX = 24;
 constexpr int64_t descSlots = 32, descPlanes = 40, descSize = 48;
@@ -3530,9 +3533,18 @@ private:
         auto* slow = llvm::BasicBlock::Create(C, "sp.slow", fn_);
         auto* done = llvm::BasicBlock::Create(C, "sp.done", fn_);
         b.CreateCondBr(go, check, done);
-        // Recording (threaded scatter: an empty target): straight to the call, no weights.
+        // Recording (threaded scatter: an empty target): compact records stored here, the rest
+        // through the call, no weights.
         b.SetInsertPoint(check);
-        b.CreateCondBr(b.CreateICmpSGE(accX1_, accX2_), slow, body);
+        const std::size_t nvals = I.operands.size() - 4;
+        if (nvals <= 4 && (ir::splatRecordLayout(f_) == 1 || (!dbl && !depth))) {
+            auto* record = llvm::BasicBlock::Create(C, "sp.rec", fn_);
+            b.CreateCondBr(b.CreateICmpSGE(accX1_, accX2_), record, body);
+            b.SetInsertPoint(record);
+            recordInline(I, filter, slow, done);
+        } else {
+            b.CreateCondBr(b.CreateICmpSGE(accX1_, accX2_), slow, body);
+        }
 
         b.SetInsertPoint(body);
         std::vector<llvm::Value*> wx, wy;
@@ -3638,6 +3650,132 @@ private:
         splatCall(I);
         b.CreateBr(done);
         b.SetInsertPoint(done);
+    }
+
+    // A write recorded as recordSplat (kernel_args.cpp) does for a compact record (2026-12-10),
+    // without the call: a SplatRecord (float positions, no depth) or, in kernels with double or
+    // depth-tested writes, a SplatRecordD (double positions and depth); 4 values (rgba, no pass
+    // channels) and a weight that floats hold exactly; the bins its footprint may touch counted.
+    // Anything else (more channels, a value or weight a float doesn't hold, NaN included, a full
+    // buffer) takes the call.
+    void recordInline(const ir::Inst& I, Filter filter, llvm::BasicBlock* slow, llvm::BasicBlock* done) {
+        const std::size_t nv = I.operands.size() - 4;
+        llvm::Value* sink = field(bytePtr, args_, off::splatSink);
+        auto sinkField = [&](llvm::Type* ty, int64_t o) {  // not invariant: records are added during the call
+            return b.CreateLoad(ty, b.CreateBitCast(b.CreateConstInBoundsGEP1_64(i8, sink, static_cast<std::uint64_t>(o)), ptrTo(ty)));
+        };
+        auto exact = [&](llvm::Value* d) { return b.CreateFCmpOEQ(b.CreateFPExt(b.CreateFPTrunc(d, f32), f64), d); };
+        llvm::Value* weight = operand(I, 2)[0];
+        llvm::Value* size = sinkField(i64, off::sinkSize);
+        llvm::Value* ok = b.CreateICmpSLT(size, sinkField(i64, off::sinkCapacity));
+        // Every write adds rgba (sema), so a compact record has no room for pass channels.
+        ok = b.CreateAnd(ok, b.CreateICmpEQ(numPass_, b.getInt32(0)));
+        ok = b.CreateAnd(ok, exact(weight));
+        for (std::size_t c = 0; c < nv; ++c) ok = b.CreateAnd(ok, exact(operand(I, 4 + c)[0]));
+        auto* store = llvm::BasicBlock::Create(C, "sp.store", fn_);
+        b.CreateCondBr(ok, store, slow);
+        b.SetInsertPoint(store);
+        // SplatRecord (layout 0) or SplatRecordD (layout 1): where the values start.
+        const bool wide = ir::splatRecordLayout(f_) == 1;
+        const int64_t valuesAt = wide ? 24 : 8;
+        llvm::Value* rec = b.CreateInBoundsGEP(i8, sinkField(bytePtr, off::sinkRecords), b.CreateMul(size, b.getInt64(wide ? 56 : 36)));
+        auto put = [&](llvm::Value* base, int64_t o, llvm::Value* v) {
+            b.CreateStore(v, b.CreateBitCast(b.CreateConstInBoundsGEP1_64(i8, base, static_cast<std::uint64_t>(o)), ptrTo(v->getType())));
+        };
+        llvm::Value* px = operand(I, 0)[0];
+        llvm::Value* py = operand(I, 1)[0];
+        const bool isFloat = px->getType() == f32;
+        if (wide) {
+            put(rec, 0, isFloat ? b.CreateFPExt(px, f64) : px);
+            put(rec, 8, isFloat ? b.CreateFPExt(py, f64) : py);
+            put(rec, 16, operand(I, 3)[0]);  // z (as passed: the call gets it too)
+            put(rec, 40, b.CreateFPTrunc(weight, f32));
+            put(rec, 44, b.getInt32(-1));
+            put(rec, 48, b.getInt16(static_cast<std::uint16_t>(filter)));
+            put(rec, 50, b.getInt8((I.imm & ir::kSplatDepth) != 0 ? 1 : 0));
+            put(rec, 51, b.getInt8(isFloat ? 1 : 0));
+        } else {
+            put(rec, 0, px);
+            put(rec, 4, py);
+            put(rec, 24, b.CreateFPTrunc(weight, f32));
+            put(rec, 28, b.getInt32(-1));
+            put(rec, 32, b.getInt32(static_cast<int>(filter)));
+        }
+        for (std::size_t c = 0; c < nv; ++c) put(rec, valuesAt + 4 * static_cast<int64_t>(c), b.CreateFPTrunc(operand(I, 4 + c)[0], f32));
+        // Bins, conservatively, as recordSplat: the footprint's pixels [floor(p) - reach,
+        // floor(p) + reach] clipped to the target, in bins of 2^binShift.
+        llvm::Value* dx = isFloat ? b.CreateFPExt(px, f64) : px;
+        llvm::Value* dy = isFloat ? b.CreateFPExt(py, f64) : py;
+        llvm::Value* big = llvm::ConstantFP::get(f64, 1e9);
+        llvm::Value* near = b.CreateAnd(b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, dx), big),
+                                        b.CreateFCmpOLT(b.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, dy), big));
+        llvm::Value* binsPtr = b.CreateInBoundsGEP(i8, sinkField(bytePtr, off::sinkBins), b.CreateMul(size, b.getInt64(8)));
+        auto* clipped = llvm::BasicBlock::Create(C, "sp.recclip", fn_);
+        auto* none = llvm::BasicBlock::Create(C, "sp.recnone", fn_);
+        auto* count = llvm::BasicBlock::Create(C, "sp.reccount", fn_);
+        auto* finish = llvm::BasicBlock::Create(C, "sp.recdone", fn_);
+        b.CreateCondBr(near, clipped, none);
+        b.SetInsertPoint(clipped);
+        const int reach = filterRadius(filter) + 1;
+        llvm::Value* fx = b.CreateFPToSI(b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, dx), i32);
+        llvm::Value* fy = b.CreateFPToSI(b.CreateUnaryIntrinsic(llvm::Intrinsic::floor, dy), i32);
+        auto smax = [&](llvm::Value* a, llvm::Value* c) { return b.CreateSelect(b.CreateICmpSGT(a, c), a, c); };
+        auto smin = [&](llvm::Value* a, llvm::Value* c) { return b.CreateSelect(b.CreateICmpSLT(a, c), a, c); };
+        llvm::Value* one = b.getInt32(1);
+        llvm::Value* x1 = smax(b.CreateSub(fx, b.getInt32(reach)), sinkField(i32, off::sinkTx1));
+        llvm::Value* y1 = smax(b.CreateSub(fy, b.getInt32(reach)), sinkField(i32, off::sinkTy1));
+        llvm::Value* x2 = smin(b.CreateAdd(fx, b.getInt32(reach)), b.CreateSub(sinkField(i32, off::sinkTx2), one));
+        llvm::Value* y2 = smin(b.CreateAdd(fy, b.getInt32(reach)), b.CreateSub(sinkField(i32, off::sinkTy2), one));
+        b.CreateCondBr(b.CreateAnd(b.CreateICmpSLE(x1, x2), b.CreateICmpSLE(y1, y2)), count, none);
+
+        b.SetInsertPoint(count);
+        llvm::Value* shift = sinkField(i32, off::sinkBinShift);
+        llvm::Value* gx1 = sinkField(i32, off::sinkGx1);
+        llvm::Value* gy1 = sinkField(i32, off::sinkGy1);
+        llvm::Value* bx1 = b.CreateSub(b.CreateAShr(x1, shift), gx1);  // floor division by a power of two
+        llvm::Value* by1 = b.CreateSub(b.CreateAShr(y1, shift), gy1);
+        llvm::Value* bx2 = b.CreateSub(b.CreateAShr(x2, shift), gx1);
+        llvm::Value* by2 = b.CreateSub(b.CreateAShr(y2, shift), gy1);
+        put(binsPtr, 0, b.CreateTrunc(bx1, b.getInt16Ty()));
+        put(binsPtr, 2, b.CreateTrunc(by1, b.getInt16Ty()));
+        put(binsPtr, 4, b.CreateTrunc(bx2, b.getInt16Ty()));
+        put(binsPtr, 6, b.CreateTrunc(by2, b.getInt16Ty()));
+        {  // ++binCounts[by * binsX + bx] over the bins (usually one)
+            llvm::Value* counts = sinkField(bytePtr, off::sinkBinCounts);
+            llvm::Value* binsX = sinkField(i32, off::sinkBinsX);
+            llvm::BasicBlock* pre = b.GetInsertBlock();
+            auto* rowHead = llvm::BasicBlock::Create(C, "sp.binrow", fn_);
+            auto* colHead = llvm::BasicBlock::Create(C, "sp.bincol", fn_);
+            auto* rowEnd = llvm::BasicBlock::Create(C, "sp.binrowend", fn_);
+            b.CreateBr(rowHead);
+            b.SetInsertPoint(rowHead);
+            llvm::PHINode* by = b.CreatePHI(i32, 2);
+            by->addIncoming(by1, pre);
+            b.CreateBr(colHead);
+            b.SetInsertPoint(colHead);
+            llvm::PHINode* bx = b.CreatePHI(i32, 2);
+            bx->addIncoming(bx1, rowHead);
+            llvm::Value* cell = elementPtr(i32, counts, b.CreateSExt(b.CreateAdd(b.CreateMul(by, binsX), bx), i64));
+            llvm::Value* cp = b.CreateBitCast(cell, ptrTo(i32));
+            b.CreateStore(b.CreateAdd(b.CreateLoad(i32, cp), one), cp);
+            llvm::Value* nbx = b.CreateAdd(bx, one);
+            bx->addIncoming(nbx, colHead);
+            b.CreateCondBr(b.CreateICmpSLE(nbx, bx2), colHead, rowEnd);
+            b.SetInsertPoint(rowEnd);
+            llvm::Value* nby = b.CreateAdd(by, one);
+            by->addIncoming(nby, rowEnd);
+            b.CreateCondBr(b.CreateICmpSLE(nby, by2), rowHead, finish);
+        }
+        b.SetInsertPoint(none);
+        put(binsPtr, 0, b.getInt16(0));
+        put(binsPtr, 2, b.getInt16(0));
+        put(binsPtr, 4, b.getInt16(static_cast<std::uint16_t>(-1)));
+        put(binsPtr, 6, b.getInt16(static_cast<std::uint16_t>(-1)));
+        b.CreateBr(finish);
+        b.SetInsertPoint(finish);
+        llvm::Value* sp = b.CreateBitCast(b.CreateConstInBoundsGEP1_64(i8, sink, static_cast<std::uint64_t>(off::sinkSize)), ptrTo(i64));
+        b.CreateStore(b.CreateAdd(size, b.getInt64(1)), sp);
+        b.CreateBr(done);
     }
 
     // The reference splat (filters.cpp), called through KernelArgs.

@@ -151,8 +151,11 @@ void splatInto(const KernelArgs* a, std::int32_t filter, double px, double py, c
 // of records of one kind (compact, or full with the same precision and depth flag) and filter go
 // through one loop specialised for them.
 struct SplatRecord;
+struct SplatRecordD;
 struct SplatRecordFull;
 void replaySplats(const KernelArgs* a, const SplatRecord* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t n,
+                  const double* values);
+void replaySplats(const KernelArgs* a, const SplatRecordD* recs, const SplatRecordFull* full, const std::uint32_t* idx, std::size_t n,
                   const double* values);
 
 }  // namespace tc::expr

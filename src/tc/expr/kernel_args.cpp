@@ -21,18 +21,12 @@ void recordSplat(const KernelArgs* a, std::int32_t filter, T px, T py, const dou
     SplatRecorder& rec = *static_cast<SplatRecorder*>(a->splatRecorder);
     const int n = a->numValues + a->numPass;
     const std::int64_t o = std::int64_t(srcY - a->passY1) * a->passStride + (srcX - a->passX1);
-    SplatRecord r;
-    r.filter = filter;
-    // Compact when floats hold every number exactly (NaN compares unequal, so it never is).
-    bool compact = std::is_same_v<T, float> && hasDepth == 0 && n <= 4 && double(float(weight)) == weight;
+    // Compact when floats hold every value exactly (NaN compares unequal, so it never is); layout
+    // 0 also needs float positions and no depth.
+    bool compact = n <= 4 && double(float(weight)) == weight && (rec.layout == 1 || (std::is_same_v<T, float> && hasDepth == 0));
     for (int c = 0; c < a->numValues && compact; ++c) compact = double(float(value[c])) == value[c];
-    if (compact) {
-        r.px = float(px);
-        r.py = float(py);
-        r.weight = float(weight);
-        for (int c = 0; c < a->numValues; ++c) r.value[c] = float(value[c]);
-        for (int k = 0; k < a->numPass; ++k) r.value[a->numValues + k] = a->passPlanes[k][o];  // floats already
-    } else {
+    std::int32_t fullIndex = -1;
+    if (!compact) {
         SplatRecordFull f;
         f.px = static_cast<double>(px);
         f.py = static_cast<double>(py);
@@ -44,8 +38,34 @@ void recordSplat(const KernelArgs* a, std::int32_t filter, T px, T py, const dou
         f.values = static_cast<std::uint32_t>(rec.values.size());
         rec.values.insert(rec.values.end(), value, value + a->numValues);
         for (int k = 0; k < a->numPass; ++k) rec.values.push_back(double(a->passPlanes[k][o]));
-        r.full = static_cast<std::int32_t>(rec.full.size());
+        fullIndex = static_cast<std::int32_t>(rec.full.size());
         rec.full.push_back(f);
+    }
+    if (rec.sink.size == rec.sink.capacity) rec.grow();
+    float* vals;
+    if (rec.layout == 0) {
+        SplatRecord& r = static_cast<SplatRecord*>(rec.sink.records)[rec.sink.size];
+        r.filter = filter;
+        r.full = fullIndex;
+        r.px = float(px);
+        r.py = float(py);
+        r.weight = float(weight);
+        vals = r.value;
+    } else {
+        SplatRecordD& r = static_cast<SplatRecordD*>(rec.sink.records)[rec.sink.size];
+        r.filter = static_cast<std::int16_t>(filter);
+        r.full = fullIndex;
+        r.px = static_cast<double>(px);
+        r.py = static_cast<double>(py);
+        r.z = z;
+        r.hasDepth = static_cast<std::int8_t>(hasDepth != 0);
+        r.isFloat = std::is_same_v<T, float> ? 1 : 0;
+        r.weight = float(weight);
+        vals = r.value;
+    }
+    if (compact) {
+        for (int c = 0; c < a->numValues; ++c) vals[c] = float(value[c]);
+        for (int k = 0; k < a->numPass; ++k) vals[a->numValues + k] = a->passPlanes[k][o];  // floats already
     }
     // Bins the footprint may touch, conservatively (the replay clips taps exactly).
     SplatRecorder::Bins b{0, 0, -1, -1};
@@ -64,8 +84,8 @@ void recordSplat(const KernelArgs* a, std::int32_t filter, T px, T py, const dou
                 for (int bx = b.bx1; bx <= b.bx2; ++bx) ++rec.binCounts[static_cast<std::size_t>(by * rec.binsX + bx)];
         }
     }
-    rec.records.push_back(r);
-    rec.bins.push_back(b);
+    rec.sink.bins[rec.sink.size] = b;
+    ++rec.sink.size;
 }
 
 const float kZeroPlane[image::kTileSize * image::kTileSize] = {};
@@ -489,8 +509,53 @@ bool KernelCall::borrowWindow(std::span<const ir::SampleRef> samples, std::size_
     return true;
 }
 
+void SplatRecorder::begin(std::size_t capacity) {
+    std::size_t have;
+    if (layout == 0) {
+        if (records.size() < capacity) records.resize(capacity);
+        have = records.size();
+        sink.records = records.data();
+    } else {
+        if (recordsD.size() < capacity) recordsD.resize(capacity);
+        have = recordsD.size();
+        sink.records = recordsD.data();
+    }
+    if (bins.size() < have) bins.resize(have);
+    int shift = 0;
+    while ((1 << shift) < binSize) ++shift;
+    if ((1 << shift) != binSize) throw std::invalid_argument("SplatRecorder: the bin size must be a power of two");
+    sink.bins = bins.data();
+    sink.binCounts = binCounts.data();
+    sink.size = 0;
+    sink.capacity = static_cast<std::int64_t>(have);
+    sink.layout = layout;
+    sink.tx1 = target.x1;
+    sink.ty1 = target.y1;
+    sink.tx2 = target.x2;
+    sink.ty2 = target.y2;
+    sink.gx1 = gx1;
+    sink.gy1 = gy1;
+    sink.binsX = binsX;
+    sink.binShift = shift;
+}
+
+void SplatRecorder::grow() {
+    const std::size_t n = std::max<std::size_t>(64, static_cast<std::size_t>(sink.capacity) * 2);
+    if (layout == 0) {
+        records.resize(n);
+        sink.records = records.data();
+    } else {
+        recordsD.resize(n);
+        sink.records = recordsD.data();
+    }
+    bins.resize(n);
+    sink.bins = bins.data();
+    sink.capacity = static_cast<std::int64_t>(n);
+}
+
 void KernelCall::setRecorder(SplatRecorder* recorder) {
     args_.splatRecorder = recorder;
+    args_.splatSink = recorder ? &recorder->sink : nullptr;
     args_.splatF = &recordSplat<float>;
     args_.splatD = &recordSplat<double>;
 }

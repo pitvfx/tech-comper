@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
@@ -352,4 +353,35 @@ TEST_CASE("Scatter: every channel is identical across backends and thread counts
                     FAIL("result " << k << " differs in " << ref.channels()[c] << " at row " << y);
             }
     CHECK(ch(ref, "write.weight", 100, 60) > 0.0f);
+}
+
+TEST_CASE("Scatter: records written by JIT code give the bits of the serial path and the interpreter", "[splat][node][threads]") {
+    // The whole pixel moved (rgba: four channels), so threaded renders record compactly from JIT
+    // code; float, double and depth-tested writes.
+    for (const char* src : {"input A;\nout.r = float(x % 5) * 0.25;\nwrite(float(x) * 0.9 + 3.3, float(y) + 0.6, out, 1.0, bilinear);",
+                            "input A;\nout.r = float(x % 5) * 0.25;\nwrite(double(x) * 0.9 + 3.3, double(y) + 0.6, out, 1.0, cubic);",
+                            "input A;\nout.r = float(x % 5) * 0.25;\n"
+                            "write(double(x) * 0.9 + 3.3, double(y) + 0.6 + double(x % 3), double(x % 4), out, 1.0, cubic);"}) {
+        INFO(src);
+        Scene s;
+        REQUIRE(s.splat.setSource(src).empty());
+        tc::render::TileCache c1{512ull << 20};
+        tc::render::Evaluator one(c1, tc::render::EvaluatorOptions{1});
+        std::vector<tc::image::ImageBuffer> results;
+        for (auto backend : {tc::expr::Backend::Interpreter, tc::expr::Backend::Jit}) {
+            if (backend == tc::expr::Backend::Jit && !s.splat.program()->jit) continue;
+            s.splat.setBackend(backend);
+            s.cache.clear();  // the backend isn't part of the key
+            c1.clear();
+            results.push_back(s.all());
+            results.push_back(one.readRegion(&s.splat, s.ctx, Box2i{-20, -10, 600, 300}));
+        }
+        const auto& ref = results[0];
+        for (std::size_t k = 1; k < results.size(); ++k)
+            for (std::size_t c = 0; c < ref.channels().size(); ++c)
+                for (int y = ref.bounds().y1; y < ref.bounds().y2; ++y)
+                    if (std::memcmp(ref.row(int(c), y), results[k].row(int(c), y), sizeof(float) * std::size_t(ref.bounds().width())) != 0)
+                        FAIL("result " << k << " differs in " << ref.channels()[c] << " at row " << y);
+        CHECK(ref.at(ref.channels().indexOf("write.weight"), 200, 100) > 0.0f);
+    }
 }

@@ -140,6 +140,9 @@ struct KernelArgs {
     void (*colorApplyRows)(const void* proc, float* r, float* g, float* b, std::int64_t n) = nullptr;  // see ExecContext
     const void* const* paths = nullptr;  // see ExecContext::paths
     std::int32_t formatWidth = 0, formatHeight = 0;  // `format_width`, `format_height` (never 0: width, height then)
+    // Threaded scatter: where write()s are recorded (the SplatRecorder's sink), for JIT code that
+    // stores compact records itself (2026-12-10); null when not recording.
+    struct SplatSink* splatSink = nullptr;
 };
 
 // At most this many channels per write (value and pass channels together).
@@ -157,6 +160,17 @@ struct SplatRecord {
     std::int32_t full = -1;  // >= 0: the write is SplatRecorder::full[full]
     std::int32_t filter = 0;
 };
+// A recording of double or depth-tested writes (SplatSink::layout 1, 2026-12-10) holds these
+// instead: positions and depth as the kernel computed them, values and weight in floats when they
+// hold them exactly (else `full`, as above).
+struct SplatRecordD {
+    double px = 0.0, py = 0.0, z = 0.0;
+    float value[4] = {};
+    float weight = 0.0f;
+    std::int32_t full = -1;
+    std::int16_t filter = 0;
+    std::int8_t hasDepth = 0, isFloat = 0;
+};
 struct SplatRecordFull {
     double px = 0.0, py = 0.0;  // the kernel's positions (isFloat: computed in float)
     double weight = 0.0, z = 0.0;
@@ -165,22 +179,46 @@ struct SplatRecordFull {
     std::int8_t hasDepth = 0, isFloat = 0;
 };
 
+// A record's output bins (SplatRecorder's grid, relative to it) its footprint may touch; bx2 <
+// bx1 when it touches none (off the target, or a NaN/infinite position). The sort into bins reads
+// only these.
+struct SplatBins {
+    std::int16_t bx1, by1, bx2, by2;
+};
+
+// Where records go, as plain data JIT code writes too: records[0 .. size) and their bins, storage
+// for `capacity` of each (SplatRecorder grows it), and the bin counts over the target's grid of
+// 2^binShift-square bins from (gx1, gy1), binsX wide.
+struct SplatSink {
+    void* records = nullptr;  // SplatRecord (layout 0) or SplatRecordD (layout 1)
+    SplatBins* bins = nullptr;
+    std::uint32_t* binCounts = nullptr;
+    std::int64_t size = 0, capacity = 0;
+    std::int32_t tx1 = 0, ty1 = 0, tx2 = 0, ty2 = 0;  // the target
+    std::int32_t gx1 = 0, gy1 = 0, binsX = 0, binShift = 6;
+    std::int32_t layout = 0, pad = 0;  // ir::splatRecordLayout
+};
+
 // Where a threaded scatter records: the records, and per output bin (a binSize-square grid over
-// `target`, binsX wide) how many records touch it.
+// `target`, binsX wide) how many records touch it. records and bins are storage: sink.size of them
+// are this call's (begin() sets up a call, grow() makes room).
 struct SplatRecorder {
     core::Box2i target;
     int binSize = 64, gx1 = 0, gy1 = 0, binsX = 0;
+    int layout = 0;                     // ir::splatRecordLayout: records (0) or recordsD (1)
     std::vector<SplatRecord> records;
+    std::vector<SplatRecordD> recordsD;
     std::vector<SplatRecordFull> full;  // the writes compact records can't hold
     std::vector<double> values;         // full records' values
     std::vector<std::uint32_t> binCounts;
-    // Each record's output bins (SplatRecorder's grid, relative to it) its footprint may touch;
-    // bx2 < bx1 when it touches none (off the target, or a NaN/infinite position). The sort into
-    // bins reads only these.
-    struct Bins {
-        std::int16_t bx1, by1, bx2, by2;
-    };
+    using Bins = SplatBins;
     std::vector<Bins> bins;
+    SplatSink sink;
+    std::size_t size() const { return static_cast<std::size_t>(sink.size); }
+    // Empty, with room for `capacity` records (storage kept between calls: no page faults, no
+    // clearing); binSize a power of two.
+    void begin(std::size_t capacity);
+    void grow();
 };
 
 // Where a splat kernel accumulates: a double plane per channel (the program's outputs, then the
@@ -304,7 +342,18 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) ==
               offsetof(KernelArgs, windowBox) == 272 && offsetof(KernelArgs, colorProcs) == 280 &&
               offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && offsetof(KernelArgs, passX1) == 304 &&
               offsetof(KernelArgs, colorApplyRows) == 312 && offsetof(KernelArgs, paths) == 320 &&
-              offsetof(KernelArgs, formatWidth) == 328 && offsetof(KernelArgs, formatHeight) == 332 && sizeof(KernelArgs) == 336);
+              offsetof(KernelArgs, formatWidth) == 328 && offsetof(KernelArgs, formatHeight) == 332 &&
+              offsetof(KernelArgs, splatSink) == 336 && sizeof(KernelArgs) == 344);
+static_assert(offsetof(SplatRecord, px) == 0 && offsetof(SplatRecord, py) == 4 && offsetof(SplatRecord, value) == 8 &&
+              offsetof(SplatRecord, weight) == 24 && offsetof(SplatRecord, full) == 28 && offsetof(SplatRecord, filter) == 32 &&
+              sizeof(SplatRecord) == 36 && sizeof(SplatBins) == 8);
+static_assert(offsetof(SplatSink, bins) == 8 && offsetof(SplatSink, binCounts) == 16 && offsetof(SplatSink, size) == 24 &&
+              offsetof(SplatSink, capacity) == 32 && offsetof(SplatSink, tx1) == 40 && offsetof(SplatSink, gx1) == 56 &&
+              offsetof(SplatSink, binsX) == 64 && offsetof(SplatSink, binShift) == 68 && offsetof(SplatSink, layout) == 72 &&
+              sizeof(SplatSink) == 80);
+static_assert(offsetof(SplatRecordD, py) == 8 && offsetof(SplatRecordD, z) == 16 && offsetof(SplatRecordD, value) == 24 &&
+              offsetof(SplatRecordD, weight) == 40 && offsetof(SplatRecordD, full) == 44 && offsetof(SplatRecordD, filter) == 48 &&
+              offsetof(SplatRecordD, hasDepth) == 50 && offsetof(SplatRecordD, isFloat) == 51 && sizeof(SplatRecordD) == 56);
 static_assert(offsetof(KernelInput, frameToView) == 8 && offsetof(KernelInput, views) == 16 && sizeof(KernelInput) == 24);
 
 }  // namespace tc::expr

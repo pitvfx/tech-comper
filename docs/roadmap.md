@@ -63,8 +63,12 @@ work started.
 3. Done 2026-11-29. Scatter speed: accumulator planes no longer 4K-aliased (padded apart),
    record buffers reused, chunk k + 1 recording while chunk k replays, replay compiled per tap
    count. 2K translate scatter: 1 thread bilinear 249 -> 138 ms, cubic 1213 -> 178 ms; 12 threads
-   118-129 -> 111 / 152 -> 133 ms. Later: record from JIT code without the call and compute the
-   weights while recording (threads gain little over the serial path now: 111 vs 138 ms).
+   118-129 -> 111 / 152 -> 133 ms. Done 2026-12-10: writes recorded from JIT code without the call
+   (float and double records, depth included), the replay unclipped inside the target; 12 threads
+   2K bilinear 80.6 -> 76.1 ms, cubic 95.8 -> 85.8, forward warp 46.8 -> 33.6, depth-tested
+   68.9 -> 48.9. Weights while recording not done: replay's cost is the accumulators' memory
+   traffic, not the weights. Next idea: replay each bin into an L2-local buffer from zero and
+   resolve from it, dropping the clear and most of the accumulator traffic.
 4. Done 2026-11-29 (the user's choice: inline noise only, no own sin/cos, no SPMD yet). noise
    and fbm inline in the JIT, the same bits: noise(vec2) 1 thread 40.6 -> 32 ms, fbm(vec3, 5)
    371 -> 339 ms (12 threads -5 to -8%), compile +8 / +27 ms. Measured and left: own sin/cos
