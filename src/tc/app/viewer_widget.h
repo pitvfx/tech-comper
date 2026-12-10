@@ -330,9 +330,13 @@ private:
     };
     // One render of `want` at `step` and its display image (on the render thread).
     // With `other` (linear difference), B's values at otherFrame are subtracted before the display.
+    // Textures: None (no canvas draws it: hidden or B viewers, tests), Upload (the display image
+    // uploaded for the canvas), Convert (a GPU display converted into a texture, read back after).
+    enum class Textures { None, Upload, Convert };
+    Textures jobTextures() const;  // what a render job does with textures, from the viewer's state now (UI thread)
     static Result renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
                                const core::Box2i& want, int step, const Look& look, const graph::Node* other = nullptr,
-                               double otherFrame = 0.0, bool textureFirst = false);
+                               double otherFrame = 0.0, Textures textures = Textures::None);
     // |a - b| of the shown channels' scene-linear values, times the exposure, through the look.
     static QImage differenceImage(render::Evaluator& evaluator, const image::TileView& a, const image::TileView& b,
                                   const core::Box2i& sampleBox, const Look& look, GpuTextureRef* texture = nullptr);
@@ -392,7 +396,7 @@ private:
     static inline bool textureFirst_ = true;
     int imagesShown_ = 0;
     // image as a texture for the canvas (render jobs: off the UI thread); null without OpenGL.
-    static GpuTextureRef uploadTexture(const QImage& image);  // w's image as w maps it, clipped to its RoD
+    static GpuTextureRef uploadTexture(const QImage& image);  // for the canvas: textures for its native draws
     core::Box2i boxFromWidget(QPointF a, QPointF b) const;     // image pixels under a widget rectangle
 
     std::unique_ptr<ViewerWidget> b_;

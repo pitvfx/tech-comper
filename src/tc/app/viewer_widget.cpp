@@ -764,9 +764,7 @@ void ViewerWidget::renderVisible(bool force) {
     const graph::Node* other = linearDifference() && b_ ? b_->node_ : nullptr;
     const double otherFrame = compareFrame(frame_);
     render::Evaluator& evaluator = evaluator_;
-    // With the OpenGL canvas, a GPU display goes into a texture shown at once; the image (for the
-    // display cache and raster paints) is read back after it is up.
-    const bool textureFirst = textureFirst_ && canvasWindow_ && compare_ != Compare::Difference;
+    const Textures textures = jobTextures();
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         const graph::RenderContext c{frame, &cancel};
         auto post = [this](Result r) {
@@ -775,13 +773,14 @@ void ViewerWidget::renderVisible(bool force) {
         };
         try {
             if (coarse) {
-                Result r = renderResult(evaluator, node, c, want, step * 4, look, other, otherFrame);
+                Result r = renderResult(evaluator, node, c, want, step * 4, look, other, otherFrame,
+                                        textures == Textures::None ? Textures::None : Textures::Upload);
                 r.generation = generation;
                 r.final = false;
                 post(std::move(r));
             }
             c.throwIfCancelled();
-            Result r = renderResult(evaluator, node, c, want, step, look, other, otherFrame, textureFirst);
+            Result r = renderResult(evaluator, node, c, want, step, look, other, otherFrame, textures);
             r.generation = generation;
             r.key = key;
             const GpuTextureRef texture = r.imagePending ? r.texture : nullptr;
@@ -809,7 +808,8 @@ void ViewerWidget::renderVisible(bool force) {
 
 ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, const graph::Node* node, const graph::RenderContext& ctx,
                                                 const core::Box2i& want, int step, const Look& look, const graph::Node* other,
-                                                double otherFrame, bool textureFirst) {
+                                                double otherFrame, Textures textures) {
+    const bool textureFirst = textures == Textures::Convert;
     const auto t0 = std::chrono::steady_clock::now();
     Result r;
     r.shown = want;
@@ -840,7 +840,7 @@ ViewerWidget::Result ViewerWidget::renderResult(render::Evaluator& evaluator, co
         r.image = displayImage(evaluator, r.view, r.sampleBox, step, look, textureFirst ? &r.texture : nullptr);
     }
     if (r.texture) r.imagePending = true;  // converted into it, not read back yet
-    else r.texture = uploadTexture(r.image);
+    else if (textures != Textures::None) r.texture = uploadTexture(r.image);
     return r;
 }
 
@@ -1074,9 +1074,7 @@ void ViewerWidget::startPrefetch() {
     const int step = step_;
     const Look look = this->look();
     render::Evaluator& evaluator = evaluator_;
-    // With the OpenGL canvas, a GPU display goes into a texture shown at once; the image (for the
-    // display cache and raster paints) is read back after it is up.
-    const bool textureFirst = textureFirst_ && canvasWindow_ && compare_ != Compare::Difference;
+    const Textures textures = jobTextures();
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         evaluator.parallelFor(int(frames.size()), [&](int i) {
             const auto [f, key] = frames[std::size_t(i)];
@@ -1084,7 +1082,8 @@ void ViewerWidget::startPrefetch() {
             try {
                 graph::RenderContext ctx{double(f), &cancel};
                 ctx.background = true;  // its tiles never evict the interactive ones (TileCache)
-                r = renderResult(evaluator, node, ctx, want, step, look);
+                r = renderResult(evaluator, node, ctx, want, step, look, nullptr, 0.0,
+                                 textures == Textures::None ? Textures::None : Textures::Upload);
             } catch (const graph::RenderCancelled&) {
                 return;  // an interactive request took over
             } catch (const std::exception& e) {
@@ -1136,9 +1135,6 @@ void ViewerWidget::startRegionJob(int step, const core::Box2i& region, core::Has
     const double frame = frame_;
     const QString channel = look().channel;
     render::Evaluator& evaluator = evaluator_;
-    // With the OpenGL canvas, a GPU display goes into a texture shown at once; the image (for the
-    // display cache and raster paints) is read back after it is up.
-    const bool textureFirst = textureFirst_ && canvasWindow_ && compare_ != Compare::Difference;
     renderer_.submit([=, this, &evaluator](const std::atomic<bool>& cancel) {
         graph::RenderContext ctx{frame, &cancel};
         ctx.background = true;  // its tiles never evict the interactive ones (TileCache)
@@ -1534,6 +1530,15 @@ void ViewerWidget::redraw() {
 }
 
 void ViewerWidget::setGlCanvas(bool on) { glCanvas_ = on; }
+
+ViewerWidget::Textures ViewerWidget::jobTextures() const {
+    // Only a canvas draws textures: a viewer without one (hidden, a compare B, not shown yet)
+    // uploading its images paid ~1-2 ms per render for nothing.
+    if (!canvasWindow_ || !glCanvas_) return Textures::None;
+    // A GPU display goes into a texture shown at once; the image (for the display cache and
+    // raster paints) is read back after it is up.
+    return textureFirst_ && compare_ != Compare::Difference ? Textures::Convert : Textures::Upload;
+}
 
 GpuTextureRef ViewerWidget::uploadTexture(const QImage& image) {
     if (!glCanvas_ || image.isNull()) return nullptr;
