@@ -115,7 +115,7 @@ struct Fixture {
         std::vector<std::size_t> order;
         for (const char* ch : {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"})
             order.push_back(static_cast<std::size_t>(std::find(outputs.begin(), outputs.end(), ch) - outputs.begin()));
-        auto runOn = [&](Backend backend, const ParallelFor& parallel = {}) {
+        auto runOn = [&](Backend backend, const ParallelFor& parallel = {}, bool local = false) {
             const std::size_t n = outputs.size();
             std::vector<std::vector<double>> acc(n + 2, std::vector<double>(static_cast<std::size_t>(target.area()), 0.0));
             std::fill(acc[n + 1].begin(), acc[n + 1].end(), std::numeric_limits<double>::infinity());
@@ -127,6 +127,22 @@ struct Fixture {
             t.weight = acc[n].data();
             t.zNear = acc[n + 1].data();
             t.depthTolerance = tolerance;
+            if (local) {
+                // Local replay: no planes; each block is copied into acc as it is resolved.
+                std::fill(t.planes.begin(), t.planes.end(), nullptr);
+                t.weight = nullptr;
+                t.zNear = nullptr;
+                t.resolve = [&](const SplatTarget::Block& b) {
+                    for (int y = b.box.y1; y < b.box.y2; ++y)
+                        for (int x = b.box.x1; x < b.box.x2; ++x) {
+                            const std::int64_t i = std::int64_t(y - b.box.y1) * b.stride + (x - b.box.x1);
+                            const std::size_t o = static_cast<std::size_t>(std::int64_t(y - target.y1) * target.width() + (x - target.x1));
+                            for (std::size_t c = 0; c < n; ++c) acc[c][o] = b.planes[c][i];
+                            acc[n][o] = b.weight[i];
+                            if (b.zNear) acc[n + 1][o] = b.zNear[i];
+                        }
+                };
+            }
             executeSplat(*r.program, ctx, source, t, backend, parallel);
             std::vector<std::vector<double>> planes;
             for (std::size_t c : order) planes.push_back(acc[c]);
@@ -153,6 +169,9 @@ struct Fixture {
         const auto interp = runOn(Backend::Interpreter);
         requireSame(interp, runOn(Backend::Interpreter, backwards), "interpreter, serial vs threaded");
         if (kJitAvailable) requireSame(interp, runOn(Backend::Jit, backwards), "interpreter serial vs JIT threaded");
+        requireSame(interp, runOn(Backend::Interpreter, backwards, true), "interpreter, serial vs local replay");
+        requireSame(interp, runOn(Backend::Interpreter, {}, true), "interpreter, serial vs local replay on one thread");
+        if (kJitAvailable) requireSame(interp, runOn(Backend::Jit, backwards, true), "interpreter serial vs JIT local replay");
         if (kJitAvailable) {
             REQUIRE(r.program->jit);
             requireSame(interp, runOn(Backend::Jit), "interpreter vs JIT");

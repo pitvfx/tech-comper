@@ -190,7 +190,12 @@ using ParallelFor = std::function<void(int n, const std::function<void(int)>& bo
 inline constexpr int kSplatBandRows = 16;
 inline constexpr int kSplatBin = 64;  // replay unit: kSplatBin x kSplatBin output pixels
 inline constexpr int kSplatChunkRows = 256;
-// Without `parallel` the source runs serially in bands of kSplatChunkRows rows (the same order,
+inline constexpr std::size_t kSplatPoolBytes = std::size_t(256) << 20;  // local replay's record buffers kept across renders
+// With target.resolve (local replay), the whole source is recorded first (bands in parallel), then
+// every block replays its records into a buffer of its own, both passes for depth-tested splats,
+// and is resolved: no accumulator planes over the target (the same bits). Without `parallel` it
+// runs the same steps on the calling thread.
+// Without `parallel` (and resolve) the source runs serially in bands of kSplatChunkRows rows (the same order,
 // the same bits), calling `checkpoint` before each (a cancel check: it may throw).
 void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
                   Backend backend = Backend::Auto, const ParallelFor& parallel = {}, const std::function<void()>& checkpoint = {});

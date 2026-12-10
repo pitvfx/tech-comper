@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -235,6 +236,18 @@ struct SplatTarget {
     std::int64_t passStride = 0;
     double* zNear = nullptr;  // for kernels with depth-tested splats: a plane like the others
     double depthTolerance = 0.02;
+    // Local replay (2026-12-10): with `resolve` set, executeSplat needs no planes, weight or zNear
+    // (leave them null; `planes` still has one entry per channel): it records the whole source,
+    // then accumulates each kSplatBin-square block of `box` into a buffer of its own, from zero,
+    // and hands it over here once complete (from any thread; blocks in any order).
+    struct Block {
+        core::Box2i box;              // inside `box`
+        const double* const* planes;  // per channel, at (box.x1, box.y1)
+        const double* weight;
+        const double* zNear;  // null without depth-tested splats
+        std::int64_t stride;
+    };
+    std::function<void(const Block&)> resolve;
 };
 
 // Builds the KernelArgs of one call and owns the tables they point into.

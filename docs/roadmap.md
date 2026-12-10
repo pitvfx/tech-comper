@@ -67,8 +67,10 @@ work started.
    (float and double records, depth included), the replay unclipped inside the target; 12 threads
    2K bilinear 80.6 -> 76.1 ms, cubic 95.8 -> 85.8, forward warp 46.8 -> 33.6, depth-tested
    68.9 -> 48.9. Weights while recording not done: replay's cost is the accumulators' memory
-   traffic, not the weights. Next idea: replay each bin into an L2-local buffer from zero and
-   resolve from it, dropping the clear and most of the accumulator traffic.
+   traffic, not the weights. Done 2026-12-10: local replay (the whole source recorded, each 64-square
+   block replayed from zero into a buffer that stays in L2 and resolved from it; record buffers
+   pooled up to 256 MB): 12 threads 2K bilinear 79 -> 48.6 ms, cubic 85.6 -> 60.8, forward warp
+   34 -> 24.5, depth-tested 48.7 -> 29.8; threads now beat one thread 2.7x (bilinear 134 ms).
 4. Done 2026-11-29 (the user's choice: inline noise only, no own sin/cos, no SPMD yet). noise
    and fbm inline in the JIT, the same bits: noise(vec2) 1 thread 40.6 -> 32 ms, fbm(vec3, 5)
    371 -> 339 ms (12 threads -5 to -8%), compile +8 / +27 ms. Measured and left: own sin/cos

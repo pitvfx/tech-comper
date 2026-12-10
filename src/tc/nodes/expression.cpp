@@ -1532,13 +1532,13 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     // multiple of 4 KB and every pixel's read-modify-writes of the channels and the weight shared
     // their low 12 address bits (4K aliasing: false store-to-load dependencies, cache-set
     // conflicts). 2026-11-29, 2K translate scatter on 1 thread: 1170 -> 123 ms.
+    // Threaded renders need none: executeSplat accumulates each block in a buffer of its own and
+    // hands it to resolve (2026-12-10).
     const std::size_t np = n + 72;
-    std::unique_ptr<double[]> acc(new double[np * (nch + 1)]);
-    std::unique_ptr<double[]> zNear(depth ? new double[n] : nullptr);
-    forRows([&](int y1, int y2) {
-        const std::size_t a = static_cast<std::size_t>(y1 - box.y1) * w, e = static_cast<std::size_t>(y2 - box.y1) * w;
-        for (std::size_t c = 0; c <= nch; ++c) std::fill(acc.get() + c * np + a, acc.get() + c * np + e, 0.0);
-    });
+    std::unique_ptr<double[]> acc(threaded ? nullptr : new double[np * (nch + 1)]);
+    std::unique_ptr<double[]> zNear(depth && !threaded ? new double[n] : nullptr);
+    if (!threaded)
+        for (std::size_t c = 0; c <= nch; ++c) std::fill(acc.get() + c * np, acc.get() + c * np + n, 0.0);
     // The pass channels' copies, rows in parallel (0 where the source view has no such channel).
     if (!pass.empty() && sn > 0) {
         constexpr int kRows = 16;
@@ -1557,54 +1557,68 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
     target.box = box;
     target.stride = box.width();
     target.numValues = static_cast<int>(values.size());
-    for (std::size_t c = 0; c < nch; ++c) target.planes.push_back(acc.get() + c * np);
-    target.weight = acc.get() + nch * np;
+    for (std::size_t c = 0; c < nch; ++c) target.planes.push_back(threaded ? nullptr : acc.get() + c * np);
+    target.weight = threaded ? nullptr : acc.get() + nch * np;
     for (std::size_t k = 0; k < pass.size(); ++k) target.passPlanes.push_back(passBuf.get() + k * sn);
     target.passBox = source;
     target.passStride = source.width();
     target.zNear = zNear.get();  // executeSplat resets it
     target.depthTolerance = depthTolerance_;
 
+    // Resolve: accumulators of a box (pointers at its corner) into out.
+    std::vector<int> outCh(nch);
+    for (std::size_t c = 0; c < nch; ++c) outCh[c] = out.channels().indexOf(c < values.size() ? values[c] : pass[c - values.size()]);
+    const int ow = out.channels().indexOf("write.weight"), oz = out.channels().indexOf("write.depth");
+    auto resolve = [&](const expr::SplatTarget::Block& b) {
+        const std::size_t bw = static_cast<std::size_t>(b.box.width());
+        for (int y = b.box.y1; y < b.box.y2; ++y) {
+            const std::int64_t row = std::int64_t(y - b.box.y1) * b.stride;
+            const double* wt = b.weight + row;
+            const std::size_t ox = static_cast<std::size_t>(b.box.x1 - box.x1);
+            for (std::size_t c = 0; c < nch; ++c) {
+                if (outCh[c] < 0) continue;
+                const double* v = b.planes[c] + row;
+                float* o = out.row(outCh[c], y) + ox;
+                for (std::size_t x = 0; x < bw; ++x)
+                    // Normalised: only where the weights add up to something (negative lobes can cancel).
+                    o[x] = mode_ == Mode::Additive ? float(v[x]) : (std::fabs(wt[x]) > 1e-6 ? float(v[x] / wt[x]) : 0.0f);
+                if (c < values.size()) {  // the clamps apply to the script's channels (by name: rgba)
+                    const auto [lo, hi] = clampRange(values[c]);
+                    if (lo != -kInf || hi != kInf) clampRow(o, static_cast<int>(bw), lo, hi);
+                }
+            }
+            if (ow >= 0) {
+                float* o = out.row(ow, y) + ox;
+                for (std::size_t x = 0; x < bw; ++x) o[x] = float(wt[x]);
+            }
+            if (oz >= 0) {
+                float* o = out.row(oz, y) + ox;
+                for (std::size_t x = 0; x < bw; ++x) o[x] = b.zNear ? float(b.zNear[row + std::int64_t(x)]) : std::numeric_limits<float>::infinity();
+            }
+        }
+    };
+
     expr::ParallelFor parallel;
     // Every record and replay item checks for cancellation first (the serial path can't stop).
-    if (threaded)
+    if (threaded) {
         parallel = [&ctx](int count, const std::function<void(int)>& body) {
             render::detail::parallelFor(count, [&](int i) {
                 ctx.throwIfCancelled();
                 body(i);
             });
         };
+        target.resolve = resolve;
+    }
     expr::executeSplat(*program_, call.exec, source, target, backend_, parallel, [&ctx] { ctx.throwIfCancelled(); });
+    if (threaded) return;
 
-    // Resolve.
-    std::vector<int> outCh(nch);
-    for (std::size_t c = 0; c < nch; ++c) outCh[c] = out.channels().indexOf(c < values.size() ? values[c] : pass[c - values.size()]);
-    const int ow = out.channels().indexOf("write.weight"), oz = out.channels().indexOf("write.depth");
+    // The serial path's accumulators, resolved in row bands.
     forRows([&](int y1, int y2) {
-        for (int y = y1; y < y2; ++y) {
-            const std::size_t row = static_cast<std::size_t>(y - box.y1) * w;
-            const double* wt = target.weight + row;
-            for (std::size_t c = 0; c < nch; ++c) {
-                if (outCh[c] < 0) continue;
-                const double* v = target.planes[c] + row;
-                float* o = out.row(outCh[c], y);
-                for (std::size_t x = 0; x < w; ++x)
-                    // Normalised: only where the weights add up to something (negative lobes can cancel).
-                    o[x] = mode_ == Mode::Additive ? float(v[x]) : (std::fabs(wt[x]) > 1e-6 ? float(v[x] / wt[x]) : 0.0f);
-                if (c < values.size()) {  // the clamps apply to the script's channels (by name: rgba)
-                    const auto [lo, hi] = clampRange(values[c]);
-                    if (lo != -kInf || hi != kInf) clampRow(o, static_cast<int>(w), lo, hi);
-                }
-            }
-            if (ow >= 0) {
-                float* o = out.row(ow, y);
-                for (std::size_t x = 0; x < w; ++x) o[x] = float(wt[x]);
-            }
-            if (oz >= 0) {
-                float* o = out.row(oz, y);
-                for (std::size_t x = 0; x < w; ++x) o[x] = depth ? float(zNear[row + x]) : std::numeric_limits<float>::infinity();
-            }
-        }
+        const std::int64_t row = std::int64_t(y1 - box.y1) * std::int64_t(w);
+        std::vector<const double*> planes(nch);
+        for (std::size_t c = 0; c < nch; ++c) planes[c] = target.planes[c] + row;
+        resolve(expr::SplatTarget::Block{core::Box2i{box.x1, y1, box.x2, y2}, planes.data(), target.weight + row,
+                                         depth ? zNear.get() + row : nullptr, std::int64_t(w)});
     });
 }
 
