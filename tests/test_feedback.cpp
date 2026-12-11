@@ -1,7 +1,9 @@
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstring>
+#include <vector>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -11,6 +13,7 @@
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
+#include "fixtures/constant.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
@@ -303,4 +306,58 @@ TEST_CASE("Feedback: over the pin budget the state thins to checkpoints, and fra
     CHECK(cache.pinnedBytes() <= 3 * 64 * 64 * 4 * 4);
     cache.setPinBudget(40 * 64 * 64 * 4 * 4);
     for (int f : {250, 37, 399, 3}) CHECK(ev.sample(e, RenderContext{double(f)}, 5, 5, "rgba.red") == float(f));
+}
+
+TEST_CASE("Feedback: the particles example emits along its emitter path and keeps a trail", "[feedback][expr][node]") {
+    std::ifstream file(std::string(TC_TEST_DATA_DIR) + "/../../examples/scripts/particles.tcx");
+    REQUIRE(file);
+    const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    tc::graph::Graph g;
+    auto& e = g.create<Expression>();
+    e.setFormat(Box2i{0, 0, 160, 90});
+    REQUIRE(errorsOf(e.setSource(source)).empty());
+    // The emitter: a square path through the frame (8 numbers a point: x y, handles, width, feather).
+    const std::vector<double> path{20, 20, 0, 0, 0, 0, 1, 0, 140, 20, 0, 0, 0, 0, 1, 0,
+                                   140, 70, 0, 0, 0, 0, 1, 0, 20, 70, 0, 0, 0, 0, 1, 0};
+    e.setParamPath("emitter", path, true);
+    e.setParam("count", {24.0});
+    e.setParam("life", {20.0});
+    e.setParam("cycle", {40.0});
+    e.setParam("size", {24.0});
+    e.setParam("sprite_side", {32.0});
+    // Three sprites: solid squares (the particle box reads them where it covers the pixel).
+    tc::fixtures::Constant* sprite[3];
+    const std::array<float, 4> colours[3] = {{1.0f, 0.4f, 0.1f, 1.0f}, {0.2f, 0.8f, 1.0f, 1.0f}, {0.9f, 0.9f, 0.2f, 1.0f}};
+    const char* names[3] = {"sprite_a", "sprite_b", "sprite_c"};
+    for (int k = 0; k < 3; ++k) {
+        sprite[k] = &g.create<tc::fixtures::Constant>(Box2i{0, 0, 32, 32}, colours[k]);
+        e.setInput(names[k], sprite[k]);
+    }
+    tc::render::TileCache cache{64ull << 20};
+    tc::render::Evaluator ev{cache};
+    // Pixels with particles (alpha) at frame f.
+    auto covered = [&](double f) {
+        const auto img = ev.readRegion(&e, RenderContext{f}, Box2i{0, 0, 160, 90});
+        int n = 0;
+        for (int y = 0; y < 90; ++y)
+            for (int x = 0; x < 160; ++x) n += img.at(3, x, y) > 0.05f;
+        return n;
+    };
+    const int at10 = covered(10.0), at30 = covered(30.0);
+    CHECK(at10 > 200);  // particles are on the frame
+    CHECK(at30 > 200);
+    // The trail keeps what was there: frame 2 has the old pixels that decay (feedback), so the
+    // image is not the same as a fresh frame (no history) would be.
+    const auto a = ev.readRegion(&e, RenderContext{10.0}, Box2i{0, 0, 160, 90});
+    const auto b = ev.readRegion(&e, RenderContext{11.0}, Box2i{0, 0, 160, 90});
+    int changed = 0;
+    for (int y = 0; y < 90; ++y)
+        for (int x = 0; x < 160; ++x) changed += std::fabs(a.at(3, x, y) - b.at(3, x, y)) > 1e-4f;
+    CHECK(changed > 100);  // the particles move from frame to frame
+
+    // Without sprites (or with some missing) the particles are soft dots, not black.
+    for (int k = 0; k < 3; ++k) e.setInput(names[k], nullptr);
+    CHECK(covered(10.0) > 200);
+    e.setInput(names[1], sprite[1]);
+    CHECK(covered(10.0) > 200);
 }

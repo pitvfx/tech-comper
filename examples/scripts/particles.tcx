@@ -1,0 +1,85 @@
+// Particles: a 2D particle system in one script, showing what the Expression node can do.
+//   tc-render --script particles.tcx --format 960,540 --frames 1-120 --out /tmp/particles.####.exr
+// Connect three sprites (square images, e.g. a soft dot, a star, a ring) to sprite_a, sprite_b and
+// sprite_c, or leave them out for dots. Draw the emitter path in the viewer (Edit on the path row);
+// with no path the particles come from the centre of the format. Connect any image to canvas to
+// set the output's size (unconnected: the format).
+//
+// Features shown:
+//   path        the emitter: path_at(emitter, fract(spawn / cycle)) puts each particle where the
+//               emitter was when it was born, so the path animates the source over time;
+//   feedback    the output is its own previous frame (prev) decayed by the trail, plus this
+//               frame's particles: the image keeps the history of the particles;
+//   optional inputs  three sprites, each optional (connected(...): a soft dot where one is
+//               missing); particle i uses sprite i % 3;
+//   time offset each particle reads its sprite at its own frame, frame + a random offset (up to
+//               `span` frames each way: the frame window of the inputs), so the particles of one
+//               sprite animate out of step: any pixel of any input at any frame.
+// Particle motion is computed from each particle's age (no per-particle state to store): born at
+// the emitter, launched in a random direction, pulled down by gravity.
+
+param int first = 1 "First frame";
+param path emitter "Emitter path"
+    tooltip "The path the particles are born along (draw it in the viewer). Empty: they come from the centre";
+param int count = 48 [1, 64] "Particles";
+param float life = 48.0 [4, 240] "Life (frames)";
+param float cycle = 96.0 [8, 480] "Emitter cycle (frames)" tooltip "Frames for the emitter to go once round its path";
+param float speed = 4.0 [0, 12] "Speed (px per frame)";
+param float gravity = 0.12 [0, 1] "Gravity";
+param float size = 160.0 [8, 800] "Particle size (px)";
+param float sprite_side = 128.0 [8, 1024] "Sprite pixels" tooltip "The sprites are square, this many pixels on a side";
+param float span = 24.0 [0, 32] "Time offset" tooltip "Each particle shows its sprite at frame + a random offset of up to this many frames";
+param float trail = 0.93 [0, 1] "Trail" tooltip "How much of the previous frames is kept (the feedback)";
+param float glow = 0.06 [0, 0.5] "Brightness" tooltip "Scales the particles, which add up where they overlap";
+param int seed = 0 "Seed";
+param vec3 tint = vec3(1.0) "Tint" color;
+
+// The first input sets the output's size and region (its RoD); unconnected, the format does.
+optional input canvas;
+optional input sprite_a frames 32;
+optional input sprite_b frames 32;
+optional input sprite_c frames 32;
+feedback prev start first;
+
+float now = float(frame);
+vec2 fallback = vec2(float(format_width), float(format_height)) * 0.5;
+vec2 p = vec2(float(x), float(y)) + 0.5;
+vec4 old = prev(x, y, frame - 1);  // the trail so far (0 before the first frame)
+float half_size = size * 0.5;
+vec3 lit = vec3(0.0);
+float a = 0.0;
+
+for (int i = 0; i < count; ++i) {
+    // Per particle, fixed: its age (frames since it was born, in [0, life)), launch and time offset.
+    float age = mod(now + random(i, seed) * life, life);
+    float spawn = now - age;
+    vec2 origin = path_length(emitter) > 0.0 ? path_at(emitter, fract(spawn / cycle)) : fallback;
+    float angle = 6.2831853 * random(i, seed + 1);
+    vec2 v = vec2(cos(angle), sin(angle)) * speed * (0.5 + random(i, seed + 2));
+    vec2 pos = origin + v * age + vec2(0.0, -0.5 * gravity * age * age);
+
+    // Only pixels inside the particle's box read its sprite.
+    vec2 d = p - pos;
+    if (abs(d.x) < half_size && abs(d.y) < half_size) {
+        int f = frame + int((random(i, seed + 3) * 2.0 - 1.0) * span);
+        vec2 q = d / size * sprite_side + sprite_side * 0.5;
+        int k = i % 3;
+        vec4 s = vec4(0.0);
+        if (k == 0 && connected(sprite_a)) s = sprite_a(q.x, q.y, f);
+        else if (k == 1 && connected(sprite_b)) s = sprite_b(q.x, q.y, f);
+        else if (k == 2 && connected(sprite_c)) s = sprite_c(q.x, q.y, f);
+        else {
+            // No sprite connected for this particle: a soft white dot of the particle's size.
+            float dot_ = clamp(1.0 - length(d) / half_size, 0.0, 1.0);
+            dot_ *= dot_;
+            s = vec4(vec3(dot_), dot_);
+        }
+        float ph = age / life;
+        float fade = smoothstep(0.0, 0.15, ph) * (1.0 - smoothstep(0.7, 1.0, ph));
+        lit += s.rgb * fade;
+        a += s.a * fade;
+    }
+}
+
+out.rgb = old.rgb * trail + lit * glow * tint;
+out.a = clamp(old.a * trail + a, 0.0, 1.0);
