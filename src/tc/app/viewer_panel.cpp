@@ -62,6 +62,10 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     compare_->setToolTip("Compare the viewed node (A) with B: select a node and press 2 in the node graph");
     bar->addWidget(compare_);
     compareLabel_ = new QLabel;
+    // Text labels clip instead of widening the window: a QLabel's minimum width is its text's,
+    // and long status or inspector lines had made the window wider than a 1920 px screen
+    // (so it couldn't be maximised).
+    compareLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     bar->addWidget(compareLabel_);
     compareOffset_ = new QSpinBox;
     compareOffset_->setObjectName("compareOffset");
@@ -81,10 +85,11 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
         viewer_->setCompareAbsolute(on);
     });
     bar->addWidget(compareAbsolute_);
-    bar->addStretch();
     bar->addSpacing(12);
     status_ = new QLabel;
-    bar->addWidget(status_);
+    status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    status_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    bar->addWidget(status_, 1);
     layout->addLayout(bar);
 
     viewer_ = new ViewerWidget(evaluator);
@@ -94,6 +99,7 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     inspector_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     inspector_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     inspector_->setContentsMargins(6, 0, 6, 4);
+    inspector_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(inspector_);
 
     connect(channel_, &QComboBox::currentTextChanged, this, [this](const QString& c) {
