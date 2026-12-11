@@ -232,6 +232,7 @@ ViewerWidget::~ViewerWidget() {
 
 void ViewerWidget::setNode(graph::Node* node) {
     if (node == node_) return;
+    markKeys_.clear();
     const bool first = node_ == nullptr;
     node_ = node;
     if (first) fitPending_ = true;
@@ -398,6 +399,7 @@ void ViewerWidget::buildLut() {
 }
 
 void ViewerWidget::refresh() {
+    if (!frameRequest_) markKeys_.clear();  // not a frame change: the graph may have changed
     updateBox();
     if ((fitPending_ || !userView_) && !box_.empty()) fit();
     renderVisible();
@@ -609,12 +611,21 @@ core::Box2i ViewerWidget::visibleBox() const {
     return roi_.empty() ? v.intersect(box_) : v.intersect(box_).intersect(roi_);
 }
 
-core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& region) const {
+core::Hash ViewerWidget::nodeKey(const graph::Node& node, double frame, bool memo) const {
+    if (!memo) return evaluator_.nodeHash(node, graph::RenderContext{frame});
+    const MarkKey k{&node, frame};
+    if (auto it = markKeys_.find(k); it != markKeys_.end()) return it->second;
+    const core::Hash h = evaluator_.nodeHash(node, graph::RenderContext{frame});
+    markKeys_.emplace(k, h);
+    return h;
+}
+
+core::Hash ViewerWidget::cacheKey(double frame, int step, const core::Box2i& region, bool memo) const {
     core::Hasher h;
-    h.add(evaluator_.nodeHash(*node_, graph::RenderContext{frame}));
+    h.add(nodeKey(*node_, frame, memo));
     if (linearDifference() && b_ && b_->node_) {  // the difference also depends on B at its frame
         h.add(std::string_view("linear difference"));
-        h.add(evaluator_.nodeHash(*b_->node_, graph::RenderContext{compareFrame(frame)}));
+        h.add(nodeKey(*b_->node_, compareFrame(frame), memo));
     }
     h.add(step).add(region).add(channel_.toStdString()).add(exposure_).add(gamma_);
     h.add(display_.toStdString()).add(displayView_.toStdString()).add(configId_).add(exact_).add(displayOnGpu());
@@ -646,6 +657,7 @@ void ViewerWidget::store(core::Hash key, CacheEntry entry) {
 }
 
 void ViewerWidget::clearCache() {
+    markKeys_.clear();
     prefetchFailed_.clear();
     cache_.clear();
     lru_.clear();
@@ -657,7 +669,7 @@ std::vector<int> ViewerWidget::cachedFrames(int first, int last) const {
     if (!node_ || !rendered_ || cache_.empty() || last - first > 5000) return out;
     try {
         for (int f = first; f <= last; ++f)
-            if (cache_.count(cacheKey(f, step_, shown_))) out.push_back(f);
+            if (cache_.count(cacheKey(f, step_, shown_, true))) out.push_back(f);
     } catch (const std::exception&) {
         out.clear();
     }
@@ -1063,8 +1075,8 @@ void ViewerWidget::startPrefetch() {
         const int f = prefetchFirst_ + ((start + dir * k) % n + n) % n;
         core::Hash key = 0;
         try {
-            key = cacheKey(f, step_, shown_);
-        } catch (const std::exception&) {
+            key = cacheKey(f, step_, shown_, true);  // memoised node keys: a feedback node's chain
+        } catch (const std::exception&) {          // made this scan O(range^2) hashes per frame shown
             return;
         }
         if (cache_.count(key) || prefetchFailed_.count(key)) continue;
@@ -1220,6 +1232,7 @@ void ViewerWidget::acceptPrefetch(Result& r) {
 }
 
 void ViewerWidget::stopRendering() {
+    markKeys_.clear();  // an edit follows: node keys change
     if (b_) b_->stopRendering();
     editClock_.restart();
     renderer_.stop();

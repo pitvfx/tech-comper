@@ -171,6 +171,15 @@ TEST_CASE("Sema: lerp with five arguments, fit", "[expr][sema]") {
     CHECK(firstError("float fit = 1.0;") != "<no error>");  // reserved
 }
 
+TEST_CASE("Sema: hypot", "[expr][sema]") {
+    CHECK(typedExpr("hypot(v3)") == "(call hypot:float v3:vec3)");  // length under its own name
+    CHECK(firstError("float a = hypot(vec2(3.0, 4.0));") == "<no error>");
+    CHECK(firstError("double a = hypot(dvec3(1.0, 2.0, 2.0));") == "<no error>");
+    CHECK(firstError("float a = hypot(vec4(1.0));") == "'hypot' needs a vec2 or a vec3, found vec4");
+    CHECK(firstError("float a = hypot(1.0);") == "'hypot' needs a vector, found float");
+    CHECK(firstError("float hypot = 1.0;") != "<no error>");  // reserved
+}
+
 TEST_CASE("Sema: user functions", "[expr][sema][functions]") {
     CHECK(firstError("float sq(float v) { return v * v; }\nfloat a = sq(2.0);") == "<no error>");
     CHECK(firstError("float sq(float v) { return v * v; }\nfloat a = sq(2);") == "<no error>");  // int widens to float

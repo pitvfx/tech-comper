@@ -304,6 +304,25 @@ TEST_CASE("Interpreter: lerp, mix, smoothstep, step, fract, sign, mod", "[expr][
         }
 }
 
+TEST_CASE("Interpreter: hypot", "[expr][interp]") {
+    Fixture fx;
+    // sqrt(x*x + y*y [+ z*z]), as length; both backends bit for bit (at() runs both).
+    CHECK(fx.at("return vec4(hypot(vec2(3.0, 4.0)));") == 5.0f);
+    CHECK(fx.at("return vec4(hypot(vec3(2.0, 3.0, 6.0)));") == 7.0f);
+    CHECK(fx.at("return vec4(float(hypot(dvec2(5.0d, 12.0d))));") == 13.0f);
+    const auto out = fx.run("vec3 v = vec3(float(x) * 0.37 - 7.0, float(y) * 0.29 - 4.0, 1.5);\n"
+                            "return vec4(hypot(v.xy), hypot(v), length(v), 1.0);\n",
+                            Box2i{0, 0, 40, 30});
+    for (int y = 0; y < 30; ++y)
+        for (int x = 0; x < 40; ++x) {
+            const float a = float(x) * 0.37f - 7.0f, b = float(y) * 0.29f - 4.0f, c = 1.5f;
+            // (the test's own arithmetic may be contracted into fmas: compare within rounding)
+            REQUIRE(out.at(0, x, y) == Catch::Approx(std::sqrt(a * a + b * b)).epsilon(1e-6));
+            REQUIRE(out.at(1, x, y) == Catch::Approx(std::sqrt((a * a + b * b) + c * c)).epsilon(1e-6));
+            REQUIRE(out.at(1, x, y) == out.at(2, x, y));  // exactly length
+        }
+}
+
 TEST_CASE("Interpreter: lerp with five arguments, fit", "[expr][interp]") {
     Fixture fx;
     // lerp(a, b, c, d, t): f(a) = b, f(c) = d, not clamped.

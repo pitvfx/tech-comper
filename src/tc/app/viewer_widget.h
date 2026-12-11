@@ -374,7 +374,21 @@ private:
     // Renders what's visible now (at the step the zoom asks for); from the display cache when it
     // has the image, unless `force` (the inspector needs the values).
     void renderVisible(bool force = false);
-    core::Hash cacheKey(double frame, int step, const core::Box2i& region) const;
+    // `memo`: take node keys from markKeys_ (the timeline's marks only: real lookups hash afresh).
+    core::Hash cacheKey(double frame, int step, const core::Box2i& region, bool memo = false) const;
+    core::Hash nodeKey(const graph::Node& node, double frame, bool memo) const;
+    // Node keys per (node, frame) for cachedFrames, cleared by every edit (stopRendering): the marks
+    // asked for the key of every frame of the range after each frame shown, and a feedback node's
+    // key at frame f hashes its chain back to the start, so the range cost O(range^2) hashes.
+    struct MarkKey {
+        const graph::Node* node;
+        double frame;
+        bool operator==(const MarkKey& o) const { return node == o.node && frame == o.frame; }
+    };
+    struct MarkKeyHash {
+        std::size_t operator()(const MarkKey& k) const { return std::hash<const void*>()(k.node) ^ std::hash<double>()(k.frame) * 31; }
+    };
+    mutable std::unordered_map<MarkKey, core::Hash, MarkKeyHash> markKeys_;
     void storeInCache();
     struct CacheEntry;
     void store(core::Hash key, CacheEntry entry);

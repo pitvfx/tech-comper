@@ -68,6 +68,7 @@ std::vector<int> swizzle(std::string_view m, int size) {
 }
 
 std::optional<BuiltinFn> builtinFn(std::string_view name) {
+    if (name == "hypot") return BuiltinFn::Length;  // hypot(vec2 / vec3): length, kept for its name
     for (std::size_t i = 0; i < std::size(kBuiltinFnNames); ++i)
         if (kBuiltinFnNames[i] == name) return static_cast<BuiltinFn>(i);
     return std::nullopt;
@@ -3096,6 +3097,10 @@ private:
         }
         case BuiltinFn::Length: case BuiltinFn::Normalize:
             if (!arity(1) || !vectorArg(e->operands[0])) return;
+            if (e->name == "hypot" && e->operands[0]->type.rows > 3) {
+                fail(e, e->operands[0]->loc, "'hypot' needs a vec2 or a vec3, found " + typeName(e->operands[0]->type));
+                return;
+            }
             e->type = fn == BuiltinFn::Length ? e->operands[0]->type.element() : e->operands[0]->type;
             return;
         case BuiltinFn::Dot: case BuiltinFn::Cross: {

@@ -328,11 +328,13 @@ TEST_CASE("Feedback: the particles example emits along its emitter path and keep
     // Three sprites: solid squares (the particle box reads them where it covers the pixel).
     tc::fixtures::Constant* sprite[3];
     const std::array<float, 4> colours[3] = {{1.0f, 0.4f, 0.1f, 1.0f}, {0.2f, 0.8f, 1.0f, 1.0f}, {0.9f, 0.9f, 0.2f, 1.0f}};
-    const char* names[3] = {"sprite_a", "sprite_b", "sprite_c"};
+    // The sprites input array grows as elements are connected.
+    const std::string names[3] = {"sprites[0]", "sprites[1]", "sprites[2]"};
     for (int k = 0; k < 3; ++k) {
         sprite[k] = &g.create<tc::fixtures::Constant>(Box2i{0, 0, 32, 32}, colours[k]);
         e.setInput(names[k], sprite[k]);
     }
+    REQUIRE(e.inputLabel(3) == "sprites[2]");
     tc::render::TileCache cache{64ull << 20};
     tc::render::Evaluator ev{cache};
     // Pixels with particles (alpha) at frame f.
@@ -355,9 +357,48 @@ TEST_CASE("Feedback: the particles example emits along its emitter path and keep
         for (int x = 0; x < 160; ++x) changed += std::fabs(a.at(3, x, y) - b.at(3, x, y)) > 1e-4f;
     CHECK(changed > 100);  // the particles move from frame to frame
 
+    // A long trail doesn't build up: everything is composited over, so no pixel gets brighter
+    // than the brightest sprite (1.0).
+    e.setParam("trail", {0.99});
+    float brightest = 0.0f;
+    for (double f : {40.0, 60.0}) {
+        const auto img = ev.readRegion(&e, RenderContext{f}, Box2i{0, 0, 160, 90});
+        for (int c = 0; c < 4; ++c)
+            for (int y = 0; y < 90; ++y)
+                for (int x = 0; x < 160; ++x) brightest = std::max(brightest, img.at(c, x, y));
+    }
+    CHECK(brightest <= 1.0f + 1e-5f);
+    CHECK(brightest > 0.5f);
+    e.setParam("trail", {0.93});
     // Without sprites (or with some missing) the particles are soft dots, not black.
-    for (int k = 0; k < 3; ++k) e.setInput(names[k], nullptr);
+    for (int k = 2; k >= 0; --k) e.setInput(names[k], nullptr);
     CHECK(covered(10.0) > 200);
     e.setInput(names[1], sprite[1]);
     CHECK(covered(10.0) > 200);
+
+    // Emission starts at the first frame, at the start of the path: an open path along the bottom,
+    // left to right, slow particles. At frame 4 every particle is near the left end (it was at the
+    // right end before: particles born before the first frame wrapped to the end of the path).
+    const std::vector<double> line{10, 20, 0, 0, 0, 0, 1, 0, 150, 20, 0, 0, 0, 0, 1, 0};
+    e.setParamPath("emitter", line, false);
+    e.setParam("speed", {0.5});
+    e.setParam("gravity", {0.0});
+    e.setParam("trail", {0.0});
+    {
+        const auto img = ev.readRegion(&e, RenderContext{4.0}, Box2i{0, 0, 160, 90});
+        int left = 0, right = 0;
+        for (int y = 0; y < 90; ++y)
+            for (int x = 0; x < 160; ++x)
+                if (img.at(3, x, y) > 0.05f) ++(x < 60 ? left : right);
+        CHECK(left > 50);
+        CHECK(right == 0);
+    }
+    CHECK(covered(1.0) == 0);  // nothing is born before the first frame
+    // Cycle off: the emitter goes along the path once (40 frames), so by frame 70 every particle
+    // (life 20) is gone; on, it starts again at the path's start.
+    REQUIRE(e.knob("repeat")->hints().typeName == "bool");
+    CHECK(covered(70.0) > 50);
+    e.setParam("repeat", {0.0});
+    CHECK(covered(30.0) > 50);
+    CHECK(covered(70.0) == 0);
 }

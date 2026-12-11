@@ -17,6 +17,9 @@
 #include <vector>
 
 #include "tc/app/gpu_display.h"
+#include "tc/app/main_window.h"
+#include "tc/app/timeline.h"
+#include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/color/color.h"
 #include "tc/graph/graph.h"
@@ -702,5 +705,46 @@ TEST_CASE("Viewer: knob edit to the screen with a GPU display", "[!benchmark][ap
             std::printf("knob edit -> screen, %4dx%-4d viewer, ACES on the GPU, %-13s: %.1f ms on screen, %.1f ms to rendered() (medians)\n", w, h,
                         first ? "texture first" : "read back", screen[screen.size() / 2], done[done.size() / 2]);
         }
+    }
+}
+
+TEST_CASE("Viewer: playback of a feedback node, the timeline's cached marks", "[!benchmark][app][viewer]") {
+    // A feedback node's key at frame f hashes its chain back to the start, and the window asks for
+    // the cached marks of the whole range after every frame shown: they cost O(range^2) hashes
+    // (120 frames, 3 inputs read at +-32 frames: 150 ms per frame shown) before the viewer kept the
+    // keys between edits. 1080p plate through 3 small sprites and a trail, 1403x501 viewer.
+    tc::app::MainWindow w;
+    w.resize(1900, 1050);
+    w.show();
+    tc::graph::Graph& g = w.graph();
+    auto& trail = g.create<tc::nodes::Expression>();
+    trail.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
+    REQUIRE(trail.setSource("optional input sprites[] frames 32;\nfeedback prev start 1;\n"
+                            "vec4 s = vec4(0.0);\n"
+                            "for (int i = 0; i < sprites.length; ++i) s += sprites[i](x % 128, y % 128, frame + i * 8 - 8);\n"
+                            "out = s * 0.2 + prev(x, y, frame - 1) * 0.8;").empty());
+    for (int i = 0; i < 3; ++i) {
+        auto& sprite = g.create<tc::nodes::Expression>();
+        sprite.setFormat(tc::core::Box2i{0, 0, 128, 128});
+        REQUIRE(sprite.setSource("out = vec4(float((x + frame) % 128) / 128.0, float(y) / 128.0, 0.5, 1.0);").empty());
+        REQUIRE(g.connect(trail, trail.inputIndex("sprites[" + std::to_string(i) + "]"), &sprite));
+    }
+    w.timeline()->setRange(1, 120);
+    tc::app::ViewerWidget& viewer = *w.viewer()->viewer();
+    viewer.setPrefetchEnabled(false);
+    viewer.setNode(&trail);
+    REQUIRE(viewer.waitForRender());
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<double> ms;
+        for (int f = 1; f <= 40; ++f) {
+            const auto t0 = std::chrono::steady_clock::now();
+            viewer.setFrame(f);
+            REQUIRE(viewer.waitForRender());
+            QCoreApplication::processEvents();  // the window's marks update after the image shows
+            ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        std::sort(ms.begin(), ms.end());
+        std::printf("feedback playback %s: median %.2f ms per frame, max %.2f\n", pass == 0 ? "first pass (renders)" : "from the display cache",
+                    ms[ms.size() / 2], ms.back());
     }
 }
