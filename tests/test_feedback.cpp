@@ -218,19 +218,28 @@ TEST_CASE("Feedback 1080p: the next frame of an accumulation, and keys 1000 fram
     BENCHMARK("plain: a cached frame") { return ev.view(&plain, RenderContext{p}, all); };
 }
 
-TEST_CASE("Feedback: the ink splatter example spreads to its radius in its duration", "[feedback][expr][node]") {
+TEST_CASE("Feedback: the ink splatter example spreads to its area in its duration", "[feedback][expr][node]") {
     std::ifstream file(std::string(TC_TEST_DATA_DIR) + "/../../examples/scripts/ink_splatter.tcx");
     REQUIRE(file);
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    const double cx = 64.0, cy = 64.0, radius = 40.0;
-    // Inked pixels beyond `far` from the centre and missing ones within `near`, at frame f.
+    const double cx = 64.0, cy = 64.0;
+    double rx = 40.0, ry = 40.0, turns = 0.0;  // the area
+    // The area's radius along the line from the centre through (px, py).
+    auto edge = [&](double px, double py) {
+        const double dx = px - cx, dy = py - cy, d = std::hypot(dx, dy);
+        if (d == 0.0) return std::min(rx, ry);
+        const double a = turns * 6.283185307179586;
+        const double ux = (dx * std::cos(a) + dy * std::sin(a)) / d / rx, uy = (dy * std::cos(a) - dx * std::sin(a)) / d / ry;
+        return 1.0 / std::hypot(ux, uy);
+    };
+    // Inked pixels further than `far` past the area's edge and missing ones more than `near` inside
+    // it (pixels; 1e9: no check), at frame f.
     auto run = [&](int mode, double f, double near, double far, int& missing, int& beyond, double& total) {
         tc::graph::Graph g;
         auto& e = g.create<Expression>();
         e.setFormat(Box2i{0, 0, 128, 128});
         REQUIRE(errorsOf(e.setSource(source)).empty());
-        e.setParam("center", {cx, cy});
-        e.setParam("radius", {radius});
+        e.setParam("area", {cx, cy, rx, ry, turns});
         e.setParam("duration", {10.0});
         e.setParam("start", {3.0});
         e.setParam("detail", {0.01});
@@ -242,19 +251,19 @@ TEST_CASE("Feedback: the ink splatter example spreads to its radius in its durat
         total = 0.0;
         for (int y = 0; y < 128; ++y)
             for (int x = 0; x < 128; ++x) {
-                const double d = std::hypot(x + 0.5 - cx, y + 0.5 - cy), a = img.at(3, x, y);
+                const double d = std::hypot(x + 0.5 - cx, y + 0.5 - cy), r = edge(x + 0.5, y + 0.5), a = img.at(3, x, y);
                 total += a;
-                if (d < near && a < 0.5) ++missing;
-                if (d > far && a > 0.5) ++beyond;
+                if (d < r - near && a < 0.5) ++missing;
+                if (d > r + far && a > 0.5) ++beyond;
             }
     };
     int missing = 0, beyond = 0;
     double a1 = 0, a4 = 0, a8 = 0, a12 = 0, a20 = 0;
-    run(2, 1.0, 0, 1e9, missing, beyond, a1);
-    run(2, 4.0, 0, 1e9, missing, beyond, a4);
-    run(2, 8.0, 0, 1e9, missing, beyond, a8);
-    run(2, 12.0, 0, 1e9, missing, beyond, a12);
-    run(2, 20.0, 0, 1e9, missing, beyond, a20);
+    run(2, 1.0, 1e9, 1e9, missing, beyond, a1);
+    run(2, 4.0, 1e9, 1e9, missing, beyond, a4);
+    run(2, 8.0, 1e9, 1e9, missing, beyond, a8);
+    run(2, 12.0, 1e9, 1e9, missing, beyond, a12);
+    run(2, 20.0, 1e9, 1e9, missing, beyond, a20);
     CHECK(a1 > 20.0);  // the dot
     CHECK(a4 > a1);
     CHECK(a8 > a4);
@@ -263,10 +272,16 @@ TEST_CASE("Feedback: the ink splatter example spreads to its radius in its durat
     // The time falloff (2.5): a fifth of the time (frame 4) covers more than 15% of the area (a constant
     // speed would cover 4%).
     CHECK(a4 - a1 > (a12 - a1) * 0.15);
-    // Max: nothing past the radius; Min: everything within it inked.
-    run(1, 12.0, 0.0, radius + 3.0, missing, beyond, a12);
+    // Max: nothing past the edge; Min: everything within it inked.
+    run(1, 12.0, 1e9, 3.0, missing, beyond, a12);
     CHECK(beyond == 0);
-    run(0, 12.0, radius - 5.0, 1e9, missing, beyond, a12);
+    run(0, 12.0, 5.0, 1e9, missing, beyond, a12);
+    CHECK(missing == 0);
+    // An ellipse, turned: the ink follows its shape (wide along its long axis, narrow across).
+    rx = 50.0, ry = 20.0, turns = 0.125;
+    run(1, 12.0, 1e9, 3.0, missing, beyond, a12);
+    CHECK(beyond == 0);
+    run(0, 12.0, 5.0, 1e9, missing, beyond, a12);
     CHECK(missing == 0);
 }
 

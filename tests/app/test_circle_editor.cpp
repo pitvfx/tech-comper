@@ -4,6 +4,8 @@
 
 #include <QApplication>
 #include <QDoubleSpinBox>
+#include <QAction>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QWindow>
@@ -12,6 +14,10 @@
 
 #include "tc/app/circle_editor.h"
 #include "tc/app/knobs_widget.h"
+#include "tc/app/main_window.h"
+#include "tc/app/node_graph_scene.h"
+#include "tc/app/properties_bin.h"
+#include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/expr/circle.h"
 #include "tc/graph/graph.h"
@@ -167,4 +173,38 @@ TEST_CASE("Circle editor: the overlay's shadows on the OpenGL canvas stay on the
         INFO("at " << img.x() << ", " << img.y());
         CHECK(qGray(gl.pixel(w)) > 240);
     }
+}
+
+TEST_CASE("Viewer overlays: Q and View > Show overlays hide the circles' handles", "[app][circle]") {
+    tc::app::MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
+    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    REQUIRE(e);
+    REQUIRE(e->setSource("param circle c = circle(vec2(150, 100), vec2(60), 0.0);\nout = vec4(1.0);").empty());
+    e->setFormat(Box2i{0, 0, 300, 200});
+    REQUIRE(w.properties()->open(n));
+    QCoreApplication::processEvents();
+    ViewerWidget* v = w.viewer()->viewer();
+    v->setNode(n);
+    settle(*v);
+    CircleEditor& ce = *v->circleEditor();
+    const QPointF ctr = ce.handlePos(e, "c", CircleEditor::Part::Center);
+    REQUIRE(ce.hitAt(ctr).part == CircleEditor::Part::Center);
+    auto* action = w.findChild<QAction*>("showOverlays");
+    REQUIRE(action);
+    CHECK(action->isChecked());
+    // The menu hides them: a drag on the centre no longer moves the circle.
+    action->trigger();
+    CHECK_FALSE(v->overlaysShown());
+    drag(v, ctr, ctr + QPointF(30, 0));
+    CHECK(e->knob("c")->value(1.0, 0) == 150.0);
+    // Q in the viewer shows them again, and the menu's check follows.
+    QKeyEvent q(QEvent::KeyPress, Qt::Key_Q, Qt::NoModifier, "q");
+    QApplication::sendEvent(v, &q);
+    CHECK(v->overlaysShown());
+    CHECK(action->isChecked());
+    drag(v, ctr, ctr + QPointF(30, 0));
+    CHECK(e->knob("c")->value(1.0, 0) != 150.0);
 }

@@ -1660,7 +1660,7 @@ void ViewerWidget::paintScene(QPainter& p) {
     if (!roi_.empty()) drawRoi(QRectF(toWidget(QPointF(roi_.x1, roi_.y2)), toWidget(QPointF(roi_.x2, roi_.y1))), QColor(240, 170, 60));
     if (roiDragging_) drawRoi(QRectF(roiStart_, roiEnd_).normalized(), QColor(240, 200, 120));
     if (pickDragging_ && QRectF(pickStart_, pickEnd_).normalized().width() >= 3) drawRoi(QRectF(pickStart_, pickEnd_).normalized(), QColor(120, 220, 160));
-    if (circles_) circles_->paint(p);
+    if (circles_ && overlaysShown_) circles_->paint(p);
     if (paths_) paths_->paint(p);
     if ((rendering_ || (withB && b_->rendering_)) && renderClock_.isValid() && renderClock_.elapsed() >= kIndicatorMs) {
         p.setPen(QColor(150, 190, 240));
@@ -1702,7 +1702,7 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
         pickAt(pickStart_, pickEnd_);
         return;
     }
-    if (circles_ && circles_->press(event)) return;  // a circle's handle
+    if (circles_ && overlaysShown_ && circles_->press(event)) return;  // a circle's handle
     if (paths_ && paths_->active() && paths_->press(event)) return;  // editing a path: clicks are its
     if (event->button() == Qt::LeftButton && isWipe() && compareNode()) {
         draggingWipe_ = true;
@@ -1716,7 +1716,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
         pickAt(pickStart_, pickEnd_);
         redraw();
     }
-    if (circles_ && !picking_ && circles_->move(event)) return;
+    if (circles_ && overlaysShown_ && !picking_ && circles_->move(event)) return;
     if (paths_ && !picking_ && paths_->move(event)) return;
     if (panning_) {
         pan_ += event->pos() - lastMouse_;
@@ -1788,6 +1788,14 @@ void ViewerWidget::setPathOverlays(std::vector<nodes::Expression*> nodes) {
 void ViewerWidget::endPathEdit() {
     paths_->setTarget(nullptr, {});
     Q_EMIT pathEditEnded();
+}
+
+void ViewerWidget::setOverlaysShown(bool on) {
+    if (overlaysShown_ == on) return;
+    overlaysShown_ = on;
+    paths_->setShowOverlays(on);
+    redraw();
+    Q_EMIT overlaysToggled(on);
 }
 
 void ViewerWidget::setCircleOverlays(std::vector<nodes::Expression*> nodes) {
@@ -1888,6 +1896,7 @@ void ViewerWidget::keyPressEvent(QKeyEvent* event) {
     if ((event->key() == Qt::Key_Equal || event->key() == Qt::Key_Plus) && (mods & Qt::ControlModifier)) return zoomBy(2.0);
     if (event->key() == Qt::Key_Minus && (mods & Qt::ControlModifier)) return zoomBy(0.5);
     if (event->key() == Qt::Key_R && mods == Qt::AltModifier) return setRoi({});
+    if (event->key() == Qt::Key_Q && mods == Qt::NoModifier) return setOverlaysShown(!overlaysShown_);
     if (event->key() == Qt::Key_W && mods == Qt::NoModifier) {
         if (!compareNode()) return;
         return setCompare(isWipe() ? Compare::Off : Compare::Wipe);

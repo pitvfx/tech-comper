@@ -260,6 +260,10 @@ public:
     // Circle params (circle_editor.h) of these nodes (the open panels') are drawn with handles.
     void setCircleOverlays(std::vector<nodes::Expression*> nodes);
     CircleEditor* circleEditor() const { return circles_.get(); }
+    // Overlays (Q, View > Show overlays): the circles' handles and the open panels' paths; hidden,
+    // they don't draw or take clicks (a path being edited still shows). Not saved.
+    void setOverlaysShown(bool on);
+    bool overlaysShown() const { return overlaysShown_; }
     void endPathEdit();  // the editor's Escape: emits pathEditEnded
     void forgetNode(const graph::Node* node);  // a node going away: no path of it is edited or drawn
     // Eyedropper (2026-12-07): while on, a left click picks the viewed node's rgba at that pixel
@@ -284,6 +288,7 @@ Q_SIGNALS:
     void hovered(const QString& info);  // pixel inspector line, under the cursor
     void prefetched(int frame);         // a frame's image went into the display cache in the background
     void viewMoved();                   // zoom or pan changed (the zoom readout)
+    void overlaysToggled(bool shown);  // setOverlaysShown changed it
     void pathEditEnded();               // Escape while editing a path
     void colorPicked(double r, double g, double b, double a);  // the eyedropper's pick (scene-linear)
     void colorPickEnded();              // Escape while picking
@@ -406,6 +411,7 @@ private:
     std::unique_ptr<ViewerWidget> b_;
     std::unique_ptr<PathEditor> paths_;
     std::unique_ptr<CircleEditor> circles_;
+    bool overlaysShown_ = true;
     Compare compare_ = Compare::Off;
     double wipe_ = 0.5;
     bool draggingWipe_ = false;

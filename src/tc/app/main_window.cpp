@@ -28,6 +28,7 @@
 #include <QProgressDialog>
 #include <QStatusBar>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <QSplitter>
@@ -353,6 +354,16 @@ MainWindow::MainWindow(QWidget* parent)
     viewMenu->addAction("C&ompare with selected node\t2", this, &MainWindow::compareSelected);
     viewMenu->addAction("Clear co&mpare", this, [this] { viewer_->setCompareNode(nullptr); });
     viewMenu->addAction("Clear &region of interest\tAlt+R", this, [this] { viewer_->viewer()->setRoi({}); });
+    // Q in the viewer (its own key, as W and Alt+R) or here; the check follows either.
+    QAction* overlays = viewMenu->addAction("Show &overlays\tQ");
+    overlays->setObjectName("showOverlays");
+    overlays->setCheckable(true);
+    overlays->setChecked(viewer_->viewer()->overlaysShown());
+    connect(overlays, &QAction::toggled, viewer_->viewer(), &ViewerWidget::setOverlaysShown);
+    connect(viewer_->viewer(), &ViewerWidget::overlaysToggled, overlays, [overlays](bool on) {
+        const QSignalBlocker block(overlays);
+        overlays->setChecked(on);
+    });
     viewMenu->addAction("&Close all properties", properties_, &PropertiesBin::closeAll);
     viewMenu->addSeparator();
     viewMenu->addAction("&Frame all", this, [this] { view_->frameNodes(false); });

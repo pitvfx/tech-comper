@@ -198,7 +198,7 @@ void PathEditor::paint(QPainter& p) const {
         return path;
     };
     // Other paths of the nodes with open panels: thin and grey.
-    for (nodes::Expression* e : overlays_)
+    for (nodes::Expression* e : showOverlays_ ? overlays_ : std::vector<nodes::Expression*>{})
         for (const auto& kp : e->knobs()) {
             if (kp->kind() != graph::KnobKind::Path || (e == node_ && kp->name() == knob_)) continue;
             std::vector<double> v(std::size_t(kp->components()));

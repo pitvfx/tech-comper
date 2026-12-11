@@ -57,6 +57,7 @@ public:
     const std::string& knobName() const { return knob_; }
     bool active() const;
     void setOverlays(std::vector<nodes::Expression*> nodes) { overlays_ = std::move(nodes); }
+    void setShowOverlays(bool on) { showOverlays_ = on; }  // the faint paths (the edited one always shows)
     void forget(const graph::Node* node);  // it is going away
     const std::vector<int>& selection() const { return selected_; }
     void setSelection(std::vector<int> points);
@@ -114,6 +115,7 @@ private:
     QPointF bandEnd_;     // box select: the moving corner (widget)
     std::function<void()> onSelection_;
     bool newShape_ = false;  // the next appended point starts a shape
+    bool showOverlays_ = true;
 };
 
 }  // namespace tc::app

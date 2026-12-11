@@ -1,29 +1,31 @@
-// Ink splatter: a dot of ink that spreads out to a radius over a number of frames, fast at first,
-// then slowing down, further where a noise field says so.
+// Ink splatter: a dot of ink that spreads out to a circle (or an ellipse: the Area knob, dragged in
+// the viewer) over a number of frames, fast at first, then slowing down, further where a noise
+// field says so.
 //   tc-render --script ink_splatter.tcx --format 1920,1080 --frames 1-48 --out /tmp/ink.####.exr
 //
 // How: the ink runs out from the centre in straight lines at a speed a warped noise gives (fast
 // and slow streaks). A pixel's travel time is the time the ink takes to get there along its line,
-// summed in 4-pixel steps. The ink covers the pixels whose travel time is under the front, which
+// summed in 4-pixel steps, divided by the area's radius in that direction (so 1 is the edge of the
+// area whatever its shape). The ink covers the pixels whose travel time is under the front, which
 // moves out as end * (time / duration) ^ (1 / time falloff).
 // The feedback keeps three channels from frame to frame:
 //   splat.speed the speed at each pixel, computed at the first frame (the noise is the costly
 //               part): later frames read it along the lines;
 //   splat.dist  each pixel's travel time, computed once, when the front can first reach it (-1
 //               before that), so a frame only computes the band the ink is entering;
-//   splat.end   the front's last value. At the first frame the pixels on the circle of the radius
+//   splat.end   the front's last value. At the first frame the pixels on the area's edge
 //               compute their travel time; the next frame reads 256 of them and takes the largest
 //               (Min: every direction reaches the radius), the smallest (Max: the first one does)
 //               or their average.
 
 param int first = 1 "First frame";
-param vec2 center = vec2(960.0, 540.0) "Centre";
-param float radius = 400.0 [10, 1000] "Radius" tooltip "How far the ink spreads, in pixels (see Radius reached by)";
-param float duration = 24.0 [1, 200] "Duration" tooltip "Frames until the ink has spread to the radius; it stops there";
+param circle area = circle(vec2(960, 540), vec2(400), 0.0) "Area"
+    tooltip "Where the ink starts (the centre) and how far it spreads (the circle or ellipse, see Radius reached by)";
+param float duration = 24.0 [1, 200] "Duration" tooltip "Frames until the ink has spread to the area's edge; it stops there";
 param float falloff = 2.5 [0.1, 5] "Time falloff"
     tooltip "The speed curve, like a gamma: 1 spreads at a constant speed, above 1 starts fast and ends slow, below 1 starts slow";
 param choice fit_to {"Min", "Max", "Avg"} = "Avg" "Radius reached by"
-    tooltip "Min: the slowest, least distorted parts reach the radius (the rest run past it). Max: the furthest parts reach it. Avg: parts reach both further and less far than it.";
+    tooltip "Min: the slowest, least distorted parts reach the area's edge (the rest run past it). Max: the furthest parts reach it. Avg: parts reach both further and less far than it.";
 param float distortion = 0.6 [0, 0.9] "Distortion" tooltip "How much faster and slower than average the ink runs in places";
 param float detail = 0.004 [0.0005, 0.03] "Noise scale";
 param float fingers = 1.5 [0, 4] "Fingers" tooltip "How much faster the ink runs out in fingers (0: none)";
@@ -37,6 +39,13 @@ param int seed = 0 "Seed";
 param vec3 tint = vec3(1.0) "Colour" color;
 feedback prev start first;
 
+// The area's radius in a direction (a unit vector): the distance from the centre to its edge.
+float edgeAt(vec2 dir) {
+    float turn = area.rotation * 6.2831853;
+    vec2 u = vec2(dir.x * cos(turn) + dir.y * sin(turn), dir.y * cos(turn) - dir.x * sin(turn));
+    return 1.0 / max(length(u / max(abs(area.radius), vec2(1.0))), 1e-6);
+}
+
 // The speed at a point: 1 - distortion to 1 + distortion, times 1 to 1 + fingers in the directions
 // the fingers run (a sharpened noise around the centre, bent by the warp: the same all along a
 // line, so the fingers keep going).
@@ -44,7 +53,7 @@ float speedAt(vec2 q) {
     vec2 w = vec2(fbm(q * detail * 0.6, 2, seed + 11), fbm(q * detail * 0.6 + 37.0, 2, seed + 23)) * warp;
     float n = clamp(fbm((q + w) * detail, 3, seed) * 2.2, -1.0, 1.0);
     // The direction bent by the warp, less near the centre (where the warp would fold it over).
-    vec2 around = q - center;
+    vec2 around = q - area.center;
     around += w * min(length(around) / (2.0 * warp + 1.0), 1.0);
     float la = length(around);
     vec2 u = la > 0.0 ? around / la : vec2(1.0, 0.0);
@@ -55,11 +64,11 @@ float speedAt(vec2 q) {
 // The time the ink takes from the centre to p (distance d) along the line, or 1e9 past `limit`.
 // `stored`: the speeds from the previous frame's splat.speed (one read a step), else computed.
 float travel(vec2 p, float d, float limit, bool stored) {
-    vec2 dir = d > 0.0 ? (p - center) / d : vec2(0.0);
+    vec2 dir = d > 0.0 ? (p - area.center) / d : vec2(0.0);
     float t = 0.0;
     float r = 0.0;
     while (r + 4.0 < d) {  // whole steps, the speed at their middle (the same places on every line)
-        vec2 q = center + dir * (r + 2.0);
+        vec2 q = area.center + dir * (r + 2.0);
         t += 4.0 / (stored ? prev(q.x, q.y, frame - 1).splat.speed : speedAt(q));
         r += 4.0;
         if (t > limit) return 1e9;
@@ -68,11 +77,18 @@ float travel(vec2 p, float d, float limit, bool stored) {
     return t + ragged * fbm(p * detail * 12.0, 3, seed + 5);
 }
 
+vec2 center = area.center;
+float turn = area.rotation * 6.2831853;
+vec2 axisX = vec2(cos(turn), sin(turn));
+vec2 axisY = vec2(-axisX.y, axisX.x);
+vec2 radii = max(abs(area.radius), vec2(1.0));
 vec2 p = vec2(float(x), float(y)) + 0.5;
 float d = length(p - center);
+// The area's radius along this pixel's line: travel times are in units of it (1: the edge).
+float rd = d > 0.0 ? edgeAt((p - center) / d) : min(radii.x, radii.y);
 float v = clamp(distortion, 0.0, 0.9);
-// No part needs a front past this to reach the radius (the slowest speed is 1 - v).
-float cap = (radius + ragged) / (1.0 - v);
+// No part needs a front past this to reach the edge (the slowest speed is 1 - v).
+float cap = (1.0 + ragged / min(radii.x, radii.y)) / (1.0 - v);
 
 float dist = -1.0;  // the travel time; -1: not computed yet
 float end = 0.0;    // the front's last value
@@ -80,8 +96,8 @@ float front = 0.0;
 float speed = 0.0;  // the speed here, computed once (the noise is the costly part) and kept
 if (frame <= first) {
     speed = speedAt(p);
-    // The circle the next frame measures (the pixels it reads are within a pixel of it).
-    if (abs(d - radius) < 1.5) dist = travel(p, d, cap, false);
+    // The edge the next frame measures (the pixels it reads are within a pixel of it).
+    if (abs(d - rd) < 1.5) dist = travel(p, d, cap * rd, false) / rd;
 } else {
     speed = prev(x, y, frame - 1).splat.speed;
     dist = prev(x, y, frame - 1).splat.dist;
@@ -93,7 +109,7 @@ if (frame <= first) {
             float sum = 0.0;
             for (int k = 0; k < 256; ++k) {
                 float angle = 6.2831853 * (float(k) + 0.5) / 256.0;
-                vec2 q = center + radius * vec2(cos(angle), sin(angle));
+                vec2 q = center + axisX * (radii.x * cos(angle)) + axisY * (radii.y * sin(angle));
                 float t = prev(int(floor(q.x)), int(floor(q.y)), frame - 1).splat.dist;
                 t = t < 0.0 ? cap : min(t, cap);  // off the image: as far as it goes
                 lo = min(lo, t);
@@ -109,10 +125,11 @@ if (frame <= first) {
     float time = clamp(float(frame - first - 1) / max(duration, 1.0), 0.0, 1.0);
     front = end * pow(time, 1.0 / clamp(falloff, 0.1, 5.0));
     // Pixels the front may reach now get their travel time (the fastest speed is (1 + v) * (1 + fingers)).
-    if (frame > first + 1 && dist < 0.0 && (d - ragged - softness) / ((1.0 + v) * (1.0 + max(fingers, 0.0))) <= front) dist = travel(p, d, end + softness, true);
+    if (frame > first + 1 && dist < 0.0 && (d - ragged - softness) / ((1.0 + v) * (1.0 + max(fingers, 0.0))) <= front * rd)
+        dist = travel(p, d, end * rd + softness, true) / rd;
 }
 
-float a = dist < 0.0 || frame <= first ? 0.0 : clamp((front - dist) / max(softness, 0.001) + 0.5, 0.0, 1.0);
+float a = dist < 0.0 || frame <= first ? 0.0 : clamp((front - dist) * rd / max(softness, 0.001) + 0.5, 0.0, 1.0);
 a = max(a, clamp(start - d + 0.5, 0.0, 1.0));  // the dot it starts from
 
 out.rgb = tint * a;
