@@ -4,6 +4,7 @@
 
 #include "tc/color/color.h"
 #include "tc/expr/camera.h"
+#include "tc/expr/circle.h"
 #include "tc/expr/color_math.h"
 #include "tc/expr/filters.h"
 #include "tc/expr/ir.h"
@@ -223,7 +224,7 @@ private:
             else if (findInput(d.name) >= 0 || isInputArray(d.name)) clash = "an input";
             else if (const int u = findUniform(d.name); u >= 0) clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
             else if (isCamera(d.name) || isColorspaceParam(d.name) || pathParam(d.name) >= 0) clash = "a param";
-            else if (d.name == "camera" || d.name == "colorspace" || d.name == "path" || d.name == "choice" || d.name == "void") clash = "a type";
+            else if (d.name == "camera" || d.name == "circle" || d.name == "colorspace" || d.name == "path" || d.name == "choice" || d.name == "void") clash = "a type";
             else if (parseRotOrder(d.name)) clash = "a rotation order";
             else if (isColorKeyword(d.name)) clash = "a colour keyword";
             else if (builtinFn(d.name) || d.name == "write" || isColorFunction(d.name) || d.name == "connected") clash = "a built-in function";
@@ -547,7 +548,7 @@ private:
             clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         else if (findInput(s->name) >= 0 || isInputArray(s->name)) clash = "an input";
         else if (isCamera(s->name) || isColorspaceParam(s->name) || pathParam(s->name) >= 0) clash = "a param";
-        else if (parseTypeName(s->name) || structNamed(s->name) || s->name == "camera" || s->name == "colorspace" || s->name == "path" || s->name == "choice") clash = "a type";
+        else if (parseTypeName(s->name) || structNamed(s->name) || s->name == "camera" || s->name == "circle" || s->name == "colorspace" || s->name == "path" || s->name == "choice") clash = "a type";
         else if (parseRotOrder(s->name)) clash = "a rotation order";
         else if (isColorKeyword(s->name)) clash = "a colour keyword";
         else if (builtinFn(s->name) || isColorFunction(s->name)) clash = "a function";
@@ -628,7 +629,7 @@ private:
             }
             std::string clash;
             if (builtinVar(d.name) || d.name == "in" || d.name == "out") clash = "a built-in value";
-            else if (parseTypeName(d.name) || d.name == "camera") clash = "a type";
+            else if (parseTypeName(d.name) || d.name == "camera" || d.name == "circle") clash = "a type";
             else if (parseRotOrder(d.name)) clash = "a rotation order";
             else if (builtinFn(d.name)) clash = "a function";
             else if (parseFilter(d.name)) clash = "a filter";
@@ -800,7 +801,7 @@ private:
             std::string clash;
             if (builtinVar(p.name) || p.name == "in" || p.name == "out") clash = "a built-in value";
             else if (findInput(p.name) >= 0 || isInputArray(p.name)) clash = "an input";
-            else if (parseTypeName(p.name) || p.name == "camera" || p.name == "colorspace" || p.name == "choice") clash = "a type";
+            else if (parseTypeName(p.name) || p.name == "camera" || p.name == "circle" || p.name == "colorspace" || p.name == "choice") clash = "a type";
             else if (parseRotOrder(p.name)) clash = "a rotation order";
             else if (isColorKeyword(p.name)) clash = "a colour keyword";
             else if (builtinFn(p.name) || isColorFunction(p.name)) clash = "a function";
@@ -820,6 +821,27 @@ private:
                     }
             }
             if (p.camera || p.path) continue;
+            if (p.circle) {
+                // = circle(center, radius[, rotation]): numbers or vec2s, folded by compile.
+                if (!p.init) continue;
+                if (p.init->kind != ExprKind::Call || p.init->name != "circle" || p.init->operands.size() < 2 || p.init->operands.size() > 3) {
+                    d_.error(p.init->loc, "a circle param's default is circle(center, radius[, rotation]), like "
+                                          "circle(vec2(960, 540), vec2(200), 0.0)");
+                    continue;
+                }
+                for (std::size_t m = 0; m < p.init->operands.size(); ++m) {
+                    Expr* o = p.init->operands[m];
+                    expr(o);
+                    finish(o);
+                    const Type t = o->type;
+                    if (isError(t)) continue;
+                    const bool fits = t.isNumeric() && (t.components() == 1 || (m < 2 && t.isVector() && t.rows == 2));
+                    if (!fits)
+                        d_.error(o->loc, std::string(m == 2 ? "the rotation (turns)" : m == 0 ? "the center" : "the radius") + " of '" +
+                                             std::string(p.name) + "' is " + (m == 2 ? "a number" : "a vec2 or a number") + ", found " + typeName(t));
+                }
+                continue;
+            }
             if (p.colorspace) {
                 if (!p.display && p.init && p.init->kind == ExprKind::StringLit) colorspaceName(p.init, p.init->text, "the default of " + quoted(p.name));
                 continue;
@@ -1030,6 +1052,10 @@ private:
         }
         if (isCamera(e->name)) {
             fail(e, e->loc, cameraUse(e->name));
+            return;
+        }
+        if (isCircle(e->name)) {
+            fail(e, e->loc, circleUse(e->name));
             return;
         }
         if (isInputArray(e->name)) {
@@ -1354,6 +1380,11 @@ private:
             fail(e, e->loc, cameraUse(name + "@(...)"));
             return;
         }
+        if (isCircle(name)) {
+            expr(e->operands[0]);
+            fail(e, e->loc, circleUse(name + "@(...)"));
+            return;
+        }
         if (isColorspaceParam(name) || displayParam(name) >= 0) {
             expr(e->operands[0]);
             fail(e, e->loc, quoted(name) + " is a colorspace or display: it has one value for every frame (not animatable), so it has no @(...)");
@@ -1558,6 +1589,25 @@ private:
                 return;
             }
             *e = *parts[static_cast<std::size_t>(m - std::begin(kCameraMembers))];
+            return;
+        }
+        if ((obj->kind == ExprKind::Name || obj->kind == ExprKind::AtFrame) && isCircle(obj->name)) {
+            const auto m = std::find(std::begin(kCircleMembers), std::end(kCircleMembers), e->name);
+            if (m == std::end(kCircleMembers)) {
+                if (obj->kind == ExprKind::AtFrame) expr(obj->operands[0]);
+                fail(e, e->loc, "a circle has no '." + std::string(e->name) + "'; it has .center and .radius (vec2, pixels) and "
+                                ".rotation (float, turns: 1 = 360 degrees)");
+                return;
+            }
+            const std::size_t member = static_cast<std::size_t>(m - std::begin(kCircleMembers));
+            std::vector<std::string> names;
+            for (std::size_t k = 0; k < std::size(kCircleMembers); ++k) names.push_back(circleMemberName(obj->name, k));
+            std::vector<Expr*> parts(names.size());
+            if (!memberParts(obj, names, parts)) {
+                e->type = kError;
+                return;
+            }
+            *e = *parts[member];
             return;
         }
         desugarIn(obj);
@@ -2373,10 +2423,30 @@ private:
     // reads for `cam`, reads of the per-frame tables for `cam@(f)` (the frame is checked and typed
     // once, then shared).
     bool cameraParts(Expr* c, std::array<Expr*, 4>& parts) {
-        const std::string cam(c->name);
+        std::vector<std::string> names;
+        for (std::size_t m = 0; m < parts.size(); ++m) names.push_back(cameraMemberName(c->name, m));
+        std::vector<Expr*> out(parts.size());
+        if (!memberParts(c, names, out)) return false;
+        std::copy(out.begin(), out.end(), parts.begin());
+        return true;
+    }
+
+    // A circle param's name (`param circle c;`), not hidden by a local.
+    bool isCircle(std::string_view n) const {
+        if (findLocal(n) >= 0) return false;
+        return std::any_of(ast_.params.begin(), ast_.params.end(), [&](const ParamDecl& p) { return p.circle && p.name == n; });
+    }
+    static std::string circleUse(std::string_view what) {
+        return quoted(what) + " is a circle, not a value: read its .center, .radius (vec2) or .rotation (turns)";
+    }
+
+    // The uniforms of a param with members (a camera, a circle), named `names`, as typed
+    // expressions: plain reads for `c`, reads of the per-frame tables for `c@(f)` (the frame is
+    // checked and typed once, then shared).
+    bool memberParts(Expr* c, const std::vector<std::string>& names, std::vector<Expr*>& parts) {
         if (c->kind == ExprKind::Name) {
             for (std::size_t m = 0; m < parts.size(); ++m) {
-                const int u = findUniform(cameraMemberName(cam, m));
+                const int u = findUniform(names[m]);
                 Expr* n = ast_.newExpr(ExprKind::Name, c->loc);
                 n->name = host_.uniforms[static_cast<std::size_t>(u)].name;
                 n->ref = NameRef::Uniform;
@@ -2387,14 +2457,14 @@ private:
             return true;
         }
         Expr* first = ast_.newExpr(ExprKind::AtFrame, c->loc);
-        first->name = host_.uniforms[static_cast<std::size_t>(findUniform(cameraMemberName(cam, 0)))].name;
+        first->name = host_.uniforms[static_cast<std::size_t>(findUniform(names[0]))].name;
         first->operands = {c->operands[0]};
         atFrame(first);
         if (isError(first->type)) return false;
         parts[0] = first;
         Expr* idx = first->operands[1];  // f - @frame0
         for (std::size_t m = 1; m < parts.size(); ++m) {
-            const int table = findUniform(cameraMemberName(cam, m) + "@frames");
+            const int table = findUniform(names[m] + "@frames");
             const UniformDecl& d = host_.uniforms[static_cast<std::size_t>(table)];
             Expr* base = ast_.newExpr(ExprKind::Name, c->loc);
             base->name = d.name;
@@ -2648,7 +2718,7 @@ private:
         if (const int u = findUniform(n); u >= 0) return host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         if (isCamera(n)) return "a param";
         if (isColorspaceParam(n) || pathParam(n) >= 0) return "a param";
-        if (parseTypeName(n) || structNamed(n) || n == "void" || n == "camera" || n == "colorspace" || n == "path" || n == "choice") return "a type";
+        if (parseTypeName(n) || structNamed(n) || n == "void" || n == "camera" || n == "circle" || n == "colorspace" || n == "path" || n == "choice") return "a type";
         if (parseRotOrder(n)) return "a rotation order";
         if (isColorKeyword(n)) return "a colour keyword";
         if (builtinFn(n) || n == "write" || isColorFunction(n)) return "a built-in function";

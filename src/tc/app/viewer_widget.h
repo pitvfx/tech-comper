@@ -39,6 +39,7 @@ namespace tc::app {
 class ViewerCanvas;
 
 class PathEditor;
+class CircleEditor;
 
 // Shows one node's image at a frame. Renders in the background (its own render::RenderThread,
 // through the evaluator's cache) when told to refresh, and when zooming or panning brings in pixels
@@ -256,6 +257,9 @@ public:
     void setPathEdit(nodes::Expression* node, const std::string& knob);
     void setPathOverlays(std::vector<nodes::Expression*> nodes);
     PathEditor* pathEditor() const { return paths_.get(); }
+    // Circle params (circle_editor.h) of these nodes (the open panels') are drawn with handles.
+    void setCircleOverlays(std::vector<nodes::Expression*> nodes);
+    CircleEditor* circleEditor() const { return circles_.get(); }
     void endPathEdit();  // the editor's Escape: emits pathEditEnded
     void forgetNode(const graph::Node* node);  // a node going away: no path of it is edited or drawn
     // Eyedropper (2026-12-07): while on, a left click picks the viewed node's rgba at that pixel
@@ -401,6 +405,7 @@ private:
 
     std::unique_ptr<ViewerWidget> b_;
     std::unique_ptr<PathEditor> paths_;
+    std::unique_ptr<CircleEditor> circles_;
     Compare compare_ = Compare::Off;
     double wipe_ = 0.5;
     bool draggingWipe_ = false;

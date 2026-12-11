@@ -447,12 +447,13 @@ private:
             p.typeLoc = cur().loc;
             if (!at(Tok::Ident)) error(cur().loc, "expected a type after 'param', found " + found());
             p.camera = cur().text == "camera";
+            p.circle = cur().text == "circle";
             p.path = cur().text == "path";
             p.display = cur().text == "display";
             p.choice = cur().text == "choice";
             p.colorspace = cur().text == "colorspace" || p.display;  // both are text knobs
             const auto t = parseTypeName(cur().text);
-            if (!t && !p.camera && !p.colorspace && !p.path && !p.choice) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
+            if (!t && !p.camera && !p.circle && !p.colorspace && !p.path && !p.choice) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
             p.type = t ? *t : p.choice ? Type::intType() : Type::doubleType();
             ++pos_;
             p.nameLoc = cur().loc;
@@ -510,6 +511,9 @@ private:
                 error(p.nameLoc, "a camera param has no array length or range: `param camera cam;` or `param camera cam \"Label\";`");
             if (p.camera && at(Tok::Assign))
                 error(cur().loc, "a camera param has no default: it starts as Nuke's (focal 50, haperture 24.576, order zxy)");
+            if (p.circle && (array || p.hasRange))
+                error(p.nameLoc, "a circle param has no array length or range: `param circle c;` or "
+                                 "`param circle c = circle(vec2(960, 540), vec2(200), 0.0) \"Label\";`");
             if (p.display && (array || p.hasRange || at(Tok::Assign)))
                 error(p.nameLoc, "a display param has no array length, range or default: `param display dv;` starts at the config's "
                                  "default display and view");
@@ -529,6 +533,7 @@ private:
             if (at(Tok::LBracket)) {
                 if (p.choice) error(cur().loc, "a choice param has no range: its values are the options' indices");
                 if (p.camera) error(cur().loc, "a camera param has no range");
+                if (p.circle) error(cur().loc, "a circle param has no range");
                 if (p.path) error(cur().loc, "a path param has no range");
                 if (p.colorspace) error(cur().loc, "a colorspace param has no range");
                 if (p.hasRange) error(cur().loc, "this param already has a range");
@@ -549,7 +554,7 @@ private:
                     p.label = text();
                     labelled = true;
                 } else if (at(Tok::Ident) && (cur().text == "color" || cur().text == "colour")) {
-                    if (p.camera || p.path || p.colorspace || p.choice || p.arrayLength > 0 || !(p.type.isVector() && (p.type.rows == 3 || p.type.rows == 4)) ||
+                    if (p.camera || p.circle || p.path || p.colorspace || p.choice || p.arrayLength > 0 || !(p.type.isVector() && (p.type.rows == 3 || p.type.rows == 4)) ||
                         !p.type.isReal())
                         error(cur().loc, "`color` is for vec3 / vec4 params (a swatch and a colour picker in the panel)");
                     p.color = true;

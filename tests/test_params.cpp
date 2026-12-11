@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "tc/expr/circle.h"
 #include "tc/expr/compile.h"
 #include "tc/graph/curve.h"
 #include "tc/graph/graph.h"
@@ -490,6 +491,50 @@ TEST_CASE("Params: choice params, an int index into named options", "[expr][para
     CHECK(ev.sample(e, RenderContext{1.0}, 1, 1, "rgba.red") == 0.0f);
     e.setParam("mode", {1.4});
     CHECK(k->value(1.0, 0) == 1.0);
+}
+
+TEST_CASE("Params: circle params, a center, a radius and a rotation in turns", "[expr][params]") {
+    const auto r = compileGather(
+        "param circle c = circle(vec2(50, 40), vec2(20, 10), 0.25) \"Spot\";\n"
+        "param circle d = circle(vec2(1.5), 3);\n"
+        "param circle e;\n"
+        "out = vec4(c.center, c.radius.x + c.radius.y + d.radius.y, c.rotation + e.rotation);");
+    INFO(firstError(r));
+    REQUIRE(r.ok());
+    const auto& p = r.program->params;
+    CHECK(p[0].circle);
+    CHECK(p[0].label == "Spot");
+    CHECK(p[0].defaults == std::vector<double>{50, 40, 20, 10, 0.25});
+    CHECK(p[1].defaults == std::vector<double>{1.5, 1.5, 3, 3, 0});
+    CHECK(p[2].defaults == std::vector<double>(tc::expr::kCircleDefaults.begin(), tc::expr::kCircleDefaults.end()));
+
+    auto err = [&](const std::string& src) { return firstError(compileGather(src)); };
+    CHECK(err("param circle c;\nout = vec4(c);").find("is a circle, not a value") != std::string::npos);
+    CHECK(err("param circle c;\nout = vec4(c.size.x);").find("a circle has no '.size'") != std::string::npos);
+    CHECK(err("param circle c = vec2(1.0);\nout = vec4(0.0);").find("circle(center, radius[, rotation])") != std::string::npos);
+    CHECK(err("param circle c = circle(vec3(1.0), 2.0);\nout = vec4(0.0);").find("the center of 'c' is a vec2") != std::string::npos);
+    CHECK(err("param circle c [0, 1];\nout = vec4(0.0);").find("no array length or range") != std::string::npos);
+    CHECK(err("float circle = 1.0;\nout = vec4(circle);").find("a type") != std::string::npos);
+
+    // The knob: five numbers; renders read them per frame, c@(f) too.
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 4, 4});
+    REQUIRE(e.setSource("param circle c;\nout = vec4(c.center, c.radius.y, c.rotation) - vec4(c@(frame - 1).center, 0.0, 0.0);").empty());
+    const Knob* k = e.knob("c");
+    REQUIRE(k);
+    CHECK(k->kind() == KnobKind::Real);
+    CHECK(k->components() == tc::expr::kCircleComponents);
+    CHECK(k->hints().typeName == "circle");
+    e.setParamKey("c", 1.0, {10, 20, 30, 40, 0.5}, tc::graph::Interp::Linear);
+    e.setParamKey("c", 2.0, {13, 24, 31, 41, 0.75}, tc::graph::Interp::Linear);
+    tc::render::TileCache cache(64 << 20);
+    tc::render::Evaluator ev(cache);
+    CHECK(ev.sample(e, RenderContext{2.0}, 1, 1, "rgba.red") == 3.0f);
+    CHECK(ev.sample(e, RenderContext{2.0}, 1, 1, "rgba.green") == 4.0f);
+    CHECK(ev.sample(e, RenderContext{2.0}, 1, 1, "rgba.blue") == 41.0f);
+    CHECK(ev.sample(e, RenderContext{2.0}, 1, 1, "rgba.alpha") == 0.75f);
+    CHECK(ev.sample(e, RenderContext{1.0}, 1, 1, "rgba.blue") == 40.0f);
 }
 
 TEST_CASE("Params: UI hints (range, label) reach the knobs", "[expr][params]") {

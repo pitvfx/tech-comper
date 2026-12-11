@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "tc/expr/camera.h"
+#include "tc/expr/circle.h"
 #include "tc/expr/lower.h"
 #include "tc/image/tile.h"
 #include "tc/expr/parser.h"
@@ -111,6 +112,30 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
             out.push_back(std::move(p));
             continue;
         }
+        if (d.circle) {
+            p.circle = true;
+            p.defaults.assign(kCircleDefaults.begin(), kCircleDefaults.end());
+            // circle(center, radius[, rotation]): each a constant (sema typed them); a number fills a vec2.
+            if (d.init && d.init->kind == ExprKind::Call) {
+                bool ok = d.init->operands.size() >= 2 && d.init->operands.size() <= 3;
+                for (std::size_t m = 0; ok && m < d.init->operands.size(); ++m) {
+                    auto v = fold(*d.init->operands[m]);
+                    const std::size_t want = static_cast<std::size_t>(kCircleMemberSize[m]);
+                    if (v && v->size() == 1 && want == 2) v->push_back((*v)[0]);
+                    if (!v || v->size() != want) {
+                        ok = false;
+                        break;
+                    }
+                    std::copy(v->begin(), v->end(), p.defaults.begin() + kCircleMemberFirst[m]);
+                }
+                if (!ok)
+                    diags.error(d.init->loc, "the default of '" + p.name + "' is circle(center, radius[, rotation]) of constants, "
+                                             "like circle(vec2(960, 540), vec2(200), 0.0)");
+            }
+            uniform += static_cast<int>(std::size(kCircleMembers));
+            out.push_back(std::move(p));
+            continue;
+        }
         if (d.path) {  // a path knob: no uniform, no points by default
             p.path = true;
             p.uniform = -1;
@@ -209,6 +234,9 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         if (d.camera)  // what the node derives from the camera knob: cam.rotation, cam.position, ...
             for (std::size_t m = 0; m < std::size(kCameraMembers); ++m)
                 full.uniforms.push_back({cameraMemberName(d.name, m), cameraMemberType(m), 0, true});
+        else if (d.circle)  // c.center, c.radius, c.rotation: the knob's components
+            for (std::size_t m = 0; m < std::size(kCircleMembers); ++m)
+                full.uniforms.push_back({circleMemberName(d.name, m), circleMemberType(m), 0, true});
         else if (!d.colorspace && !d.path)  // colorspace params are text, paths points: the node resolves them per call
             full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
     }
@@ -227,6 +255,9 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
             if (d->camera)
                 for (std::size_t m = 0; m < std::size(kCameraMembers); ++m)
                     full.uniforms.push_back({cameraMemberName(n, m) + "@frames", cameraMemberType(m), kMaxParamFrames, false});
+            else if (d->circle)
+                for (std::size_t m = 0; m < std::size(kCircleMembers); ++m)
+                    full.uniforms.push_back({circleMemberName(n, m) + "@frames", circleMemberType(m), kMaxParamFrames, false});
             else
                 full.uniforms.push_back({n + "@frames", d->type, kMaxParamFrames, false});
         }
@@ -292,7 +323,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
             const auto it = std::find_if(p->params.begin(), p->params.end(), [&](const ParamInfo& q) { return q.name == atParams[k]; });
             pf.params.push_back(static_cast<int>(it - p->params.begin()));
             pf.tableUniforms.push_back(table);
-            table += it->camera ? static_cast<int>(std::size(kCameraMembers)) : 1;
+            table += it->camera ? static_cast<int>(std::size(kCameraMembers)) : it->circle ? static_cast<int>(std::size(kCircleMembers)) : 1;
         }
         pf.minOffset = ast.paramFrames.minOffset;
         pf.maxOffset = ast.paramFrames.maxOffset;

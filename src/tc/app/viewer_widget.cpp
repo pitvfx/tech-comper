@@ -3,6 +3,7 @@
 #include "tc/app/gpu_display.h"
 
 #include "tc/app/path_editor.h"
+#include "tc/app/circle_editor.h"
 
 #include <QCoreApplication>
 #include <QKeyEvent>
@@ -46,6 +47,10 @@ public:
         setFlag(Qt::WindowTransparentForInput);
         QSurfaceFormat f = QSurfaceFormat::defaultFormat();
         f.setSwapInterval(0);
+        // Qt's OpenGL paint engine fills wide or translucent strokes and complex paths through the
+        // stencil: without one it covered their whole bounding box (a dark box under the circle
+        // overlay's shadow, 2026-12-11).
+        f.setStencilBufferSize(8);
         setFormat(f);
     }
     ~ViewerCanvas() override {
@@ -153,7 +158,9 @@ void main() { colour = vec4(texture(image, uv).rgb, 1.0); })") && program_->link
     QImage grabFrame() {
         if (!context_ || !context_->makeCurrent(this)) return {};
         QOpenGLFramebufferObjectFormat format;
-        format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+        // As the window has it (a stencil or none), so the picture is what the screen shows.
+        format.setAttachment(context_->format().stencilBufferSize() > 0 ? QOpenGLFramebufferObject::CombinedDepthStencil
+                                                                         : QOpenGLFramebufferObject::NoAttachment);
         QOpenGLFramebufferObject fbo(size(), format);
         fbo.bind();
         {
@@ -215,6 +222,7 @@ ViewerWidget::ViewerWidget(render::Evaluator& evaluator, QWidget* parent) : QWid
     prefetchTimer_.setSingleShot(true);
     connect(&prefetchTimer_, &QTimer::timeout, this, &ViewerWidget::startPrefetch);
     paths_ = std::make_unique<PathEditor>(*this);
+    circles_ = std::make_unique<CircleEditor>(*this);
 }
 
 ViewerWidget::~ViewerWidget() {
@@ -1652,6 +1660,7 @@ void ViewerWidget::paintScene(QPainter& p) {
     if (!roi_.empty()) drawRoi(QRectF(toWidget(QPointF(roi_.x1, roi_.y2)), toWidget(QPointF(roi_.x2, roi_.y1))), QColor(240, 170, 60));
     if (roiDragging_) drawRoi(QRectF(roiStart_, roiEnd_).normalized(), QColor(240, 200, 120));
     if (pickDragging_ && QRectF(pickStart_, pickEnd_).normalized().width() >= 3) drawRoi(QRectF(pickStart_, pickEnd_).normalized(), QColor(120, 220, 160));
+    if (circles_) circles_->paint(p);
     if (paths_) paths_->paint(p);
     if ((rendering_ || (withB && b_->rendering_)) && renderClock_.isValid() && renderClock_.elapsed() >= kIndicatorMs) {
         p.setPen(QColor(150, 190, 240));
@@ -1693,6 +1702,7 @@ void ViewerWidget::mousePressEvent(QMouseEvent* event) {
         pickAt(pickStart_, pickEnd_);
         return;
     }
+    if (circles_ && circles_->press(event)) return;  // a circle's handle
     if (paths_ && paths_->active() && paths_->press(event)) return;  // editing a path: clicks are its
     if (event->button() == Qt::LeftButton && isWipe() && compareNode()) {
         draggingWipe_ = true;
@@ -1706,6 +1716,7 @@ void ViewerWidget::mouseMoveEvent(QMouseEvent* event) {
         pickAt(pickStart_, pickEnd_);
         redraw();
     }
+    if (circles_ && !picking_ && circles_->move(event)) return;
     if (paths_ && !picking_ && paths_->move(event)) return;
     if (panning_) {
         pan_ += event->pos() - lastMouse_;
@@ -1747,6 +1758,7 @@ void ViewerWidget::mouseReleaseEvent(QMouseEvent* event) {
         redraw();
         return;
     }
+    if (circles_ && circles_->release(event)) return;
     if (paths_ && paths_->release(event)) return;
     if (panning_) {
         panning_ = false;
@@ -1778,7 +1790,15 @@ void ViewerWidget::endPathEdit() {
     Q_EMIT pathEditEnded();
 }
 
-void ViewerWidget::forgetNode(const graph::Node* node) { paths_->forget(node); }
+void ViewerWidget::setCircleOverlays(std::vector<nodes::Expression*> nodes) {
+    circles_->setOverlays(std::move(nodes));
+    redraw();
+}
+
+void ViewerWidget::forgetNode(const graph::Node* node) {
+    paths_->forget(node);
+    circles_->forget(node);
+}
 
 void ViewerWidget::setColorPick(bool on) {
     if (picking_ == on) return;

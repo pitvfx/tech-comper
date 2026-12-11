@@ -31,6 +31,7 @@ QStringList componentNames(const graph::Knob& k) {
     const auto& h = k.hints();
     const int n = k.components();
     if (h.typeName == "camera") return {"tx", "ty", "tz", "rx", "ry", "rz", "focal", "haperture", "order"};
+    if (h.typeName == "circle") return {"center x", "center y", "radius w", "radius h", "rotation"};
     if (k.kind() == graph::KnobKind::Path) {  // per point (the tree groups them under "point N"): x, y, inX, ...
         static const char* part[] = {"x", "y", "inX", "inY", "outX", "outY", "width", "feather"};
         QStringList out;

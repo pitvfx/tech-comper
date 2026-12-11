@@ -216,6 +216,9 @@ struct ParamDecl {
     SourceLoc choiceDefaultLoc;
     // `param camera cam;`: a camera knob (camera.h), not a value; `type` is unused.
     bool camera = false;
+    // `param circle c [= circle(center, radius[, rotation])];`: a circle knob (circle.h), read as
+    // c.center, c.radius, c.rotation; `type` is unused, `init` the circle(...) call (or null).
+    bool circle = false;
     // `param colorspace src = "ACEScg";`: a text knob naming a colorspace, not a value (used in
     // color_transform / color_display); `type` is unused, the default is a StringLit (or none:
     // the working space).

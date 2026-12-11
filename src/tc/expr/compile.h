@@ -39,6 +39,9 @@ struct ParamInfo {
     // `uniform` is the first of the four uniforms the node derives from them per frame
     // (cameraUniforms: rotation, position, focal, haperture, as "cam.rotation", ...). `type` is unused.
     bool camera = false;
+    // `param circle c;` (circle.h): defaults are the knob's kCircleComponents numbers, and `uniform`
+    // is the first of its three uniforms (c.center, c.radius, c.rotation). `type` is unused.
+    bool circle = false;
     // `param colorspace src = "ACEScg";`: a text knob, no uniform (uniform = -1); defaultText
     // empty = the working space. Colour sites name it (ColorSite::fromParam / toParam).
     bool colorspace = false;
@@ -53,7 +56,7 @@ struct ParamInfo {
 // `param@(f)` reads: the host fills, per call, the first frame of the tables (host uniform
 // frame0Uniform, an int) and one table per param over consecutive frames from it (tableUniforms[k]
 // for params[k], an index into Program::params; a camera has four consecutive tables from there, one
-// per member). Frames outside the table read its nearest end.
+// per member, a circle three). Frames outside the table read its nearest end.
 // Exact offsets from `frame` span [minOffset, maxOffset]; `computed` frames need the node's frame
 // window.
 inline constexpr int kMaxParamFrames = 65536;

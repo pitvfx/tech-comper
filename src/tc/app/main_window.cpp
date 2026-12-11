@@ -126,6 +126,7 @@ MainWindow::MainWindow(QWidget* parent)
         // Paths: the open panels' are drawn in the viewer; editing stops when its panel closes.
         ViewerWidget* v = viewer_->viewer();
         v->setPathOverlays(list);
+        v->setCircleOverlays(list);  // circles: handles while their panel is open
         if (PathEditor* pe = v->pathEditor(); pe->node() && std::find(list.begin(), list.end(), pe->node()) == list.end())
             v->setPathEdit(nullptr, {});
         if (pickNode_ && std::find(list.begin(), list.end(), pickNode_) == list.end()) stopColorPick();

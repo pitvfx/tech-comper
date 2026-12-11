@@ -36,6 +36,7 @@
 #include <limits>
 
 #include "tc/expr/camera.h"
+#include "tc/expr/circle.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
 #include "tc/graph/path_shapes.h"
@@ -428,6 +429,45 @@ void KnobsWidget::rebuild() {
             sub("haperture", 3, 2);
             number(expr::kCamHaperture, 3, 3, 0.1);
             for (int c = 1; c <= 3; ++c) g->setColumnStretch(c, 1);
+        } else if (h.typeName == "circle" && k.components() == expr::kCircleComponents) {
+            // center (x y), radius (w h), rotation (turns), labelled; dragged in the viewer too.
+            auto* g = new QGridLayout(editors);
+            g->setContentsMargins(0, 0, 0, 0);
+            g->setHorizontalSpacing(4);
+            const QString name = QString::fromStdString(k.name());
+            row.fields.assign(expr::kCircleComponents, nullptr);
+            auto sub = [&](const char* text, int gr) {
+                auto* l = new QLabel(text);
+                l->setStyleSheet("color: #a0a0a8;");
+                g->addWidget(l, gr, 0, Qt::AlignRight);
+            };
+            auto number = [&](int i, int gr, int gc, double step, const char* tip) {
+                auto* d = new QDoubleSpinBox;
+                d->setRange(-1e12, 1e12);
+                d->setDecimals(i == expr::kCircleRotation ? 4 : 2);
+                d->setKeyboardTracking(false);
+                d->setSingleStep(step);
+                d->setMinimumWidth(70);
+                d->setToolTip(tip);
+                connect(d, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, i, name](double v) {
+                    if (Row* rr = rowFor(name)) apply(*rr, i, v);
+                });
+                d->setContextMenuPolicy(Qt::CustomContextMenu);
+                connect(d, &QWidget::customContextMenuRequested, this, [this, i, d, name](const QPoint& p) {
+                    if (Row* rr = rowFor(name)) menu(*rr, d->mapToGlobal(p), i);
+                });
+                g->addWidget(d, gr, gc);
+                row.fields[static_cast<std::size_t>(i)] = d;
+            };
+            sub("center", 0);
+            number(expr::kCircleCx, 0, 1, 1.0, "Center x (pixels)");
+            number(expr::kCircleCy, 0, 2, 1.0, "Center y (pixels, up)");
+            sub("radius", 1);
+            number(expr::kCircleRx, 1, 1, 1.0, "Radius along the circle's own x (pixels)");
+            number(expr::kCircleRy, 1, 2, 1.0, "Radius along the circle's own y (pixels)");
+            sub("rotation", 2);
+            number(expr::kCircleRotation, 2, 1, 0.01, "Rotation in turns: 1 = 360 degrees, counter-clockwise");
+            for (int c = 1; c <= 2; ++c) g->setColumnStretch(c, 1);
         } else {
             auto* g = new QGridLayout(editors);
             g->setContentsMargins(0, 0, 0, 0);

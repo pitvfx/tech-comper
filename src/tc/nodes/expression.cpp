@@ -21,6 +21,7 @@
 #include <stdexcept>
 
 #include "tc/expr/camera.h"
+#include "tc/expr/circle.h"
 #include "tc/expr/fuse.h"
 #include "tc/expr/host.h"
 
@@ -532,6 +533,7 @@ void Expression::rebuildKnobs() {
         const bool sameShape = old != knobs_.end() && (*old)->kind() == kind &&
                                static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
                                ((*old)->hints().typeName == "camera") == p.camera &&  // a dmat3 isn't a camera
+                               ((*old)->hints().typeName == "circle") == p.circle &&
                                ((*old)->hints().typeName == "display") == p.display;  // nor a colorspace a display
         // A path keeps its points (any number) while the script still declares a path of that name.
         const bool samePath = p.path && old != knobs_.end() && (*old)->kind() == graph::KnobKind::Path;
@@ -552,9 +554,9 @@ void Expression::rebuildKnobs() {
         hints.color = p.color;
         hints.hidden = p.hidden;
         hints.choices = p.choices;
-        hints.typeName = !p.choices.empty() ? "choice" : p.camera ? "camera" : p.path ? "path" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
-        hints.rows = p.camera || p.path ? 1 : p.type.rows;
-        hints.cols = p.camera || p.path ? 1 : p.type.cols;
+        hints.typeName = !p.choices.empty() ? "choice" : p.camera ? "camera" : p.circle ? "circle" : p.path ? "path" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
+        hints.rows = p.camera || p.circle || p.path ? 1 : p.type.rows;
+        hints.cols = p.camera || p.circle || p.path ? 1 : p.type.cols;
         hints.arrayLength = p.arrayLength;
         next.back()->setHints(std::move(hints));
         next.back()->setOwner(this);
@@ -814,6 +816,21 @@ expr::UniformValues Expression::callUniforms(const graph::RenderContext& ctx) co
                 }
                 continue;
             }
+            if (program_->params[static_cast<std::size_t>(pf.params[k])].circle) {
+                // One table per member: center, radius, rotation at each frame.
+                std::vector<double>* t = &uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
+                for (std::size_t m = 0; m < std::size(expr::kCircleMembers); ++m)
+                    t[m].resize(static_cast<std::size_t>(expr::kCircleMemberSize[m]) * count);
+                double v[expr::kCircleComponents] = {};
+                for (int f = first; f <= last; ++f) {
+                    const std::size_t i = static_cast<std::size_t>(f - first);
+                    if (knob.components() == expr::kCircleComponents) knob.values(f, v);
+                    for (std::size_t m = 0; m < std::size(expr::kCircleMembers); ++m)
+                        for (int c = 0; c < expr::kCircleMemberSize[m]; ++c)
+                            t[m][static_cast<std::size_t>(expr::kCircleMemberSize[m]) * i + std::size_t(c)] = v[expr::kCircleMemberFirst[m] + c];
+                }
+                continue;
+            }
             std::vector<double>& table = uniforms[static_cast<std::size_t>(pf.tableUniforms[k])];
             const std::size_t comps = static_cast<std::size_t>(knob.components());
             table.resize(comps * count);
@@ -951,6 +968,13 @@ expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) cons
             dst[1].assign(c.position.begin(), c.position.end());
             dst[2] = {c.focal};
             dst[3] = {c.haperture};
+            continue;
+        }
+        if (program_->params[k].circle) {
+            double v[expr::kCircleComponents] = {};
+            if (knob.components() == expr::kCircleComponents) knob.values(ctx.frame, v);
+            for (std::size_t m = 0; m < std::size(expr::kCircleMembers); ++m)
+                dst[m].assign(v + expr::kCircleMemberFirst[m], v + expr::kCircleMemberFirst[m] + expr::kCircleMemberSize[m]);
             continue;
         }
         dst->resize(static_cast<std::size_t>(knob.components()));
