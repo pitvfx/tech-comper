@@ -1,5 +1,7 @@
 #include "tc/app/properties_panel.h"
 
+#include <algorithm>
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileDialog>
@@ -16,7 +18,10 @@
 #include <QSpinBox>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QScrollBar>
 #include <QTextBlock>
+#include <QTextLayout>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "tc/app/knobs_widget.h"
@@ -37,6 +42,41 @@ enum Page { kNothing = 0, kExpression = 1, kRead = 2, kWrite = 3, kOther = 4 };
 [[maybe_unused]] QStringList splitChannels(const QString& text) {
     return text.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
 }
+}
+
+// Children outlive this part of the panel while ~QWidget deletes them, and may still signal it
+// (the name field's editingFinished as it loses focus called rename() on a half-destroyed panel,
+// found by UBSan): drop their connections to it first.
+PropertiesPanel::~PropertiesPanel() {
+    for (QObject* c : findChildren<QObject*>()) QObject::disconnect(c, nullptr, this, nullptr);
+}
+
+void PropertiesPanel::setScriptMode(bool on) {
+    if (scriptMode_ == on) return;
+    scriptMode_ = on;
+    {
+        const QSignalBlocker block(scriptModeButton_);
+        scriptModeButton_->setChecked(on);
+    }
+    knobs_->setVisible(!on);
+    clampRow_->setVisible(!on);
+    if (on) fitScript();
+    else script_->setMinimumHeight(220);
+    stack_->adjustSize();
+    adjustSize();
+}
+
+void PropertiesPanel::fitScript() {
+    // Every line (wrapped lines count) plus the frame, margins and a line to spare.
+    const QFontMetrics fm(script_->font());
+    int lines = 0;
+    for (QTextBlock b = script_->document()->begin(); b.isValid(); b = b.next())
+        lines += b.layout() && b.layout()->lineCount() > 0 ? b.layout()->lineCount() : 1;
+    // Around the text: the frame, the find bar's margin, a horizontal scroll bar (the editor's
+    // height less its viewport's), and the document's margins.
+    const int around = std::max(0, script_->height() - script_->viewport()->height());
+    const int h = (lines + 1) * fm.lineSpacing() + around + int(2 * script_->document()->documentMargin());
+    script_->setMinimumHeight(std::max(220, h));
 }
 
 PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget(parent), graph_(graph) {
@@ -69,7 +109,9 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     knobs_ = new KnobsWidget;  // full height: the bin scrolls
     el->addWidget(knobs_);
     // Output clamps (the channels the script writes): black/white on rgb, alpha to [0, 1].
-    auto* clampRow = new QHBoxLayout;
+    clampRow_ = new QWidget;
+    auto* clampRow = new QHBoxLayout(clampRow_);
+    clampRow->setContentsMargins(0, 0, 0, 0);
     clampRow->addWidget(new QLabel("Clamp"));
     clampBlack_ = new QCheckBox("black");
     clampBlack_->setToolTip("Clamp written rgb below at 0");
@@ -82,13 +124,23 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
         connect(b, &QCheckBox::toggled, this, &PropertiesPanel::applyClamps);
     }
     clampRow->addStretch();
-    el->addLayout(clampRow);
+    el->addWidget(clampRow_);
     script_ = new ScriptEditor;  // highlighting, live checks (underlined), completion
     script_->setMinimumHeight(220);
     el->addWidget(script_, 3);
     connect(script_, &ScriptEditor::checked, this, &PropertiesPanel::showDiagnostics);
     connect(script_, &ScriptEditor::paramRequested, knobs_, &KnobsWidget::focusKnob);  // Ctrl+click / F12 on a param
     auto* row = new QHBoxLayout;
+    scriptModeButton_ = new QToolButton;
+    scriptModeButton_->setObjectName("scriptMode");
+    scriptModeButton_->setText("Script");
+    scriptModeButton_->setCheckable(true);
+    scriptModeButton_->setToolTip("Script mode: hide the knobs and show the whole script");
+    connect(scriptModeButton_, &QToolButton::toggled, this, &PropertiesPanel::setScriptMode);
+    connect(script_, &QPlainTextEdit::blockCountChanged, this, [this] {
+        if (scriptMode_) fitScript();
+    });
+    row->addWidget(scriptModeButton_);
     row->addWidget(new QLabel("Ctrl+Enter applies"));
     row->addStretch();
     apply_ = new QPushButton("Apply");

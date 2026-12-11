@@ -11,6 +11,10 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <initializer_list>
+
+#include "tc/app/flow_layout.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -100,10 +104,21 @@ Timeline::Timeline(QWidget* parent) : QWidget(parent) {
     rows->setContentsMargins(6, 2, 6, 2);
     rows->setSpacing(2);
     auto* top = new QHBoxLayout;
-    auto* row = new QHBoxLayout;
-    row->setSpacing(4);
+    // The transport wraps onto more lines when narrow (a centred FlowLayout of groups), so the
+    // timeline doesn't set the window's minimum width.
+    auto* rowHost = new QWidget;
+    auto* row = new FlowLayout(rowHost, 8, 2);
+    row->setCentered(true);
     rows->addLayout(top);
-    rows->addLayout(row);
+    rows->addWidget(rowHost);
+    auto group = [row](std::initializer_list<QWidget*> widgets) {
+        auto* w = new QWidget;
+        auto* l = new QHBoxLayout(w);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(4);
+        for (QWidget* x : widgets) l->addWidget(x);
+        row->addWidget(w);
+    };
     first_ = new QSpinBox;
     last_ = new QSpinBox;
     frame_ = new QSpinBox;
@@ -145,17 +160,9 @@ Timeline::Timeline(QWidget* parent) : QWidget(parent) {
     top->addWidget(first_);
     top->addWidget(bar_, 1);
     top->addWidget(last_);
-    row->addStretch(1);
-    row->addWidget(new QLabel("Frame"));
-    row->addWidget(frame_);
-    row->addSpacing(8);
-    for (QToolButton* b : {toFirst, stepBack, back_, play_, stepFwd, toLast}) row->addWidget(b);
-    row->addSpacing(8);
-    row->addWidget(loop_);
-    row->addWidget(prefetch_);
-    row->addWidget(fps_);
-    row->addWidget(measured_);
-    row->addStretch(1);
+    group({new QLabel("Frame"), frame_});
+    group({toFirst, stepBack, back_, play_, stepFwd, toLast});
+    group({loop_, prefetch_, fps_, measured_});
 
     connect(frame_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int f) {
         bar_->update();

@@ -1,9 +1,19 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QApplication>
+#include <QAbstractButton>
+#include <QAbstractSpinBox>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDockWidget>
+#include <QPlainTextEdit>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QToolButton>
+
+#include <cstdlib>
+#include <string>
+#include <vector>
 
 #include "tc/app/knobs_widget.h"
 #include "tc/app/main_window.h"
@@ -12,6 +22,8 @@
 #include "tc/app/node_item.h"
 #include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
+#include "tc/app/script_editor.h"
+#include "tc/app/timeline.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/graph.h"
@@ -94,4 +106,75 @@ TEST_CASE("Properties bin in the window: double-click opens, close button, title
     REQUIRE(closeButton);
     closeButton->click();
     CHECK(bin->panelFor(n) == nullptr);
+}
+
+TEST_CASE("Properties panel: script mode hides the knobs and shows the whole script", "[app][bin]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    std::string src = "param float gain = 1.0;\nparam vec3 tint = vec3(1.0);\nfloat v = 0.0;\n";
+    for (int i = 0; i < 80; ++i) src += "v += float(" + std::to_string(i) + ") * 0.001;\n";
+    src += "out = vec4(tint * gain * v, 1.0);\n";
+    REQUIRE(e.setSource(src).empty());
+    tc::app::PropertiesPanel panel(g);
+    panel.resize(460, 700);
+    panel.show();
+    panel.showNode(&e);
+    QCoreApplication::processEvents();
+    auto* button = panel.findChild<QToolButton*>("scriptMode");
+    REQUIRE(button);
+    CHECK(panel.knobs()->isVisible());
+    const int before = panel.scriptEditor()->minimumHeight();
+    button->click();
+    QCoreApplication::processEvents();
+    CHECK(panel.scriptMode());
+    CHECK_FALSE(panel.knobs()->isVisible());
+    CHECK_FALSE(panel.clampBlackBox()->isVisible());
+    // Tall enough for every line (84 of them).
+    const int line = QFontMetrics(panel.scriptEditor()->font()).lineSpacing();
+    CHECK(panel.scriptEditor()->minimumHeight() >= 84 * line);
+    CHECK(panel.scriptEditor()->height() >= 84 * line);
+    // More lines: it grows.
+    const int h = panel.scriptEditor()->minimumHeight();
+    panel.scriptEditor()->appendPlainText("// one more\n// and another");
+    QCoreApplication::processEvents();
+    CHECK(panel.scriptEditor()->minimumHeight() > h);
+    // Off: the knobs come back, the editor its usual height.
+    button->click();
+    QCoreApplication::processEvents();
+    CHECK(panel.knobs()->isVisible());
+    CHECK(panel.scriptEditor()->minimumHeight() == before);
+}
+
+TEST_CASE("Main window: the properties dock can take most of the window; the viewer's bars wrap", "[app][bin]") {
+    tc::app::MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    QCoreApplication::processEvents();
+    auto* dock = w.findChild<QDockWidget*>("properties");
+    REQUIRE(dock);
+    w.resizeDocks({dock}, {1000}, Qt::Horizontal);
+    QCoreApplication::processEvents();
+    CHECK(dock->width() >= 950);
+    if (const char* shot = std::getenv("TC_SCREENSHOT")) w.grab().save(shot);
+    // The viewer's toolbar and the timeline wrap: every control is shown whole, inside its bar,
+    // and none overlaps another.
+    for (QWidget* bar : {static_cast<QWidget*>(w.viewer()), static_cast<QWidget*>(w.findChild<tc::app::Timeline*>())}) {
+        REQUIRE(bar);
+        CHECK(bar->width() < 420);
+        std::vector<QRect> boxes;
+        for (QWidget* c : bar->findChildren<QWidget*>()) {
+            if (!c->isVisible() || !(qobject_cast<QComboBox*>(c) || qobject_cast<QAbstractSpinBox*>(c) ||
+                                     qobject_cast<QAbstractButton*>(c)))
+                continue;
+            if (c->parentWidget() && qobject_cast<QAbstractSpinBox*>(c->parentWidget())) continue;
+            const QRect r(c->mapTo(bar, QPoint(0, 0)), c->size());
+            INFO(c->metaObject()->className() << " " << c->objectName().toStdString() << " at " << r.x() << "," << r.y() << " "
+                                               << r.width() << "x" << r.height());
+            CHECK(bar->rect().contains(r));
+            CHECK(r.width() >= c->minimumSizeHint().width() - 1);
+            for (const QRect& o : boxes) CHECK_FALSE(o.intersects(r));
+            boxes.push_back(r);
+        }
+        CHECK(boxes.size() >= 6);
+    }
 }

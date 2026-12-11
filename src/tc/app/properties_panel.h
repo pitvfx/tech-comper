@@ -16,6 +16,7 @@ class QListWidgetItem;
 class QPlainTextEdit;
 class QPushButton;
 class QStackedWidget;
+class QToolButton;
 
 namespace tc::io {
 class Write;
@@ -33,6 +34,7 @@ class PropertiesPanel final : public QWidget {
     Q_OBJECT
 public:
     explicit PropertiesPanel(graph::Graph& graph, QWidget* parent = nullptr);
+    ~PropertiesPanel() override;
 
     graph::Node* node() const { return node_; }
     // Shows `node` (null: nothing selected). Unapplied script edits of the previous node are lost.
@@ -62,6 +64,10 @@ public:
     QComboBox* readColorspaceBox() const { return readColorspace_; }
     QComboBox* writeColorspaceBox() const { return writeColorspace_; }
     QPushButton* renderButton() const { return render_; }
+    // Script mode (Expression, the Script button): the knobs and clamps hidden, the editor as tall
+    // as its text (the bin scrolls), so the whole script shows at once. Not saved.
+    void setScriptMode(bool on);
+    bool scriptMode() const { return scriptMode_; }
     void applyScript();
     // Copies the Write page's fields into the node.
     void applyWrite();
@@ -81,6 +87,7 @@ private:
     void showWrite();
     void showWriteInfo();
     void browseWrite();
+    void fitScript();  // script mode: the editor's height follows its lines
 
     graph::Graph& graph_;
     graph::Node* node_ = nullptr;
@@ -92,6 +99,9 @@ private:
     ScriptEditor* script_;
     QPushButton* apply_;
     QCheckBox* clampBlack_;
+    QWidget* clampRow_;
+    QToolButton* scriptModeButton_;
+    bool scriptMode_ = false;
     QCheckBox* clampWhite_;
     QCheckBox* clampAlpha_;
     bool fillingClamps_ = false;  // true while showClamps() sets the boxes

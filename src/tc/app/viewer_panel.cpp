@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include "tc/app/flow_layout.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/color/color.h"
 
@@ -21,52 +22,66 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(2);
 
-    auto* bar = new QHBoxLayout;
+    // The toolbar wraps onto more lines when the viewer is narrow (a FlowLayout of groups, each a
+    // label with its fields), so it never sets the window's minimum width: the properties dock
+    // can take as much of the window as the user wants.
+    auto* barHost = new QWidget;
+    auto* bar = new FlowLayout(barHost, 12, 2);
     bar->setContentsMargins(6, 4, 6, 0);
-    bar->addWidget(new QLabel("Channel"));
+    QHBoxLayout* g = nullptr;
+    auto group = [&] {
+        auto* w = new QWidget;
+        g = new QHBoxLayout(w);
+        g->setContentsMargins(0, 0, 0, 0);
+        g->setSpacing(4);
+        bar->addWidget(w);
+    };
+    group();
+    g->addWidget(new QLabel("Channel"));
     channel_ = new QComboBox;
     channel_->setMinimumContentsLength(14);
-    bar->addWidget(channel_);
-    bar->addSpacing(12);
-    bar->addWidget(new QLabel("Exposure"));
+    g->addWidget(channel_);
+    group();
+    g->addWidget(new QLabel("Exposure"));
     exposure_ = new QDoubleSpinBox;
     exposure_->setRange(-20.0, 20.0);
     exposure_->setSingleStep(0.5);
     exposure_->setDecimals(1);
-    bar->addWidget(exposure_);
-    bar->addWidget(new QLabel("Gamma"));
+    g->addWidget(exposure_);
+    g->addWidget(new QLabel("Gamma"));
     gamma_ = new QDoubleSpinBox;
     gamma_->setRange(0.1, 5.0);
     gamma_->setSingleStep(0.1);
     gamma_->setValue(1.0);
-    bar->addWidget(gamma_);
+    g->addWidget(gamma_);
     // OCIO: the display transform from the working space (color::Config::current()).
-    bar->addSpacing(12);
-    bar->addWidget(new QLabel("Display"));
+    group();
+    g->addWidget(new QLabel("Display"));
     display_ = new QComboBox;
     display_->setObjectName("display");
-    bar->addWidget(display_);
+    g->addWidget(display_);
     view_ = new QComboBox;
     view_->setObjectName("view");
     view_->setMinimumContentsLength(12);
     view_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    bar->addWidget(view_);
+    g->addWidget(view_);
     exact_ = new QCheckBox("Exact");
     exact_->setObjectName("exact");
-    bar->addWidget(exact_);
+    g->addWidget(exact_);
     // Compare with B (key 2 in the node graph): wipe (W), difference, side by side, wipe up/down.
-    bar->addSpacing(12);
+    group();
     compare_ = new QComboBox;
     compare_->setObjectName("compare");
     compare_->addItems({"Compare off", "Wipe", "Difference", "Side by side", "Wipe up/down", "Difference (linear)"});
     compare_->setToolTip("Compare the viewed node (A) with B: select a node and press 2 in the node graph");
-    bar->addWidget(compare_);
+    g->addWidget(compare_);
     compareLabel_ = new QLabel;
     // Text labels clip instead of widening the window: a QLabel's minimum width is its text's,
     // and long status or inspector lines had made the window wider than a 1920 px screen
     // (so it couldn't be maximised).
-    compareLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    bar->addWidget(compareLabel_);
+    compareLabel_->setMaximumWidth(220);
+    g->addWidget(compareLabel_);
+    group();  // B's frame: its own group, so the compare row wraps between them
     compareOffset_ = new QSpinBox;
     compareOffset_->setObjectName("compareOffset");
     compareOffset_->setRange(-100000, 100000);
@@ -75,7 +90,7 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     compareOffset_->setEnabled(false);
     connect(compareOffset_, qOverload<int>(&QSpinBox::valueChanged), this,
             [this](int offset) { viewer_->setCompareFrameOffset(offset); });
-    bar->addWidget(compareOffset_);
+    g->addWidget(compareOffset_);
     compareAbsolute_ = new QCheckBox("absolute");
     compareAbsolute_->setObjectName("compareAbsolute");
     compareAbsolute_->setToolTip("B shows this frame number, whatever frame A shows");
@@ -84,13 +99,14 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
         compareOffset_->setPrefix(on ? "B at frame " : "B at frame +");
         viewer_->setCompareAbsolute(on);
     });
-    bar->addWidget(compareAbsolute_);
-    bar->addSpacing(12);
+    g->addWidget(compareAbsolute_);
     status_ = new QLabel;
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     status_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    bar->addWidget(status_, 1);
-    layout->addLayout(bar);
+    status_->setMinimumWidth(160);
+    bar->addWidget(status_);
+    bar->setStretchItem(bar->count() - 1);
+    layout->addWidget(barHost);
 
     viewer_ = new ViewerWidget(evaluator);
     layout->addWidget(viewer_, 1);
