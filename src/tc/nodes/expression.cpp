@@ -551,7 +551,8 @@ void Expression::rebuildKnobs() {
         hints.tooltip = p.tooltip;
         hints.color = p.color;
         hints.hidden = p.hidden;
-        hints.typeName = p.camera ? "camera" : p.path ? "path" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
+        hints.choices = p.choices;
+        hints.typeName = !p.choices.empty() ? "choice" : p.camera ? "camera" : p.path ? "path" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
         hints.rows = p.camera || p.path ? 1 : p.type.rows;
         hints.cols = p.camera || p.path ? 1 : p.type.cols;
         hints.arrayLength = p.arrayLength;

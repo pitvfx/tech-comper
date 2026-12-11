@@ -33,6 +33,8 @@ struct ParamInfo {
     std::string label;
     bool color = false, hidden = false;  // `color` (vec3 / vec4), `hidden` (no row in the panel)
     std::string tooltip;
+    // `param choice fit {"Min", "Max"} = 1;`: an int param, the options' texts (empty: not a choice).
+    std::vector<std::string> choices;
     // `param camera cam;` (camera.h): defaults are the knob's kCameraComponents numbers, and
     // `uniform` is the first of the four uniforms the node derives from them per frame
     // (cameraUniforms: rotation, position, focal, haperture, as "cam.rotation", ...). `type` is unused.

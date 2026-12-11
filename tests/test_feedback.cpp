@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstring>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -217,29 +218,56 @@ TEST_CASE("Feedback 1080p: the next frame of an accumulation, and keys 1000 fram
     BENCHMARK("plain: a cached frame") { return ev.view(&plain, RenderContext{p}, all); };
 }
 
-TEST_CASE("Feedback: the ink splatter example compiles and spreads", "[feedback][expr][node]") {
-    tc::graph::Graph g;
-    auto& e = g.create<Expression>();
-    e.setFormat(Box2i{0, 0, 96, 64});
+TEST_CASE("Feedback: the ink splatter example spreads to its radius in its duration", "[feedback][expr][node]") {
     std::ifstream file(std::string(TC_TEST_DATA_DIR) + "/../../examples/scripts/ink_splatter.tcx");
     REQUIRE(file);
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    REQUIRE(errorsOf(e.setSource(source)).empty());
-    e.setParam("center", {48.0, 32.0});
-    e.setParam("radius", {4.0});
-    tc::render::TileCache cache{64ull << 20};
-    tc::render::Evaluator ev{cache};
-    auto inked = [&](double f) {
-        const auto img = ev.readRegion(&e, RenderContext{f}, Box2i{0, 0, 96, 64});
-        double sum = 0.0;
-        for (int y = 0; y < 64; ++y)
-            for (int x = 0; x < 96; ++x) sum += img.at(3, x, y);
-        return sum;
+    const double cx = 64.0, cy = 64.0, radius = 40.0;
+    // Inked pixels beyond `far` from the centre and missing ones within `near`, at frame f.
+    auto run = [&](int mode, double f, double near, double far, int& missing, int& beyond, double& total) {
+        tc::graph::Graph g;
+        auto& e = g.create<Expression>();
+        e.setFormat(Box2i{0, 0, 128, 128});
+        REQUIRE(errorsOf(e.setSource(source)).empty());
+        e.setParam("center", {cx, cy});
+        e.setParam("radius", {radius});
+        e.setParam("duration", {10.0});
+        e.setParam("start", {3.0});
+        e.setParam("detail", {0.01});
+        e.setParam("fit_to", {double(mode)});
+        tc::render::TileCache cache{64ull << 20};
+        tc::render::Evaluator ev{cache};
+        const auto img = ev.readRegion(&e, RenderContext{f}, Box2i{0, 0, 128, 128});
+        missing = beyond = 0;
+        total = 0.0;
+        for (int y = 0; y < 128; ++y)
+            for (int x = 0; x < 128; ++x) {
+                const double d = std::hypot(x + 0.5 - cx, y + 0.5 - cy), a = img.at(3, x, y);
+                total += a;
+                if (d < near && a < 0.5) ++missing;
+                if (d > far && a > 0.5) ++beyond;
+            }
     };
-    const double a1 = inked(1.0), a10 = inked(10.0), a30 = inked(30.0);
-    CHECK(a1 > 30.0);
-    CHECK(a10 > a1);
-    CHECK(a30 > a10);  // ink only spreads
+    int missing = 0, beyond = 0;
+    double a1 = 0, a4 = 0, a8 = 0, a12 = 0, a20 = 0;
+    run(2, 1.0, 0, 1e9, missing, beyond, a1);
+    run(2, 4.0, 0, 1e9, missing, beyond, a4);
+    run(2, 8.0, 0, 1e9, missing, beyond, a8);
+    run(2, 12.0, 0, 1e9, missing, beyond, a12);
+    run(2, 20.0, 0, 1e9, missing, beyond, a20);
+    CHECK(a1 > 20.0);  // the dot
+    CHECK(a4 > a1);
+    CHECK(a8 > a4);
+    CHECK(a12 > a8);
+    CHECK(a20 == a12);  // done after the duration (counted from first + 1)
+    // The time falloff (2.5): a fifth of the time (frame 4) covers more than 15% of the area (a constant
+    // speed would cover 4%).
+    CHECK(a4 - a1 > (a12 - a1) * 0.15);
+    // Max: nothing past the radius; Min: everything within it inked.
+    run(1, 12.0, 0.0, radius + 3.0, missing, beyond, a12);
+    CHECK(beyond == 0);
+    run(0, 12.0, radius - 5.0, 1e9, missing, beyond, a12);
+    CHECK(missing == 0);
 }
 
 TEST_CASE("Feedback: over the pin budget the state thins to checkpoints, and frames stay right", "[feedback][expr][node][cache]") {

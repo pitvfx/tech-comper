@@ -199,7 +199,9 @@ std::string KnobsWidget::signature() const {
         // The knob's address too: a recompile may replace a knob by an equal one.
         s += std::to_string(reinterpret_cast<std::uintptr_t>(k.get())) + "@" + k->name() + ":" + h.typeName + ":" + std::to_string(h.arrayLength) + ":" + std::to_string(h.hasRange) +
              std::to_string(h.rangeLo) + "," + std::to_string(h.rangeHi) + ":" + h.label + ":" + h.tooltip + ":" + std::to_string(h.color) +
-             std::to_string(h.hidden) + ";";
+             std::to_string(h.hidden);
+        for (const std::string& o : h.choices) s += "|" + o;
+        s += ";";
     }
     return s;
 }
@@ -439,6 +441,13 @@ void KnobsWidget::rebuild() {
                         if (Row* rr = rowFor(name)) apply(*rr, i, on ? 1.0 : 0.0);
                     });
                     field = c;
+                } else if (!h.choices.empty()) {  // `param choice`: a menu of the options, the value their index
+                    auto* c = new QComboBox;
+                    for (const std::string& o : h.choices) c->addItem(QString::fromStdString(o));
+                    connect(c, qOverload<int>(&QComboBox::activated), this, [this, i, name = QString::fromStdString(k.name())](int v) {
+                        if (Row* rr = rowFor(name)) apply(*rr, i, v);
+                    });
+                    field = c;
                 } else if (k.kind() == graph::KnobKind::Int) {
                     auto* s = new QSpinBox;
                     s->setRange(std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
@@ -469,7 +478,7 @@ void KnobsWidget::rebuild() {
                 g->addWidget(field, gr, gc + (scalar ? 1 : 0));
                 row.fields.push_back(field);
             }
-            if (scalar && k.kind() != graph::KnobKind::Bool) {
+            if (scalar && k.kind() != graph::KnobKind::Bool && h.choices.empty()) {
                 row.slider = new QSlider(Qt::Horizontal);
                 row.slider->setRange(0, kSliderSteps);
                 row.sliderLo = h.rangeLo;
@@ -683,7 +692,8 @@ void KnobsWidget::updateValues() {
             if (auto* c = qobject_cast<QCheckBox*>(f)) c->setChecked(v != 0.0);
             else if (auto* s = qobject_cast<QSpinBox*>(f)) s->setValue(static_cast<int>(v));
             else if (auto* d = qobject_cast<QDoubleSpinBox*>(f)) d->setValue(v);
-            else if (auto* o = qobject_cast<QComboBox*>(f)) o->setCurrentIndex(static_cast<int>(expr::rotOrderOf(v)));
+            else if (auto* o = qobject_cast<QComboBox*>(f))  // a camera's rotation order, a choice
+                o->setCurrentIndex(std::isnan(v) ? 0 : static_cast<int>(std::clamp(std::round(v), 0.0, double(o->count() - 1))));
             const std::string& ex = k.expression(static_cast<int>(i));
             if (!qobject_cast<QCheckBox*>(f)) tint(f, !ex.empty() ? QString("expression") : k.animated(static_cast<int>(i)) ? st : QString("constant"));
             f->setToolTip(ex.empty() ? QString() : "= " + QString::fromStdString(ex));

@@ -207,6 +207,13 @@ struct ParamDecl {
     // `tooltip "text"`.
     bool color = false, hidden = false;
     std::string tooltip;
+    // `param choice fit {"Min", "Max", "Average"} = 2;` (2026-12-11): an int param (`type` int)
+    // whose value is an option's index, clamped to [0, options - 1]; the panel shows a menu.
+    // The default is an index or an option's text (`= "Average"`, kept in choiceDefault).
+    bool choice = false;
+    std::vector<std::string> choices;
+    std::string choiceDefault;
+    SourceLoc choiceDefaultLoc;
     // `param camera cam;`: a camera knob (camera.h), not a value; `type` is unused.
     bool camera = false;
     // `param colorspace src = "ACEScg";`: a text knob naming a colorspace, not a value (used in

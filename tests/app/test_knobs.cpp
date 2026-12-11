@@ -185,6 +185,26 @@ TEST_CASE("Knobs: a camera param gets translate, rotate, order, focal and hapert
     CHECK(e.knob("cam")->animated(tc::expr::kCamRy));
 }
 
+TEST_CASE("Knobs: a choice param is a menu of its options; the value is the index", "[app][knobs]") {
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("param choice mode {\"Min\", \"Max\", \"Average\"} = \"Average\" \"Radius fit\";\nout = vec4(float(mode));").empty());
+    KnobsWidget k;
+    k.setNode(&e);
+    REQUIRE(k.rowCount() == 1);
+    const auto menus = k.findChildren<QComboBox*>();
+    REQUIRE(menus.size() == 1);
+    CHECK(menus[0]->count() == 3);
+    CHECK(menus[0]->itemText(1) == "Max");
+    CHECK(menus[0]->currentText() == "Average");
+    CHECK(k.shown("mode", 0) == 2.0);
+    Q_EMIT menus[0]->activated(0);  // the user picks "Min"
+    CHECK(e.knob("mode")->value(1.0, 0) == 0.0);
+    REQUIRE(k.edit("mode", 0, 1.0));
+    CHECK(menus[0]->currentText() == "Max");
+    CHECK(e.knob("mode")->value(1.0, 0) == 1.0);
+}
+
 TEST_CASE("Knobs: a colorspace param is a menu of the config's colorspaces", "[app][knobs][color]") {
     // The app tests run with the built-in sRGB config (main.cpp): colorspaces linear and sRGB.
     tc::graph::Graph g;

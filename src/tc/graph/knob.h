@@ -41,6 +41,8 @@ public:
         std::string tooltip;   // the script's `tooltip "..."`
         bool color = false;    // `color`: a vec3 / vec4 shown with a colour swatch and picker
         bool hidden = false;   // `hidden`: no row in the knobs panel (Python, scenes, expressions see it)
+        // `param choice`: the options' texts; the value is an index, clamped to them when read.
+        std::vector<std::string> choices;
         std::string typeName;  // "float", "vec3", "dmat3", ...
         int rows = 1, cols = 1;  // components = rows * cols * arrayLength
         int arrayLength = 0;     // 0: not an array

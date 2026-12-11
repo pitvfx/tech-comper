@@ -150,6 +150,25 @@ class ExpressionTest(unittest.TestCase):
 
 
 class ColorFunctionsTest(unittest.TestCase):
+    def test_choice_params(self):
+        g = tc.Graph()
+        e = g.expression('param choice mode {"Min", "Max", "Average"} = "Max";\nout = vec4(float(mode));')
+        e.check()
+        self.assertEqual(e.choices("mode"), ["Min", "Max", "Average"])
+        self.assertEqual(e.get("mode"), 1.0)
+        e.set("mode", "Average")
+        self.assertEqual(e.get("mode"), 2.0)
+        e.set("mode", 0)
+        self.assertEqual(e.get("mode"), 0.0)
+        e.set("mode", 9)  # clamped to the last option
+        self.assertEqual(e.get("mode"), 2.0)
+        with self.assertRaises(ValueError):
+            e.set("mode", "Median")
+        self.assertEqual(e.choices("mode"), ["Min", "Max", "Average"])
+        loaded, _, warnings = tc.scene_from_string(g.to_string())
+        self.assertEqual(warnings, [])
+        self.assertEqual(loaded.nodes[0].get("mode"), 2.0)
+
     def test_colorspace_params_and_colour_functions(self):
         tc.color.set_current(tc.color.builtin_srgb())
         try:

@@ -449,15 +449,46 @@ private:
             p.camera = cur().text == "camera";
             p.path = cur().text == "path";
             p.display = cur().text == "display";
+            p.choice = cur().text == "choice";
             p.colorspace = cur().text == "colorspace" || p.display;  // both are text knobs
             const auto t = parseTypeName(cur().text);
-            if (!t && !p.camera && !p.colorspace && !p.path) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
-            p.type = t ? *t : Type::doubleType();
+            if (!t && !p.camera && !p.colorspace && !p.path && !p.choice) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
+            p.type = t ? *t : p.choice ? Type::intType() : Type::doubleType();
             ++pos_;
             p.nameLoc = cur().loc;
             if (!at(Tok::Ident)) error(cur().loc, "expected the param's name after its type, found " + found());
             p.name = cur().text;
             ++pos_;
+            // A choice's options: {"Min", "Max", "Average"}, right after the name.
+            if (p.choice) {
+                if (!at(Tok::LBrace))
+                    error(cur().loc, "a choice param lists its options after its name: param choice fit {\"Min\", \"Max\"} = 0;, found " + found());
+                ++pos_;
+                while (true) {
+                    if (!at(Tok::StringLit)) error(cur().loc, "a choice's options are texts in quotes, like {\"Min\", \"Max\"}, found " + found());
+                    std::string o;
+                    const std::string_view q = cur().text.substr(1, cur().text.size() - 2);
+                    for (std::size_t i = 0; i < q.size(); ++i) o += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
+                    if (std::find(p.choices.begin(), p.choices.end(), o) != p.choices.end())
+                        error(cur().loc, "the option \"" + o + "\" is listed twice");
+                    p.choices.push_back(std::move(o));
+                    ++pos_;
+                    if (accept(Tok::Comma)) continue;
+                    expect(Tok::RBrace, "to close the options");
+                    break;
+                }
+                if (at(Tok::LBracket)) error(cur().loc, "a choice param has no array length or range: its values are the options' indices");
+                if (accept(Tok::Assign)) {
+                    if (at(Tok::StringLit)) {
+                        p.choiceDefaultLoc = cur().loc;
+                        const std::string_view q = cur().text.substr(1, cur().text.size() - 2);
+                        for (std::size_t i = 0; i < q.size(); ++i) p.choiceDefault += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
+                        ++pos_;
+                    } else {
+                        p.init = expression();
+                    }
+                }
+            }
             // name[N] is an array; name [lo, hi] (a comma inside) is a range without a default.
             const bool array = at(Tok::LBracket) && peekTok(2).kind == Tok::RBracket;
             if (at(Tok::LBracket) && !array) paramRange(p);
@@ -490,12 +521,13 @@ private:
                     error(cur().loc, "a colorspace param's default is a colorspace's name in quotes, e.g. = \"ACEScg\", found " + found());
                 p.init = primary();
             }
-            if (accept(Tok::Assign)) {
+            if (!p.choice && accept(Tok::Assign)) {
                 inParamDefault_ = true;  // `= v.x [0, 4]`: the range, not an index
                 p.init = expression();
                 inParamDefault_ = false;
             }
             if (at(Tok::LBracket)) {
+                if (p.choice) error(cur().loc, "a choice param has no range: its values are the options' indices");
                 if (p.camera) error(cur().loc, "a camera param has no range");
                 if (p.path) error(cur().loc, "a path param has no range");
                 if (p.colorspace) error(cur().loc, "a colorspace param has no range");
@@ -517,7 +549,7 @@ private:
                     p.label = text();
                     labelled = true;
                 } else if (at(Tok::Ident) && (cur().text == "color" || cur().text == "colour")) {
-                    if (p.camera || p.path || p.colorspace || p.arrayLength > 0 || !(p.type.isVector() && (p.type.rows == 3 || p.type.rows == 4)) ||
+                    if (p.camera || p.path || p.colorspace || p.choice || p.arrayLength > 0 || !(p.type.isVector() && (p.type.rows == 3 || p.type.rows == 4)) ||
                         !p.type.isReal())
                         error(cur().loc, "`color` is for vec3 / vec4 params (a swatch and a colour picker in the panel)");
                     p.color = true;

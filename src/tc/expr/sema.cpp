@@ -223,7 +223,7 @@ private:
             else if (findInput(d.name) >= 0 || isInputArray(d.name)) clash = "an input";
             else if (const int u = findUniform(d.name); u >= 0) clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
             else if (isCamera(d.name) || isColorspaceParam(d.name) || pathParam(d.name) >= 0) clash = "a param";
-            else if (d.name == "camera" || d.name == "colorspace" || d.name == "path" || d.name == "void") clash = "a type";
+            else if (d.name == "camera" || d.name == "colorspace" || d.name == "path" || d.name == "choice" || d.name == "void") clash = "a type";
             else if (parseRotOrder(d.name)) clash = "a rotation order";
             else if (isColorKeyword(d.name)) clash = "a colour keyword";
             else if (builtinFn(d.name) || d.name == "write" || isColorFunction(d.name) || d.name == "connected") clash = "a built-in function";
@@ -547,7 +547,7 @@ private:
             clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         else if (findInput(s->name) >= 0 || isInputArray(s->name)) clash = "an input";
         else if (isCamera(s->name) || isColorspaceParam(s->name) || pathParam(s->name) >= 0) clash = "a param";
-        else if (parseTypeName(s->name) || structNamed(s->name) || s->name == "camera" || s->name == "colorspace" || s->name == "path") clash = "a type";
+        else if (parseTypeName(s->name) || structNamed(s->name) || s->name == "camera" || s->name == "colorspace" || s->name == "path" || s->name == "choice") clash = "a type";
         else if (parseRotOrder(s->name)) clash = "a rotation order";
         else if (isColorKeyword(s->name)) clash = "a colour keyword";
         else if (builtinFn(s->name) || isColorFunction(s->name)) clash = "a function";
@@ -800,7 +800,7 @@ private:
             std::string clash;
             if (builtinVar(p.name) || p.name == "in" || p.name == "out") clash = "a built-in value";
             else if (findInput(p.name) >= 0 || isInputArray(p.name)) clash = "an input";
-            else if (parseTypeName(p.name) || p.name == "camera" || p.name == "colorspace") clash = "a type";
+            else if (parseTypeName(p.name) || p.name == "camera" || p.name == "colorspace" || p.name == "choice") clash = "a type";
             else if (parseRotOrder(p.name)) clash = "a rotation order";
             else if (isColorKeyword(p.name)) clash = "a colour keyword";
             else if (builtinFn(p.name) || isColorFunction(p.name)) clash = "a function";
@@ -2648,7 +2648,7 @@ private:
         if (const int u = findUniform(n); u >= 0) return host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         if (isCamera(n)) return "a param";
         if (isColorspaceParam(n) || pathParam(n) >= 0) return "a param";
-        if (parseTypeName(n) || structNamed(n) || n == "void" || n == "camera" || n == "colorspace" || n == "path") return "a type";
+        if (parseTypeName(n) || structNamed(n) || n == "void" || n == "camera" || n == "colorspace" || n == "path" || n == "choice") return "a type";
         if (parseRotOrder(n)) return "a rotation order";
         if (isColorKeyword(n)) return "a colour keyword";
         if (builtinFn(n) || n == "write" || isColorFunction(n)) return "a built-in function";

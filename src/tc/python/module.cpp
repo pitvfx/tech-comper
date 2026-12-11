@@ -7,6 +7,7 @@
 // alive. Pixels come back as zero-copy 2D float32 arrays per channel (buffer protocol and
 // DLPack: numpy.asarray, torch.from_dlpack, memoryview), rows in tech-comper's order: row 0 is
 // the bottom (y up).
+#include <algorithm>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -561,6 +562,14 @@ NB_MODULE(tech_comper, m) {
             },
             "The script's params (knobs), in declaration order")
         .def(
+            "choices",
+            [](const ExpressionRef& r, const std::string& name) {
+                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+                if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
+                return k->hints().choices;
+            },
+            "name"_a, "A choice param's options (its value is the index of one); [] for other params")
+        .def(
             "on_param",
             [](const ExpressionRef& r, const std::string& name, nb::callable fn) {
                 graph::Node& n = r.node();
@@ -623,6 +632,12 @@ NB_MODULE(tech_comper, m) {
                     } catch (const std::invalid_argument& ex) {
                         throw nb::value_error(ex.what());
                     }
+                } else if (k && !k->hints().choices.empty() && nb::isinstance<nb::str>(value)) {  // a choice by its option
+                    const std::string o = nb::cast<std::string>(value);
+                    const auto& opts = k->hints().choices;
+                    const auto it = std::find(opts.begin(), opts.end(), o);
+                    if (it == opts.end()) throw nb::value_error(("'" + o + "' isn't one of the options of '" + name + "'").c_str());
+                    e.setParam(name, std::vector<double>{static_cast<double>(it - opts.begin())});
                 } else if (nb::isinstance<nb::str>(value)) {
                     e.setParamText(name, nb::cast<std::string>(value));
                 } else {
@@ -631,7 +646,8 @@ NB_MODULE(tech_comper, m) {
                 r.g->edited();
             },
             "name"_a, "value"_a,
-            "Sets a param to a constant (removes its animation); a colorspace param takes a name (str); a path a list of points "
+            "Sets a param to a constant (removes its animation); a colorspace param takes a name (str), a choice its option's "
+            "index or text; a path a list of points "
             "((x, y), (x, y, in_x, in_y, out_x, out_y) or that plus (width, feather)), {'points': [...], 'closed': bool, 'shapes': "
             "[(count, closed), ...]} or {'shapes': [{'points': [...], 'closed': bool}, ...]} (tc.path's shapes)")
         .def(

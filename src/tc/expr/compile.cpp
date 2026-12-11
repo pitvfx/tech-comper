@@ -98,6 +98,12 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
         p.color = d.color;
         p.hidden = d.hidden;
         p.tooltip = d.tooltip;
+        if (d.choice) {
+            p.choices = d.choices;
+            p.hasRange = true;  // the slider-less range the panel's menu and Python check against
+            p.rangeLo = 0.0;
+            p.rangeHi = static_cast<double>(d.choices.size() - 1);
+        }
         if (d.camera) {
             p.camera = true;
             p.defaults.assign(kCameraDefaults.begin(), kCameraDefaults.end());
@@ -129,6 +135,21 @@ std::vector<ParamInfo> foldParams(const Ast& ast, int firstUniform, Diagnostics&
                                          "constructor of them like vec2(1.0, 0.5)");
             else
                 p.defaults = std::move(*v);
+        }
+        if (d.choice) {
+            if (!d.choiceDefault.empty() || d.choiceDefaultLoc.line > 0) {
+                const auto it = std::find(d.choices.begin(), d.choices.end(), d.choiceDefault);
+                if (it == d.choices.end()) {
+                    std::string list;
+                    for (const std::string& o : d.choices) list += (list.empty() ? "\"" : ", \"") + o + "\"";
+                    diags.error(d.choiceDefaultLoc, "\"" + d.choiceDefault + "\" isn't one of the options of '" + p.name + "': " + list);
+                } else {
+                    p.defaults.assign(1, static_cast<double>(it - d.choices.begin()));
+                }
+            } else if (p.defaults.size() == 1 && (p.defaults[0] < 0.0 || p.defaults[0] > p.rangeHi)) {
+                diags.error(d.init->loc, "the default of '" + p.name + "' is an option's index, 0 to " + std::to_string(d.choices.size() - 1) +
+                                             ", or its text in quotes");
+            }
         }
         out.push_back(std::move(p));
     }

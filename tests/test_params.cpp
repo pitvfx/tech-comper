@@ -441,6 +441,57 @@ TEST_CASE("Params: color, hidden and tooltip hints, in any order after the label
     CHECK(e.knob("s")->hints().hidden);
 }
 
+TEST_CASE("Params: choice params, an int index into named options", "[expr][params]") {
+    const auto r = compileGather(
+        "param choice mode {\"Min\", \"Max\", \"Average\"} = \"Average\" \"Radius fit\" tooltip \"T\";\n"
+        "param choice a {\"One\"};\n"
+        "param choice b {\"x\", \"y\"} = 1;\n"
+        "out = vec4(float(mode), float(a), float(b), 0.0);");
+    INFO(firstError(r));
+    REQUIRE(r.ok());
+    const auto& p = r.program->params;
+    CHECK(p[0].choices == std::vector<std::string>{"Min", "Max", "Average"});
+    CHECK(p[0].type == tc::expr::Type::intType());
+    CHECK(p[0].defaults == std::vector<double>{2.0});
+    CHECK(p[0].label == "Radius fit");
+    CHECK(p[0].tooltip == "T");
+    CHECK(p[0].hasRange);
+    CHECK(p[0].rangeHi == 2.0);
+    CHECK(p[1].defaults == std::vector<double>{0.0});
+    CHECK(p[2].defaults == std::vector<double>{1.0});
+
+    auto err = [&](const std::string& src) { return firstError(compileGather(src)); };
+    CHECK(err("param choice c = 1;\nout = vec4(0.0);").find("lists its options after its name") != std::string::npos);
+    CHECK(err("param choice c {};\nout = vec4(0.0);").find("texts in quotes") != std::string::npos);
+    CHECK(err("param choice c {\"a\", \"a\"};\nout = vec4(0.0);").find("listed twice") != std::string::npos);
+    CHECK(err("param choice c {\"a\", \"b\"} = \"z\";\nout = vec4(0.0);").find("isn't one of the options") != std::string::npos);
+    CHECK(err("param choice c {\"a\", \"b\"} = 2;\nout = vec4(0.0);").find("an option's index, 0 to 1") != std::string::npos);
+    CHECK(err("param choice c {\"a\"} [0, 1];\nout = vec4(0.0);").find("no array length or range") != std::string::npos);
+    CHECK(err("param choice c {\"a\"} color;\nout = vec4(0.0);").find("`color` is for") != std::string::npos);
+    CHECK(err("float choice = 1.0;\nout = vec4(choice);").find("a type") != std::string::npos);
+
+    // The knob: options in its hints, values clamped to an option and rounded; renders read the index.
+    tc::graph::Graph g;
+    auto& e = g.create<tc::nodes::Expression>();
+    e.setFormat(Box2i{0, 0, 4, 4});
+    REQUIRE(e.setSource("param choice mode {\"Min\", \"Max\", \"Average\"} = 1;\nout = vec4(float(mode));").empty());
+    const Knob* k = e.knob("mode");
+    REQUIRE(k);
+    CHECK(k->kind() == KnobKind::Int);
+    CHECK(k->hints().typeName == "choice");
+    CHECK(k->hints().choices.size() == 3);
+    tc::render::TileCache cache(64 << 20);
+    tc::render::Evaluator ev(cache);
+    CHECK(ev.sample(e, RenderContext{1.0}, 1, 1, "rgba.red") == 1.0f);
+    e.setParam("mode", {7.0});
+    CHECK(k->value(1.0, 0) == 2.0);
+    CHECK(ev.sample(e, RenderContext{1.0}, 1, 1, "rgba.red") == 2.0f);
+    e.setParam("mode", {-3.0});
+    CHECK(ev.sample(e, RenderContext{1.0}, 1, 1, "rgba.red") == 0.0f);
+    e.setParam("mode", {1.4});
+    CHECK(k->value(1.0, 0) == 1.0);
+}
+
 TEST_CASE("Params: UI hints (range, label) reach the knobs", "[expr][params]") {
     const auto r = compileGather(
         "param float gain = 1.0 [0, 4] \"Gain\";\n"
