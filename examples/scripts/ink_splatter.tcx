@@ -1,29 +1,36 @@
-// Ink splatter: a white dot that spreads frame by frame, faster where a noise field says so.
+// Ink splatter: a white dot that spreads frame by frame, fast at first, then slowing down,
+// faster where a noise field says so.
 // Each frame reads the previous one (feedback): no render-and-read-back loop.
 //   tc-render --script ink_splatter.tcx --format 1920,1080 --frames 1-80 --out /tmp/ink.####.exr
 
 param int first = 1 "First frame";
 param vec2 center = vec2(960.0, 540.0) "Centre";
 param float radius = 14.0 [1, 100] "Start radius";
-param float speed = 1.0 [0, 3] "Speed" tooltip "How far the fastest parts run per frame (at most 3 pixels)";
+param float speed = 8.0 [0, 8] "Start speed"
+    tooltip "How far the fastest parts run in the first frame, in pixels (at most 8)";
+param float slowdown = 25.0 [1, 100] "Slow down"
+    tooltip "Frames for the speed to fall to a third: the speed is start speed * exp(-frames / slow down)";
 param float detail = 0.008 [0.001, 0.05] "Noise scale";
-param float sharpness = 4.0 [1, 8] "Sharpness" tooltip "Higher: fewer, longer runs";
-param float drying = 0.985 [0.9, 1] "Drying" tooltip "The speed's factor per frame";
+param float sharpness = 2.0 [0.5, 6] "Sharpness" tooltip "Higher: fewer, longer runs";
 param int seed = 0 "Seed";
 param vec3 tint = vec3(1.0) "Colour" color;
-feedback ink start first;
+feedback ink start first max 8;
 
 vec2 p = vec2(float(x), float(y)) + 0.5;
 float a = 0.0;
 if (frame <= first) {
     a = clamp(radius - length(p - center) + 0.5, 0.0, 1.0);  // the dot, anti-aliased
 } else {
-    // How far ink may reach into this pixel this frame: the noise, sharpened, so some parts run.
-    float n = clamp(fbm(p * detail, 5, seed) * 0.5 + 0.5, 0.0, 1.0);
-    float reach = min(3.0 * speed * pow(n, sharpness) * pow(2.0, sharpness) * pow(drying, float(frame - first)), 3.0);
+    // The speed this frame: fast at first, decaying exponentially.
+    float v = min(speed, 8.0) * exp(-float(frame - first - 1) / slowdown);
+    // How far ink may reach into this pixel: the speed shaped by the noise (0..1), so some parts run.
+    float n = clamp(fbm(p * detail, 5, seed) * 1.2 + 0.5, 0.0, 1.0);
+    float reach = v * pow(n, sharpness);
+    // Only look as far as the fastest ink can go this frame (late frames are cheap).
+    int r = min(int(ceil(v)), 8);
     a = ink(x, y, frame - 1).a;
-    for (int j = -3; j <= 3; ++j)
-        for (int i = -3; i <= 3; ++i) {
+    for (int j = -r; j <= r; ++j)
+        for (int i = -r; i <= r; ++i) {
             float w = clamp(reach - length(vec2(float(i), float(j))) + 1.0, 0.0, 1.0);
             a = max(a, ink(x + i, y + j, frame - 1).a * w);
         }
