@@ -10,7 +10,8 @@
 //               emitter was when it was born, so the path animates the source over time;
 //   feedback    the output is its own previous frame (prev) decayed by the trail, plus this
 //               frame's particles: the image keeps the history of the particles;
-//   optional inputs  three sprites, each optional; particle i uses sprite i % 3;
+//   optional inputs  three sprites, each optional (connected(...): a soft dot where one is
+//               missing); particle i uses sprite i % 3;
 //   time offset each particle reads its sprite at its own frame, frame + a random offset (up to
 //               `span` frames each way: the frame window of the inputs), so the particles of one
 //               sprite animate out of step: any pixel of any input at any frame.
@@ -64,9 +65,15 @@ for (int i = 0; i < count; ++i) {
         vec2 q = d / size * sprite_side + sprite_side * 0.5;
         int k = i % 3;
         vec4 s = vec4(0.0);
-        if (k == 0) s = sprite_a(q.x, q.y, f);
-        else if (k == 1) s = sprite_b(q.x, q.y, f);
-        else s = sprite_c(q.x, q.y, f);
+        if (k == 0 && connected(sprite_a)) s = sprite_a(q.x, q.y, f);
+        else if (k == 1 && connected(sprite_b)) s = sprite_b(q.x, q.y, f);
+        else if (k == 2 && connected(sprite_c)) s = sprite_c(q.x, q.y, f);
+        else {
+            // No sprite connected for this particle: a soft white dot of the particle's size.
+            float dot_ = clamp(1.0 - length(d) / half_size, 0.0, 1.0);
+            dot_ *= dot_;
+            s = vec4(vec3(dot_), dot_);
+        }
         float ph = age / life;
         float fade = smoothstep(0.0, 0.15, ph) * (1.0 - smoothstep(0.7, 1.0, ph));
         lit += s.rgb * fade;

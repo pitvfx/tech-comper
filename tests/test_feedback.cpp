@@ -354,4 +354,10 @@ TEST_CASE("Feedback: the particles example emits along its emitter path and keep
     for (int y = 0; y < 90; ++y)
         for (int x = 0; x < 160; ++x) changed += std::fabs(a.at(3, x, y) - b.at(3, x, y)) > 1e-4f;
     CHECK(changed > 100);  // the particles move from frame to frame
+
+    // Without sprites (or with some missing) the particles are soft dots, not black.
+    for (int k = 0; k < 3; ++k) e.setInput(names[k], nullptr);
+    CHECK(covered(10.0) > 200);
+    e.setInput(names[1], sprite[1]);
+    CHECK(covered(10.0) > 200);
 }
