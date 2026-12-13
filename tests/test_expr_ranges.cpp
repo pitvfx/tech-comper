@@ -717,3 +717,65 @@ TEST_CASE("Read radius 1080p: warps by motion vectors, with and without a declar
         }
     }
 }
+
+#if defined(TC_HAS_JIT) && !defined(_WIN32)
+#include <sys/mman.h>
+#include <unistd.h>
+
+// A filtered read whose footprint leaves the view at its last tile column (the clamped path)
+// must not read the row table entry after the last one: a table that ends a page faulted when
+// the next page wasn't mapped (the particles example crashed ~1 run in 4).
+TEST_CASE("JIT filtered reads at the view's last tile column stay inside the row table", "[expr][jit]") {
+    tc::graph::Graph g;
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    auto& src = g.create<tc::nodes::Expression>();
+    src.setFormat(tc::core::Box2i{0, 0, 32, 32});
+    REQUIRE(src.setSource("out = vec4(float(x), float(y), 1.0, 1.0);").empty());
+    // The position depends on the image, so the site gets no window: reads go through the view.
+    const std::string script = "input s;\nout = s(float(x) + 0.75 + in.a - 1.0, float(y) + 0.75);";
+    const CompileResult r = compile(script, HostInterface{}, {});
+    REQUIRE(r.ok());
+    REQUIRE(r.program->jit);
+    const std::vector<tc::image::TileView> views{ev.view(&src, {1.0}, src.format())};
+    const std::vector<int> frames{1};
+    const InputFrames in{views, frames};
+    ExecContext ctx;
+    ctx.frame = 1;
+    ctx.width = ctx.height = 32;
+    ctx.inputs = std::span<const InputFrames>(&in, 1);
+    tc::image::ImageBuffer out(tc::core::Box2i{31, 31, 32, 32}, tc::image::rgbaChannels());
+    const KernelCall call(r.program->interp.samples, r.program->interp.uniforms, ctx, out.bounds(), r.program->function.outputs, &out);
+    KernelArgs a = call.args();
+
+    // Each row table copied so that it ends exactly where an unreadable page starts.
+    const auto& samples = r.program->interp.samples;
+    const tc::image::TileView::Desc d = views[0].desc();
+    const std::size_t entries = std::size_t(d.bounds.height()) * std::size_t(d.tilesX);
+    const std::size_t page = std::size_t(sysconf(_SC_PAGESIZE));
+    const std::size_t bytes = (entries * sizeof(std::uintptr_t) + page - 1) / page * page;
+    std::size_t tableCount = 0;
+    for (std::size_t s = 0; s < samples.size(); ++s)
+        tableCount = std::max(tableCount, std::size_t(a.channelBase[s]) + samples[s].channels.size());
+    std::vector<const std::uintptr_t*> tables(a.rowTables, a.rowTables + tableCount);
+    std::vector<void*> maps;
+    for (const std::uintptr_t*& t : tables) {
+        if (!t) continue;
+        void* m = mmap(nullptr, bytes + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        REQUIRE(m != MAP_FAILED);
+        REQUIRE(mprotect(static_cast<char*>(m) + bytes, page, PROT_NONE) == 0);
+        auto* copy = reinterpret_cast<std::uintptr_t*>(static_cast<char*>(m) + bytes) - entries;
+        std::memcpy(copy, t, entries * sizeof(std::uintptr_t));
+        t = copy;
+        maps.push_back(m);
+    }
+    REQUIRE(!maps.empty());
+    a.rowTables = tables.data();
+    r.program->jit->fn(&a);
+    for (void* m : maps) munmap(m, bytes + page);
+
+    // Bilinear at (31.75, 31.75) clamps to the last pixel: (31, 31).
+    CHECK(out.at(0, 31, 31) == 31.0f);
+    CHECK(out.at(1, 31, 31) == 31.0f);
+}
+#endif

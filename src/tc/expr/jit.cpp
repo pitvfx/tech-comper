@@ -3006,7 +3006,13 @@ private:
                     llvm::Value* index =
                         b.CreateAdd(b.CreateMul(b.CreateSExt(b.CreateSub(ys[static_cast<std::size_t>(j)], v.by1), i64), tilesX), col);
                     llvm::Value* rowAddr = rowAddress(table, index);
-                    llvm::Value* nextAddr = next.empty() ? nullptr : rowAddress(table, b.CreateAdd(index, b.getInt64(1)));
+                    // The next column's entry only where there is a next column: at the view's
+                    // last one, index + 1 is past the end of the table (no tap reads it then, but
+                    // the load ran, and faulted when the table ended a page).
+                    llvm::Value* nextAddr =
+                        next.empty() ? nullptr
+                                     : rowAddress(table, b.CreateSelect(b.CreateICmpSLT(b.CreateAdd(col, b.getInt64(1)), tilesX),
+                                                                        b.CreateAdd(index, b.getInt64(1)), index));
                     llvm::Value* row = nullptr;
                     for (int i = 0; i < taps; ++i) {
                         llvm::Value* addr = next.empty() ? rowAddr : b.CreateSelect(next[static_cast<std::size_t>(i)], nextAddr, rowAddr);
