@@ -16,6 +16,7 @@ add_executable(tc_tests
   test_box.cpp
   test_graph.cpp
   test_scene.cpp
+  test_macros.cpp
   bench_knob_edit.cpp
   bench_spmd.cpp
   bench_fusion.cpp
