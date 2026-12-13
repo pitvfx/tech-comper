@@ -1,3 +1,4 @@
+#include "tc/scene/macros.h"
 #include "tc/app/node_graph_view.h"
 
 #include <QAction>
@@ -52,6 +53,14 @@ void NodeGraphView::showCreateMenu(QPoint viewPos) {
     menu.addSeparator();
     std::vector<QAction*> types;
     for (const QString& t : NodeGraphScene::nodeTypes()) types.push_back(menu.addAction(t));
+    // Macros (scene::MacroLibrary) after the built-in types; their actions carry the name as data.
+    const std::vector<std::string> macros = scene::MacroLibrary::instance().names();
+    if (!macros.empty()) menu.addSeparator();
+    for (const std::string& m : macros) {
+        QAction* a = menu.addAction(QString::fromStdString(m));
+        a->setData(QString::fromStdString(m));
+        types.push_back(a);
+    }
     QObject::connect(filter, &QLineEdit::textChanged, &menu, [&](const QString& text) {
         for (QAction* a : types) a->setVisible(a->text().contains(text, Qt::CaseInsensitive));
     });
@@ -67,7 +76,10 @@ void NodeGraphView::showCreateMenu(QPoint viewPos) {
     filter->setFocus();
     if (QAction* a = menu.exec(mapToGlobal(viewPos))) chosen = a;
     if (!chosen || chosen == filterAction) return;
-    if (graph::Node* n = scene_->createNode(chosen->text(), at - QPointF(NodeItem::kWidth / 2, NodeItem::kHeight / 2))) {
+    const QPointF topLeft = at - QPointF(NodeItem::kWidth / 2, NodeItem::kHeight / 2);
+    graph::Node* n = chosen->data().isValid() ? scene_->createMacro(chosen->data().toString(), topLeft)
+                                              : scene_->createNode(chosen->text(), topLeft);
+    if (n) {
         scene_->clearSelection();
         if (NodeItem* item = scene_->itemFor(n)) item->setSelected(true);
         Q_EMIT nodeCreated(n);

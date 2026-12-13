@@ -1,3 +1,4 @@
+#include "tc/scene/macros.h"
 #include "tc/app/node_graph_scene.h"
 
 #include <QGraphicsPathItem>
@@ -77,6 +78,20 @@ graph::Node* NodeGraphScene::createNode(const QString& type, QPointF pos) {
 #endif
     if (node) graph_.setPosition(*node, pos.x(), pos.y());
     return node;
+}
+
+graph::Node* NodeGraphScene::createMacro(const QString& name, QPointF pos) {
+    const std::string macro = name.toStdString();
+    const auto text = scene::MacroLibrary::instance().find(macro);
+    if (!text) return nullptr;
+    auto& e = graph_.create<nodes::Expression>();
+    e.setFormat(core::Box2i{0, 0, 1920, 1080});
+    e.setSource(*text);
+    e.setMacro(macro);
+    for (int i = 1;; ++i)
+        if (graph_.rename(e, macro + std::to_string(i))) break;
+    graph_.setPosition(e, pos.x(), pos.y());
+    return &e;
 }
 
 void NodeGraphScene::deleteSelected() {

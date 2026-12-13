@@ -1,3 +1,4 @@
+#include "tc/scene/macros.h"
 #include "tc/app/node_item.h"
 
 #include <QFileInfo>
@@ -44,6 +45,7 @@ void NodeItem::refresh() {
     missing_ = false;
     status_.clear();
     color_ = QColor(90, 90, 96);
+    QString tip;
     if (auto* e = dynamic_cast<const nodes::Expression*>(&node_)) {
         color_ = QColor(64, 88, 120);
         if (!e->ok()) {
@@ -62,6 +64,18 @@ void NodeItem::refresh() {
                 for (const std::string& n : missing) names << QString::fromStdString(n);
                 status_ = "needs " + names.join(", ");
                 missing_ = true;
+            }
+        }
+        if (!e->macro().empty()) {
+            // A macro node: its name first; amber when its file isn't in the macro folders.
+            const QString macro = QString::fromStdString(e->macro());
+            status_ = status_.isEmpty() ? macro : macro + " · " + status_;
+            if (!scene::MacroLibrary::instance().find(e->macro())) {
+                missing_ = true;
+                QStringList folders;
+                for (const std::string& f : scene::MacroLibrary::instance().folders()) folders << QString::fromStdString(f);
+                tip = QString("macro '%1' wasn't found in %2; using the copy saved in the scene")
+                          .arg(macro, folders.isEmpty() ? QString("(no macro folders)") : folders.join(", "));
             }
         }
     }
@@ -92,6 +106,8 @@ void NodeItem::refresh() {
     else {
         status_ = QString::fromUtf8(node_.typeName().data(), static_cast<int>(node_.typeName().size()));
     }
+
+    setToolTip(tip);
 
     // Input ports: evenly along the top edge, rebuilt when their number changes.
     inputLabels_.clear();

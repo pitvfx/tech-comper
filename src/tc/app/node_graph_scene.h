@@ -43,6 +43,9 @@ public:
     static QStringList nodeTypes();
     // Creates a node of `type` (one of nodeTypes()) with its top-left at `pos`.
     graph::Node* createNode(const QString& type, QPointF pos);
+    // Creates a macro node: an Expression with the macro's code (scene::MacroLibrary) and the
+    // 1920x1080 format, named "<name>1", "<name>2"... Null if the library has no such macro.
+    graph::Node* createMacro(const QString& name, QPointF pos);
     void deleteSelected();
     // Connects an output port to an input port (either order). False if the graph refuses.
     bool connectPorts(PortItem* a, PortItem* b);
