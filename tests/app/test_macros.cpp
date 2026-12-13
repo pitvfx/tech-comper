@@ -7,6 +7,7 @@
 #include <random>
 #include <sstream>
 
+#include <QAction>
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
@@ -188,4 +189,47 @@ TEST_CASE("Macros: save as macro", "[macro]") {
     CHECK_FALSE(panel->saveAsMacro("a b", false).isEmpty());
     CHECK_FALSE(fs::exists(dir.path / "a b.tcx"));
     CHECK(n->macro().empty());  // the node stays a plain script
+}
+
+TEST_CASE("Macros: convert", "[macro]") {
+    TempDir dir;
+    writeText(dir.path / "Glow.tcx", kGlow);
+    UseFolders use({dir.str()});
+    MacroWindow m;
+    REQUIRE(m.node);
+    m.w.show();
+    settle();
+    m.w.history().commit();
+    m.w.convertMacros({m.node});
+    settle();
+    CHECK(m.node->macro().empty());
+    CHECK(m.node->source() == kGlow);
+    CHECK(m.child<tc::app::ScriptEditor>("script")->isVisible());
+    CHECK(m.w.history().undoLabel() == "Convert to Expression");
+    REQUIRE(m.w.history().undo());
+    settle();
+    CHECK(m.node->macro() == "Glow");
+    CHECK_FALSE(m.child<tc::app::ScriptEditor>("script")->isVisible());
+    REQUIRE(m.w.findChild<QAction*>("convertMacros"));
+}
+
+TEST_CASE("Macros: reload", "[macro]") {
+    TempDir dir;
+    writeText(dir.path / "Glow.tcx", kGlow);
+    UseFolders use({dir.str()});
+    MacroWindow m;
+    REQUIRE(m.node);
+    m.node->setParam("gain", {3.0});
+    settle();
+    m.w.history().commit();
+    const std::string v2 = "param float gain = 1.0 \"Gain\";\nout = vec4(gain * 0.5);\n";
+    writeText(dir.path / "Glow.tcx", v2);
+    m.w.reloadMacros();
+    settle();
+    CHECK(m.node->source() == v2);
+    CHECK(m.node->knob("gain")->value(1.0, 0) == 3.0);
+    CHECK(m.w.history().undoLabel() == "Reload macros");
+    REQUIRE(m.w.history().undo());
+    CHECK(m.node->source() == kGlow);
+    REQUIRE(m.w.findChild<QAction*>("reloadMacros"));
 }

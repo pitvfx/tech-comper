@@ -49,6 +49,7 @@
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/nodes/expression.h"
+#include "tc/scene/macros.h"
 #include "tc/scene/scene_file.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/channel_names.h"
@@ -115,6 +116,7 @@ MainWindow::MainWindow(QWidget* parent)
     resizeDocks({dock}, {460}, Qt::Horizontal);
     // Panels open by double-clicking a node, and for nodes made from the create menu.
     connect(scene_, &NodeGraphScene::nodeDoubleClicked, properties_, &PropertiesBin::open);
+    connect(view_, &NodeGraphView::convertMacroRequested, this, [this](graph::Node* n) { convertMacros({n}); });
     connect(view_, &NodeGraphView::nodeCreated, properties_, &PropertiesBin::open);
     connect(scene_, &NodeGraphScene::nodeUpdated, properties_, &PropertiesBin::nodeUpdated);
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, properties_, &PropertiesBin::nodeAboutToBeRemoved);
@@ -264,6 +266,13 @@ MainWindow::MainWindow(QWidget* parent)
     undoAction_ = edit->addAction("&Undo", this, &MainWindow::undo, QKeySequence::Undo);
     redoAction_ = edit->addAction("&Redo", this, &MainWindow::redo);
     redoAction_->setShortcuts({QKeySequence::Redo, QKeySequence(Qt::CTRL | Qt::Key_Y)});
+    edit->addSeparator();
+    QAction* convertMacros = edit->addAction("Convert to Expression", this, [this] { this->convertMacros(scene_->selectedNodes()); });
+    convertMacros->setObjectName("convertMacros");
+    convertMacros->setToolTip("Make the selected macro nodes plain scripts whose code shows");
+    QAction* reloadMacros = edit->addAction("Reload macros", this, &MainWindow::reloadMacros);
+    reloadMacros->setObjectName("reloadMacros");
+    reloadMacros->setToolTip("Look for macros in the macro folders again and update the scene's macro nodes from their files");
     edit->addSeparator();
     history_->setImplicitCloser([this] {
         QTimer::singleShot(0, this, [this] {
@@ -430,6 +439,29 @@ void MainWindow::setModified(bool modified) {
 void MainWindow::updateTitle() {
     const QString name = file_.isEmpty() ? "untitled" : QFileInfo(file_).fileName();
     setWindowTitle(QString("%1%2 - tech-comper").arg(name, modified_ ? "*" : ""));
+}
+
+void MainWindow::convertMacros(const std::vector<graph::Node*>& nodes) {
+    history_->commit();
+    history_->begin("Convert to Expression");
+    for (graph::Node* n : nodes)
+        if (auto* e = dynamic_cast<nodes::Expression*>(n); e && !e->macro().empty()) e->setMacro("");
+    history_->end();
+}
+
+void MainWindow::reloadMacros() {
+    scene::MacroLibrary::instance().reload();
+    history_->commit();
+    history_->begin("Reload macros");
+    for (graph::Node* n : graph_->nodes()) {
+        auto* e = dynamic_cast<nodes::Expression*>(n);
+        if (!e || e->macro().empty()) continue;
+        if (auto text = scene::MacroLibrary::instance().find(e->macro()); text && *text != e->source()) e->setSource(*text);
+    }
+    history_->end();
+    // Node items re-read whether each macro's file is there.
+    for (graph::Node* n : graph_->nodes())
+        if (NodeItem* item = scene_->itemFor(n)) item->refresh();
 }
 
 void MainWindow::viewSelected() {

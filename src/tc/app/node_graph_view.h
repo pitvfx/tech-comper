@@ -32,6 +32,8 @@ Q_SIGNALS:
     void cutRequested();
     void pasteRequested();
     void duplicateRequested();
+    // Right-click on a macro node > Convert to Expression.
+    void convertMacroRequested(tc::graph::Node* node);
 
 protected:
     void wheelEvent(QWheelEvent* event) override;

@@ -93,6 +93,11 @@ public:
     void clearGraph();
     // Shows the selected node in the viewer (key 1 in the node graph, View > View selected node).
     void viewSelected();
+    // Macros: makes macro nodes plain scripts (their code shows), one undo step "Convert to
+    // Expression"; rescans the macro folders and gives every macro node its file's code where it
+    // differs, one undo step "Reload macros" (knob values kept as on any recompile).
+    void convertMacros(const std::vector<graph::Node*>& nodes);
+    void reloadMacros();
     void compareSelected();  // B = the selected node (key 2); wipe if compare was off
 
     // Copy and paste of nodes (Ctrl+C / X / V / D in the node graph, the Edit menu): the selected

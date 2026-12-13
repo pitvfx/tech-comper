@@ -1,3 +1,4 @@
+#include "tc/nodes/expression.h"
 #include "tc/scene/macros.h"
 #include "tc/app/node_graph_view.h"
 
@@ -148,6 +149,20 @@ void NodeGraphView::keyPressEvent(QKeyEvent* event) {
     }
 }
 
-void NodeGraphView::contextMenuEvent(QContextMenuEvent* event) { showCreateMenu(event->pos()); }
+void NodeGraphView::contextMenuEvent(QContextMenuEvent* event) {
+    // On a macro node: its own menu; elsewhere the create menu.
+    for (QGraphicsItem* i = itemAt(event->pos()); i; i = i->parentItem()) {
+        if (i->type() != NodeItem::Type) continue;
+        graph::Node* node = &static_cast<NodeItem*>(i)->node();
+        auto* e = dynamic_cast<nodes::Expression*>(node);
+        if (!e || e->macro().empty()) break;
+        QMenu menu(this);
+        QAction* convert = menu.addAction("Convert to Expression");
+        convert->setToolTip("Make this macro node a plain script whose code shows");
+        if (menu.exec(event->globalPos()) == convert) Q_EMIT convertMacroRequested(node);
+        return;
+    }
+    showCreateMenu(event->pos());
+}
 
 }  // namespace tc::app
