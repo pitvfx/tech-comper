@@ -5,6 +5,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -561,6 +562,20 @@ QString PropertiesPanel::saveAsMacro(const QString& name, bool overwrite) {
     return QString::fromStdString(scene::MacroLibrary::instance().save(name.toStdString(), e->source(), overwrite));
 }
 
+QString PropertiesPanel::macroReplaceQuestion(const std::string& name) {
+    auto& lib = scene::MacroLibrary::instance();
+    const std::string existing = lib.pathOf(name);
+    if (existing.empty()) return {};
+    const auto folders = lib.folders();
+    const QString path = QString::fromStdString(existing);
+    const QString own = folders.empty() ? QString() : QString::fromStdString(folders.front());
+    const QString macro = QString::fromStdString(name);
+    if (!own.isEmpty() && QFileInfo(path).absolutePath() == QFileInfo(own).absoluteFilePath())
+        return "A macro named '" + macro + "' exists (" + path + "). Replace it?";
+    return "The macro '" + macro + "' comes from " + path + ". Saving makes your own copy in " + own +
+           ", which takes precedence over it for you (later changes to that file won't reach you). Save?";
+}
+
 void PropertiesPanel::askSaveAsMacro() {
     auto* e = dynamic_cast<nodes::Expression*>(node_);
     if (!e) return;
@@ -573,9 +588,12 @@ void PropertiesPanel::askSaveAsMacro() {
                                                QLineEdit::Normal, QString(), &ok);
     if (!ok || name.isEmpty()) return;
     bool overwrite = false;
-    if (scene::MacroLibrary::validName(name.toStdString()) && scene::MacroLibrary::instance().find(name.toStdString())) {
-        if (QMessageBox::question(this, "Save as macro", "A macro named '" + name + "' exists. Replace it?") != QMessageBox::Yes) return;
-        overwrite = true;
+    if (scene::MacroLibrary::validName(name.toStdString())) {
+        const QString question = macroReplaceQuestion(name.toStdString());
+        if (!question.isEmpty()) {
+            if (QMessageBox::question(this, "Save as macro", question) != QMessageBox::Yes) return;
+            overwrite = true;
+        }
     }
     const QString err = saveAsMacro(name, overwrite);
     if (!err.isEmpty()) QMessageBox::warning(this, "Save as macro", err);

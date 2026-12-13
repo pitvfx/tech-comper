@@ -233,3 +233,37 @@ TEST_CASE("Macros: reload", "[macro]") {
     CHECK(m.node->source() == kGlow);
     REQUIRE(m.w.findChild<QAction*>("reloadMacros"));
 }
+
+TEST_CASE("Macros: saving over a macro of another folder says it makes a personal copy", "[macro]") {
+    TempDir mine, studio;
+    writeText(studio.path / "Glow.tcx", kGlow);
+    writeText(mine.path / "Own.tcx", kGlow);
+    UseFolders use({mine.str(), studio.str()});
+    CHECK(tc::app::PropertiesPanel::macroReplaceQuestion("New").isEmpty());
+    const QString own = tc::app::PropertiesPanel::macroReplaceQuestion("Own");
+    CHECK(own.contains("Replace"));
+    const QString other = tc::app::PropertiesPanel::macroReplaceQuestion("Glow");
+    CHECK(other.contains(QString::fromStdString(studio.str())));
+    CHECK(other.contains("your own copy"));
+    CHECK_FALSE(other.contains("Replace it"));
+}
+
+TEST_CASE("Macros: reload reports dropped values and broken scripts", "[macro]") {
+    TempDir dir;
+    writeText(dir.path / "Glow.tcx", "param float gain = 1.0;\nparam float lift = 0.0;\nout = vec4(gain + lift);\n");
+    UseFolders use({dir.str()});
+    MacroWindow m;
+    REQUIRE(m.node);
+    m.node->setParam("lift", {0.25});
+    writeText(dir.path / "Glow.tcx", "param float gain = 1.0;\nparam float offset = 0.0;\nout = vec4(gain + offset);\n");
+    QStringList report = m.w.reloadMacros();
+    REQUIRE(report.size() == 1);
+    CHECK(report[0].contains("Glow1"));
+    CHECK(report[0].contains("'lift'"));
+    writeText(dir.path / "Glow.tcx", "out = nope;\n");
+    report = m.w.reloadMacros();
+    REQUIRE(report.size() == 1);
+    CHECK(report[0].contains("doesn't compile"));
+    // Nothing changed: nothing to report.
+    CHECK(m.w.reloadMacros().isEmpty());
+}

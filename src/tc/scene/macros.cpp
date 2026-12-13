@@ -91,15 +91,21 @@ void MacroLibrary::scanLocked() {
         std::map<std::string, Entry> here;  // sorted, so a folder's files are read in name order
         for (; it != end; it.increment(ec)) {
             if (ec) break;
-            const fs::path& p = it->path();
-            if (p.extension() != ".tcx") continue;
-            const std::string name = p.stem().string();
-            if (!validName(name) || macros_.count(name) || here.count(name)) continue;
-            std::error_code fec;
-            if (!it->is_regular_file(fec)) continue;
-            Entry e;
-            e.path = p.string();
-            if (readFile(p, e.text)) here.emplace(name, std::move(e));
+            // path::string() throws on Windows when a name doesn't fit the ANSI code page: skip
+            // such entries instead of failing the whole scan.
+            try {
+                const fs::path& p = it->path();
+                if (p.extension() != ".tcx") continue;
+                const std::string name = p.stem().string();
+                if (!validName(name) || macros_.count(name) || here.count(name)) continue;
+                std::error_code fec;
+                if (!it->is_regular_file(fec)) continue;
+                Entry e;
+                e.path = p.string();
+                if (readFile(p, e.text)) here.emplace(name, std::move(e));
+            } catch (const std::exception&) {
+                continue;
+            }
         }
         for (auto& [name, e] : here) macros_.emplace(name, std::move(e));
     }

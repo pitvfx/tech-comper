@@ -449,19 +449,39 @@ void MainWindow::convertMacros(const std::vector<graph::Node*>& nodes) {
     history_->end();
 }
 
-void MainWindow::reloadMacros() {
+QStringList MainWindow::reloadMacros() {
     scene::MacroLibrary::instance().reload();
+    QStringList report;
     history_->commit();
     history_->begin("Reload macros");
     for (graph::Node* n : graph_->nodes()) {
         auto* e = dynamic_cast<nodes::Expression*>(n);
         if (!e || e->macro().empty()) continue;
-        if (auto text = scene::MacroLibrary::instance().find(e->macro()); text && *text != e->source()) e->setSource(*text);
+        const auto text = scene::MacroLibrary::instance().find(e->macro());
+        if (!text || *text == e->source()) continue;
+        // Params set or animated by the artist that the new code no longer declares lose their values.
+        std::vector<std::string> touched;
+        for (const auto& k : e->knobs())
+            if (k->animated() || !k->isDefault() || k->hasExpression()) touched.push_back(k->name());
+        e->setSource(*text);
+        const QString name = QString::fromStdString(e->name());
+        if (!e->ok()) {
+            report << name + ": the macro '" + QString::fromStdString(e->macro()) + "' doesn't compile any more (it renders black)";
+            continue;
+        }
+        QStringList dropped;
+        for (const std::string& k : touched)
+            if (!e->knob(k)) dropped << "'" + QString::fromStdString(k) + "'";
+        if (!dropped.isEmpty())
+            report << name + ": " + (dropped.size() == 1 ? "param " : "params ") + dropped.join(", ") +
+                          " isn't in the macro any more, its value was dropped";
     }
     history_->end();
+    if (!report.isEmpty()) statusBar()->showMessage("Reload macros: " + report.join("; "), 15000);
     // Node items re-read whether each macro's file is there.
     for (graph::Node* n : graph_->nodes())
         if (NodeItem* item = scene_->itemFor(n)) item->refresh();
+    return report;
 }
 
 void MainWindow::viewSelected() {

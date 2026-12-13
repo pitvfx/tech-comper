@@ -97,7 +97,9 @@ public:
     // Expression"; rescans the macro folders and gives every macro node its file's code where it
     // differs, one undo step "Reload macros" (knob values kept as on any recompile).
     void convertMacros(const std::vector<graph::Node*>& nodes);
-    void reloadMacros();
+    // Returns what it reports in the status bar: per node, the params whose values were dropped
+    // (gone from the macro) and scripts that don't compile any more.
+    QStringList reloadMacros();
     void compareSelected();  // B = the selected node (key 2); wipe if compare was off
 
     // Copy and paste of nodes (Ctrl+C / X / V / D in the node graph, the Edit menu): the selected

@@ -72,6 +72,10 @@ public:
     // Writes the node's applied script as the macro `name` (scene::MacroLibrary::save, into the
     // first macro folder). Empty on success, else why not. The node stays a plain script.
     QString saveAsMacro(const QString& name, bool overwrite);
+    // What Save as macro asks before saving `name`: empty when no macro has that name; "Replace
+    // it?" when the first (own) folder has it; else that saving makes your own copy, which takes
+    // precedence over the one in the other folder (named).
+    static QString macroReplaceQuestion(const std::string& name);
     // Copies the Write page's fields into the node.
     void applyWrite();
 
