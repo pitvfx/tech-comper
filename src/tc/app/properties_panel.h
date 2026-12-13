@@ -69,6 +69,9 @@ public:
     void setScriptMode(bool on);
     bool scriptMode() const { return scriptMode_; }
     void applyScript();
+    // Writes the node's applied script as the macro `name` (scene::MacroLibrary::save, into the
+    // first macro folder). Empty on success, else why not. The node stays a plain script.
+    QString saveAsMacro(const QString& name, bool overwrite);
     // Copies the Write page's fields into the node.
     void applyWrite();
 
@@ -88,6 +91,9 @@ private:
     void showWriteInfo();
     void browseWrite();
     void fitScript();  // script mode: the editor's height follows its lines
+    // A macro node (Expression::macro): no editor, script row or messages, only its errors.
+    void showMacroMode();
+    void askSaveAsMacro();  // the Save as macro button
 
     graph::Graph& graph_;
     graph::Node* node_ = nullptr;
@@ -107,6 +113,9 @@ private:
     bool fillingClamps_ = false;  // true while showClamps() sets the boxes
     std::string shownSource_;     // the node's script when the editor last took it (undo changes it)
     QListWidget* diags_;
+    QWidget* scriptRow_;       // Script button, "Ctrl+Enter applies", Save as macro, Apply
+    QPushButton* saveMacro_;
+    QLabel* macroErrors_;      // a macro node's compile errors (its code stays hidden)
     QLineEdit* path_;
     QLabel* readInfo_;
     QComboBox* readColorspace_;

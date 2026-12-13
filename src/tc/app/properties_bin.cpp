@@ -1,3 +1,4 @@
+#include "tc/nodes/expression.h"
 #include "tc/app/properties_bin.h"
 
 #include "tc/app/knobs_widget.h"
@@ -142,8 +143,15 @@ bool PropertiesBin::isCollapsed(const graph::Node* node) const {
 
 void PropertiesBin::updateTitle(Entry& e) {
     const std::string_view type = e.node->typeName();
+    QString kind = QString::fromUtf8(type.data(), int(type.size()));
+    if (auto* x = dynamic_cast<const nodes::Expression*>(e.node); x && !x->macro().empty()) kind = QString::fromStdString(x->macro());
     e.title->setText(QString("<b>%1</b>  <span style='color: rgb(140, 145, 155);'>%2</span>")
-                         .arg(QString::fromStdString(e.node->name()).toHtmlEscaped(), QString::fromUtf8(type.data(), int(type.size()))));
+                         .arg(QString::fromStdString(e.node->name()).toHtmlEscaped(), kind.toHtmlEscaped()));
+}
+
+QString PropertiesBin::titleText(const graph::Node* node) const {
+    const auto it = find(node);
+    return it == entries_.end() ? QString() : it->title->text();
 }
 
 void PropertiesBin::updateHint() { hint_->setVisible(entries_.empty()); }

@@ -6,6 +6,8 @@
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFontDatabase>
+#include <QInputDialog>
+#include <QMessageBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -28,6 +30,7 @@
 #include "tc/color/color.h"
 #include "tc/app/script_editor.h"
 #include "tc/nodes/expression.h"
+#include "tc/scene/macros.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
 #include "tc/io/channel_names.h"
@@ -130,7 +133,10 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     el->addWidget(script_, 3);
     connect(script_, &ScriptEditor::checked, this, &PropertiesPanel::showDiagnostics);
     connect(script_, &ScriptEditor::paramRequested, knobs_, &KnobsWidget::focusKnob);  // Ctrl+click / F12 on a param
-    auto* row = new QHBoxLayout;
+    script_->setObjectName("script");
+    scriptRow_ = new QWidget;
+    auto* row = new QHBoxLayout(scriptRow_);
+    row->setContentsMargins(0, 0, 0, 0);
     scriptModeButton_ = new QToolButton;
     scriptModeButton_->setObjectName("scriptMode");
     scriptModeButton_->setText("Script");
@@ -143,13 +149,26 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     row->addWidget(scriptModeButton_);
     row->addWidget(new QLabel("Ctrl+Enter applies"));
     row->addStretch();
+    saveMacro_ = new QPushButton("Save as macro...");
+    saveMacro_->setObjectName("saveMacro");
+    saveMacro_->setToolTip("Save the applied script as a macro: a node type in the create menu whose code is hidden");
+    connect(saveMacro_, &QPushButton::clicked, this, &PropertiesPanel::askSaveAsMacro);
+    row->addWidget(saveMacro_);
     apply_ = new QPushButton("Apply");
     row->addWidget(apply_);
-    el->addLayout(row);
+    el->addWidget(scriptRow_);
     diags_ = new QListWidget;
+    diags_->setObjectName("diagnostics");
     diags_->setMinimumHeight(48);
     diags_->setMaximumHeight(110);
     el->addWidget(diags_, 1);
+    macroErrors_ = new QLabel;
+    macroErrors_->setObjectName("macroErrors");
+    macroErrors_->setWordWrap(true);
+    macroErrors_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    macroErrors_->setStyleSheet("color: rgb(235, 100, 90);");
+    macroErrors_->hide();
+    el->addWidget(macroErrors_);
     stack_->addWidget(exprPage);
     connect(apply_, &QPushButton::clicked, this, &PropertiesPanel::applyScript);
     connect(script_, &ScriptEditor::applyRequested, this, &PropertiesPanel::applyScript);  // Ctrl+Enter
@@ -307,6 +326,7 @@ void PropertiesPanel::showNode(graph::Node* node) {
         script_->setHost(e->hostInterface());  // checks the text
         showClamps();
         showDiagnostics();
+        showMacroMode();
         stack_->setCurrentIndex(kExpression);
         return;
     }
@@ -346,6 +366,7 @@ void PropertiesPanel::nodeUpdated(graph::Node* node) {
         }
         showClamps();
         showDiagnostics();
+        showMacroMode();
         knobs_->refresh();
     }
 #ifdef TC_HAVE_IO
@@ -516,6 +537,48 @@ void PropertiesPanel::browseWrite() {
     if (file.isEmpty()) return;
     writePath_->setText(file);
     applyWrite();
+}
+
+void PropertiesPanel::showMacroMode() {
+    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    const bool macro = e && !e->macro().empty();
+    if (macro && scriptMode_) setScriptMode(false);
+    script_->setVisible(!macro);
+    scriptRow_->setVisible(!macro);
+    diags_->setVisible(!macro);
+    QStringList errors;
+    if (macro && !e->ok())
+        for (const auto& d : e->diagnostics())
+            if (d.severity == expr::Diagnostic::Severity::Error) errors << QString::fromStdString(d.message);
+    if (macro && !e->ok() && errors.isEmpty()) errors << "the macro's script doesn't compile";
+    macroErrors_->setText(errors.isEmpty() ? QString() : "Macro '" + QString::fromStdString(e->macro()) + "' has errors (it renders black):\n" + errors.join("\n"));
+    macroErrors_->setVisible(!errors.isEmpty());
+}
+
+QString PropertiesPanel::saveAsMacro(const QString& name, bool overwrite) {
+    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    if (!e) return "not a script node";
+    return QString::fromStdString(scene::MacroLibrary::instance().save(name.toStdString(), e->source(), overwrite));
+}
+
+void PropertiesPanel::askSaveAsMacro() {
+    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    if (!e) return;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, "Save as macro",
+                                               "Macro name (letters, digits and _); it is saved in " +
+                                                   QString::fromStdString(scene::MacroLibrary::instance().folders().empty()
+                                                                              ? std::string("(no macro folder)")
+                                                                              : scene::MacroLibrary::instance().folders().front()),
+                                               QLineEdit::Normal, QString(), &ok);
+    if (!ok || name.isEmpty()) return;
+    bool overwrite = false;
+    if (scene::MacroLibrary::validName(name.toStdString()) && scene::MacroLibrary::instance().find(name.toStdString())) {
+        if (QMessageBox::question(this, "Save as macro", "A macro named '" + name + "' exists. Replace it?") != QMessageBox::Yes) return;
+        overwrite = true;
+    }
+    const QString err = saveAsMacro(name, overwrite);
+    if (!err.isEmpty()) QMessageBox::warning(this, "Save as macro", err);
 }
 
 void PropertiesPanel::showDiagnostics() {

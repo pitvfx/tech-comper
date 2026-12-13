@@ -7,7 +7,18 @@
 #include <random>
 #include <sstream>
 
+#include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QToolButton>
+
+#include <QCoreApplication>
+#include "tc/app/knobs_widget.h"
+#include "tc/app/main_window.h"
 #include "tc/app/node_graph_scene.h"
+#include "tc/app/properties_bin.h"
+#include "tc/app/properties_panel.h"
+#include "tc/app/script_editor.h"
 #include "tc/app/node_item.h"
 #include "tc/graph/graph.h"
 #include "tc/nodes/expression.h"
@@ -91,4 +102,90 @@ TEST_CASE("Macros: node item status", "[macro]") {
     n->notifyChanged();
     CHECK(item->status().contains("Glow"));
     CHECK(item->toolTip().contains("wasn't found"));
+}
+
+namespace {
+
+void settle() {
+    for (int i = 0; i < 5; ++i) QCoreApplication::processEvents();
+}
+
+// A main window with one macro node ("Glow1") and its panel open.
+struct MacroWindow {
+    tc::app::MainWindow w;
+    tc::nodes::Expression* node = nullptr;
+    tc::app::PropertiesPanel* panel = nullptr;
+    explicit MacroWindow(const QString& macro = "Glow") {
+        w.resize(1400, 900);
+        node = dynamic_cast<tc::nodes::Expression*>(w.scene()->createMacro(macro, {}));
+        if (node) panel = w.properties()->open(node);
+        settle();
+    }
+    template <class T>
+    T* child(const char* name) const { return panel->findChild<T*>(name); }
+};
+
+}  // namespace
+
+TEST_CASE("Macros: the panel hides the code", "[macro]") {
+    TempDir dir;
+    writeText(dir.path / "Glow.tcx", kGlow);
+    UseFolders use({dir.str()});
+    MacroWindow m;
+    REQUIRE(m.node);
+    REQUIRE(m.panel);
+    m.w.show();
+    settle();
+    auto* knobs = m.panel->findChild<tc::app::KnobsWidget*>();
+    REQUIRE(knobs);
+    CHECK(knobs->isVisible());
+    CHECK_FALSE(m.child<tc::app::ScriptEditor>("script")->isVisible());
+    CHECK_FALSE(m.child<QToolButton>("scriptMode")->isVisible());
+    CHECK_FALSE(m.child<QListWidget>("diagnostics")->isVisible());
+    CHECK_FALSE(m.child<QPushButton>("saveMacro")->isVisible());
+    CHECK_FALSE(m.child<QLabel>("macroErrors")->isVisible());
+    CHECK(m.w.properties()->titleText(m.node).contains("Glow"));
+    CHECK_FALSE(m.w.properties()->titleText(m.node).contains("Expression"));
+
+    // A plain script again: the code shows.
+    m.node->setMacro("");
+    settle();
+    CHECK(m.child<tc::app::ScriptEditor>("script")->isVisible());
+    CHECK(m.child<QToolButton>("scriptMode")->isVisible());
+    CHECK(m.child<QPushButton>("saveMacro")->isVisible());
+    CHECK(m.w.properties()->titleText(m.node).contains("Expression"));
+}
+
+TEST_CASE("Macros: a broken macro", "[macro]") {
+    TempDir dir;
+    writeText(dir.path / "Broken.tcx", "out = nope;\n");
+    UseFolders use({dir.str()});
+    MacroWindow m("Broken");
+    REQUIRE(m.panel);
+    m.w.show();
+    settle();
+    auto* errors = m.child<QLabel>("macroErrors");
+    REQUIRE(errors);
+    CHECK(errors->isVisible());
+    CHECK(errors->text().contains("nope"));
+    CHECK_FALSE(errors->text().contains("out ="));
+}
+
+TEST_CASE("Macros: save as macro", "[macro]") {
+    TempDir dir;
+    UseFolders use({dir.str()});
+    tc::app::MainWindow w;
+    auto* n = dynamic_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", {}));
+    REQUIRE(n);
+    n->setSource("param float gain = 2.0;\nout = vec4(gain);\n");
+    auto* panel = w.properties()->open(n);
+    settle();
+    CHECK(panel->saveAsMacro("Mine", false).isEmpty());
+    CHECK(readText(dir.path / "Mine.tcx") == n->source());
+    CHECK(MacroLibrary::instance().find("Mine"));
+    CHECK_FALSE(panel->saveAsMacro("Mine", false).isEmpty());
+    CHECK(panel->saveAsMacro("Mine", true).isEmpty());
+    CHECK_FALSE(panel->saveAsMacro("a b", false).isEmpty());
+    CHECK_FALSE(fs::exists(dir.path / "a b.tcx"));
+    CHECK(n->macro().empty());  // the node stays a plain script
 }

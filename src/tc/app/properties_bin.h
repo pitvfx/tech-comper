@@ -42,6 +42,8 @@ public:
     // Collapse (true) or expand the node's panel (it stays open).
     void setCollapsed(const graph::Node* node, bool collapsed);
     bool isCollapsed(const graph::Node* node) const;
+    // The header's text for the node's panel (its name, then its type or macro), empty if closed.
+    QString titleText(const graph::Node* node) const;
 
     // Forwarded to every panel.
     void nodeUpdated(graph::Node* node);
