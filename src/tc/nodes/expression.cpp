@@ -277,6 +277,13 @@ void Expression::setDepthTolerance(double tolerance) {
     depthTolerance_ = tolerance;
 }
 
+void Expression::setMacro(std::string name) {
+    aboutToChange();
+    if (name == macro_) return;
+    macro_ = std::move(name);
+    notifyChanged();
+}
+
 void Expression::setClampBlack(bool on) {
     aboutToChange();
     if (on == clampBlack_) return;

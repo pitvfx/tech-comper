@@ -175,6 +175,11 @@ public:
     }
 
     const std::string& source() const { return source_; }
+    // The macro this node is (scene::MacroLibrary's name), empty for a plain script. The app hides
+    // a macro node's code; scenes save the name next to the code and load the macro's file when
+    // found. Not hashed: the code is. Notifies the graph when it changes.
+    const std::string& macro() const { return macro_; }
+    void setMacro(std::string name);
     // What scripts compile against: the declared uniforms and predeclared inputs (an editor checks
     // text with it before applying).
     const expr::HostInterface& hostInterface() const { return host_; }
@@ -335,6 +340,7 @@ private:
     Mode mode_ = Mode::Normalized;
     double depthTolerance_ = 0.02;
     bool clampBlack_ = false;
+    std::string macro_;
     bool clampWhite_ = false;
     bool clampAlpha_ = true;
 };

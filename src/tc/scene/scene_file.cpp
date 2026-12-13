@@ -1,4 +1,5 @@
 #include "tc/scene/scene_file.h"
+#include "tc/scene/macros.h"
 
 #include <algorithm>
 #include <cctype>
@@ -157,6 +158,7 @@ Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sources
     const auto p = graph.position(*n);
     j.set("position", Json(Json::Array{p.x, p.y}));
     if (const auto* e = dynamic_cast<const nodes::Expression*>(n)) {
+        if (!e->macro().empty()) j.set("macro", e->macro());
         j.set("script", e->source());
         if (!e->format().empty()) j.set("format", box(e->format()));
         if (const auto w = e->frameWindow()) j.set("frameWindow", Json(Json::Array{w->first, w->second}));
@@ -233,6 +235,7 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
         if (j["clampBlack"].asBool(false) != e->clampBlack()) e->setClampBlack(j["clampBlack"].asBool(false));
         if (j["clampWhite"].asBool(false) != e->clampWhite()) e->setClampWhite(j["clampWhite"].asBool(false));
         if (j["clampAlpha"].asBool(true) != e->clampAlpha()) e->setClampAlpha(j["clampAlpha"].asBool(true));
+        if (j["macro"].asString() != e->macro()) e->setMacro(j["macro"].asString());
         if (j["script"].asString() != e->source() || !e->program()) e->setSource(j["script"].asString());
         if (!e->ok()) warnings.push_back(label + ": the script doesn't compile (it renders black until fixed)");
         bool changed = false;
@@ -539,7 +542,22 @@ LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOption
             const std::uint64_t want = parseId(id.asString());
             if (!want || !graph.setId(*n, want)) r.warnings.push_back(label + ": the id '" + id.asString() + "' is invalid or taken, a new one given");
         }
-        applySettings(*n, j, r.warnings, label);
+        if (j["macro"].isString() && !j["macro"].asString().empty() && type == "Expression") {
+            // A macro node: its file's code wins over the copy saved in the scene.
+            const std::string name = j["macro"].asString();
+            Json withFile = j;
+            if (auto text = MacroLibrary::instance().find(name)) {
+                withFile.set("script", *text);
+            } else {
+                std::string where;
+                for (const std::string& f : MacroLibrary::instance().folders()) where += (where.empty() ? "" : ", ") + f;
+                r.warnings.push_back(label + ": macro '" + name + "' wasn't found in " + (where.empty() ? "(no macro folders)" : where) +
+                                     "; using the copy saved in the scene");
+            }
+            applySettings(*n, withFile, r.warnings, label);
+        } else {
+            applySettings(*n, j, r.warnings, label);
+        }
         made.push_back({n, &j, label});
     }
 
