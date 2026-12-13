@@ -226,7 +226,7 @@ void Timeline::play(int direction) {
     direction_ = direction > 0 ? 1 : -1;
     stepTimes_.clear();
     measuredFps_ = 0.0;
-    lastStep_ = clock_.elapsed();
+    nextDue_ = double(clock_.nsecsElapsed());
     updateButtons();
     if (!was) Q_EMIT playingChanged(true);
     timer_.start(0);
@@ -278,15 +278,21 @@ bool Timeline::advance() {
         }
         next = direction_ > 0 ? first() : last();
     }
-    lastStep_ = clock_.elapsed();
+    // Steps are due at start + k / fps (in ns), so neither rounding to whole ms nor a late timer
+    // adds up. A step more than a frame late (rendering took longer) starts the count again,
+    // so a slow frame isn't followed by a burst.
+    const double period = 1e9 / fps();
+    const double nowNs = double(clock_.nsecsElapsed());
+    if (nowNs - nextDue_ > period) nextDue_ = nowNs;
+    nextDue_ += period;
     awaiting_ = waitForFrames_ && next != frame();  // the same frame emits nothing, so nothing renders
     setFrame(next);  // the viewer renders it; frameShown() when it is on screen
     // The speed reached: frames per second over the last second or so.
-    const qint64 now = clock_.elapsed();
+    const qint64 now = clock_.nsecsElapsed();
     stepTimes_.push_back(now);
-    while (stepTimes_.size() > 2 && now - stepTimes_.front() > 1000) stepTimes_.pop_front();
+    while (stepTimes_.size() > 2 && now - stepTimes_.front() > 1000000000) stepTimes_.pop_front();
     if (stepTimes_.size() >= 2) {
-        measuredFps_ = 1000.0 * double(stepTimes_.size() - 1) / double(std::max<qint64>(1, stepTimes_.back() - stepTimes_.front()));
+        measuredFps_ = 1e9 * double(stepTimes_.size() - 1) / double(std::max<qint64>(1, stepTimes_.back() - stepTimes_.front()));
         measured_->setText(QString("%1 fps").arg(measuredFps_, 0, 'f', 1));
         measured_->setStyleSheet(measuredFps_ < fps() * 0.95 ? "color: rgb(230, 190, 90);" : "");
     }
@@ -300,10 +306,9 @@ void Timeline::frameShown() {
 }
 
 void Timeline::scheduleNext() {
-    // 1/fps after the last step began; at once if rendering already took longer.
-    const qint64 interval = qint64(std::lround(1000.0 / fps()));
-    const qint64 spent = clock_.elapsed() - lastStep_;
-    timer_.start(int(std::max<qint64>(0, interval - spent)));
+    // When the next step is due (advance() set it); at once if rendering already took longer.
+    const double remaining = (nextDue_ - double(clock_.nsecsElapsed())) / 1e6;
+    timer_.start(int(std::max(0.0, std::round(remaining))));
 }
 
 void Timeline::updateButtons() {

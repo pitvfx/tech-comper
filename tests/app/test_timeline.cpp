@@ -167,3 +167,26 @@ TEST_CASE("Timeline in the window: plays through the viewer, a second pass is ca
     CHECK_FALSE(b.isModified());
     std::filesystem::remove_all(dir);
 }
+
+// The target speed is kept on average: frames are due at start + k / fps, not 1/fps (rounded to
+// whole ms) after the previous one began (24 fps played at 23.7, 60 at 59.7).
+TEST_CASE("Timeline: playback keeps the target speed exactly on average", "[app][timeline]") {
+    for (const double fps : {24.0, 60.0, 29.97}) {
+        Timeline t;
+        t.setRange(1, 100000);
+        t.setFrame(1);
+        t.setFps(fps);
+        int steps = 0;
+        QObject::connect(&t, &Timeline::frameChanged, [&](int) { ++steps; });
+        t.play(1);
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 2500) QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+        const double measured = t.measuredFps();
+        const double overall = double(steps - 1) * 1e9 / double(clock.nsecsElapsed());
+        t.pause();
+        INFO("target " << fps << ", measured " << measured << ", overall " << overall);
+        CHECK(std::abs(measured - fps) < fps * 0.004);
+        CHECK(std::abs(overall - fps) < fps * 0.02);  // includes the last frame's partial period
+    }
+}

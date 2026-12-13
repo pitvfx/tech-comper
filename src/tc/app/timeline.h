@@ -93,10 +93,10 @@ private:
     QLabel* measured_;
     QTimer timer_;
     QElapsedTimer clock_;
-    qint64 lastStep_ = 0;
+    double nextDue_ = 0.0;  // ns on clock_: when the next step is due (start + k / fps)
     bool waitForFrames_ = false;
     bool awaiting_ = false;  // a step's frame isn't shown yet
-    std::deque<qint64> stepTimes_;  // ms, for the measured speed
+    std::deque<qint64> stepTimes_;  // ns, for the measured speed
     int direction_ = 0;
     double measuredFps_ = 0.0;
 };
