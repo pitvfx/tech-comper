@@ -11,7 +11,7 @@ set_target_properties(tech_comper PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_
 if(TC_BUILD_TESTS)
   add_test(NAME python.tech_comper
            COMMAND ${Python_EXECUTABLE} -m unittest discover -v -s ${PROJECT_SOURCE_DIR}/tests/python -p "test_*.py")
-  set_tests_properties(python.tech_comper PROPERTIES ENVIRONMENT "PYTHONPATH=${PROJECT_BINARY_DIR}/python")
+  set_tests_properties(python.tech_comper PROPERTIES ENVIRONMENT "PYTHONPATH=${PROJECT_BINARY_DIR}/python;TC_MACRO_PATH=${PROJECT_BINARY_DIR}/test-macros")
 endif()
 
 # Install the module at the top of a wheel (scikit-build-core, see pyproject.toml). The stubs are

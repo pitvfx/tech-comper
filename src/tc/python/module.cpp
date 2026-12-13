@@ -40,6 +40,7 @@
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
 #include "tc/render/tile_cache.h"
+#include "tc/scene/macros.h"
 #include "tc/scene/history.h"
 #include "tc/scene/scene_file.h"
 #include "tc/python/embed.h"
@@ -535,6 +536,13 @@ NB_MODULE(tech_comper, m) {
                 r.g->edited();
             },
             "The script; setting it compiles (see ok, diagnostics, check())")
+        .def_prop_rw(
+            "macro", [](const ExpressionRef& r) { return r.as<nodes::Expression>().macro(); },
+            [](ExpressionRef& r, const std::string& s) {
+                r.as<nodes::Expression>().setMacro(s);
+                r.g->edited();
+            },
+            "The macro this node is (a name from tc.macros()), empty for a plain script; scenes load the macro's file when found")
         .def_prop_ro("ok", [](const ExpressionRef& r) { return r.as<nodes::Expression>().ok(); }, "The script compiled")
         .def_prop_ro("is_scatter", [](const ExpressionRef& r) { return r.as<nodes::Expression>().isScatter(); })
         .def_prop_ro(
@@ -1002,6 +1010,12 @@ NB_MODULE(tech_comper, m) {
             "path"_a, "Saves a .tcs scene")
         .def("to_string", [](const GraphPtr& g) { return scene::save(g->graph()); }, "The scene as .tcs text");
 
+    m.def(
+        "macros", [] { return scene::MacroLibrary::instance().names(); },
+        "The macros found in tc.macro_folders() (scripts saved as <name>.tcx)");
+    m.def("macro_folders", [] { return scene::MacroLibrary::instance().folders(); },
+          "Where macros are looked for, earlier folders first: ~/.tech-comper/macros, then TC_MACRO_PATH");
+    m.def("reload_macros", [] { scene::MacroLibrary::instance().reload(); }, "Looks for macros in the folders again");
     m.def(
         "load_scene",
         [](const std::string& path) {

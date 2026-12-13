@@ -149,6 +149,29 @@ class ExpressionTest(unittest.TestCase):
         self.assertFalse(e.is_scatter)
 
 
+class MacroTest(unittest.TestCase):
+    def test_macros(self):
+        # ctest sets TC_MACRO_PATH to a folder of the build; the library's folders are fixed when
+        # the module first uses them, so the variable comes from the environment.
+        folders = tc.macro_folders()
+        self.assertTrue(folders)
+        folder = os.environ.get("TC_MACRO_PATH")
+        if folder:
+            self.assertEqual(folders[-1], folder)
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "PyGlow.tcx"), "w") as f:
+                f.write("param float gain = 1.0;\nout = vec4(gain);\n")
+            tc.reload_macros()
+            self.assertIn("PyGlow", tc.macros())
+        g = tc.Graph()
+        e = g.expression("out = 1.0;", name="glow")
+        self.assertEqual(e.macro, "")
+        e.macro = "PyGlow"
+        self.assertEqual(e.macro, "PyGlow")
+        g2, ui, warnings = tc.scene_from_string(g.to_string())
+        self.assertEqual(g2.find("glow").macro, "PyGlow")
+
+
 class ColorFunctionsTest(unittest.TestCase):
     def test_choice_params(self):
         g = tc.Graph()

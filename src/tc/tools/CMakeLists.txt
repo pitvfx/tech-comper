@@ -75,6 +75,13 @@ if(TC_BUILD_TESTS)
     set_tests_properties(tc-render.scene PROPERTIES FIXTURES_SETUP tc_render_scene PASS_REGULAR_EXPRESSION "format +64x32")
     add_test(NAME tc-render.scene-readback COMMAND tc-sample --read ${_scene_out} --frame 3 --expr "input s; out = s(x, y);" 5 5 rgba.red)
     set_tests_properties(tc-render.scene-readback PROPERTIES FIXTURES_REQUIRED tc_render_scene PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.5\n")
+    # A macro whose file isn't found renders from the copy saved in the scene, with a warning.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_macro.tcs" [=[{"tech-comper": 1, "nodes": [
+      {"type": "Expression", "name": "gen", "format": [0, 0, 16, 16], "macro": "Nowhere",
+       "script": "out = vec4(0.5);"}]}]=])
+    add_test(NAME tc-render.macro-missing COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_macro.tcs" --node gen
+             --frames 1 --out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_macro.####.exr")
+    set_tests_properties(tc-render.macro-missing PROPERTIES PASS_REGULAR_EXPRESSION "macro 'Nowhere' wasn't found")
     # A scene with a Write node: its path and frames come from the scene; frame 2 has gain 2.
     set(_write_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.####.exr")
     string(REPLACE "@OUT@" "${_write_out}" _write_scene [=[{"tech-comper": 1, "nodes": [
