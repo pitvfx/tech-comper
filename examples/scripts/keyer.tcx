@@ -1,0 +1,117 @@
+// Keyer: a colour-difference key for green or blue screens, with despill (Keylight style).
+//
+// Pick the screen colour (the swatch's Pick button, then drag over the screen in the viewer).
+// The screen channel is the largest component of that colour (green for a green screen). A
+// pixel's key value is its screen channel minus a blend of the other two (Screen balance: 1
+// takes the first of them, 0 the second), divided by the same for the screen colour, so the
+// screen reads 1 and colours with no more of the screen channel than the others read 0. The
+// matte is 1 minus that times Screen gain, then Clip black / Clip white stretch it to 0..1.
+// The values are used as they are: a screen outside the working gamut (negative red) keys too.
+//
+// Despill takes the screen's colour out of the foreground:
+//   Screen   subtracts the screen colour in proportion to the key value (Keylight's way: a 50%
+//            edge becomes the foreground at half strength, with no screen left in it)
+//   Average  limits the screen channel to the average of the other two
+//   Max      ... to the larger of them (gentlest on skin and yellows)
+//   Min      ... to the smaller (strongest)
+// Spill replacement puts the light that was removed back, at the same luminance: as grey, in
+// the background's colour at the pixel (edges take on the new scene's light), or a colour.
+//
+// Inputs: plate; optional background (under the Composite output, and a replacement), garbage
+// (its alpha removes from the matte) and core (its alpha adds to it).
+// Works in the working space: read the plate into it (the Read node's colourspace).
+
+input plate "Plate";
+optional input background "Background";
+optional input garbage "Garbage matte" tooltip "Its alpha takes the matte to 0";
+optional input core "Core matte" tooltip "Its alpha takes the matte to 1";
+
+param vec3 screen = vec3(0.02, 0.12, 0.01) "Screen colour" color tooltip "Pick it from the screen in the viewer";
+param float balance = 0.5 [0, 1] "Screen balance" tooltip "How the two other channels are weighed against the screen channel (for green: 1 red, 0 blue)";
+param float gain = 1.0 [0, 2] "Screen gain" tooltip "More takes more of the screen out (a lower matte)";
+param float clip_black = 0.0 [0, 1] "Clip black" tooltip "Matte values below this become 0";
+param float clip_white = 1.0 [0, 1] "Clip white" tooltip "Matte values above this become 1";
+param choice despill {"None", "Screen", "Average", "Max", "Min"} = "Screen" "Despill";
+param float amount = 1.0 [0, 1] "Despill amount";
+param choice replace {"None", "Grey", "Background", "Colour"} = "Grey" "Spill replacement" tooltip "What the removed spill is replaced with, at the same luminance";
+param vec3 replace_colour = vec3(0.18) "Replacement colour" color tooltip "For Spill replacement: Colour";
+param choice output {"Composite", "Premultiplied", "Unpremultiplied", "Matte", "Status"} = "Composite" "Output" tooltip "Status: black where the matte is 0, white where it is 1, grey between";
+
+// Luminance with the working space's (ACEScg, AP1) weights; they sum to 1.
+float luma(vec3 c) { return 0.2722287 * c.r + 0.6740818 * c.g + 0.0536895 * c.b; }
+
+// The screen channel first, then the two others.
+vec3 order(vec3 v, int p) {
+    if (p == 0) return vec3(v.r, v.g, v.b);
+    if (p == 1) return vec3(v.g, v.r, v.b);
+    return vec3(v.b, v.r, v.g);
+}
+
+// Colour difference: the screen channel minus the balanced blend of the others.
+float difference(vec3 o) { return o.x - (balance * o.y + (1.0 - balance) * o.z); }
+
+int p = 1;
+if (screen.r > screen.g && screen.r >= screen.b) p = 0;
+else if (screen.b > screen.g) p = 2;
+
+vec3 c = plate(x, y).rgb;
+vec3 co = order(c, p);
+float ds = difference(order(screen, p));
+// A screen colour with no stronger channel (grey) keys nothing.
+float k = ds > 1e-6 ? gain * difference(co) / ds : 0.0;
+float a = clamp((1.0 - k - clip_black) / max(clip_white - clip_black, 1e-6), 0.0, 1.0);
+if (connected(garbage)) a = a * (1.0 - clamp(garbage(x, y).a, 0.0, 1.0));
+if (connected(core)) a = max(a, clamp(core(x, y).a, 0.0, 1.0));
+
+// Despill: what is removed from the plate.
+vec3 removed = vec3(0.0);
+if (despill == 1) {
+    removed = clamp(k, 0.0, 1.0) * screen;
+} else if (despill >= 2) {
+    float limit = despill == 2 ? 0.5 * (co.y + co.z) : despill == 3 ? max(co.y, co.z) : min(co.y, co.z);
+    float s = max(co.x - limit, 0.0);
+    removed = p == 0 ? vec3(s, 0.0, 0.0) : p == 1 ? vec3(0.0, s, 0.0) : vec3(0.0, 0.0, s);
+}
+removed = removed * amount;
+
+// Spill replacement: the removed luminance back, in a colour.
+vec3 tint = vec3(1.0);
+if (replace == 2 && connected(background)) tint = background(x, y).rgb;
+if (replace == 3) tint = replace_colour;
+float lt = luma(tint);
+vec3 added = replace == 0 || abs(lt) < 1e-6 ? vec3(0.0) : tint * (luma(removed) / lt);
+
+vec3 pre = vec3(0.0);
+vec3 un = vec3(0.0);
+if (despill == 1) {
+    // Screen: the plate minus k times the screen is the foreground premultiplied by its cover,
+    // 1 - k. Divided by the larger of the cover and the (clipped) matte, it is the foreground:
+    // with the clips at 0 and 1 the result is the plate minus the screen (Keylight); a pixel
+    // clip white made opaque is despilled, not brightened; and a screen brighter or darker
+    // than the picked colour leaves no residue where the matte is 0.
+    float cover = 1.0 - clamp(k, 0.0, 1.0);
+    float d = max(cover, a);
+    un = d > 1e-4 ? (c - removed) / d + added : vec3(0.0);
+    pre = un * a;
+} else {
+    un = c - removed + added;
+    pre = un * a;
+}
+
+if (output == 0) {
+    vec4 bg = connected(background) ? background(x, y) : vec4(0.0);
+    out.rgb = pre + bg.rgb * (1.0 - a);
+    out.a = a + bg.a * (1.0 - a);
+} else if (output == 1) {
+    out.rgb = pre;
+    out.a = a;
+} else if (output == 2) {
+    out.rgb = un;
+    out.a = a;
+} else if (output == 3) {
+    out.rgb = vec3(a);
+    out.a = a;
+} else {
+    out.rgb = vec3(a <= 0.0 ? 0.0 : a >= 1.0 ? 1.0 : 0.5);
+    out.a = 1.0;
+}
