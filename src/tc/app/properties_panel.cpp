@@ -110,6 +110,12 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     auto* exprPage = new QWidget;
     auto* el = new QVBoxLayout(exprPage);
     el->setContentsMargins(0, 0, 0, 0);
+    // Disable (Nuke's): the first input passes through, black rgba without one.
+    disable_ = new QCheckBox("Disable");
+    disable_->setObjectName("disable");
+    disable_->setToolTip("Pass the first input through unchanged (black without one); D in the node graph");
+    connect(disable_, &QCheckBox::toggled, this, &PropertiesPanel::applyClamps);
+    el->addWidget(disable_);
     knobs_ = new KnobsWidget;  // full height: the bin scrolls
     el->addWidget(knobs_);
     // Output clamps (the channels the script writes): black/white on rgb, alpha to [0, 1].
@@ -408,6 +414,7 @@ void PropertiesPanel::applyClamps() {
     e->setClampBlack(clampBlack_->isChecked());  // each notifies when it changes
     e->setClampWhite(clampWhite_->isChecked());
     e->setClampAlpha(clampAlpha_->isChecked());
+    e->setDisabled(disable_->isChecked());
 }
 
 void PropertiesPanel::showClamps() {
@@ -417,6 +424,7 @@ void PropertiesPanel::showClamps() {
     clampBlack_->setChecked(e->clampBlack());
     clampWhite_->setChecked(e->clampWhite());
     clampAlpha_->setChecked(e->clampAlpha());
+    disable_->setChecked(e->disabled());
     fillingClamps_ = false;
 }
 

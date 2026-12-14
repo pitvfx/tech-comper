@@ -193,7 +193,7 @@ int Expression::inputIndex(std::string_view label) {
 
 std::vector<std::string> Expression::missingInputs() const {
     std::vector<std::string> out;
-    if (!program_) return out;
+    if (!program_ || disabled_) return out;
     for (int i = 0; i < graphInputs() && i < inputCount(); ++i)
         if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) out.push_back(inputLabel(i));
     for (const expr::Program::InputArray& a : program_->inputArrays)
@@ -202,7 +202,7 @@ std::vector<std::string> Expression::missingInputs() const {
 }
 
 bool Expression::hasMissingInputs() const {
-    if (!program_) return false;
+    if (!program_ || disabled_) return false;
     for (int i = 0; i < graphInputs() && i < inputCount(); ++i)
         if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) return true;
     return std::any_of(program_->inputArrays.begin(), program_->inputArrays.end(),
@@ -296,6 +296,18 @@ void Expression::setClampWhite(bool on) {
     if (on == clampWhite_) return;
     clampWhite_ = on;
     notifyChanged();
+}
+
+void Expression::setDisabled(bool on) {
+    aboutToChange();
+    if (on == disabled_) return;
+    disabled_ = on;
+    notifyChanged();
+}
+
+std::optional<int> Expression::isIdentity(const graph::RenderContext&) const {
+    if (disabled_ && firstInput()) return 0;
+    return std::nullopt;
 }
 
 void Expression::setClampAlpha(bool on) {
@@ -658,6 +670,10 @@ std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderCon
                                                           const core::Box2i& outRoi) const {
     std::vector<core::Box2i> rois(static_cast<std::size_t>(readCount()));
     if (!program_) return rois;
+    if (disabled_) {  // a pass-through (or black)
+        if (firstInput()) rois[0] = outRoi.intersect(firstInput()->getRegionOfDefinition(ctx));
+        return rois;
+    }
     // Pass-through channels are copied from A at each output pixel.
     const bool passThrough = !passThroughChannels(ctx).empty();
     // Kernel input i, reading an image with RoD `rod`.
@@ -710,6 +726,10 @@ std::vector<std::vector<int>> Expression::framesFor(const graph::RenderContext& 
     std::vector<std::vector<int>> frames(static_cast<std::size_t>(readCount()));
     if (!program_) return frames;
     const int f0 = kernelFrame(ctx);
+    if (disabled_) {  // a pass-through of the first input at the frame (or black)
+        if (firstInput()) frames[0].push_back(f0);
+        return frames;
+    }
     if (readsItself()) {  // itself at frame - k (k >= 1, checked by compile), from the start on
         const int start = feedbackStart(ctx);
         for (int o : program_->access[static_cast<std::size_t>(program_->feedback)].frameOffsets)
@@ -756,6 +776,8 @@ std::optional<graph::FramesNeeded> Expression::getFramesNeeded(const graph::Rend
 }
 
 void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
+    h.add(disabled_);
+    if (disabled_) return;  // the script and knobs don't matter then
     h.add(std::string_view(source_));
     h.add(host_.uniforms.size());
     for (std::size_t u = 0; u < host_.uniforms.size(); ++u) {
@@ -1000,7 +1022,8 @@ core::Box2i Expression::getFormat(const graph::RenderContext& ctx) const {
 }
 
 image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const {
-    if (!program_) return image::rgbaChannels();  // a compile error renders black rgba
+    if (disabled_ && firstInput()) return firstInput()->getChannels(ctx);
+    if (!program_ || disabled_) return image::rgbaChannels();  // a compile error or disabled without an input: black rgba
     if (!firstInput() || !ctx.hashes) return channelsOf(ctx);
     image::ChannelSet out;
     if (ctx.hashes->findChannels(this, ctx.frame, out)) return out;
@@ -1030,13 +1053,13 @@ image::ChannelSet Expression::channelsOf(const graph::RenderContext& ctx) const 
 
 bool Expression::readsAtSamples(const graph::RenderContext&, int input) const {
     // Not the node itself (a feedback read): its earlier frames render full, as the state is.
-    if (!program_ || isScatter() || input < 0 || input >= graphInputs() || input >= inputCount()) return false;
+    if (!program_ || disabled_ || isScatter() || input < 0 || input >= graphInputs() || input >= inputCount()) return false;
     const expr::InputAccess& a = program_->access[static_cast<std::size_t>(input)];
     return !a.read || (a.roiBounded && a.dxMin == 0 && a.dxMax == 0 && a.dyMin == 0 && a.dyMax == 0);
 }
 
 image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const {
-    if (!program_) return getChannels(ctx);
+    if (!program_ || disabled_) return getChannels(ctx);
     if (isScatter()) {  // only the channels asked for (the accumulators are per channel anyway)
         const image::ChannelSet all = getChannels(ctx);
         image::ChannelSet out;
@@ -1053,6 +1076,11 @@ image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, 
 }
 
 std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const {
+    if (disabled_) {  // a pass-through of the first input (or black)
+        std::vector<image::ChannelSet> out(static_cast<std::size_t>(readCount()));
+        if (firstInput()) out[0] = channels;
+        return out;
+    }
     if (program_ && isScatter()) {
         // The first input gives the asked channels it has (a scatter copies them through and
         // starts its out channels from them) and what the script reads; the others what it reads.
@@ -1085,7 +1113,7 @@ std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::Render
 
 void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                                  image::ImageBuffer& out, const core::Box2i& region) const {
-    if (!program_) return;  // compile error: black (out starts zeroed)
+    if (!program_ || disabled_) return;  // compile error, or disabled without an input: black (out starts zeroed)
     if (isScatter()) {
         assert(region == out.bounds());  // whole image
         renderScatter(ctx, inputs, out);
@@ -1096,7 +1124,7 @@ void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<cons
 
 void Expression::renderSampledViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                                     image::ImageBuffer& out, const core::Box2i& region, int step) const {
-    if (!program_ || isScatter()) return;
+    if (!program_ || disabled_ || isScatter()) return;
     renderGather(ctx, inputs, out, region, step);
 }
 
@@ -1509,7 +1537,7 @@ struct Expression::FusedCall {
 std::shared_ptr<const void> Expression::prepareFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads,
                                                      const image::ChannelSet& channels, int) const {
     const FusedKernels mode = fusedMode;
-    if (mode == FusedKernels::Off || !program_ || isScatter() || program_->feedback >= 0 || program_->function.outputs.empty() ||
+    if (mode == FusedKernels::Off || !program_ || disabled_ || isScatter() || program_->feedback >= 0 || program_->function.outputs.empty() ||
         !channels.contains(program_->function.outputs.front()))
         return nullptr;
     auto f = std::make_shared<FusedCall>();

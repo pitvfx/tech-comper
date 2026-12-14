@@ -114,6 +114,12 @@ public:
     bool clampBlack() const { return clampBlack_; }
     bool clampWhite() const { return clampWhite_; }
     bool clampAlpha() const { return clampAlpha_; }
+    // Disabled (Nuke's disable switch): the first input passes through unchanged (isIdentity);
+    // without one, black rgba over the format. The script and knobs stay; required inputs may be
+    // left unconnected. Hashed; notifies (undoable).
+    bool disabled() const { return disabled_; }
+    void setDisabled(bool on);
+    std::optional<int> isIdentity(const graph::RenderContext&) const override;
     // True when the compiled script writes with write().
     bool isScatter() const { return program_ && program_->host.kind == expr::KernelKind::Splat; }
 
@@ -202,12 +208,12 @@ public:
     std::vector<image::ChannelSet> getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const override;
     // Gathers that compiled write every output channel at every pixel (the kernel, or the
     // pass-through copy, which clears what it can't copy).
-    bool writesEveryPixel(const graph::RenderContext&) const override { return program_ && !isScatter(); }
+    bool writesEveryPixel(const graph::RenderContext&) const override { return program_ && !disabled_ && !isScatter(); }
     // The first input's format, or setFormat's without one.
     core::Box2i getFormat(const graph::RenderContext& ctx) const override;
-    bool rendersWholeImage() const override { return isScatter(); }
+    bool rendersWholeImage() const override { return !disabled_ && isScatter(); }
     // Gathers compute each pixel on its own, so they render sampled (scatters can't).
-    bool rendersSampled(const graph::RenderContext&) const override { return program_ && !isScatter(); }
+    bool rendersSampled(const graph::RenderContext&) const override { return program_ && !disabled_ && !isScatter(); }
     // Exact reads at (x, y) only (at any constant frame offset), or none: the passed-through copy
     // reads there too.
     bool readsAtSamples(const graph::RenderContext& ctx, int input) const override;
@@ -215,9 +221,9 @@ public:
                             image::ImageBuffer& out, const core::Box2i& region, int step) const override;
     // A compiled gather whose kernel is cheap per pixel (no loops, no noise, colour or path calls,
     // a few dozen operations).
-    bool fusable(const graph::RenderContext&) const override { return program_ && !isScatter() && cheap_ && program_->feedback < 0; }
+    bool fusable(const graph::RenderContext&) const override { return program_ && !disabled_ && !isScatter() && cheap_ && program_->feedback < 0; }
     // `feedback prev start 1001;`: its reads end with the node itself (read index inputCount()).
-    bool readsItself() const override { return program_ && !isScatter() && program_->feedback >= 0; }
+    bool readsItself() const override { return program_ && !disabled_ && !isScatter() && program_->feedback >= 0; }
     int readsItselfDepth() const override;
     // The source, every uniform declaration and value, every knob's value at the frame, the frame
     // window, the format, the clamps and the scatter settings.
@@ -343,6 +349,7 @@ private:
     std::string macro_;
     bool clampWhite_ = false;
     bool clampAlpha_ = true;
+    bool disabled_ = false;
 };
 
 }  // namespace tc::nodes

@@ -761,6 +761,13 @@ NB_MODULE(tech_comper, m) {
             },
             "Frames relative to the current one that computed-frame reads may use, or None")
         .def_prop_rw(
+            "disabled", [](const ExpressionRef& r) { return r.as<nodes::Expression>().disabled(); },
+            [](ExpressionRef& r, bool on) {
+                r.as<nodes::Expression>().setDisabled(on);
+                r.g->edited();
+            },
+            "Disabled: the first input passes through unchanged (black rgba without one)")
+        .def_prop_rw(
             "clamp_black", [](const ExpressionRef& r) { return r.as<nodes::Expression>().clampBlack(); },
             [](ExpressionRef& r, bool on) {
                 r.as<nodes::Expression>().setClampBlack(on);

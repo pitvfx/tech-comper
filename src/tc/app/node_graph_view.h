@@ -32,6 +32,8 @@ Q_SIGNALS:
     void cutRequested();
     void pasteRequested();
     void duplicateRequested();
+    // D: disable / enable the selected nodes (MainWindow does it).
+    void disableRequested();
     // Right-click on a macro node > Convert to Expression.
     void convertMacroRequested(tc::graph::Node* node);
 

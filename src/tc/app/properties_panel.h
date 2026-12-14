@@ -55,7 +55,8 @@ public:
     QSpinBox* lastFrameBox() const { return last_; }
     QLineEdit* channelsField() const { return channels_; }
     QCheckBox* halfBox() const { return half_; }
-    // Expression's output clamps.
+    // Expression's Disable switch and output clamps.
+    QCheckBox* disableBox() const { return disable_; }
     QCheckBox* clampBlackBox() const { return clampBlack_; }
     QCheckBox* clampWhiteBox() const { return clampWhite_; }
     QCheckBox* clampAlphaBox() const { return clampAlpha_; }
@@ -114,6 +115,7 @@ private:
     bool scriptMode_ = false;
     QCheckBox* clampWhite_;
     QCheckBox* clampAlpha_;
+    QCheckBox* disable_;
     bool fillingClamps_ = false;  // true while showClamps() sets the boxes
     std::string shownSource_;     // the node's script when the editor last took it (undo changes it)
     QListWidget* diags_;

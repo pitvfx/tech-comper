@@ -58,6 +58,7 @@ public:
     QPointF inputAnchor(int i) const;
     QPointF outputAnchor() const;
     bool hasError() const { return error_; }
+    bool isDisabled() const { return disabled_; }
     const QString& status() const { return status_; }
 
     QRectF boundingRect() const override;
@@ -73,6 +74,7 @@ private:
     QStringList inputLabels_;
     QColor color_;
     bool error_ = false;
+    bool disabled_ = false;  // a disabled Expression: greyed, struck through
     bool missing_ = false;  // a required input isn't connected
     std::vector<PortItem*> inputs_;
     PortItem* output_ = nullptr;

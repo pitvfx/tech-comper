@@ -159,6 +159,7 @@ Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sources
     j.set("position", Json(Json::Array{p.x, p.y}));
     if (const auto* e = dynamic_cast<const nodes::Expression*>(n)) {
         if (!e->macro().empty()) j.set("macro", e->macro());
+        if (e->disabled()) j.set("disabled", true);
         j.set("script", e->source());
         if (!e->format().empty()) j.set("format", box(e->format()));
         if (const auto w = e->frameWindow()) j.set("frameWindow", Json(Json::Array{w->first, w->second}));
@@ -235,6 +236,7 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
         if (j["clampBlack"].asBool(false) != e->clampBlack()) e->setClampBlack(j["clampBlack"].asBool(false));
         if (j["clampWhite"].asBool(false) != e->clampWhite()) e->setClampWhite(j["clampWhite"].asBool(false));
         if (j["clampAlpha"].asBool(true) != e->clampAlpha()) e->setClampAlpha(j["clampAlpha"].asBool(true));
+        if (j["disabled"].asBool(false) != e->disabled()) e->setDisabled(j["disabled"].asBool(false));
         if (j["macro"].asString() != e->macro()) e->setMacro(j["macro"].asString());
         if (j["script"].asString() != e->source() || !e->program()) e->setSource(j["script"].asString());
         if (!e->ok()) warnings.push_back(label + ": the script doesn't compile (it renders black until fixed)");

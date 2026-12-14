@@ -42,6 +42,7 @@ void NodeItem::refresh() {
     prepareGeometryChange();
     title_ = QString::fromStdString(node_.name());
     error_ = false;
+    disabled_ = false;
     missing_ = false;
     status_.clear();
     color_ = QColor(90, 90, 96);
@@ -65,6 +66,14 @@ void NodeItem::refresh() {
                 status_ = "needs " + names.join(", ");
                 missing_ = true;
             }
+        }
+        if (e->disabled()) {
+            // Disabled: greyed and struck through; it passes its first input (or black).
+            disabled_ = true;
+            error_ = false;
+            missing_ = false;
+            color_ = QColor(70, 70, 74);
+            status_ = "disabled";
         }
         if (!e->macro().empty()) {
             // A macro node: its name first; amber when its file isn't in the macro folders.
@@ -148,10 +157,15 @@ void NodeItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
     p->setBrush(color_);
     p->drawRoundedRect(box, 6, 6);
 
+    if (disabled_) {  // struck through, corner to corner
+        p->setPen(QPen(QColor(200, 90, 80, 200), 2.0));
+        p->drawLine(box.topLeft() + QPointF(4, 4), box.bottomRight() - QPointF(4, 4));
+    }
+
     QFont titleFont = p->font();
     titleFont.setBold(true);
     p->setFont(titleFont);
-    p->setPen(QColor(240, 240, 240));
+    p->setPen(disabled_ ? QColor(160, 160, 164) : QColor(240, 240, 240));
     p->drawText(box.adjusted(8, 4, -8, -kHeight / 2), Qt::AlignLeft | Qt::AlignVCenter, title_);
 
     QFont small = p->font();

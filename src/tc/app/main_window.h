@@ -97,6 +97,9 @@ public:
     // Expression"; rescans the macro folders and gives every macro node its file's code where it
     // differs, one undo step "Reload macros" (knob values kept as on any recompile).
     void convertMacros(const std::vector<graph::Node*>& nodes);
+    // D: disables the Expression nodes among `nodes` when any of them is enabled, else enables
+    // them all; one undo step ("Disable" / "Enable").
+    void toggleDisabled(const std::vector<graph::Node*>& nodes);
     // Returns what it reports in the status bar: per node, the params whose values were dropped
     // (gone from the macro) and scripts that don't compile any more.
     QStringList reloadMacros();

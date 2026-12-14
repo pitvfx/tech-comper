@@ -3,6 +3,7 @@
 #include "tc/app/path_editor.h"
 #include "tc/app/knobs_widget.h"
 
+#include <algorithm>
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
@@ -308,6 +309,10 @@ MainWindow::MainWindow(QWidget* parent)
     edit->addAction("&Paste nodes\tCtrl+V", this, [this] { paste(); });
     edit->addAction("Paste &connected\tCtrl+Shift+V", this, [this] { pasteConnected(); });
     edit->addAction("D&uplicate nodes\tCtrl+D", this, &MainWindow::duplicateSelected);
+    QAction* toggleDisabled = edit->addAction("Disable / enable nodes\tD", this, [this] { this->toggleDisabled(scene_->selectedNodes()); });
+    toggleDisabled->setObjectName("toggleDisabled");
+    toggleDisabled->setToolTip("A disabled node passes its first input through (black without one)");
+    connect(view_, &NodeGraphView::disableRequested, this, [this] { this->toggleDisabled(scene_->selectedNodes()); });
     connect(view_, &NodeGraphView::copyRequested, this, &MainWindow::copySelected);
     connect(view_, &NodeGraphView::cutRequested, this, &MainWindow::cutSelected);
     connect(view_, &NodeGraphView::pasteRequested, this, [this] { paste(); });
@@ -439,6 +444,18 @@ void MainWindow::setModified(bool modified) {
 void MainWindow::updateTitle() {
     const QString name = file_.isEmpty() ? "untitled" : QFileInfo(file_).fileName();
     setWindowTitle(QString("%1%2 - tech-comper").arg(name, modified_ ? "*" : ""));
+}
+
+void MainWindow::toggleDisabled(const std::vector<graph::Node*>& nodes) {
+    std::vector<nodes::Expression*> exprs;
+    for (graph::Node* n : nodes)
+        if (auto* e = dynamic_cast<nodes::Expression*>(n)) exprs.push_back(e);
+    if (exprs.empty()) return;
+    const bool disable = std::any_of(exprs.begin(), exprs.end(), [](const nodes::Expression* e) { return !e->disabled(); });
+    history_->commit();
+    history_->begin(disable ? "Disable" : "Enable");
+    for (nodes::Expression* e : exprs) e->setDisabled(disable);
+    history_->end();
 }
 
 void MainWindow::convertMacros(const std::vector<graph::Node*>& nodes) {
