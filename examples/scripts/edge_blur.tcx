@@ -1,0 +1,71 @@
+// Edge blur: softens a matte only along its edges, like Nuke's EdgeBlur. The solid inside and the
+// empty outside stay exactly as they are.
+//
+// Finding the edge: each pixel reads the alpha at two rings of 8 pixels around it, at Edge width
+// and half of it (rounded to whole pixels). Where they disagree with each other (and with the pixel), the pixel is near an
+// edge: the edge strength is (largest alpha - smallest) x Edge mult, clamped to [0, 1]. So the
+// edge band reaches Edge width to both sides of a hard edge.
+//
+// Blurring: near an edge, the pixel averages Quality bilinear samples spread over a disc of
+// radius Size (a sunflower pattern, weighted by a Gaussian of the distance), and mixes that in by
+// the edge strength. Pixels with no edge skip it, so the cost follows the amount of edge, not the
+// frame size; the samples keep a large Size round and cheap.
+//
+// Channels: Alpha blurs the matte only; RGBA blurs colour and alpha together, which keeps a
+// premultiplied foreground (the keyer's Premultiplied output) consistent.
+// Output: Result, or Edge mask (the edge strength as grey, alpha 1) to see where it applies.
+// Reads reach at most 64 pixels, so Size and Edge width stop there.
+
+input src "Image" tooltip "An image with alpha, e.g. the keyer's Premultiplied output" max 64;
+
+param float size = 4.0 [0, 64] "Size" tooltip "Blur radius in pixels";
+param int edge_width = 4 [0, 64] "Edge width" tooltip "How far from an edge the blur reaches, in pixels";
+param float edge_mult = 2.0 [0, 10] "Edge mult" tooltip "Strength of the edge detection";
+param int quality = 32 [8, 128] "Quality" tooltip "Samples per blurred pixel";
+param choice channels {"Alpha", "RGBA"} = "RGBA" "Channels";
+param choice output {"Result", "Edge mask"} = "Result" "Output";
+
+vec2 c = vec2(float(x), float(y)) + 0.5;
+vec4 o = src(x, y);
+
+// The edge: the spread of alpha over two rings around the pixel.
+float lo = o.a;
+float hi = o.a;
+int ew = clamp(edge_width, 0, 64);
+if (ew > 0) {
+    for (int i = 0; i < 8; ++i) {
+        float t = float(i) * 0.78539816;
+        // Whole-pixel offsets: exact reads are one load each.
+        int dx = int(floor(cos(t) * float(ew) + 0.5));
+        int dy = int(floor(sin(t) * float(ew) + 0.5));
+        int hx = int(floor(cos(t) * float(ew) * 0.5 + 0.5));
+        int hy = int(floor(sin(t) * float(ew) * 0.5 + 0.5));
+        // Clamped to the knob, so the engine reads only Edge width around each tile.
+        float a1 = src(x + clamp(dx, -ew, ew), y + clamp(dy, -ew, ew)).a;
+        float a2 = src(x + clamp(hx, -ew, ew), y + clamp(hy, -ew, ew)).a;
+        lo = min(lo, min(a1, a2));
+        hi = max(hi, max(a1, a2));
+    }
+}
+float edge = clamp((hi - lo) * edge_mult, 0.0, 1.0);
+
+if (output == 1) return vec4(vec3(edge), 1.0);
+if (edge <= 0.0 || size <= 0.0) return;
+
+// The blur: a sunflower of samples over the disc, Gaussian weights.
+vec4 sum = vec4(0.0);
+float wsum = 0.0;
+for (int i = 0; i < quality; ++i) {
+    float r = sqrt((float(i) + 0.5) / float(quality));
+    float t = float(i) * 2.39996323;
+    float w = exp(-2.0 * r * r);
+    // Clamped to the knob, so the engine reads only Size around each tile.
+    float ox = clamp(cos(t) * r * size, -size, size);
+    float oy = clamp(sin(t) * r * size, -size, size);
+    sum += w * src(float(x) + 0.5 + ox, float(y) + 0.5 + oy);
+    wsum += w;
+}
+vec4 blurred = sum / wsum;
+
+if (channels == 0) out.a = mix(o.a, blurred.a, edge);
+else out = mix(o, blurred, edge);
