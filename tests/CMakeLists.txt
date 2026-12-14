@@ -46,6 +46,7 @@ add_executable(tc_tests
   test_disable.cpp
   test_channel_param.cpp
   test_diamond_keyer.cpp
+  test_additive_despill.cpp
   test_sampled.cpp
   test_expr_ranges.cpp
   test_expr_camera.cpp

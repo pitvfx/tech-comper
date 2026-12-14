@@ -1,0 +1,78 @@
+// Additive despill (Victor Perez's VKeyer technique): despill the plate, then add the background
+// back where spill was taken out, in proportion to how much was taken. Fine detail (hair, motion
+// blur, see-through edges) picks up the background's light from the plate itself, no matte needed.
+//
+//   1. Despill: the screen channel (the Screen colour's largest component) limited by the other
+//      two (Average, Max or Min), or Screen: the Screen colour subtracted in proportion to how
+//      much of it the pixel shows (Keylight's colour difference). Amount mixes it in.
+//   2. The difference: the plate minus the despilled plate, what was taken out.
+//   3. Its luminance (AP1 weights), divided by the same for the Screen colour itself, so pure
+//      screen gives 1 and the foreground 0.
+//   4. Added back: that times the Background (its colour, or its luminance as grey) times Gain.
+//      Where the plate is pure screen the result is the background; in edges a blend.
+//
+// Output: Result (the despilled plate plus the background light), Despilled (step 1 only), Spill
+// (step 3 as grey) or Added (step 4 alone). Alpha and other channels pass through from the plate.
+// Typical use: as the foreground of the edges, or the whole comp where the screen was clean; the
+// Screen method gives the background exactly on clean screen.
+
+input plate "Plate";
+optional input background "Background" tooltip "Its light is added where spill was taken out";
+
+param vec3 screen = vec3(0.022, 0.12, 0.011) "Screen colour" color tooltip "The screen's colour; pick it off the plate";
+param choice method {"Average", "Max", "Min", "Screen"} = "Average" "Despill" tooltip "Limit the screen channel by the average, max or min of the other two, or subtract the screen colour";
+param float amount = 1.0 [0, 1] "Amount" tooltip "How much of the despill to apply";
+param choice bg_as {"Colour", "Luminance"} = "Colour" "Background as" tooltip "Add the background's colour, or its luminance as grey";
+param float gain = 1.0 [0, 2] "Gain" tooltip "Strength of the added background light";
+param choice output {"Result", "Despilled", "Spill", "Added"} = "Result" "Output";
+
+float luma(vec3 c) { return 0.2722287 * c.r + 0.6740818 * c.g + 0.0536895 * c.b; }
+
+// The screen channel p (0 r, 1 g, 2 b) first, then the other two.
+vec3 order(vec3 v, int p) {
+    if (p == 0) return v;
+    if (p == 1) return vec3(v.g, v.r, v.b);
+    return vec3(v.b, v.r, v.g);
+}
+vec3 unorder(vec3 v, int p) {
+    if (p == 0) return v;
+    if (p == 1) return vec3(v.y, v.x, v.z);
+    return vec3(v.y, v.z, v.x);
+}
+
+// The despilled colour of c (p: the screen channel, s: the screen colour ordered, m: the method).
+vec3 despill(vec3 c, int p, vec3 s, int m, float amt) {
+    vec3 o = order(c, p);
+    vec3 d = o;
+    if (m == 3) {
+        // How much screen the pixel shows: its colour difference over the screen's.
+        float ds = s.x - 0.5 * (s.y + s.z);
+        float k = ds > 1e-6 ? clamp((o.x - 0.5 * (o.y + o.z)) / ds, 0.0, 1.0) : 0.0;
+        d = o - k * s;
+    } else {
+        float lim = m == 0 ? 0.5 * (o.y + o.z) : m == 1 ? max(o.y, o.z) : min(o.y, o.z);
+        d.x = min(o.x, lim);
+    }
+    return unorder(mix(o, d, amt), p);
+}
+
+int p = screen.g >= screen.r && screen.g >= screen.b ? 1 : screen.b >= screen.r ? 2 : 0;
+vec3 so = order(screen, p);
+
+vec3 c = plate(x, y).rgb;
+vec3 des = despill(c, p, so, method, amount);
+if (output == 1) {
+    out.rgb = des;
+    return;
+}
+// What pure screen gives up: the normaliser, so the screen's spill is 1.
+float full = luma(screen - despill(screen, p, so, method, amount));
+float spill = full > 1e-6 ? max(luma(c - des), 0.0) / full : 0.0;
+if (output == 2) {
+    out.rgb = vec3(spill);
+    return;
+}
+vec3 bg = connected(background) ? background(x, y).rgb : vec3(0.0);
+if (bg_as == 1) bg = vec3(luma(bg));
+vec3 added = spill * bg * gain;
+out.rgb = output == 3 ? added : des + added;
