@@ -1,0 +1,113 @@
+// Diamond keyer: keys a region of colours around a picked one, like Flame's Diamond Keyer.
+//
+// Where colours sit: a pixel's luma (AP1 weights) and its point on a hue / saturation wheel. The
+// wheel takes the colour divided by its luma, so a darker or brighter patch of one colour sits at
+// the same spot; hue is the angle (degrees), saturation the distance from grey.
+//
+// The diamonds: around the Center colour (pick it with the eyedropper; a box averages) sit an
+// inner and an outer diamond, each Hue width degrees and Saturation width (a fraction of the
+// centre's saturation) to each side. The key is 1 inside the inner diamond, 0 outside the outer
+// one, and ramps smoothly between them along the line out from the centre.
+//
+// Luma: with Limit luma on, the key also needs the luma inside [Luma low, Luma high], softened
+// over Luma softness, so shadows or highlights of the same hue can be left out.
+//
+// Mode: Screen (the selected colours become transparent: green and blue screens) or Selection
+// (they become the matte: skin, one object). Garbage forces the matte to 0, core to 1.
+// Output: Premultiplied, Unpremultiplied, Matte, Status (black 0, white 1, grey between), or
+// Wheel: the hue / saturation wheel over the frame with both diamonds and the centre drawn on it.
+// No despill: chain the keyer's, or the edge blur, after it.
+
+input plate "Plate";
+optional input garbage "Garbage matte" tooltip "Its alpha forces the matte to 0";
+optional input core "Core matte" tooltip "Its alpha forces the matte to 1";
+
+param vec3 center = vec3(0.022, 0.12, 0.011) "Center colour" color tooltip "The colour to key; pick it off the plate";
+param float hue_inner = 15.0 [0, 180] "Inner hue width" tooltip "Degrees to each side of the centre's hue, fully keyed";
+param float sat_inner = 0.3 [0, 2] "Inner saturation width" tooltip "To each side of the centre's saturation, as a fraction of it, fully keyed";
+param float hue_outer = 40.0 [0, 180] "Outer hue width" tooltip "Degrees to each side where the key reaches 0";
+param float sat_outer = 0.7 [0, 2] "Outer saturation width" tooltip "Where the key reaches 0, as a fraction of the centre's saturation";
+param bool limit_luma = false "Limit luma";
+param float luma_low = 0.0 [0, 2] "Luma low";
+param float luma_high = 1.0 [0, 2] "Luma high";
+param float luma_soft = 0.05 [0, 1] "Luma softness";
+param choice mode {"Screen", "Selection"} = "Screen" "Mode" tooltip "Screen: the selected colours become transparent; Selection: they become the matte";
+param choice output {"Premultiplied", "Unpremultiplied", "Matte", "Status", "Wheel"} = "Premultiplied" "Output";
+
+float luma(vec3 c) { return 0.2722287 * c.r + 0.6740818 * c.g + 0.0536895 * c.b; }
+
+// The wheel point of a colour: its chroma divided by its luma (grey: the origin).
+vec2 wheel(vec3 c) {
+    vec3 n = c / max(luma(c), 1e-6);
+    return vec2(n.r - 0.5 * (n.g + n.b), 0.8660254 * (n.g - n.b));
+}
+
+// Hue (degrees) and saturation of a wheel point.
+vec2 polar(vec2 w) { return vec2(atan2(w.y, w.x) * 57.29578, length(w)); }
+
+// The distance to a diamond of half widths hw (degrees) and sw (saturation): 1 on its edge.
+float diamond(vec2 d, float hw, float sw) { return abs(d.x) / max(hw, 1e-6) + abs(d.y) / max(sw, 1e-6); }
+
+// How far a wheel point (hue, saturation) is from the centre's: (hue difference, saturation difference).
+vec2 offset(vec2 hs, vec2 c0) {
+    float dh = mod(hs.x - c0.x + 180.0, 360.0) - 180.0;
+    return vec2(dh, hs.y - c0.y);
+}
+
+vec2 c0 = polar(wheel(center));
+float sw_in = sat_inner * c0.y;
+float sw_out = sat_outer * c0.y;
+
+// The key of an offset from the centre: 1 inside the inner diamond, 0 outside the outer one.
+float chromaKey(vec2 d, float sw_in, float sw_out) {
+    float di = diamond(d, hue_inner, sw_in);
+    float dout = diamond(d, hue_outer, sw_out);
+    if (di <= 1.0) return 1.0;
+    if (dout >= 1.0) return 0.0;
+    // Along the line from the centre: the inner edge at scale 1 / di, the outer at 1 / dout.
+    float t = (1.0 - 1.0 / di) / max(1.0 / dout - 1.0 / di, 1e-6);
+    return 1.0 - smoothstep(0.0, 1.0, t);
+}
+
+if (output == 4) {
+    // The wheel: centred on the frame, the centre colour's saturation at a third of its radius.
+    float radius = 0.45 * float(min(format_width, format_height));
+    vec2 p = (vec2(float(x), float(y)) + 0.5 - 0.5 * vec2(float(format_width), float(format_height))) / radius;
+    float smax = 3.0 * max(c0.y, 0.1);
+    vec2 w = p * smax;
+    if (length(p) > 1.0) return vec4(0.05, 0.05, 0.05, 1.0);
+    // The colour at this point (luma 0.18 from the wheel back to rgb, approximately).
+    vec3 n = vec3(1.0 + 0.6666667 * w.x, 1.0 - 0.3333333 * w.x + 0.5773503 * w.y, 1.0 - 0.3333333 * w.x - 0.5773503 * w.y);
+    vec3 col = max(n, vec3(0.0)) * 0.18 / max(luma(max(n, vec3(0.0))), 1e-6);
+    vec2 d = offset(polar(w), c0);
+    float k = chromaKey(d, sw_in, sw_out);
+    col = mix(col * 0.35, col, k);
+    // The diamonds' edges and the centre, about 1.5 pixels wide. A diamond's distance grows in
+    // proportion along a line out from the centre, so |D - 1| over D / r is about the distance
+    // to the edge (r: this point's distance from the centre on the wheel).
+    float r = max(length(w - wheel(center)), 1e-6);
+    float px = smax / radius * 1.5;
+    float din = diamond(d, hue_inner, sw_in);
+    float dout = diamond(d, hue_outer, sw_out);
+    if (abs(din - 1.0) * r < px * din) col = vec3(1.0);
+    if (abs(dout - 1.0) * r < px * dout) col = vec3(0.45);
+    if (r < px * 2.0) col = vec3(1.0, 0.2, 0.2);
+    return vec4(col, 1.0);
+}
+
+vec4 src = plate(x, y);
+float k = chromaKey(offset(polar(wheel(src.rgb)), c0), sw_in, sw_out);
+if (limit_luma) {
+    float l = luma(src.rgb);
+    float s = max(luma_soft, 1e-6);
+    k *= smoothstep(luma_low - s, luma_low, l) * (1.0 - smoothstep(luma_high, luma_high + s, l));
+}
+float a = mode == 0 ? 1.0 - k : k;
+if (connected(garbage)) a *= 1.0 - clamp(garbage(x, y).a, 0.0, 1.0);
+if (connected(core)) a = max(a, clamp(core(x, y).a, 0.0, 1.0));
+
+if (output == 0) return vec4(src.rgb * a, a);
+if (output == 1) return vec4(src.rgb, a);
+if (output == 2) return vec4(vec3(a), a);
+float st = a <= 0.0 ? 0.0 : a >= 1.0 ? 1.0 : 0.5;
+return vec4(vec3(st), 1.0);
