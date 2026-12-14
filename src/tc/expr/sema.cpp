@@ -225,7 +225,7 @@ private:
             else if (findInput(d.name) >= 0 || isInputArray(d.name)) clash = "an input";
             else if (const int u = findUniform(d.name); u >= 0) clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
             else if (isCamera(d.name) || isColorspaceParam(d.name) || pathParam(d.name) >= 0) clash = "a param";
-            else if (d.name == "camera" || d.name == "circle" || d.name == "colorspace" || d.name == "path" || d.name == "choice" || d.name == "void") clash = "a type";
+            else if (d.name == "camera" || d.name == "circle" || d.name == "colorspace" || d.name == "channel" || d.name == "path" || d.name == "choice" || d.name == "void") clash = "a type";
             else if (parseRotOrder(d.name)) clash = "a rotation order";
             else if (isColorKeyword(d.name)) clash = "a colour keyword";
             else if (builtinFn(d.name) || d.name == "write" || isColorFunction(d.name) || d.name == "connected") clash = "a built-in function";
@@ -549,7 +549,7 @@ private:
             clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         else if (findInput(s->name) >= 0 || isInputArray(s->name)) clash = "an input";
         else if (isCamera(s->name) || isColorspaceParam(s->name) || pathParam(s->name) >= 0) clash = "a param";
-        else if (parseTypeName(s->name) || structNamed(s->name) || s->name == "camera" || s->name == "circle" || s->name == "colorspace" || s->name == "path" || s->name == "choice") clash = "a type";
+        else if (parseTypeName(s->name) || structNamed(s->name) || s->name == "camera" || s->name == "circle" || s->name == "colorspace" || s->name == "channel" || s->name == "path" || s->name == "choice") clash = "a type";
         else if (parseRotOrder(s->name)) clash = "a rotation order";
         else if (isColorKeyword(s->name)) clash = "a colour keyword";
         else if (builtinFn(s->name) || isColorFunction(s->name)) clash = "a function";
@@ -802,7 +802,7 @@ private:
             std::string clash;
             if (builtinVar(p.name) || p.name == "in" || p.name == "out") clash = "a built-in value";
             else if (findInput(p.name) >= 0 || isInputArray(p.name)) clash = "an input";
-            else if (parseTypeName(p.name) || p.name == "camera" || p.name == "circle" || p.name == "colorspace" || p.name == "choice") clash = "a type";
+            else if (parseTypeName(p.name) || p.name == "camera" || p.name == "circle" || p.name == "colorspace" || p.name == "channel" || p.name == "choice") clash = "a type";
             else if (parseRotOrder(p.name)) clash = "a rotation order";
             else if (isColorKeyword(p.name)) clash = "a colour keyword";
             else if (builtinFn(p.name) || isColorFunction(p.name)) clash = "a function";
@@ -841,6 +841,13 @@ private:
                         d_.error(o->loc, std::string(m == 2 ? "the rotation (turns)" : m == 0 ? "the center" : "the radius") + " of '" +
                                              std::string(p.name) + "' is " + (m == 2 ? "a number" : "a vec2 or a number") + ", found " + typeName(t));
                 }
+                continue;
+            }
+            if (p.channel) {
+                // Read as input(x, y).name: it can't look like a channel itself.
+                if (shortcutChannels(p.name)) d_.error(p.nameLoc, "a channel param can't be named like channels (" + quoted(p.name) + " reads r, g, b, a)");
+                if (!p.channelFrom.empty() && findInput(p.channelFrom) < 0)
+                    d_.error(p.channelFromLoc, quoted(p.channelFrom) + " isn't an input of this script (`from` names the input whose channels to list)");
                 continue;
             }
             if (p.colorspace) {
@@ -1076,6 +1083,10 @@ private:
             const std::string n(e->name);
             fail(e, e->loc, quoted(n) + " is a path, not a value: use it in draw(" + n + ", width), fill(" + n + "), path_distance(" + n +
                                 "), path_at(" + n + ", t), path_tangent(" + n + ", t) or path_length(" + n + ")");
+            return;
+        }
+        if (channelParam(e->name) >= 0) {
+            fail(e, e->loc, quoted(e->name) + " is a channel, not a value: read it as an input's channel, e.g. matte(x, y)." + std::string(e->name));
             return;
         }
         if (isColorspaceParam(e->name)) {
@@ -1386,6 +1397,11 @@ private:
             fail(e, e->loc, circleUse(name + "@(...)"));
             return;
         }
+        if (channelParam(name) >= 0) {
+            expr(e->operands[0]);
+            fail(e, e->loc, quoted(name) + " is a channel: it has one value for every frame (not animatable), so it has no @(...); read another frame as matte(x, y, f)." + name);
+            return;
+        }
         if (isColorspaceParam(name) || displayParam(name) >= 0) {
             expr(e->operands[0]);
             fail(e, e->loc, quoted(name) + " is a colorspace or display: it has one value for every frame (not animatable), so it has no @(...)");
@@ -1630,6 +1646,11 @@ private:
         if (isInputCall(obj)) {
             if (auto ch = shortcutChannels(e->name)) {
                 sample(e, obj, std::move(*ch));
+                return;
+            }
+            // A channel param: the node puts the picked channel's name in place of "@ch:name" per call.
+            if (channelParam(e->name) >= 0) {
+                sample(e, obj, {std::string(kChannelParamPrefix) + std::string(e->name)});
                 return;
             }
             fail(e, e->loc, "'." + std::string(e->name) + "' isn't a channel; use r, g, b, a (e.g. .rgb), or layer and channel like ." +
@@ -2202,7 +2223,14 @@ private:
     int colorspaceParam(std::string_view n) const {
         if (findLocal(n) >= 0) return -1;
         for (std::size_t k = 0; k < ast_.params.size(); ++k)
-            if (ast_.params[k].colorspace && !ast_.params[k].display && ast_.params[k].name == n) return static_cast<int>(k);
+            if (ast_.params[k].colorspace && !ast_.params[k].display && !ast_.params[k].channel && ast_.params[k].name == n) return static_cast<int>(k);
+        return -1;
+    }
+    // A `param channel` (its index in ast_.params, or -1), not hidden by a local.
+    int channelParam(std::string_view n) const {
+        if (findLocal(n) >= 0) return -1;
+        for (std::size_t k = 0; k < ast_.params.size(); ++k)
+            if (ast_.params[k].channel && ast_.params[k].name == n) return static_cast<int>(k);
         return -1;
     }
     int displayParam(std::string_view n) const {

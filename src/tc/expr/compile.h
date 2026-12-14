@@ -48,6 +48,11 @@ struct ParamInfo {
     std::string defaultText;
     // `param display dv;` (also colorspace: a text knob): "display\nview", empty = the config's defaults.
     bool display = false;
+    // `param channel ch = "rgba.alpha" from matte;` (also colorspace: a text knob): a channel's
+    // name (defaultText "rgba.alpha" without a default); reads name "@ch:ch" until the node puts the
+    // picked channel there per call. channelFrom: the input whose channels the panel lists.
+    bool channel = false;
+    std::string channelFrom;
     // `param path p;`: a path knob (kPathComponents numbers per point), no uniform (uniform = -1);
     // the node builds its PathData per call (ExecContext::paths, by Program::paths site).
     bool path = false;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QStringList>
 #include <QString>
 #include <QWidget>
 
@@ -143,6 +144,8 @@ private:
     std::string signature() const;
 
     nodes::Expression* node_ = nullptr;
+    // A `param channel`'s menu: the channels of its `from` input (else the first input).
+    QStringList channelsFor(const graph::Knob& k) const;
     double frame_ = 1.0;
     std::string signature_;
     std::vector<Row> rows_;

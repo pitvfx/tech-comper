@@ -39,7 +39,7 @@ const QStringList& keywords() {
     return k;
 }
 const QStringList& typeNames() {
-    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "mat4", "dmat4", "camera", "circle", "colorspace", "display", "path", "choice"};
+    static const QStringList t = {"bool", "int", "float", "double", "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4", "mat3", "dmat3", "mat4", "dmat4", "camera", "circle", "colorspace", "display", "path", "choice", "channel"};
     return t;
 }
 QStringList filterNames() {

@@ -208,7 +208,13 @@ KernelCall::KernelCall(std::span<const ir::SampleRef> samples, std::span<const U
         const std::size_t in = static_cast<std::size_t>(samples[s].input);
         if (in >= numInputs) continue;
         for (const image::TileView& v : ctx.inputs[in].views)
-            for (const std::string& ch : samples[s].channels) channels_.push_back(v.channelIndex(ch));
+            for (const std::string& ch : samples[s].channels) {
+                const std::string* name = &ch;
+                if (!ch.empty() && ch[0] == '@')
+                    for (const auto& [placeholder, picked] : ctx.channelParams)
+                        if (placeholder == ch) name = &picked;
+                channels_.push_back(v.channelIndex(*name));
+            }
     }
     a.channelBase = channelBase_.data();
     a.channels = channels_.data();

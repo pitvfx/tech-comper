@@ -189,6 +189,10 @@ struct StructDecl {
 
 // `param <type> name[N] = <default>;` at the top of a script: a knob the node creates. `init` is
 // null when there is no default (0), and is only folded by compile (params.h), never lowered.
+// A read of a `param channel` names this, then the param's name, as its channel; the host
+// replaces it with the picked channel per call (ExecContext::channelParams).
+inline constexpr std::string_view kChannelParamPrefix = "@ch:";
+
 struct ParamDecl {
     SourceLoc loc;      // the 'param' keyword
     Type type;
@@ -226,6 +230,12 @@ struct ParamDecl {
     // `param display dv;`: a text knob holding a display and a view ("display\nview"; empty: the
     // config's defaults), used as color_display(c, dv, forward). Also `colorspace` (a text knob).
     bool display = false;
+    // `param channel ch = "rgba.alpha" from matte;` (2026-12-14): a text knob naming a channel (also
+    // `colorspace`: a text knob), read as matte(x, y).ch; `from` names the input whose channels the
+    // panel lists (empty: the first input).
+    bool channel = false;
+    std::string_view channelFrom;
+    SourceLoc channelFromLoc;
     // `param path p;` (path.h): a Bezier path knob, not a value; used in draw(p, w), fill(p),
     // path_distance(p), path_at(p, t), path_tangent(p, t), path_length(p). `type` is unused.
     bool path = false;

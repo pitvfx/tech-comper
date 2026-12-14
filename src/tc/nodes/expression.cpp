@@ -553,7 +553,8 @@ void Expression::rebuildKnobs() {
                                static_cast<std::size_t>((*old)->components()) == p.defaults.size() &&
                                ((*old)->hints().typeName == "camera") == p.camera &&  // a dmat3 isn't a camera
                                ((*old)->hints().typeName == "circle") == p.circle &&
-                               ((*old)->hints().typeName == "display") == p.display;  // nor a colorspace a display
+                               ((*old)->hints().typeName == "display") == p.display &&  // nor a colorspace a display
+                               ((*old)->hints().typeName == "channel") == p.channel;
         // A path keeps its points (any number) while the script still declares a path of that name.
         const bool samePath = p.path && old != knobs_.end() && (*old)->kind() == graph::KnobKind::Path;
         if ((sameShape || samePath) && !(*old)->isDefault()) {
@@ -573,7 +574,8 @@ void Expression::rebuildKnobs() {
         hints.color = p.color;
         hints.hidden = p.hidden;
         hints.choices = p.choices;
-        hints.typeName = !p.choices.empty() ? "choice" : p.camera ? "camera" : p.circle ? "circle" : p.path ? "path" : p.display ? "display" : p.colorspace ? "colorspace" : expr::typeName(p.type);
+        hints.typeName = !p.choices.empty() ? "choice" : p.camera ? "camera" : p.circle ? "circle" : p.path ? "path" : p.display ? "display" : p.channel ? "channel" : p.colorspace ? "colorspace" : expr::typeName(p.type);
+        hints.from = p.channelFrom;
         hints.rows = p.camera || p.circle || p.path ? 1 : p.type.rows;
         hints.cols = p.camera || p.circle || p.path ? 1 : p.type.cols;
         hints.arrayLength = p.arrayLength;
@@ -605,6 +607,11 @@ void Expression::recompileImpl() {
     }
     program_ = std::move(r.program);
     cheap_ = program_ && cheapKernel(program_->function);
+    channelReads_ = false;
+    if (program_)
+        for (const expr::ir::SampleRef& s : program_->function.samples)
+            for (const std::string& ch : s.channels)
+                if (ch.rfind(expr::kChannelParamPrefix, 0) == 0) channelReads_ = true;
     diags_ = std::move(r.diagnostics);
     if (program_) {
         rebuildKnobs();
@@ -896,6 +903,11 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
     uniforms = node.callUniforms(ctx);
     exec.uniforms = &uniforms;
     exec.threads = render::detail::currentConcurrency();
+    if (node.channelReads_) {
+        for (const expr::ParamInfo& p : node.program_->params)
+            if (p.channel) channelParams.emplace_back(std::string(expr::kChannelParamPrefix) + p.name, node.channelOf(p.name));
+        exec.channelParams = channelParams;
+    }
     // Colour functions: one processor per site, and the working space's XYZ matrices.
     // Paths: each site's points at the frame, flattened and indexed once (expr::pathData caches).
     if (node.program_ && !node.program_->paths.empty()) {
@@ -962,6 +974,13 @@ std::pair<std::string, std::string> Expression::displayOf(int param) const {
     if (display.empty()) display = config->defaultDisplay();
     if (view.empty()) view = config->defaultView(display);
     return {display, view};
+}
+
+std::string Expression::channelOf(std::string_view param) const {
+    const graph::Knob* k = knob(param);
+    if (!k) return {};
+    const std::string& t = k->textValue();
+    return t.empty() ? k->defaultText() : t;
 }
 
 std::string Expression::colorspaceOf(int param) const {
@@ -1076,6 +1095,10 @@ image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, 
 }
 
 std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const {
+    // A read's channel, a `param channel`'s placeholder resolved to the channel picked.
+    auto readChannel = [this](const std::string& c) {
+        return c.rfind(expr::kChannelParamPrefix, 0) == 0 ? channelOf(std::string_view(c).substr(expr::kChannelParamPrefix.size())) : c;
+    };
     if (disabled_) {  // a pass-through of the first input (or black)
         std::vector<image::ChannelSet> out(static_cast<std::size_t>(readCount()));
         if (firstInput()) out[0] = channels;
@@ -1092,7 +1115,7 @@ std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::Render
         }
         for (const expr::ir::SampleRef& s : program_->function.samples)
             if (s.input >= 0 && s.input < inputCount())
-                for (const std::string& c : s.channels) out[static_cast<std::size_t>(s.input)].insert(c);
+                for (const std::string& c : s.channels) out[static_cast<std::size_t>(s.input)].insert(readChannel(c));
         return out;
     }
     std::vector<image::ChannelSet> out(static_cast<std::size_t>(readCount()));
@@ -1103,7 +1126,7 @@ std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::Render
         for (const expr::ir::SampleRef& s : program_->function.samples) {
             const int r = readOf(s.input);
             if (s.input >= 0 && r < readCount() && (r == inputCount() || s.input < graphInputs()))
-                for (const std::string& c : s.channels) out[static_cast<std::size_t>(r)].insert(c);
+                for (const std::string& c : s.channels) out[static_cast<std::size_t>(r)].insert(readChannel(c));
         }
     if (inputCount() > 0)
         for (const std::string& c : channels)
@@ -1537,7 +1560,7 @@ struct Expression::FusedCall {
 std::shared_ptr<const void> Expression::prepareFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads,
                                                      const image::ChannelSet& channels, int) const {
     const FusedKernels mode = fusedMode;
-    if (mode == FusedKernels::Off || !program_ || disabled_ || isScatter() || program_->feedback >= 0 || program_->function.outputs.empty() ||
+    if (mode == FusedKernels::Off || !program_ || disabled_ || channelReads_ || isScatter() || program_->feedback >= 0 || program_->function.outputs.empty() ||
         !channels.contains(program_->function.outputs.front()))
         return nullptr;
     auto f = std::make_shared<FusedCall>();

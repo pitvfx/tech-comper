@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "tc/core/box.h"
@@ -40,6 +42,9 @@ struct ExecContext {
     const double* colorMatrix = nullptr;
     // Path params (path.h): per path site, its PathData at this frame (null: an empty path).
     std::span<const void* const> paths;
+    // `param channel` reads: (placeholder "@ch:name", the channel picked) pairs; a read naming a
+    // placeholder reads the picked channel (none here: the placeholder, which no image has: 0).
+    std::span<const std::pair<std::string, std::string>> channelParams;
     // The evaluator's thread count (0: unknown): windows that copy much more than the call reads
     // lose on many threads (memory-bound) and are skipped there (KernelCall::buildWindows).
     int threads = 0;

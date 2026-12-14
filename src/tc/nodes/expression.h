@@ -221,7 +221,11 @@ public:
                             image::ImageBuffer& out, const core::Box2i& region, int step) const override;
     // A compiled gather whose kernel is cheap per pixel (no loops, no noise, colour or path calls,
     // a few dozen operations).
-    bool fusable(const graph::RenderContext&) const override { return program_ && !disabled_ && !isScatter() && cheap_ && program_->feedback < 0; }
+    bool fusable(const graph::RenderContext&) const override {
+        return program_ && !disabled_ && !isScatter() && cheap_ && !channelReads_ && program_->feedback < 0;
+    }
+    // A `param channel`'s channel: its knob's text (a link's: the linked one's), else its default.
+    std::string channelOf(std::string_view param) const;
     // `feedback prev start 1001;`: its reads end with the node itself (read index inputCount()).
     bool readsItself() const override { return program_ && !disabled_ && !isScatter() && program_->feedback >= 0; }
     int readsItselfDepth() const override;
@@ -274,6 +278,8 @@ private:
         // Paths: each site's data at the frame (kept alive for the call).
         std::vector<std::shared_ptr<const expr::PathData>> pathData;
         std::vector<const void*> pathPtrs;
+        // `param channel` reads: each placeholder and the channel picked (ExecContext::channelParams).
+        std::vector<std::pair<std::string, std::string>> channelParams;
         expr::ExecContext exec;
     };
     // A colorspace param's colorspace: its knob's text, else the script's default, else the
@@ -350,6 +356,7 @@ private:
     bool clampWhite_ = false;
     bool clampAlpha_ = true;
     bool disabled_ = false;
+    bool channelReads_ = false;  // a read names a `param channel` (not merged into fused kernels)
 };
 
 }  // namespace tc::nodes

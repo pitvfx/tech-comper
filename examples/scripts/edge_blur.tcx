@@ -11,16 +11,22 @@
 // the edge strength. Pixels with no edge skip it, so the cost follows the amount of edge, not the
 // frame size; the samples keep a large Size round and cheap.
 //
+// Edge mask: an optional input whose Mask channel (rgba.alpha by default; any channel of that
+// input) is the matte the edges are found in, instead of the image's alpha. So the blur can go
+// after a merge: the comp is opaque everywhere, the keyer's matte still has its edge.
+//
 // Channels: Alpha blurs the matte only; RGBA blurs colour and alpha together, which keeps a
 // premultiplied foreground (the keyer's Premultiplied output) consistent.
 // Output: Result, or Edge mask (the edge strength as grey, alpha 1) to see where it applies.
 // Reads reach at most 64 pixels, so Size and Edge width stop there.
 
 input src "Image" tooltip "An image with alpha, e.g. the keyer's Premultiplied output" max 64;
+optional input edge_mask "Edge mask" tooltip "The matte whose edges are blurred (its Mask channel), instead of the image's alpha";
 
 param float size = 4.0 [0, 64] "Size" tooltip "Blur radius in pixels";
 param int edge_width = 4 [0, 64] "Edge width" tooltip "How far from an edge the blur reaches, in pixels";
 param float edge_mult = 2.0 [0, 10] "Edge mult" tooltip "Strength of the edge detection";
+param channel mask_channel from edge_mask "Mask channel" tooltip "The Edge mask's channel whose edges are blurred";
 param int quality = 32 [8, 128] "Quality" tooltip "Samples per blurred pixel";
 param choice channels {"Alpha", "RGBA"} = "RGBA" "Channels";
 param choice output {"Result", "Edge mask"} = "Result" "Output";
@@ -28,9 +34,12 @@ param choice output {"Result", "Edge mask"} = "Result" "Output";
 vec2 c = vec2(float(x), float(y)) + 0.5;
 vec4 o = src(x, y);
 
-// The edge: the spread of alpha over two rings around the pixel.
-float lo = o.a;
-float hi = o.a;
+// The edge: the spread of the matte (the Edge mask's channel, else the image's alpha) over two
+// rings around the pixel.
+bool masked = connected(edge_mask);
+float m = masked ? edge_mask(x, y).mask_channel : o.a;
+float lo = m;
+float hi = m;
 int ew = clamp(edge_width, 0, 64);
 if (ew > 0) {
     for (int i = 0; i < 8; ++i) {
@@ -41,8 +50,19 @@ if (ew > 0) {
         int hx = int(floor(cos(t) * float(ew) * 0.5 + 0.5));
         int hy = int(floor(sin(t) * float(ew) * 0.5 + 0.5));
         // Clamped to the knob, so the engine reads only Edge width around each tile.
-        float a1 = src(x + clamp(dx, -ew, ew), y + clamp(dy, -ew, ew)).a;
-        float a2 = src(x + clamp(hx, -ew, ew), y + clamp(hy, -ew, ew)).a;
+        int ax = x + clamp(dx, -ew, ew);
+        int ay = y + clamp(dy, -ew, ew);
+        int bx = x + clamp(hx, -ew, ew);
+        int by = y + clamp(hy, -ew, ew);
+        float a1 = 0.0;
+        float a2 = 0.0;
+        if (masked) {
+            a1 = edge_mask(ax, ay).mask_channel;
+            a2 = edge_mask(bx, by).mask_channel;
+        } else {
+            a1 = src(ax, ay).a;
+            a2 = src(bx, by).a;
+        }
         lo = min(lo, min(a1, a2));
         hi = max(hi, max(a1, a2));
     }

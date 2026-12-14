@@ -363,6 +363,41 @@ void KnobsWidget::rebuild() {
             row.view = view;
             row.key->setEnabled(false);
             row.key->setToolTip("A display isn't animatable");
+        } else if (k.kind() == graph::KnobKind::Text && h.typeName == "channel") {
+            // A channel: the input's channels (`from`, else the first input), the default first;
+            // editable, so a channel the input doesn't have yet can be typed.
+            auto* l = new QHBoxLayout(editors);
+            l->setContentsMargins(0, 0, 0, 0);
+            auto* box = new QComboBox;
+            box->setObjectName("channel");
+            box->setEditable(true);
+            box->setInsertPolicy(QComboBox::NoInsert);
+            box->setToolTip(QString("A channel of the input '%1'; type a name for one it doesn't have yet")
+                                .arg(QString::fromStdString(h.from.empty() ? std::string("(the first input)") : h.from)));
+            const QString name = QString::fromStdString(k.name());
+            auto set = [this, name](const QString& channel) {
+                Row* rr = rowFor(name);
+                if (!rr || !rr->text || QString::fromStdString(rr->knob->text()) == channel) return;
+                node_->aboutToChange();
+                (void)rr->knob->setTextLink({});  // a value chosen replaces a link
+                rr->knob->setText(channel.toStdString());
+                node_->notifyChanged();
+            };
+            connect(box, qOverload<int>(&QComboBox::activated), this, [this, name, set](int i) {
+                Row* rr = rowFor(name);
+                if (rr && rr->text) set(rr->text->itemData(i).toString());
+            });
+            connect(box->lineEdit(), &QLineEdit::editingFinished, this, [this, name, set] {
+                Row* rr = rowFor(name);
+                if (!rr || !rr->text) return;
+                const QString typed = rr->text->currentText().trimmed();
+                const int i = rr->text->findText(typed);
+                set(i >= 0 ? rr->text->itemData(i).toString() : typed);
+            });
+            l->addWidget(box, 1);
+            row.text = box;
+            row.key->setEnabled(false);  // not animatable
+            row.key->setToolTip("A channel isn't animatable");
         } else if (k.kind() == graph::KnobKind::Text) {
             // A colorspace: the config's colorspaces, the script's default first.
             auto* l = new QHBoxLayout(editors);
@@ -709,6 +744,22 @@ void KnobsWidget::updateValues() {
             for (const std::string& x : config->views(d)) row.view->addItem(QString::fromStdString(x));
             row.view->setCurrentText(QString::fromStdString(v));
             linkLook(row.display, k), linkLook(row.view, k);
+            continue;
+        }
+        if (row.text && k.hints().typeName == "channel") {
+            // The input's channels now (connections change), the default first.
+            const QSignalBlocker block(row.text);
+            const QString t = QString::fromStdString(k.textLink().empty() ? k.text() : k.textValue());
+            row.text->clear();
+            row.text->addItem(QString("default (%1)").arg(QString::fromStdString(k.defaultText())), QString());
+            for (const QString& c : channelsFor(k)) row.text->addItem(c, c);
+            int i = row.text->findData(t);
+            if (i < 0) {
+                row.text->addItem(t + " (not in the input)", t);
+                i = row.text->count() - 1;
+            }
+            row.text->setCurrentIndex(i);
+            linkLook(row.text, k);
             continue;
         }
         if (row.text) {
@@ -1113,6 +1164,22 @@ QString KnobsWidget::state(const QString& knob) const {
     for (const Row& r : rows_)
         if (QString::fromStdString(r.knob->name()) == knob) return !r.knob->animated() ? "constant" : onKey(*r.knob) ? "key" : "animated";
     return {};
+}
+
+QStringList KnobsWidget::channelsFor(const graph::Knob& k) const {
+    QStringList out;
+    if (!node_) return out;
+    int in = node_->inputCount() > 0 ? 0 : -1;
+    if (!k.hints().from.empty())
+        for (int i = 0; i < node_->inputCount(); ++i)
+            if (node_->inputLabel(i) == k.hints().from) in = i;
+    const graph::Node* source = in >= 0 ? node_->input(in) : nullptr;
+    if (!source) return out;
+    try {
+        for (const std::string& c : source->getChannels(graph::RenderContext{frame_})) out << QString::fromStdString(c);
+    } catch (const std::exception&) {
+    }
+    return out;
 }
 
 bool KnobsWidget::editText(const QString& knob, const QString& text) {

@@ -101,6 +101,32 @@ TEST_CASE("Edge blur: only the edge is softened", "[edgeblur][expr][node]") {
     }
 }
 
+TEST_CASE("Edge blur: an Edge mask input gives the matte whose edges are blurred", "[edgeblur][expr][node][channelparam]") {
+    EdgeBlur e;
+    // After a merge: the image is opaque everywhere (orange left of x = 50, blue right of it);
+    // the edge is in the mask's matte.m only (the keyer's alpha, say).
+    REQUIRE(blurErrors(e.plate.setSource("out = x < 50 ? vec4(0.8, 0.2, 0.1, 1.0) : vec4(0.1, 0.2, 0.9, 1.0);")).empty());
+    CHECK(e.at(49, "rgba.red") == 0.8f);  // no alpha edge: nothing blurred
+    auto& mask = e.g.create<Expression>();
+    mask.setFormat(Box2i{0, 0, 100, 20});
+    REQUIRE(blurErrors(mask.setSource("out = vec4(0.0); out.matte.m = x < 50 ? 1.0 : 0.0;")).empty());
+    e.blur.setInput("edge_mask", &mask);
+    // Mask channel's default, rgba.alpha: 0 everywhere, no edge.
+    CHECK(e.at(49, "rgba.red") == 0.8f);
+    e.blur.setParamText("mask_channel", "matte.m");
+    // At the mask's edge the colours mix; inside and outside they don't.
+    CHECK(e.at(49, "rgba.red") < 0.8f);
+    CHECK(e.at(49, "rgba.red") > 0.45f);
+    CHECK(e.at(50, "rgba.red") > 0.1f);
+    CHECK(e.at(5, "rgba.red") == 0.8f);
+    CHECK(e.at(30, "rgba.red") == 0.8f);  // inside the solid matte: untouched
+    CHECK(e.at(95, "rgba.red") == 0.1f);
+    CHECK(e.at(49, "rgba.alpha") == 1.0f);
+    e.blur.setParam("output", {1.0});
+    CHECK(e.at(49, "rgba.red") == 1.0f);
+    CHECK(e.at(30, "rgba.red") == 0.0f);
+}
+
 // A knob edit over a cached 1080p matte with a curved edge (steps 1, 2 and 4; all threads and one).
 TEST_CASE("Edge blur 1080p after a knob edit", "[edgeblur][!benchmark]") {
     for (const int threads : {0, 1}) {

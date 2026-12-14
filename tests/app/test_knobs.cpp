@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QLabel>
+#include <QLineEdit>
 #include <QToolButton>
 #include <QImage>
 #include <QFile>
@@ -421,4 +422,40 @@ TEST_CASE("Knobs: hidden params, tooltips, and colour swatches with a display-re
     CHECK(e.knob("bg")->value(1.0, 3) == 0.25);
     CHECK(std::abs(k.swatchColor("bg").redF() - 0.5) < 1.0 / 255.0);
     CHECK_FALSE(k.setColorFromDisplay("gain", QColor(Qt::red)));
+}
+
+TEST_CASE("Knobs: a channel param's menu lists its input's channels", "[app][knobs][channelparam]") {
+    tc::graph::Graph g;
+    auto& plate = g.create<tc::nodes::Expression>();
+    plate.setFormat(tc::core::Box2i{0, 0, 8, 8});
+    REQUIRE(plate.setSource("out = vec4(1.0); out.depth.Z = 2.0;").empty());
+    auto& mask = g.create<tc::nodes::Expression>();
+    mask.setFormat(tc::core::Box2i{0, 0, 8, 8});
+    REQUIRE(mask.setSource("out = vec4(0.5); out.matte.m = 1.0;").empty());
+    auto& e = g.create<tc::nodes::Expression>();
+    REQUIRE(e.setSource("input src;\noptional input m;\nparam channel ch from m \"Mask channel\";\nout.r = m(x, y).ch;").empty());
+    g.connect(e, 0, &plate);
+    g.connect(e, 1, &mask);
+    KnobsWidget k;
+    k.setNode(&e);
+    QComboBox* box = k.findChild<QComboBox*>("channel");
+    REQUIRE(box);
+    CHECK(box->isEditable());
+    QStringList items;
+    for (int i = 0; i < box->count(); ++i) items << box->itemData(i).toString();
+    CHECK(items.contains("matte.m"));        // the `from` input's channels
+    CHECK_FALSE(items.contains("depth.Z"));  // not the first input's
+    CHECK(box->itemText(0) == "default (rgba.alpha)");
+    // Choosing one sets the knob.
+    const int i = box->findData("matte.m");
+    REQUIRE(i >= 0);
+    box->setCurrentIndex(i);
+    Q_EMIT box->activated(i);
+    CHECK(e.channelOf("ch") == "matte.m");
+    // Typing a name the input doesn't have.
+    box->lineEdit()->setText("motion.u");
+    Q_EMIT box->lineEdit()->editingFinished();
+    CHECK(e.channelOf("ch") == "motion.u");
+    k.refresh();
+    CHECK(box->currentText().contains("motion.u"));
 }

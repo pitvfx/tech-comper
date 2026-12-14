@@ -451,7 +451,8 @@ private:
             p.path = cur().text == "path";
             p.display = cur().text == "display";
             p.choice = cur().text == "choice";
-            p.colorspace = cur().text == "colorspace" || p.display;  // both are text knobs
+            p.channel = cur().text == "channel";
+            p.colorspace = cur().text == "colorspace" || p.display || p.channel;  // text knobs
             const auto t = parseTypeName(cur().text);
             if (!t && !p.camera && !p.circle && !p.colorspace && !p.path && !p.choice) error(cur().loc, "unknown type '" + std::string(cur().text) + "'");
             p.type = t ? *t : p.choice ? Type::intType() : Type::doubleType();
@@ -517,10 +518,14 @@ private:
             if (p.display && (array || p.hasRange || at(Tok::Assign)))
                 error(p.nameLoc, "a display param has no array length, range or default: `param display dv;` starts at the config's "
                                  "default display and view");
+            if (p.channel && (array || p.hasRange))
+                error(p.nameLoc, "a channel param has no array length or range: `param channel ch = \"rgba.alpha\" from matte;`");
             if (p.colorspace && (array || p.hasRange))
                 error(p.nameLoc, "a colorspace param has no array length or range: `param colorspace src = \"ACEScg\";`");
             if (p.colorspace && at(Tok::Assign)) {
                 ++pos_;
+                if (!at(Tok::StringLit) && p.channel)
+                    error(cur().loc, "a channel param's default is a channel's name in quotes, e.g. = \"rgba.alpha\", found " + found());
                 if (!at(Tok::StringLit))
                     error(cur().loc, "a colorspace param's default is a colorspace's name in quotes, e.g. = \"ACEScg\", found " + found());
                 p.init = primary();
@@ -558,6 +563,12 @@ private:
                         !p.type.isReal())
                         error(cur().loc, "`color` is for vec3 / vec4 params (a swatch and a colour picker in the panel)");
                     p.color = true;
+                    ++pos_;
+                } else if (at(Tok::Ident) && cur().text == "from" && p.channel) {
+                    ++pos_;
+                    if (!at(Tok::Ident)) error(cur().loc, "`from` names the input whose channels to list: from matte, found " + found());
+                    p.channelFrom = cur().text;
+                    p.channelFromLoc = cur().loc;
                     ++pos_;
                 } else if (at(Tok::Ident) && cur().text == "hidden") {
                     p.hidden = true;
