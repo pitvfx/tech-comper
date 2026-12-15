@@ -11,6 +11,7 @@ option(TC_BUILD_APP "Build the Qt 6 application (vcpkg feature: app)" OFF)
 option(TC_BUILD_PYTHON "Build the tech_comper Python module (nanobind, fetched)" OFF)
 option(TC_APP_PYTHON "Embed Python in the app (Script Editor, Run file, startup script; needs libpython)" ON)
 option(TC_SANITIZE "Enable ASan + UBSan (GCC/Clang only)" OFF)
+option(TC_VCPKG_QT "With vcpkg and TC_BUILD_APP: Qt from vcpkg (off: Qt found elsewhere, e.g. an installed Qt in CMAKE_PREFIX_PATH)" ON)
 option(TC_NATIVE_ARCH "Optimise for the build machine's CPU (-march=native); binaries may not run on other CPUs" OFF)
 
 # Use vcpkg automatically when VCPKG_ROOT is set and no toolchain was given.
@@ -29,11 +30,13 @@ endif()
 if(TC_ENABLE_COLOR)
   list(APPEND VCPKG_MANIFEST_FEATURES color)
 endif()
-if(TC_BUILD_APP)
+if(TC_BUILD_APP AND TC_VCPKG_QT)
   list(APPEND VCPKG_MANIFEST_FEATURES app)
 endif()
 
-project(tech-comper VERSION 0.1.0 LANGUAGES CXX)
+project(tech-comper VERSION 0.2.0 LANGUAGES CXX)
+# The release's name (crash reports, About): the version plus a pre-release label.
+set(TC_VERSION_LABEL "0.2.0-beta.1")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -178,7 +181,22 @@ if(TC_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-# The starter macros (MacroLibrary::bundledFolder looks in <prefix>/share/tech-comper/macros).
+# Installing (not for the Python wheel, which installs its module itself): the app and tools in
+# bin/ (the app as a bundle at the top on macOS), the starter macros in share/tech-comper/macros,
+# where MacroLibrary::bundledFolder looks (<binary's folder>/../share/...); in the macOS bundle
+# too (Contents/MacOS/../share/...). docs/packaging.md.
 if(NOT SKBUILD)
+  foreach(_tool tc-render tc-sample)
+    if(TARGET ${_tool})
+      install(TARGETS ${_tool} RUNTIME DESTINATION bin)
+    endif()
+  endforeach()
+  if(TARGET tech-comper)
+    install(TARGETS tech-comper RUNTIME DESTINATION bin BUNDLE DESTINATION .)
+    if(APPLE)
+      install(DIRECTORY ${PROJECT_SOURCE_DIR}/macros/ DESTINATION tech-comper.app/Contents/share/tech-comper/macros FILES_MATCHING PATTERN "*.tcx")
+    endif()
+  endif()
   install(DIRECTORY ${PROJECT_SOURCE_DIR}/macros/ DESTINATION share/tech-comper/macros FILES_MATCHING PATTERN "*.tcx")
+  install(FILES LICENSE NOTICE DESTINATION share/doc/tech-comper)
 endif()

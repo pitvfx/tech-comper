@@ -39,7 +39,7 @@ endif()
 tc_target_warnings(tc_app_ui)
 # tc_build_info.h: the version and git commit for crash reports, rewritten when the commit changes.
 set(TC_BUILD_INFO_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
-set(TC_BUILD_INFO_ARGS -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -DOUT=${TC_BUILD_INFO_DIR}/tc_build_info.h -DVERSION=${PROJECT_VERSION}
+set(TC_BUILD_INFO_ARGS -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -DOUT=${TC_BUILD_INFO_DIR}/tc_build_info.h -DVERSION=${TC_VERSION_LABEL}
     -P ${PROJECT_SOURCE_DIR}/cmake/GitVersion.cmake)
 execute_process(COMMAND ${CMAKE_COMMAND} ${TC_BUILD_INFO_ARGS})
 add_custom_target(tc_build_info COMMAND ${CMAKE_COMMAND} ${TC_BUILD_INFO_ARGS} BYPRODUCTS ${TC_BUILD_INFO_DIR}/tc_build_info.h)
@@ -64,6 +64,14 @@ endif()
 add_executable(tech-comper main.cpp)
 target_link_libraries(tech-comper PRIVATE tc::app_ui)
 set_target_properties(tech-comper PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+if(APPLE)
+  set_target_properties(tech-comper PROPERTIES MACOSX_BUNDLE ON MACOSX_BUNDLE_BUNDLE_NAME tech-comper
+                        MACOSX_BUNDLE_GUI_IDENTIFIER org.tech-comper.app MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+                        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
+endif()
+if(WIN32)
+  set_target_properties(tech-comper PROPERTIES WIN32_EXECUTABLE ON)  # no console window
+endif()
 if(NOT WIN32)
   # Function names in crash reports' stack traces (backtrace_symbols needs them in the dynamic
   # symbol table).

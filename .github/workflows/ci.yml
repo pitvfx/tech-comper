@@ -1,0 +1,207 @@
+# Builds and tests on Linux, Windows and macOS on every push to main and every pull request; on a
+# tag v* (and on manual runs) also packages the app (Linux AppImage, Windows zip, macOS zip) and,
+# for tags, publishes them as a GitHub pre-release. docs/packaging.md.
+#
+# Linux uses Ubuntu 22.04's packages (as the main dev machine) plus OpenColorIO from
+# scripts/build-ocio.sh. Windows and macOS take their dependencies from vcpkg (static, release,
+# the triplets in vcpkg-triplets/; cached between runs: the first run builds LLVM and the rest,
+# about an hour) and Qt from Qt's own binaries. The packaged apps are built without embedded
+# Python (the Script Editor) for now; the Python module is tested on Linux.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: '6.8.3'
+
+jobs:
+  linux:
+    name: linux x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libopenimageio-dev libopenexr-dev llvm-14-dev \
+            libtbb-dev qt6-base-dev libqt6opengl6-dev libgl-dev libxkbcommon-dev python3-dev
+      - name: Cache OpenColorIO
+        uses: actions/cache@v4
+        with:
+          path: build/deps/ocio
+          key: ocio-${{ runner.os }}-${{ hashFiles('scripts/build-ocio.sh') }}
+      - name: Build OpenColorIO
+        run: scripts/build-ocio.sh
+      - name: Configure
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DTC_BUILD_PYTHON=ON
+      - name: Build
+        run: cmake --build build/ci
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build/ci --output-on-failure -j 4 --timeout 1800
+
+  linux-package:
+    name: linux AppImage
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libopenimageio-dev libopenexr-dev llvm-14-dev \
+            libtbb-dev qt6-base-dev libqt6opengl6-dev libgl-dev libxkbcommon-dev libfuse2 file
+      - name: Cache OpenColorIO
+        uses: actions/cache@v4
+        with:
+          path: build/deps/ocio
+          key: ocio-${{ runner.os }}-${{ hashFiles('scripts/build-ocio.sh') }}
+      - name: Build OpenColorIO
+        run: scripts/build-ocio.sh
+      - name: Build and install
+        run: |
+          cmake -S . -B build/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DTC_APP_PYTHON=OFF \
+            -DTC_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build/pkg
+          DESTDIR="$PWD/AppDir" cmake --install build/pkg
+      - name: Make the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          QMAKE: /usr/lib/qt6/bin/qmake
+          EXTRA_PLATFORM_PLUGINS: libqoffscreen.so
+          LINUXDEPLOY_OUTPUT_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+        run: |
+          base=https://github.com/linuxdeploy
+          curl -fsSLo linuxdeploy "$base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
+          curl -fsSLo linuxdeploy-plugin-qt "$base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"
+          chmod +x linuxdeploy linuxdeploy-plugin-qt
+          ./linuxdeploy --appdir AppDir -e AppDir/usr/bin/tech-comper -e AppDir/usr/bin/tc-render -e AppDir/usr/bin/tc-sample \
+            -d packaging/linux/tech-comper.desktop -i packaging/linux/tech-comper.png --plugin qt --output appimage
+          mkdir dist && mv tech-comper*.AppImage dist/
+      - name: Smoke test
+        run: |
+          app=$(ls dist/*.AppImage)
+          QT_QPA_PLATFORM=offscreen TC_APP_DIR="$RUNNER_TEMP/tc" timeout 20 "$app" || test $? -eq 124
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tech-comper-linux-x86_64
+          path: dist/*.AppImage
+
+  vcpkg:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows x86_64
+            os: windows-2022
+            triplet: tc-x64-windows-release
+            qt_arch: win64_msvc2022_64
+          - name: macos arm64
+            os: macos-15
+            triplet: tc-arm64-osx-release
+            qt_arch: clang_64
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the vcpkg baseline
+        id: baseline
+        shell: bash
+        run: echo "value=$(grep -o '[0-9a-f]\{40\}' vcpkg.json | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Clone and bootstrap vcpkg
+        shell: bash
+        run: |
+          git clone https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout ${{ steps.baseline.outputs.value }}
+          if [ "$RUNNER_OS" = Windows ]; then "$VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics; else "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics; fi
+      - name: Restore the vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ matrix.triplet }}-${{ steps.baseline.outputs.value }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*') }}
+          restore-keys: vcpkg-${{ matrix.triplet }}-
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: ${{ matrix.qt_arch }}
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Configure (builds the vcpkg dependencies on a cache miss)
+        shell: bash
+        run: |
+          brew list ninja >/dev/null 2>&1 || { [ "$RUNNER_OS" = macOS ] && brew install ninja || true; }
+          cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_HOST_TRIPLET=${{ matrix.triplet }} \
+            -DVCPKG_OVERLAY_TRIPLETS="$GITHUB_WORKSPACE/vcpkg-triplets" -DVCPKG_INSTALL_OPTIONS=--clean-after-build \
+            -DTC_BUILD_APP=ON -DTC_VCPKG_QT=OFF -DTC_APP_PYTHON=OFF -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/dist/tech-comper"
+      - name: Save the vcpkg binary cache
+        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ matrix.triplet }}-${{ steps.baseline.outputs.value }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*') }}
+      - name: Build
+        run: cmake --build build/ci
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build/ci --output-on-failure -j 3 --timeout 1800
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cmake --install build/ci
+          windeployqt --release --no-translations --compiler-runtime dist/tech-comper/bin/tech-comper.exe
+          cd dist && 7z a ../tech-comper-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-windows-x86_64.zip tech-comper
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cmake --install build/ci
+          macdeployqt dist/tech-comper/tech-comper.app
+          codesign --force --deep --sign - dist/tech-comper/tech-comper.app
+          cd dist && ditto -c -k --keepParent tech-comper ../tech-comper-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-macos-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tech-comper-${{ matrix.triplet }}
+          path: tech-comper-*.zip
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, linux-package, vcpkg]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" artifacts/* --prerelease --title "tech-comper ${{ github.ref_name }}" \
+            --notes-file docs/release-notes.md

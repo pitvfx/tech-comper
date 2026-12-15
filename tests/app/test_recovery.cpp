@@ -227,7 +227,7 @@ TEST_CASE("Crash reports: the app writes one and the next start offers the autos
         CHECK(text.contains("System:   "));
         CHECK(text.contains(kind[1]));
         CHECK(text.contains("Stack (innermost first):"));
-        CHECK(text.contains("(main+"));  // symbol names: the stack is symbolised
+        CHECK(text.contains("main"));  // symbol names: the stack is symbolised (glibc "(main+0x..)", macOS "main + ..")
         // (An exception's catch block is GCC's ".cold" clone, a local symbol without a name in the
         // trace; addr2line resolves its offset.)
         if (std::string(kind[0]) != "throw") CHECK(text.contains("crashForTest"));

@@ -1,4 +1,35 @@
-# Packaging the Python module (wheels)
+# Packaging
+
+## The app (2026-12-15)
+
+`.github/workflows/ci.yml` builds and tests on every push to main and every pull request, on
+Linux x86_64 (Ubuntu 22.04's packages plus `scripts/build-ocio.sh`), Windows x86_64 and macOS
+arm64 (vcpkg dependencies with the triplets below, static; Qt 6.8 from Qt's binaries through
+`install-qt-action`, `-DTC_VCPKG_QT=OFF`). The vcpkg binaries are cached between runs
+(`VCPKG_BINARY_SOURCES` files cache, saved right after configure, so a failing build still keeps
+them).
+
+On a tag `v*` (and manual runs) it also packages the app:
+
+| Package | Built on | Contents |
+|---|---|---|
+| `tech-comper-<tag>-x86_64.AppImage` | Ubuntu 22.04 (glibc 2.35: runs on 22.04 and newer) | `linuxdeploy` with its Qt plugin; the app, `tc-render`, `tc-sample`, the starter macros |
+| `tech-comper-<tag>-windows-x86_64.zip` | Windows Server 2022 | `bin/` with the app (`windeployqt`, the MSVC runtime), `tc-render`, `tc-sample`; `share/tech-comper/macros` |
+| `tech-comper-<tag>-macos-arm64.zip` | macOS 15, deployment target 14.0 | `tech-comper.app` (`macdeployqt`, ad-hoc signed, not notarised), `bin/` with the tools |
+
+and for tags publishes them as a GitHub pre-release with `docs/release-notes.md` as its notes.
+`cmake --install` lays them out (root CMakeLists: `bin/`, `share/tech-comper/macros`, the macOS
+bundle with the macros in `Contents/share/...`, `share/doc/tech-comper` with the licence).
+
+The packaged apps are built with `-DTC_APP_PYTHON=OFF` (no Script Editor): embedding Python needs
+its standard library shipped beside the app, which isn't done yet. The Python module covers
+scripting meanwhile.
+
+A release: bump `project(VERSION)` and `TC_VERSION_LABEL` in CMakeLists.txt, `vcpkg.json`,
+`pyproject.toml` (PEP 440: `0.2.0b1`), update `docs/release-notes.md`, then tag
+`v<label>` (`v0.2.0-beta.1`) and push the tag.
+
+# The Python module (wheels)
 
 The `tech_comper` module ships as wheels built with scikit-build-core (`pyproject.toml`). Each
 wheel is one stable-ABI (abi3) binary, so it works on CPython 3.12 and every newer Python.
@@ -52,13 +83,10 @@ The wheel is `dist/tech_comper-*-cp312-abi3-linux_x86_64.whl`. Install it into a
 Python tests in each. Linux builds run in the manylinux container with vcpkg cloned to
 `/opt/vcpkg`.
 
-Status (2026-12-06): the workflow is blocked by GitHub billing on the account (every job fails at
-start with "recent account payments have failed or your spending limit needs to be increased").
-Until it runs green, only the Linux x86_64 wheel has been built and tested, locally (installed
-in a clean venv, the 17 Python tests pass).
+Status (2026-12-06): blocked by GitHub billing while the repository was private; only the Linux
+x86_64 wheel has been built and tested, locally (installed in a clean venv, the Python tests pass).
 
 License: Apache-2.0 (`LICENSE` and `NOTICE`, `license` in `pyproject.toml`; MIT from 2026-12-06, Apache-2.0 since 2026-12-15). The wheel's page is
 `README.md`.
 
-Open: caching the vcpkg binaries between CI runs (not set up: the first runs build everything from
-source).
+Open: the wheels workflow doesn't cache the vcpkg binaries yet (ci.yml does).

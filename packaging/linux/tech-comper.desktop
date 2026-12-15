@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=tech-comper
+Comment=Node-based compositor built on a JIT expression language
+Exec=tech-comper %f
+Icon=tech-comper
+Categories=Graphics;2DGraphics;
+MimeType=application/x-tech-comper-scene;
+Terminal=false
