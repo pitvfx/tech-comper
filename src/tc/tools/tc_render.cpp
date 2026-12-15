@@ -46,7 +46,7 @@ options:
   --input NAME=PATH       A file for the script's input NAME (frame patterns: plate.####.exr,
                           plate.%04d.exr). Repeat for each input.
   --out PATTERN           Where to write: out.####.exr (EXR keeps every channel as float)
-  --ocio PATH             The OCIO config (a file or ocio://...; default $OCIO, else OCIO's
+  --ocio PATH             The OCIO config (a file or ocio://...; default the scene's, else $OCIO, else OCIO's
                           built-in CG config)
   --input-colorspace NAME=SPACE
                           The colorspace of input NAME's files (default automatic: float files
@@ -248,12 +248,13 @@ int main(int argc, char** argv) {
         if (!config) return fail("--ocio " + ocioPath + ": " + error);
         tc::color::Config::setCurrent(std::move(config));
     }
-    {
+    auto printConfig = [] {
         const auto config = tc::color::Config::current();
         const std::string why = tc::color::Config::fallbackReason();
         std::printf("colour  %s (working space %s)%s\n", config->source().c_str(), config->workingSpace().c_str(),
                     why.empty() ? "" : (" - " + why).c_str());
-    }
+    };
+    if (scenePath.empty()) printConfig();
 
     tc::graph::Graph g;
     std::vector<tc::io::Read*> reads;
@@ -266,6 +267,18 @@ int main(int argc, char** argv) {
             return 1;
         }
         for (const std::string& w : loaded.warnings) std::fprintf(stderr, "tc-render: warning: %s: %s\n", scenePath.c_str(), w.c_str());
+        // The scene's OCIO config, unless --ocio gave one (it wins). One that can't be loaded
+        // stops the render: images in the wrong colours aren't worth writing.
+        if (ocioPath.empty() && !g.ocio().empty()) {
+            std::string error;
+            auto config = tc::scene::sceneConfig(g, scenePath, error);
+            if (!config) {
+                std::fprintf(stderr, "tc-render: %s: %s\n", scenePath.c_str(), error.c_str());
+                return 1;
+            }
+            tc::color::Config::setCurrent(std::move(config));
+        }
+        printConfig();
         // --node: a name, or a node id (16 hex digits, as the scene file saves it; kept through renames).
         auto findNode = [&](const std::string& key) -> tc::graph::Node* {
             if (tc::graph::Node* n = g.find(key)) return n;

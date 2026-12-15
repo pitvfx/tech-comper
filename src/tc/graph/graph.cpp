@@ -146,6 +146,14 @@ void Graph::setFormat(core::Box2i format) {
     for (GraphListener* l : listeners_) l->formatChanged();
 }
 
+void Graph::setOcio(std::string ocio) {
+    if (ocio == ocio_) return;
+    guardEdit();
+    for (GraphListener* l : listeners_) l->ocioAboutToChange();
+    ocio_ = std::move(ocio);
+    for (GraphListener* l : listeners_) l->ocioChanged();
+}
+
 void Graph::addListener(GraphListener* listener) {
     if (std::find(listeners_.begin(), listeners_.end(), listener) == listeners_.end()) listeners_.push_back(listener);
 }

@@ -289,3 +289,41 @@ TEST_CASE("Scene format: generators without a format follow it; saved, loaded, p
     CHECK(g4.format() == Box2i{0, 0, 10, 10});
     CHECK(tc::scene::copyNodes(g, {&gen}).find("\"format\"") == std::string::npos);
 }
+
+TEST_CASE("Scene OCIO config: saved, loaded, resolved from the scene's folder, undone", "[scene][sceneocio]") {
+    tc::graph::Graph g;
+    CHECK(g.ocio().empty());
+    CHECK(tc::scene::save(g).find("\"ocio\"") == std::string::npos);
+    g.setOcio("../config/show.ocio");
+    const std::string text = tc::scene::save(g);
+    tc::graph::Graph g2;
+    REQUIRE(tc::scene::load(text, g2).ok);
+    CHECK(g2.ocio() == "../config/show.ocio");
+    CHECK(tc::scene::save(g2) == text);
+    tc::graph::Graph g3;
+    g3.setOcio("ocio://default");
+    REQUIRE(tc::scene::pasteNodes(text, g3, std::nullopt).ok);
+    CHECK(g3.ocio() == "ocio://default");  // pasting leaves it alone
+
+    CHECK(tc::scene::resolveOcio("", "/shots/a/s.tcs").empty());
+    CHECK(tc::scene::resolveOcio("ocio://default", "/shots/a/s.tcs") == "ocio://default");
+    CHECK(tc::scene::resolveOcio("/show/c.ocio", "/shots/a/s.tcs") == "/show/c.ocio");
+    CHECK(tc::scene::resolveOcio("../config/show.ocio", "/shots/a/s.tcs") == "/shots/config/show.ocio");
+    CHECK(tc::scene::resolveOcio("c.ocio", "") == "c.ocio");
+
+    std::string error;
+    CHECK_FALSE(tc::scene::sceneConfig(tc::graph::Graph{}, "/x/s.tcs", error));
+    CHECK(error.empty());
+    CHECK_FALSE(tc::scene::sceneConfig(g, "/nowhere/s.tcs", error));
+    INFO(error);
+    CHECK(error.find("can't load the scene's OCIO config ../config/show.ocio (/config/show.ocio)") == 0);
+#if defined(TC_HAS_COLOR)
+    if (!tc::color::Config::builtinConfigs().empty()) {
+        CHECK(tc::color::Config::builtinConfigs().front().first == "ocio://default");
+        auto config = tc::scene::sceneConfig(g3, "", error);
+        REQUIRE(config);
+        CHECK(error.empty());
+        CHECK(config->source() == "ocio://default");
+    }
+#endif
+}

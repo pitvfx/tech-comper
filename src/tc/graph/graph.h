@@ -31,6 +31,9 @@ public:
     // The scene format (Graph::setFormat), before and after it changes.
     virtual void formatAboutToChange() {}
     virtual void formatChanged() {}
+    // The scene's OCIO config setting (Graph::setOcio), before and after it changes.
+    virtual void ocioAboutToChange() {}
+    virtual void ocioChanged() {}
 };
 
 // Owns nodes and their layout. Connections are raw pointers between nodes owned by the same
@@ -96,6 +99,12 @@ public:
     // goes through the edit guard (renders see it) and the listeners (undo records it).
     core::Box2i format() const { return format_; }
     void setFormat(core::Box2i format);
+    // The scene's OCIO config (2026-12-15): a config file (a relative path is from the scene
+    // file's folder) or an OCIO URI ("ocio://default"); empty: the default ($OCIO, else OCIO's
+    // built-in config). Only stored here: the app and tc-render load it (scene::sceneConfig) and
+    // make it color::Config::current(). Through the edit guard and the listeners, as setFormat.
+    const std::string& ocio() const { return ocio_; }
+    void setOcio(std::string ocio);
 
     void addListener(GraphListener* listener);
     void removeListener(GraphListener* listener);
@@ -110,6 +119,7 @@ private:
     std::vector<GraphListener*> listeners_;
     std::function<void()> guard_;
     core::Box2i format_;
+    std::string ocio_;
     std::mt19937_64 ids_{std::random_device{}()};
 };
 

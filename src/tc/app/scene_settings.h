@@ -5,6 +5,8 @@
 #include "tc/graph/graph.h"
 
 class QComboBox;
+class QLabel;
+class QLineEdit;
 class QDoubleSpinBox;
 class QSpinBox;
 
@@ -16,6 +18,9 @@ namespace tc::app {
 //   width and height. Expression nodes without a first input and a format of their own follow it.
 //   Frame range and fps: the timeline's, kept in step both ways (MainWindow wires them; like the
 //   timeline's fields they mark the scene modified, no undo step).
+//   OCIO config: the graph's setting (Graph::setOcio; one undo step): Default, one of OCIO's
+//   built-in configs, or a file (a relative path is from the scene file's folder). MainWindow
+//   loads it and shows what it uses in the status line (setOcioStatus).
 class SceneSettings final : public QWidget, public graph::GraphListener {
     Q_OBJECT
 public:
@@ -32,6 +37,8 @@ public:
     // From the timeline: show without emitting the *Edited signals.
     void setRange(int first, int last);
     void setFps(double fps);
+    // What the config setting gave ("ACES ... (ocio://default)", or an error in red).
+    void setOcioStatus(const QString& text, bool error);
 
     // Tests: the fields.
     QComboBox* presetBox() const { return preset_; }
@@ -40,6 +47,9 @@ public:
     QSpinBox* firstBox() const { return first_; }
     QSpinBox* lastBox() const { return last_; }
     QDoubleSpinBox* fpsBox() const { return fps_; }
+    QComboBox* ocioBox() const { return ocio_; }
+    QLineEdit* ocioPathField() const { return ocioPath_; }
+    QLabel* ocioStatusLabel() const { return ocioStatus_; }
 
 Q_SIGNALS:
     void rangeEdited(int first, int last);
@@ -47,6 +57,8 @@ Q_SIGNALS:
 
 private:
     void formatChanged() override;  // the graph's (an edit here, undo, a scene opened)
+    void ocioChanged() override;
+    void refreshOcio();
     void refresh();
     void applySize();
 
@@ -57,6 +69,9 @@ private:
     QSpinBox* first_;
     QSpinBox* last_;
     QDoubleSpinBox* fps_;
+    QComboBox* ocio_;
+    QLineEdit* ocioPath_;
+    QLabel* ocioStatus_;
 };
 
 }  // namespace tc::app

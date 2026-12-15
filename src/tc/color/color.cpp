@@ -361,6 +361,21 @@ std::shared_ptr<const Config> Config::builtinSrgb() {
     return builtin;
 }
 
+std::vector<std::pair<std::string, std::string>> Config::builtinConfigs() {
+    std::vector<std::pair<std::string, std::string>> out;
+#if defined(TC_HAS_COLOR) && OCIO_VERSION_HEX >= 0x02020000
+    out.emplace_back("ocio://default", "OCIO default (built-in)");
+    const OCIO::BuiltinConfigRegistry& reg = OCIO::BuiltinConfigRegistry::Get();
+    std::vector<std::pair<std::string, std::string>> others;
+    for (std::size_t i = 0; i < reg.getNumBuiltinConfigs(); ++i) {
+        std::pair<std::string, std::string> c{std::string("ocio://") + reg.getBuiltinConfigName(i), reg.getBuiltinConfigUIName(i)};
+        (reg.isBuiltinConfigRecommended(i) ? out : others).push_back(std::move(c));
+    }
+    out.insert(out.end(), others.begin(), others.end());
+#endif
+    return out;
+}
+
 std::shared_ptr<const Config> Config::load(const std::string& path, std::string& error) {
     error.clear();
 #if defined(TC_HAS_COLOR)

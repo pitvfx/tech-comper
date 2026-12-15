@@ -2,6 +2,8 @@
 
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QLineEdit>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -9,6 +11,8 @@
 #include <QSpinBox>
 
 #include <algorithm>
+
+#include "tc/color/color.h"
 
 namespace tc::app {
 
@@ -67,6 +71,39 @@ SceneSettings::SceneSettings(graph::Graph& graph, QWidget* parent) : QWidget(par
     fps_->setKeyboardTracking(false);
     form->addRow("Frames per second", fps_);
 
+    // OCIO config: Default, OCIO's built-in configs (their URIs as item data), File...
+    ocio_ = new QComboBox;
+    ocio_->setObjectName("sceneOcio");
+    ocio_->addItem("Default ($OCIO, else OCIO's built-in config)", QString());
+    for (const auto& [uri, name] : color::Config::builtinConfigs())
+        ocio_->addItem(QString::fromStdString(name), QString::fromStdString(uri));
+    ocio_->addItem("File...", QString("\x01file"));
+    ocio_->setToolTip("The scene's OCIO config, saved in the scene; tc-render --ocio overrides it");
+    form->addRow("OCIO config", ocio_);
+    ocioPath_ = new QLineEdit;
+    ocioPath_->setObjectName("sceneOcioPath");
+    ocioPath_->setPlaceholderText("default");
+    ocioPath_->setToolTip("A config file (a relative path is from the scene file's folder) or an OCIO URI (ocio://...); empty: the default");
+    form->addRow("", ocioPath_);
+    ocioStatus_ = new QLabel;
+    ocioStatus_->setObjectName("sceneOcioStatus");
+    ocioStatus_->setWordWrap(true);
+    form->addRow("", ocioStatus_);
+    connect(ocio_, qOverload<int>(&QComboBox::activated), this, [this](int i) {
+        const QString data = ocio_->itemData(i).toString();
+        if (data == "\x01file") {
+            const QString path = QFileDialog::getOpenFileName(this, "OCIO config", QString(), "OCIO configs (*.ocio *.ocioz);;All files (*)");
+            if (path.isEmpty()) {
+                refreshOcio();
+                return;
+            }
+            graph_.setOcio(path.toStdString());
+            return;
+        }
+        graph_.setOcio(data.toStdString());
+    });
+    connect(ocioPath_, &QLineEdit::editingFinished, this, [this] { graph_.setOcio(ocioPath_->text().trimmed().toStdString()); });
+
     connect(preset_, qOverload<int>(&QComboBox::activated), this, [this](int i) {
         if (i < 0 || i >= int(presets().size())) return;  // Custom: the size fields say
         graph_.setFormat(core::Box2i{0, 0, presets()[std::size_t(i)].width, presets()[std::size_t(i)].height});
@@ -82,6 +119,23 @@ SceneSettings::SceneSettings(graph::Graph& graph, QWidget* parent) : QWidget(par
 
     graph_.addListener(this);
     refresh();
+    refreshOcio();
+}
+
+void SceneSettings::ocioChanged() { refreshOcio(); }
+
+void SceneSettings::refreshOcio() {
+    const QString setting = QString::fromStdString(graph_.ocio());
+    const QSignalBlocker a(ocio_), b(ocioPath_);
+    int index = ocio_->findData(setting);
+    if (index < 0) index = ocio_->findData(QString("\x01file"));
+    ocio_->setCurrentIndex(index);
+    ocioPath_->setText(setting);
+}
+
+void SceneSettings::setOcioStatus(const QString& text, bool error) {
+    ocioStatus_->setText(text);
+    ocioStatus_->setStyleSheet(error ? "color: rgb(230, 90, 80);" : "color: rgb(140, 145, 155);");
 }
 
 SceneSettings::~SceneSettings() { graph_.removeListener(this); }

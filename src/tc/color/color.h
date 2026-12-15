@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Colour management, Qt-free. With TC_HAS_COLOR it wraps OpenColorIO 2 (private to color.cpp);
@@ -99,6 +100,9 @@ public:
     static std::shared_ptr<const Config> builtinSrgb();
     // Why current() fell back to builtinSrgb() (empty when it didn't).
     static std::string fallbackReason();
+    // OCIO's built-in configs, (URI, name for a menu), recommended ones first ("ocio://default"
+    // first of all); empty without OCIO >= 2.2.
+    static std::vector<std::pair<std::string, std::string>> builtinConfigs();
 
     ~Config();
     Config(const Config&) = delete;

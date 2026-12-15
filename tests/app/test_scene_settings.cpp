@@ -143,3 +143,72 @@ TEST_CASE("Scene settings: scene files keep the format; a node's own format over
     REQUIRE(gen);
     CHECK(gen->format() == Box2i{0, 0, 640, 100});
 }
+
+#if defined(TC_HAS_COLOR)
+#include <QLabel>
+#include <QLineEdit>
+#include <fstream>
+
+#include "tc/app/viewer_panel.h"
+#include "tc/app/viewer_widget.h"
+#include "tc/color/color.h"
+
+TEST_CASE("Scene settings: the scene's OCIO config becomes the app's, saved with the scene", "[scenesettings][sceneocio]") {
+    if (tc::color::Config::builtinConfigs().empty()) SKIP("OpenColorIO without built-in configs");
+    const auto start = tc::color::Config::current();  // the tests' main: the built-in sRGB config
+    QTemporaryDir dir;
+    const QString path = QDir(dir.path()).filePath("shot/s.tcs");
+    QDir(dir.path()).mkpath("shot");
+    {
+        tc::app::MainWindow w;
+        w.show();
+        tc::app::SceneSettings* s = w.openSceneSettings();
+        REQUIRE(s);
+        CHECK(s->ocioBox()->currentIndex() == 0);  // Default
+        CHECK(s->ocioStatusLabel()->text().startsWith("Using " + QString::fromStdString(start->source())));
+        // A built-in config from the menu: one undo step, the app uses it, the viewer's menus follow.
+        const int def = s->ocioBox()->findData(QString("ocio://default"));
+        REQUIRE(def > 0);
+        s->ocioBox()->setCurrentIndex(def);
+        Q_EMIT s->ocioBox()->activated(def);
+        w.history().commit();
+        CHECK(w.graph().ocio() == "ocio://default");
+        CHECK(w.history().undoLabel() == "OCIO config");
+        CHECK(tc::color::Config::current()->source() == "ocio://default");
+        CHECK(s->ocioPathField()->text() == "ocio://default");
+        auto* display = w.findChild<tc::app::ViewerPanel*>()->findChild<QComboBox*>("display");
+        REQUIRE(display);
+        CHECK(display->findText(QString::fromStdString(tc::color::Config::current()->defaultDisplay())) >= 0);
+        CHECK(w.findChild<tc::app::ViewerPanel*>()->viewer()->display() == display->currentText());
+        // A file that isn't there: the default config, an error in red; the setting stays.
+        s->ocioPathField()->setText("../config/missing.ocio");
+        Q_EMIT s->ocioPathField()->editingFinished();
+        CHECK(w.graph().ocio() == "../config/missing.ocio");
+        CHECK(tc::color::Config::current() == start);
+        CHECK(s->ocioStatusLabel()->text().contains("can't load the scene's OCIO config ../config/missing.ocio"));
+        // Undo goes back to the built-in config.
+        w.history().commit();
+        REQUIRE(w.history().undo());
+        CHECK(w.graph().ocio() == "ocio://default");
+        CHECK(tc::color::Config::current()->source() == "ocio://default");
+        REQUIRE(w.saveFile(path, true));
+    }
+    tc::color::Config::setCurrent(start);  // a new window takes the config it starts with as its default
+    // A relative config next to the scene: the scene opens with it.
+    {
+        std::ofstream out((QDir(dir.path()).filePath("config.ocio")).toStdString());
+        out << "ocio_profile_version: 2\nroles:\n  default: raw\n  scene_linear: raw\ndisplays:\n  Raw:\n    - !<View> {name: Raw, colorspace: raw}\n"
+               "colorspaces:\n  - !<ColorSpace> {name: raw, isdata: true}\n";
+    }
+    {
+        tc::app::MainWindow w2;
+        REQUIRE(w2.openFile(path, true));
+        CHECK(tc::color::Config::current()->source() == "ocio://default");
+        w2.graph().setOcio("../config.ocio");
+        CHECK(tc::color::Config::current()->workingSpace() == "raw");
+        w2.graph().setOcio("");
+        CHECK(tc::color::Config::current() == start);
+    }
+    tc::color::Config::setCurrent(start);
+}
+#endif

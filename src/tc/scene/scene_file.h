@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "tc/color/color.h"
 #include "tc/core/json.h"
 #include "tc/graph/graph.h"
 
@@ -26,6 +27,7 @@ struct SceneUi {
 
 // A scene file (.tcs) is JSON:
 //   { "tech-comper": 1, "format": [0, 0, 1920, 1080] (the graph's scene format),
+//     "ocio": "../config.ocio" (the graph's OCIO config setting, when set),
 //     "ui": {"frame": 1001, "viewed": "comp", "range": [1001, 1100], "fps": 24, "loop": true},
 //     "nodes": [ {"type": "Read", "name": "plate", "position": [0, 0], "path": "/shots/a.####.exr"},
 //                {"type": "Expression", "name": "comp", "position": [0, 140],
@@ -55,6 +57,13 @@ struct LoadResult {
 // free). Keeps going past problems it can report as warnings.
 LoadResult load(std::string_view text, graph::Graph& graph);
 LoadResult loadFile(const std::string& path, graph::Graph& graph);
+
+// The scene's OCIO config (Graph::ocio, 2026-12-15). resolveOcio: an OCIO URI or an absolute path
+// as it is, a relative path from the folder of `sceneFile` (the current directory without one),
+// empty for empty. sceneConfig loads it: null for an empty setting (the default: the caller's own
+// config), else the config, or null with `error` set ("can't load ../show.ocio: ...").
+std::string resolveOcio(const std::string& setting, const std::string& sceneFile);
+std::shared_ptr<const color::Config> sceneConfig(const graph::Graph& graph, const std::string& sceneFile, std::string& error);
 
 // Copy and paste: copyNodes writes `nodes` as a scene (no "ui"; only the connections between
 // them), the text the app puts on the clipboard. pasteNodes adds a scene's nodes to a graph that

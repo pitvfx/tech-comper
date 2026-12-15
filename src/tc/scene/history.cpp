@@ -77,6 +77,14 @@ void History::formatAboutToChange() {
     current_.formatBefore = graph_.format();
 }
 
+void History::ocioAboutToChange() {
+    if (!enabled_ || restoring_) return;
+    open();
+    if (current_.ocio) return;
+    current_.ocio = true;
+    current_.ocioBefore = graph_.ocio();
+}
+
 void History::begin(std::string label) {
     if (!enabled_ || restoring_) return;
     if (depthOpen_++ == 0) {
@@ -104,13 +112,15 @@ void History::close() {
     for (Change& c : step.changes) c.after = capture(graph_.findById(c.id));
     step.formatAfter = graph_.format();
     if (step.format && step.formatBefore == step.formatAfter) step.format = false;
+    step.ocioAfter = graph_.ocio();
+    if (step.ocio && step.ocioBefore == step.ocioAfter) step.ocio = false;
     step.changes.erase(std::remove_if(step.changes.begin(), step.changes.end(),
                                       [](const Change& c) {
                                           return c.before.exists == c.after.exists && c.before.dump == c.after.dump && c.before.x == c.after.x &&
                                                  c.before.y == c.after.y;
                                       }),
                        step.changes.end());
-    if (step.changes.empty() && !step.format) return;
+    if (step.changes.empty() && !step.format && !step.ocio) return;
     if (step.label.empty()) step.label = autoLabel(step);
     step.serial = nextSerial_++;
     undo_.push_back(std::move(step));
@@ -124,7 +134,7 @@ std::string History::autoLabel(const Step& step) const {
         const State& s = c.after.exists ? c.after : c.before;
         return s.json["name"].asString();
     };
-    if (step.changes.empty()) return "Scene format";
+    if (step.changes.empty()) return step.format ? "Scene format" : "OCIO config";
     const Change& first = step.changes.front();
     const bool one = step.changes.size() == 1;
     bool moves = true, creates = true, deletes = true, renames = one;
@@ -218,6 +228,7 @@ void History::restore(const Step& step, bool before) {
     } guard{restoring_};
     auto target = [&](const Change& c) -> const State& { return before ? c.before : c.after; };
     if (step.format) graph_.setFormat(before ? step.formatBefore : step.formatAfter);
+    if (step.ocio) graph_.setOcio(before ? step.ocioBefore : step.ocioAfter);
     std::vector<std::string> warnings;  // a restore applies states that were valid: none expected
 
     // 1. Nodes that must go, then nodes that must come back (with their id).

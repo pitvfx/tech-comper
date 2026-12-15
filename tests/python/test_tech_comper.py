@@ -460,6 +460,13 @@ class SceneFormatTest(unittest.TestCase):
         h.undo()
         self.assertEqual(g.format, (0, 0, 80, 32))
 
+    def test_ocio_setting_is_saved(self):
+        g = tc.Graph()
+        self.assertEqual(g.ocio, "")
+        g.ocio = "../config/show.ocio"
+        g2, ui, warnings = tc.scene_from_string(g.to_string())
+        self.assertEqual(g2.ocio, "../config/show.ocio")
+
 
 class ColorTest(unittest.TestCase):
     def test_configs(self):

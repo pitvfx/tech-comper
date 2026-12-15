@@ -366,3 +366,19 @@ TEST_CASE("Undo the scene format: one step, labelled, restoring both ways", "[sc
     h.commit();
     CHECK(h.undoCount() == before + 1);
 }
+
+TEST_CASE("Undo the scene's OCIO config setting", "[scene][undo][sceneocio]") {
+    tc::graph::Graph g;
+    tc::scene::History h(g);
+    g.setOcio("ocio://default");
+    h.commit();
+    CHECK(h.undoLabel() == "OCIO config");
+    g.setOcio("/show/c.ocio");
+    h.commit();
+    REQUIRE(h.undo());
+    CHECK(g.ocio() == "ocio://default");
+    REQUIRE(h.undo());
+    CHECK(g.ocio().empty());
+    REQUIRE(h.redo());
+    CHECK(g.ocio() == "ocio://default");
+}

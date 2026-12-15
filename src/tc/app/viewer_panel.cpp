@@ -186,6 +186,22 @@ ViewerPanel::ViewerPanel(render::Evaluator& evaluator, QWidget* parent) : QWidge
     updateChannels();
 }
 
+void ViewerPanel::configChanged() {
+    const auto config = color::Config::current();
+    const QString keep = viewer_->display();
+    {
+        const QSignalBlocker block(display_);
+        display_->clear();
+        for (const std::string& d : config->displays()) display_->addItem(QString::fromStdString(d));
+        display_->setCurrentText(display_->findText(keep) >= 0 ? keep : QString::fromStdString(config->defaultDisplay()));
+    }
+    QString tip = QString("OCIO config: %1").arg(QString::fromStdString(config->source()));
+    display_->setToolTip(tip);
+    view_->setToolTip(tip);
+    exact_->setEnabled(!config->isBuiltin());
+    fillViews();  // the viewer takes the display and view from the new config
+}
+
 void ViewerPanel::fillViews() {
     const auto config = color::Config::current();
     const QString keep = viewer_->displayView();

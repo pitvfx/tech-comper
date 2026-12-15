@@ -323,6 +323,10 @@ MainWindow::MainWindow(QWidget* parent)
     sceneSettings->setToolTip("The scene format, frame range and frames per second");
     connect(view_, &NodeGraphView::sceneSettingsRequested, this, &MainWindow::openSceneSettings);
     connect(scene_, &NodeGraphScene::sceneFormatChanged, properties_, &PropertiesBin::refreshAll);
+    connect(scene_, &NodeGraphScene::sceneOcioChanged, this, [this] {
+        if (loading_) return;  // openFile and newScene apply it once the file name is known
+        if (const QString e = applySceneOcio(); !e.isEmpty()) statusBar()->showMessage(e + "; using the default config", 10000);
+    });
     connect(view_, &NodeGraphView::copyRequested, this, &MainWindow::copySelected);
     connect(view_, &NodeGraphView::cutRequested, this, &MainWindow::cutSelected);
     connect(view_, &NodeGraphView::pasteRequested, this, [this] { paste(); });
@@ -599,7 +603,32 @@ void MainWindow::duplicateSelected() {
 
 void MainWindow::clearGraph() {
     while (graph_->size()) graph_->remove(*graph_->nodes().front());
-    graph_->setFormat(kDefaultFormat);  // an opened scene's own replaces it
+    graph_->setFormat(kDefaultFormat);  // an opened scene's own replace these
+    graph_->setOcio({});
+}
+
+QString MainWindow::applySceneOcio() {
+    std::string error;
+    std::shared_ptr<const color::Config> config = scene::sceneConfig(*graph_, file_.toStdString(), error);
+    if (!config) config = defaultConfig_;
+    if (config != color::Config::current()) {
+        viewer_->viewer()->stopRendering();
+        color::Config::setCurrent(config);
+        viewer_->configChanged();
+        viewer_->scheduleRefresh();
+    }
+    ocioError_ = QString::fromStdString(error);
+    showOcioStatus();
+    return ocioError_;
+}
+
+void MainWindow::showOcioStatus() {
+    SceneSettings* s = properties_->sceneSettings();
+    if (!s) return;
+    const auto config = color::Config::current();
+    QString text = QString("Using %1 (working space %2)").arg(QString::fromStdString(config->source()), QString::fromStdString(config->workingSpace()));
+    if (!ocioError_.isEmpty()) text = ocioError_ + "\n" + text;
+    s->setOcioStatus(text, !ocioError_.isEmpty());
 }
 
 SceneSettings* MainWindow::openSceneSettings() {
@@ -610,6 +639,7 @@ SceneSettings* MainWindow::openSceneSettings() {
         s->setFps(timeline_->fps());
         connect(s, &SceneSettings::rangeEdited, timeline_, &Timeline::setRange);
         connect(s, &SceneSettings::fpsEdited, timeline_, &Timeline::setFps);
+        showOcioStatus();
     }
     if (QDockWidget* dock = findChild<QDockWidget*>("properties")) dock->raise();
     return s;
@@ -633,6 +663,7 @@ void MainWindow::newScene() {
     history_->clear();
     loading_ = false;
     file_.clear();
+    applySceneOcio();
     markSaved();
     updateTitle();
 }
@@ -655,9 +686,12 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
     loading_ = true;
     history_->setEnabled(false);
     clearGraph();
-    const auto r = scene::loadFile(path.toStdString(), *graph_);
+    auto r = scene::loadFile(path.toStdString(), *graph_);
     history_->setEnabled(true);
     history_->clear();
+    // The scene's OCIO config before the viewer's display and view (they are the config's names).
+    file_ = path;
+    if (const QString e = applySceneOcio(); !e.isEmpty()) r.warnings.push_back(e.toStdString() + "; using the default config");
     timeline_->pause();
     timeline_->setRange(r.ui.first, r.ui.last);
     timeline_->setFps(r.ui.fps);
@@ -699,7 +733,9 @@ bool MainWindow::saveFile(const QString& path, bool quiet) {
         if (!quiet) QMessageBox::critical(this, "Save scene", QString::fromStdString(err));
         return false;
     }
+    const bool moved = file_ != path;
     file_ = path;
+    if (moved && !graph_->ocio().empty()) applySceneOcio();  // a relative path follows the file
     markSaved();
     updateTitle();
     return true;

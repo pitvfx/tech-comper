@@ -403,6 +403,7 @@ Json toJson(const graph::Graph& graph, const SceneUi& ui) {
     Json root = Json::object();
     root.set("tech-comper", kVersion);
     if (!graph.format().empty()) root.set("format", box(graph.format()));
+    if (!graph.ocio().empty()) root.set("ocio", graph.ocio());
     Json u = Json::object();
     u.set("frame", ui.frame);
     if (!ui.viewed.empty()) u.set("viewed", ui.viewed);
@@ -513,6 +514,7 @@ LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOption
     // The scene format (2026-12-15): set when the file has one. Older files have none and leave
     // the graph's as it is (their Expression nodes saved formats of their own; the app gives a
     // graph without one 1920x1080). Pasting leaves the graph's alone.
+    if (const Json& o = root["ocio"]; !opt.paste && o.isString()) graph.setOcio(o.asString());
     if (const Json& f = root["format"]; !opt.paste && f.size() == 4)
         graph.setFormat(core::Box2i{int(f.asArray()[0].asNumber()), int(f.asArray()[1].asNumber()), int(f.asArray()[2].asNumber()),
                                     int(f.asArray()[3].asNumber())});
@@ -640,6 +642,23 @@ LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOption
 }
 
 }  // namespace
+
+std::string resolveOcio(const std::string& setting, const std::string& sceneFile) {
+    if (setting.empty() || setting.rfind("ocio://", 0) == 0) return setting;
+    const fs::path p(setting);
+    if (p.is_absolute() || sceneFile.empty()) return setting;
+    return (fs::path(sceneFile).parent_path() / p).lexically_normal().string();
+}
+
+std::shared_ptr<const color::Config> sceneConfig(const graph::Graph& graph, const std::string& sceneFile, std::string& error) {
+    error.clear();
+    if (graph.ocio().empty()) return nullptr;
+    const std::string path = resolveOcio(graph.ocio(), sceneFile);
+    std::string why;
+    auto config = color::Config::load(path, why);
+    if (!config) error = "can't load the scene's OCIO config " + graph.ocio() + (path != graph.ocio() ? " (" + path + ")" : "") + ": " + why;
+    return config;
+}
 
 LoadResult loadFile(const std::string& path, graph::Graph& graph) {
     std::ifstream in(path, std::ios::binary);

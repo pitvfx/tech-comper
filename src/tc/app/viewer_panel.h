@@ -38,6 +38,9 @@ public:
     bool setDisplayView(const QString& display, const QString& view);
     // Compare with `node` (B; null: compare off). Turns on Wipe when compare was off.
     void setCompareNode(graph::Node* node);
+    // color::Config::current() was replaced (a scene's OCIO config): the display and view menus
+    // refill from it, keeping the display and view where the new config has them.
+    void configChanged();
 
 private:
     void updateChannels();

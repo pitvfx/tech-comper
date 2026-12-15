@@ -931,6 +931,14 @@ NB_MODULE(tech_comper, m) {
             },
             "The scene format (x1, y1, x2, y2): the image of Expression nodes without a first input and "
             "without a format of their own. Empty in a new Graph; scene files that have one set it")
+        .def_prop_rw(
+            "ocio", [](const GraphPtr& g) { return g->graph().ocio(); },
+            [](const GraphPtr& g, const std::string& s) {
+                g->graph().setOcio(s);
+                g->edited();
+            },
+            "The scene's OCIO config setting: a config file (relative: from the scene file's folder) or an OCIO URI; "
+            "'' for the default. Saved in scenes; only stored: tc.color.load / set_current switch the process's config")
         .def(
             "create",
             [](const GraphPtr& g, const std::string& type, std::optional<std::string> name) {

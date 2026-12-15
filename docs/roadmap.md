@@ -388,8 +388,9 @@ The sections below hold everything open, in no fixed order.
   the UI thread. Done 2026-12-08: the GPU display's texture shown directly: with the canvas, a
   GPU-converted render goes on screen from the texture it was converted into, and the job reads
   the image back after (display cache, raster paints, rendered()): knob edit -> screen, ACES on
-  the GPU, 1080p plate, 1920x1080 viewer 17.2 -> 13.3 ms, 960x540 4.9 -> 4.0 ms. Later there: a
-  per-scene config.
+  the GPU, 1080p plate, 1920x1080 viewer 17.2 -> 13.3 ms, 960x540 4.9 -> 4.0 ms. Done 2026-12-15:
+  a per-scene config (the Scene Settings panel; saved in scenes; tc-render --ocio > the scene's >
+  $OCIO > OCIO's built-in).
   Done 2026-12-08: un-premultiplying before colour conversions of images with alpha (Read's and
   Write's Premultiplied checkbox, off by default: rgb divided by alpha where it isn't 0, converted,
   multiplied back; `premultiplied` in scenes and Python).

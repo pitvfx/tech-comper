@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 
+#include "tc/color/color.h"
 #include "tc/core/box.h"
 #include <QMenu>
 #include <QTabWidget>
@@ -109,6 +110,10 @@ public:
     SceneSettings* openSceneSettings();
     // The scene format of new scenes and of opened ones that have none.
     static constexpr core::Box2i kDefaultFormat{0, 0, 1920, 1080};
+    // Makes the scene's OCIO config (Graph::ocio, relative to the scene file) the app's
+    // color::Config::current(), or the config the app started with when the setting is empty or
+    // can't be loaded; the viewer's menus follow. Returns the load error, empty when none.
+    QString applySceneOcio();
     // Returns what it reports in the status bar: per node, the params whose values were dropped
     // (gone from the macro) and scripts that don't compile any more.
     QStringList reloadMacros();
@@ -200,6 +205,9 @@ private:
     std::map<std::string, QAction*> scriptMenus_;
     std::set<QMenu*> scriptMenuMenus_;  // menus made for script entries (removed when empty)
     QString file_;
+    std::shared_ptr<const color::Config> defaultConfig_ = color::Config::current();  // $OCIO or OCIO's default, at start
+    QString ocioError_;
+    void showOcioStatus();
     bool modified_ = false;
     bool loading_ = false;
 };
