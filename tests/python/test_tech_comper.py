@@ -440,6 +440,27 @@ class SceneAndHistoryTest(unittest.TestCase):
         self.assertEqual(g.find("e").position, (5.0, 5.0))
 
 
+class SceneFormatTest(unittest.TestCase):
+    def test_generators_follow_the_graph_format(self):
+        g = tc.Graph()
+        self.assertEqual(g.format, (0, 0, 0, 0))
+        e = g.expression("out = vec4(float(width));")
+        g.format = (0, 0, 64, 32)
+        r = tc.Renderer(threads=1)
+        self.assertEqual(r.sample(e, 1, 3, 3, "rgba.red"), 64.0)
+        g.format = (0, 0, 80, 32)
+        self.assertEqual(r.sample(e, 1, 3, 3, "rgba.red"), 80.0)
+        e.format = (0, 0, 10, 10)
+        self.assertEqual(r.sample(e, 1, 3, 3, "rgba.red"), 10.0)
+        g2, ui, warnings = tc.scene_from_string(g.to_string())
+        self.assertEqual(g2.format, (0, 0, 80, 32))
+        h = tc.History(g)
+        g.format = (0, 0, 5, 5)
+        self.assertEqual(h.undo_label, "Scene format")
+        h.undo()
+        self.assertEqual(g.format, (0, 0, 80, 32))
+
+
 class ColorTest(unittest.TestCase):
     def test_configs(self):
         b = tc.color.builtin_srgb()

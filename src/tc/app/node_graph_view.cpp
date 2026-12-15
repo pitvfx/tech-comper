@@ -149,6 +149,12 @@ void NodeGraphView::keyPressEvent(QKeyEvent* event) {
             return;
         }
         break;
+    case Qt::Key_S:
+        if (event->modifiers() == Qt::NoModifier) {
+            Q_EMIT sceneSettingsRequested();
+            return;
+        }
+        break;
     case Qt::Key_Delete:
     case Qt::Key_Backspace: scene_->deleteSelected(); return;
     default: QGraphicsView::keyPressEvent(event);

@@ -65,8 +65,14 @@ public:
     void nodeChanged(graph::Node& node) override;
     void connectionChanged(graph::Node& node, int input) override;
     void nodeMoved(graph::Node& node) override;
+    void formatChanged() override {  // the scene format: generators re-render, panels show it
+        Q_EMIT sceneFormatChanged();
+        Q_EMIT graphChanged();
+    }
 
 Q_SIGNALS:
+    // The graph's scene format changed (Graph::setFormat).
+    void sceneFormatChanged();
     void selectedNodeChanged(tc::graph::Node* node);
     void nodeAboutToBeRemoved(tc::graph::Node* node);
     void nodeUpdated(tc::graph::Node* node);

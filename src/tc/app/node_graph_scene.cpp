@@ -65,7 +65,6 @@ graph::Node* NodeGraphScene::createNode(const QString& type, QPointF pos) {
     graph::Node* node = nullptr;
     if (type == "Expression") {
         auto& e = graph_.create<nodes::Expression>();
-        e.setFormat(core::Box2i{0, 0, 1920, 1080});
         e.setSource("input src;\nout = src(x, y);\n");
         node = &e;
     }
@@ -85,7 +84,6 @@ graph::Node* NodeGraphScene::createMacro(const QString& name, QPointF pos) {
     const auto text = scene::MacroLibrary::instance().find(macro);
     if (!text) return nullptr;
     auto& e = graph_.create<nodes::Expression>();
-    e.setFormat(core::Box2i{0, 0, 1920, 1080});
     e.setSource(*text);
     e.setMacro(macro);
     for (int i = 1;; ++i)

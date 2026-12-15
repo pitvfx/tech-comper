@@ -341,3 +341,28 @@ TEST_CASE("Copy and paste of nodes: connections inside the copy, new ids and nam
     CHECK_FALSE(tc::scene::pasteNodes("hello", g).ok);
     CHECK(g.size() == 5);
 }
+
+TEST_CASE("Undo the scene format: one step, labelled, restoring both ways", "[scene][undo][sceneformat]") {
+    tc::graph::Graph g;
+    g.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
+    tc::scene::History h(g);
+    auto& gen = g.create<tc::nodes::Expression>();
+    REQUIRE_FALSE(gen.setSource("out = vec4(1.0);").hasErrors());
+    h.commit();
+    const std::size_t before = h.undoCount();
+    g.setFormat(tc::core::Box2i{0, 0, 3840, 2160});
+    g.setFormat(tc::core::Box2i{0, 0, 2048, 1080});
+    h.commit();
+    REQUIRE(h.undoCount() == before + 1);
+    CHECK(h.undoLabel() == "Scene format");
+    REQUIRE(h.undo());
+    CHECK(g.format() == tc::core::Box2i{0, 0, 1920, 1080});
+    CHECK(gen.getRegionOfDefinition(tc::graph::RenderContext{1.0}) == tc::core::Box2i{0, 0, 1920, 1080});
+    REQUIRE(h.redo());
+    CHECK(g.format() == tc::core::Box2i{0, 0, 2048, 1080});
+    // Setting it back to what it was is no step.
+    g.setFormat(tc::core::Box2i{0, 0, 1, 1});
+    g.setFormat(tc::core::Box2i{0, 0, 2048, 1080});
+    h.commit();
+    CHECK(h.undoCount() == before + 1);
+}

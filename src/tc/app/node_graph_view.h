@@ -34,6 +34,8 @@ Q_SIGNALS:
     void duplicateRequested();
     // D: disable / enable the selected nodes (MainWindow does it).
     void disableRequested();
+    // S: open the scene settings (MainWindow does it).
+    void sceneSettingsRequested();
     // Right-click on a macro node > Convert to Expression.
     void convertMacroRequested(tc::graph::Node* node);
 

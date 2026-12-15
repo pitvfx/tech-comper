@@ -402,6 +402,7 @@ graph::Node* createNode(graph::Graph& graph, std::string_view type) {
 Json toJson(const graph::Graph& graph, const SceneUi& ui) {
     Json root = Json::object();
     root.set("tech-comper", kVersion);
+    if (!graph.format().empty()) root.set("format", box(graph.format()));
     Json u = Json::object();
     u.set("frame", ui.frame);
     if (!ui.viewed.empty()) u.set("viewed", ui.viewed);
@@ -509,6 +510,12 @@ LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOption
     }
     if (root["tech-comper"].asNumber() > kVersion)
         r.warnings.push_back("written by a newer version (" + std::to_string(int(root["tech-comper"].asNumber())) + "); some settings may be lost");
+    // The scene format (2026-12-15): set when the file has one. Older files have none and leave
+    // the graph's as it is (their Expression nodes saved formats of their own; the app gives a
+    // graph without one 1920x1080). Pasting leaves the graph's alone.
+    if (const Json& f = root["format"]; !opt.paste && f.size() == 4)
+        graph.setFormat(core::Box2i{int(f.asArray()[0].asNumber()), int(f.asArray()[1].asNumber()), int(f.asArray()[2].asNumber()),
+                                    int(f.asArray()[3].asNumber())});
     r.ui.frame = root["ui"]["frame"].asNumber(1.0);
     r.ui.viewed = root["ui"]["viewed"].asString();
     if (const Json& range = root["ui"]["range"]; range.size() == 2) {

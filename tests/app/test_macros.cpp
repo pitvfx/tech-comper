@@ -78,7 +78,7 @@ TEST_CASE("Macros: create from the menu's list", "[macro]") {
     REQUIRE(n);
     CHECK(n->macro() == "Glow");
     CHECK(n->source() == kGlow);
-    CHECK(n->format() == tc::core::Box2i{0, 0, 1920, 1080});
+    CHECK(n->format().empty());  // follows the scene format
     CHECK(n->name() == "Glow1");
     auto* n2 = scene.createMacro("Glow", {50, 50});
     REQUIRE(n2);

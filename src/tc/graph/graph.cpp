@@ -138,6 +138,14 @@ void Graph::setPosition(Node& node, double x, double y) {
     for (GraphListener* l : listeners_) l->nodeMoved(node);
 }
 
+void Graph::setFormat(core::Box2i format) {
+    if (format == format_) return;
+    guardEdit();
+    for (GraphListener* l : listeners_) l->formatAboutToChange();
+    format_ = format;
+    for (GraphListener* l : listeners_) l->formatChanged();
+}
+
 void Graph::addListener(GraphListener* listener) {
     if (std::find(listeners_.begin(), listeners_.end(), listener) == listeners_.end()) listeners_.push_back(listener);
 }

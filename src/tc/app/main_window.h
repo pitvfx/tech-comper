@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QMainWindow>
+
+#include "tc/core/box.h"
 #include <QMenu>
 #include <QTabWidget>
 #include <QPointF>
@@ -31,6 +33,8 @@ class Expression;
 }
 
 namespace tc::app {
+
+class SceneSettings;
 
 class CurveEditor;
 class HistoryPanel;
@@ -100,6 +104,11 @@ public:
     // D: disables the Expression nodes among `nodes` when any of them is enabled, else enables
     // them all; one undo step ("Disable" / "Enable").
     void toggleDisabled(const std::vector<graph::Node*>& nodes);
+    // S in the node graph, Edit > Scene Settings...: opens the scene settings in the properties
+    // bin (on top), its range and fps kept in step with the timeline's.
+    SceneSettings* openSceneSettings();
+    // The scene format of new scenes and of opened ones that have none.
+    static constexpr core::Box2i kDefaultFormat{0, 0, 1920, 1080};
     // Returns what it reports in the status bar: per node, the params whose values were dropped
     // (gone from the macro) and scripts that don't compile any more.
     QStringList reloadMacros();

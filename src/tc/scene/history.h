@@ -84,12 +84,16 @@ private:
     struct Step {
         std::string label;
         std::vector<Change> changes;
+        // The scene format (Graph::setFormat), when the step changed it.
+        bool format = false;
+        core::Box2i formatBefore, formatAfter;
         std::uint64_t serial = 0;  // unique per recorded step (the saved state is "after this step")
     };
     std::uint64_t currentSerial() const { return undo_.empty() ? 0 : undo_.back().serial; }
 
     void nodeAboutToChange(graph::Node& node) override;
     void nodeAdded(graph::Node& node) override;
+    void formatAboutToChange() override;
 
     State capture(const graph::Node* node) const;
     Change* touched(std::uint64_t id);

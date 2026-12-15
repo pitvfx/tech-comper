@@ -13,6 +13,7 @@
 #include <algorithm>
 
 #include "tc/app/properties_panel.h"
+#include "tc/app/scene_settings.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/write.h"
 #endif
@@ -116,6 +117,58 @@ void PropertiesBin::close(const graph::Node* node) {
 
 void PropertiesBin::closeAll() {
     while (!entries_.empty()) close(entries_.front().node);
+    closeScene();
+}
+
+SceneSettings* PropertiesBin::openScene(bool* created) {
+    if (created) *created = false;
+    if (sceneFrame_) {
+        stack_->removeWidget(sceneFrame_);
+        stack_->insertWidget(0, sceneFrame_);
+        scene_->setVisible(true);
+        return scene_;
+    }
+    auto* frame = new QFrame;
+    frame->setFrameShape(QFrame::StyledPanel);
+    frame->setObjectName("sceneSettingsPanel");
+    auto* fl = new QVBoxLayout(frame);
+    fl->setContentsMargins(4, 2, 4, 4);
+    fl->setSpacing(2);
+    auto* header = new QHBoxLayout;
+    auto* arrow = new QToolButton;
+    arrow->setArrowType(Qt::DownArrow);
+    arrow->setAutoRaise(true);
+    arrow->setToolTip("Collapse / expand");
+    auto* title = new QLabel("<b>Scene</b>  <span style='color: rgb(140, 145, 155);'>settings</span>");
+    auto* closeButton = new QToolButton;
+    closeButton->setText("x");
+    closeButton->setAutoRaise(true);
+    closeButton->setToolTip("Close this panel");
+    header->addWidget(arrow);
+    header->addWidget(title, 1);
+    header->addWidget(closeButton);
+    fl->addLayout(header);
+    scene_ = new SceneSettings(graph_);
+    fl->addWidget(scene_);
+    connect(arrow, &QToolButton::clicked, this, [this, arrow] {
+        scene_->setVisible(scene_->isHidden());
+        arrow->setArrowType(scene_->isHidden() ? Qt::RightArrow : Qt::DownArrow);
+    });
+    connect(closeButton, &QToolButton::clicked, this, [this] { closeScene(); });
+    sceneFrame_ = frame;
+    stack_->insertWidget(0, frame);
+    updateHint();
+    if (created) *created = true;
+    return scene_;
+}
+
+void PropertiesBin::closeScene() {
+    if (!sceneFrame_) return;
+    stack_->removeWidget(sceneFrame_);
+    delete sceneFrame_;  // the SceneSettings with it (it stops listening to the graph)
+    sceneFrame_ = nullptr;
+    scene_ = nullptr;
+    updateHint();
 }
 
 PropertiesPanel* PropertiesBin::panelFor(const graph::Node* node) const {
@@ -154,7 +207,7 @@ QString PropertiesBin::titleText(const graph::Node* node) const {
     return it == entries_.end() ? QString() : it->title->text();
 }
 
-void PropertiesBin::updateHint() { hint_->setVisible(entries_.empty()); }
+void PropertiesBin::updateHint() { hint_->setVisible(entries_.empty() && !sceneFrame_); }
 
 void PropertiesBin::nodeUpdated(graph::Node* node) {
     auto it = find(node);
@@ -164,6 +217,10 @@ void PropertiesBin::nodeUpdated(graph::Node* node) {
 }
 
 void PropertiesBin::nodeAboutToBeRemoved(graph::Node* node) { close(node); }
+
+void PropertiesBin::refreshAll() {
+    for (Entry& e : entries_) e.panel->nodeUpdated(e.node);
+}
 
 void PropertiesBin::setFrame(double frame) {
     frame_ = frame;

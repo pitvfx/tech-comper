@@ -750,7 +750,7 @@ NB_MODULE(tech_comper, m) {
                 r.as<nodes::Expression>().setFormat(toBox(b));
                 r.g->edited();
             },
-            "The image without a first input: (x1, y1, x2, y2)")
+            "The image without a first input: (x1, y1, x2, y2); empty (0, 0, 0, 0): the graph's format")
         .def_prop_rw(
             "frame_window", [](const ExpressionRef& r) { return r.as<nodes::Expression>().frameWindow(); },
             [](ExpressionRef& r, std::optional<std::pair<int, int>> w) {
@@ -923,6 +923,14 @@ NB_MODULE(tech_comper, m) {
 
     nb::class_<GraphHandle>(m, "Graph", "Nodes and their connections")
         .def(nb::init<>())
+        .def_prop_rw(
+            "format", [](const GraphPtr& g) { return toTuple(g->graph().format()); },
+            [](const GraphPtr& g, const Box& b) {
+                g->graph().setFormat(toBox(b));
+                g->edited();
+            },
+            "The scene format (x1, y1, x2, y2): the image of Expression nodes without a first input and "
+            "without a format of their own. Empty in a new Graph; scene files that have one set it")
         .def(
             "create",
             [](const GraphPtr& g, const std::string& type, std::optional<std::string> name) {

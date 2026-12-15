@@ -57,6 +57,7 @@ public:
     QCheckBox* halfBox() const { return half_; }
     // Expression's Disable switch and output clamps.
     QCheckBox* disableBox() const { return disable_; }
+    QCheckBox* ownFormatBox() const { return ownFormat_; }
     QCheckBox* clampBlackBox() const { return clampBlack_; }
     QCheckBox* clampWhiteBox() const { return clampWhite_; }
     QCheckBox* clampAlphaBox() const { return clampAlpha_; }
@@ -116,6 +117,9 @@ private:
     QCheckBox* clampWhite_;
     QCheckBox* clampAlpha_;
     QCheckBox* disable_;
+    QCheckBox* ownFormat_;
+    QSpinBox* formatWidth_;
+    QSpinBox* formatHeight_;
     bool fillingClamps_ = false;  // true while showClamps() sets the boxes
     std::string shownSource_;     // the node's script when the editor last took it (undo changes it)
     QListWidget* diags_;

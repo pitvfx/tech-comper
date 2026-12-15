@@ -28,6 +28,9 @@ public:
     virtual void nodeChanged(Node&) {}                // inputs, kind, errors: Node::notifyChanged
     virtual void connectionChanged(Node&, int) {}     // input `int` of the node
     virtual void nodeMoved(Node&) {}
+    // The scene format (Graph::setFormat), before and after it changes.
+    virtual void formatAboutToChange() {}
+    virtual void formatChanged() {}
 };
 
 // Owns nodes and their layout. Connections are raw pointers between nodes owned by the same
@@ -87,6 +90,13 @@ public:
         if (guard_) guard_();
     }
 
+    // The scene format (2026-12-15, as Nuke's root format): the image of generators (Expression
+    // nodes without a first input) that have no format of their own. Empty by default (such nodes
+    // render nothing); scene files that have one and the app set it (the app: 1920x1080 when none). A change
+    // goes through the edit guard (renders see it) and the listeners (undo records it).
+    core::Box2i format() const { return format_; }
+    void setFormat(core::Box2i format);
+
     void addListener(GraphListener* listener);
     void removeListener(GraphListener* listener);
 
@@ -99,6 +109,7 @@ private:
     std::unordered_map<const Node*, Position> positions_;
     std::vector<GraphListener*> listeners_;
     std::function<void()> guard_;
+    core::Box2i format_;
     std::mt19937_64 ids_{std::random_device{}()};
 };
 

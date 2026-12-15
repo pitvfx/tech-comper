@@ -43,6 +43,7 @@
 #include "tc/app/node_graph_view.h"
 #include "tc/app/node_item.h"
 #include "tc/app/properties_bin.h"
+#include "tc/app/scene_settings.h"
 #include "tc/app/properties_panel.h"
 #include "tc/app/python_console.h"
 #include "tc/python/embed.h"
@@ -228,6 +229,10 @@ MainWindow::MainWindow(QWidget* parent)
     viewer_->viewer()->setPrefetchRange(timeline_->first(), timeline_->last());
     connect(timeline_, &Timeline::settingsChanged, this, [this] {
         viewer_->viewer()->setPrefetchRange(timeline_->first(), timeline_->last());
+        if (SceneSettings* s = properties_->sceneSettings()) {
+            s->setRange(timeline_->first(), timeline_->last());
+            s->setFps(timeline_->fps());
+        }
         uiModified_ = true;  // not an undo step: modified until saved
         setModified(true);
     });
@@ -313,6 +318,11 @@ MainWindow::MainWindow(QWidget* parent)
     toggleDisabled->setObjectName("toggleDisabled");
     toggleDisabled->setToolTip("A disabled node passes its first input through (black without one)");
     connect(view_, &NodeGraphView::disableRequested, this, [this] { this->toggleDisabled(scene_->selectedNodes()); });
+    QAction* sceneSettings = edit->addAction("Scene Settings...\tS", this, &MainWindow::openSceneSettings);
+    sceneSettings->setObjectName("sceneSettings");
+    sceneSettings->setToolTip("The scene format, frame range and frames per second");
+    connect(view_, &NodeGraphView::sceneSettingsRequested, this, &MainWindow::openSceneSettings);
+    connect(scene_, &NodeGraphScene::sceneFormatChanged, properties_, &PropertiesBin::refreshAll);
     connect(view_, &NodeGraphView::copyRequested, this, &MainWindow::copySelected);
     connect(view_, &NodeGraphView::cutRequested, this, &MainWindow::cutSelected);
     connect(view_, &NodeGraphView::pasteRequested, this, [this] { paste(); });
@@ -387,6 +397,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     loading_ = true;
     history_->setEnabled(false);
+    graph_->setFormat(kDefaultFormat);
     buildStartGraph();
     history_->setEnabled(true);
     history_->clear();
@@ -588,6 +599,20 @@ void MainWindow::duplicateSelected() {
 
 void MainWindow::clearGraph() {
     while (graph_->size()) graph_->remove(*graph_->nodes().front());
+    graph_->setFormat(kDefaultFormat);  // an opened scene's own replaces it
+}
+
+SceneSettings* MainWindow::openSceneSettings() {
+    bool created = false;
+    SceneSettings* s = properties_->openScene(&created);
+    if (created) {
+        s->setRange(timeline_->first(), timeline_->last());
+        s->setFps(timeline_->fps());
+        connect(s, &SceneSettings::rangeEdited, timeline_, &Timeline::setRange);
+        connect(s, &SceneSettings::fpsEdited, timeline_, &Timeline::setFps);
+    }
+    if (QDockWidget* dock = findChild<QDockWidget*>("properties")) dock->raise();
+    return s;
 }
 
 bool MainWindow::maybeSave() {

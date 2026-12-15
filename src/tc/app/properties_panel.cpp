@@ -133,6 +133,25 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
         clampRow->addWidget(b);
         connect(b, &QCheckBox::toggled, this, &PropertiesPanel::applyClamps);
     }
+    // Own format (2026-12-15): off, the node follows the scene format (Edit > Scene Settings).
+    ownFormat_ = new QCheckBox("Own format");
+    ownFormat_->setObjectName("ownFormat");
+    ownFormat_->setToolTip("The image without a first input: off, the scene format (Edit > Scene Settings, S); on, this width and height");
+    formatWidth_ = new QSpinBox;
+    formatHeight_ = new QSpinBox;
+    formatWidth_->setObjectName("formatWidth");
+    formatHeight_->setObjectName("formatHeight");
+    for (QSpinBox* s : {formatWidth_, formatHeight_}) {
+        s->setRange(1, 65536);
+        s->setKeyboardTracking(false);
+        connect(s, qOverload<int>(&QSpinBox::valueChanged), this, &PropertiesPanel::applyClamps);
+    }
+    connect(ownFormat_, &QCheckBox::toggled, this, &PropertiesPanel::applyClamps);
+    clampRow->addSpacing(12);
+    clampRow->addWidget(ownFormat_);
+    clampRow->addWidget(formatWidth_);
+    clampRow->addWidget(new QLabel("x"));
+    clampRow->addWidget(formatHeight_);
     clampRow->addStretch();
     el->addWidget(clampRow_);
     script_ = new ScriptEditor;  // highlighting, live checks (underlined), completion
@@ -415,6 +434,12 @@ void PropertiesPanel::applyClamps() {
     e->setClampWhite(clampWhite_->isChecked());
     e->setClampAlpha(clampAlpha_->isChecked());
     e->setDisabled(disable_->isChecked());
+    // Turning it on starts from the format followed now; off: follow the scene's again.
+    const core::Box2i want = ownFormat_->isChecked() ? core::Box2i{0, 0, formatWidth_->value(), formatHeight_->value()} : core::Box2i{};
+    if (want != e->format()) {
+        e->setFormat(want);
+        showClamps();  // the fields: enabled or not, the size followed
+    }
 }
 
 void PropertiesPanel::showClamps() {
@@ -425,6 +450,12 @@ void PropertiesPanel::showClamps() {
     clampWhite_->setChecked(e->clampWhite());
     clampAlpha_->setChecked(e->clampAlpha());
     disable_->setChecked(e->disabled());
+    const core::Box2i f = e->effectiveFormat();
+    ownFormat_->setChecked(!e->format().empty());
+    formatWidth_->setValue(f.empty() ? 1920 : f.width());
+    formatHeight_->setValue(f.empty() ? 1080 : f.height());
+    formatWidth_->setEnabled(!e->format().empty());
+    formatHeight_->setEnabled(!e->format().empty());
     fillingClamps_ = false;
 }
 

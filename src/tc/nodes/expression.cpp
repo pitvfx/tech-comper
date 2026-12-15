@@ -665,7 +665,7 @@ std::vector<std::string> Expression::passThroughChannels(const graph::RenderCont
 // (RenderContext::hashes), so a chain doesn't walk everything below it at every level.
 core::Box2i Expression::getRegionOfDefinition(const graph::RenderContext& ctx) const {
     if (hasMissingInputs()) return {};  // a required input isn't connected: nothing renders
-    if (!firstInput()) return format_;
+    if (!firstInput()) return effectiveFormat();
     core::Box2i b;
     if (ctx.hashes && ctx.hashes->findRod(this, ctx.frame, b)) return b;
     b = firstInput()->getRegionOfDefinition(ctx);
@@ -821,7 +821,7 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
         }
     }
     h.add(windowSet_).add(windowFirst_).add(windowLast_);
-    h.add(format_).add(mode_).add(depthTolerance_);
+    h.add(effectiveFormat()).add(mode_).add(depthTolerance_);
     h.add(clampBlack_).add(clampWhite_).add(clampAlpha_);
 }
 
@@ -1031,8 +1031,13 @@ expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) cons
     return uniforms;
 }
 
+core::Box2i Expression::effectiveFormat() const {
+    if (!format_.empty() || !graph()) return format_;
+    return graph()->format();
+}
+
 core::Box2i Expression::getFormat(const graph::RenderContext& ctx) const {
-    if (!firstInput()) return format_;
+    if (!firstInput()) return effectiveFormat();
     core::Box2i b;
     if (ctx.hashes && ctx.hashes->findFormat(this, ctx.frame, b)) return b;
     b = firstInput()->getFormat(ctx);

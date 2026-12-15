@@ -17,6 +17,7 @@ class Write;
 namespace tc::app {
 
 class PropertiesPanel;
+class SceneSettings;
 
 // The Properties dock's contents, as Nuke's properties bin: a stack of node panels, newest on
 // top, each with a header (collapse arrow, type and name, close button) over the node's
@@ -35,6 +36,11 @@ public:
     PropertiesPanel* open(graph::Node* node);
     void close(const graph::Node* node);
     void closeAll();
+    // The scene settings panel (2026-12-15): opened on top (or moved there and expanded) like a
+    // node's; *created says whether it was made now (MainWindow wires it then). closeAll closes it.
+    SceneSettings* openScene(bool* created = nullptr);
+    void closeScene();
+    SceneSettings* sceneSettings() const { return scene_; }
     // The node's panel, or null if it isn't open.
     PropertiesPanel* panelFor(const graph::Node* node) const;
     // Open panels, top (newest) first.
@@ -48,6 +54,8 @@ public:
     // Forwarded to every panel.
     void nodeUpdated(graph::Node* node);
     void nodeAboutToBeRemoved(graph::Node* node);
+    // Every open panel shows its node again (the scene format changed: what they follow).
+    void refreshAll();
     void setFrame(double frame);
 
 Q_SIGNALS:
@@ -76,6 +84,8 @@ private:
     std::vector<Entry> entries_;  // top first
     QVBoxLayout* stack_;
     QLabel* hint_;
+    QWidget* sceneFrame_ = nullptr;
+    SceneSettings* scene_ = nullptr;
     double frame_ = 1.0;
 };
 

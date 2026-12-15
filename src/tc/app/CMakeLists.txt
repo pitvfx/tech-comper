@@ -15,6 +15,7 @@ add_library(tc_app_ui STATIC
   path_editor.cpp
   circle_editor.cpp
   properties_bin.cpp
+  scene_settings.cpp
   properties_panel.cpp
   python_console.cpp
   script_editor.cpp

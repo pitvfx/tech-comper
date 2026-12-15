@@ -69,6 +69,14 @@ void History::nodeAdded(graph::Node& node) {
     current_.changes.push_back({node.id(), std::string(node.typeName()), State{}, {}});
 }
 
+void History::formatAboutToChange() {
+    if (!enabled_ || restoring_) return;
+    open();
+    if (current_.format) return;
+    current_.format = true;
+    current_.formatBefore = graph_.format();
+}
+
 void History::begin(std::string label) {
     if (!enabled_ || restoring_) return;
     if (depthOpen_++ == 0) {
@@ -94,13 +102,15 @@ void History::close() {
     Step step = std::move(current_);
     current_ = Step{};
     for (Change& c : step.changes) c.after = capture(graph_.findById(c.id));
+    step.formatAfter = graph_.format();
+    if (step.format && step.formatBefore == step.formatAfter) step.format = false;
     step.changes.erase(std::remove_if(step.changes.begin(), step.changes.end(),
                                       [](const Change& c) {
                                           return c.before.exists == c.after.exists && c.before.dump == c.after.dump && c.before.x == c.after.x &&
                                                  c.before.y == c.after.y;
                                       }),
                        step.changes.end());
-    if (step.changes.empty()) return;
+    if (step.changes.empty() && !step.format) return;
     if (step.label.empty()) step.label = autoLabel(step);
     step.serial = nextSerial_++;
     undo_.push_back(std::move(step));
@@ -114,6 +124,7 @@ std::string History::autoLabel(const Step& step) const {
         const State& s = c.after.exists ? c.after : c.before;
         return s.json["name"].asString();
     };
+    if (step.changes.empty()) return "Scene format";
     const Change& first = step.changes.front();
     const bool one = step.changes.size() == 1;
     bool moves = true, creates = true, deletes = true, renames = one;
@@ -206,6 +217,7 @@ void History::restore(const Step& step, bool before) {
         ~Restoring() { flag = false; }
     } guard{restoring_};
     auto target = [&](const Change& c) -> const State& { return before ? c.before : c.after; };
+    if (step.format) graph_.setFormat(before ? step.formatBefore : step.formatAfter);
     std::vector<std::string> warnings;  // a restore applies states that were valid: none expected
 
     // 1. Nodes that must go, then nodes that must come back (with their id).

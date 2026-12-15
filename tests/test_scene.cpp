@@ -229,3 +229,63 @@ TEST_CASE("Scene: problems become warnings or errors, with their place", "[scene
     };
     CHECK(r.warnings == want);
 }
+
+TEST_CASE("Scene format: generators without a format follow it; saved, loaded, pasted around", "[scene][sceneformat]") {
+    tc::graph::Graph g;
+    auto& gen = g.create<tc::nodes::Expression>();
+    REQUIRE_FALSE(gen.setSource("out = vec4(float(width), float(height), 0.0, 1.0);").hasErrors());
+    auto& own = g.create<tc::nodes::Expression>();
+    REQUIRE_FALSE(own.setSource("out = vec4(float(width), float(height), 0.0, 1.0);").hasErrors());
+    own.setFormat(Box2i{0, 0, 64, 32});
+    auto& reader = g.create<tc::nodes::Expression>();
+    REQUIRE_FALSE(reader.setSource("input src;\nout = src(x, y) * 2.0;").hasErrors());
+    REQUIRE(g.connect(reader, 0, &gen));
+    const tc::graph::RenderContext ctx{1.0};
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    // A new graph has none: the generator renders nothing.
+    CHECK(g.format().empty());
+    CHECK(gen.getRegionOfDefinition(ctx).empty());
+    CHECK(gen.effectiveFormat().empty());
+    g.setFormat(Box2i{0, 0, 200, 100});
+    CHECK(gen.getRegionOfDefinition(ctx) == Box2i{0, 0, 200, 100});
+    CHECK(gen.getFormat(ctx) == Box2i{0, 0, 200, 100});
+    CHECK(reader.getFormat(ctx) == Box2i{0, 0, 200, 100});
+    CHECK(own.getRegionOfDefinition(ctx) == Box2i{0, 0, 64, 32});
+    CHECK(ev.sample(reader, ctx, 5, 5, "rgba.red") == 400.0f);
+    // Changing it changes the key, so the cache doesn't serve the old image.
+    g.setFormat(Box2i{0, 0, 300, 50});
+    CHECK(ev.sample(reader, ctx, 5, 5, "rgba.red") == 600.0f);
+    CHECK(ev.sample(own, ctx, 5, 5, "rgba.red") == 64.0f);
+
+    // Saved at the top; loaded back; a node's own format stays its own.
+    const std::string text = tc::scene::save(g);
+    std::string err;
+    CHECK(tc::core::Json::parse(text, err)["format"].dump(0) == "[0, 0, 300, 50]");
+    tc::graph::Graph g2;
+    const auto r = tc::scene::load(text, g2);
+    REQUIRE(r.ok);
+    CHECK(r.warnings.empty());
+    CHECK(g2.format() == Box2i{0, 0, 300, 50});
+    auto* gen2 = static_cast<tc::nodes::Expression*>(g2.find(gen.name()));
+    REQUIRE(gen2);
+    CHECK(gen2->format().empty());
+    CHECK(gen2->getRegionOfDefinition(ctx) == Box2i{0, 0, 300, 50});
+    CHECK(static_cast<tc::nodes::Expression*>(g2.find(own.name()))->format() == Box2i{0, 0, 64, 32});
+    CHECK(tc::scene::save(g2) == text);
+
+    // Files without one (older scenes) leave the graph's as it is.
+    std::string old = text;
+    const auto at = old.find("  \"format\"");
+    old.erase(at, old.find("\"ui\"") - at);
+    tc::graph::Graph g3;
+    REQUIRE(tc::scene::load(old, g3).ok);
+    CHECK(g3.format().empty());
+
+    // Pasting keeps the graph's.
+    tc::graph::Graph g4;
+    g4.setFormat(Box2i{0, 0, 10, 10});
+    REQUIRE(tc::scene::pasteNodes(text, g4, std::nullopt).nodes.size() == 3);
+    CHECK(g4.format() == Box2i{0, 0, 10, 10});
+    CHECK(tc::scene::copyNodes(g, {&gen}).find("\"format\"") == std::string::npos);
+}

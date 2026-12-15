@@ -25,7 +25,8 @@ struct SceneUi {
 };
 
 // A scene file (.tcs) is JSON:
-//   { "tech-comper": 1, "ui": {"frame": 1001, "viewed": "comp", "range": [1001, 1100], "fps": 24, "loop": true},
+//   { "tech-comper": 1, "format": [0, 0, 1920, 1080] (the graph's scene format),
+//     "ui": {"frame": 1001, "viewed": "comp", "range": [1001, 1100], "fps": 24, "loop": true},
 //     "nodes": [ {"type": "Read", "name": "plate", "position": [0, 0], "path": "/shots/a.####.exr"},
 //                {"type": "Expression", "name": "comp", "position": [0, 140],
 //                 "script": "input plate;\n...", "format": [0, 0, 1920, 1080],

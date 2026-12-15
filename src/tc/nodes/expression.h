@@ -86,12 +86,15 @@ public:
 
     std::string_view typeName() const override { return "Expression"; }
 
-    // The image when the first input isn't connected (default empty: nothing renders).
+    // The image when the first input isn't connected: its own format, or (empty, the default)
+    // the scene format of the graph it is in (Graph::format; none outside a graph: nothing renders).
     void setFormat(core::Box2i format) {
         aboutToChange();
         format_ = format;
     }
     core::Box2i format() const { return format_; }
+    // format(), else the graph's scene format.
+    core::Box2i effectiveFormat() const;
 
     // Scatter scripts: how writes resolve, and the relative depth tolerance (a depth-tested write
     // counts if z <= zNearest + tolerance * |zNearest|; throws std::invalid_argument if negative or
