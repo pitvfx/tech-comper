@@ -14,6 +14,8 @@ add_library(tc_app_ui STATIC
   node_item.cpp
   path_editor.cpp
   circle_editor.cpp
+  crash_handler.cpp
+  recovery.cpp
   properties_bin.cpp
   scene_settings.cpp
   properties_panel.cpp
@@ -35,6 +37,14 @@ if(TC_ENABLE_IO)
   target_compile_definitions(tc_app_ui PUBLIC TC_HAVE_IO=1)
 endif()
 tc_target_warnings(tc_app_ui)
+# tc_build_info.h: the version and git commit for crash reports, rewritten when the commit changes.
+set(TC_BUILD_INFO_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(TC_BUILD_INFO_ARGS -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -DOUT=${TC_BUILD_INFO_DIR}/tc_build_info.h -DVERSION=${PROJECT_VERSION}
+    -P ${PROJECT_SOURCE_DIR}/cmake/GitVersion.cmake)
+execute_process(COMMAND ${CMAKE_COMMAND} ${TC_BUILD_INFO_ARGS})
+add_custom_target(tc_build_info COMMAND ${CMAKE_COMMAND} ${TC_BUILD_INFO_ARGS} BYPRODUCTS ${TC_BUILD_INFO_DIR}/tc_build_info.h)
+add_dependencies(tc_app_ui tc_build_info)
+target_include_directories(tc_app_ui PRIVATE ${TC_BUILD_INFO_DIR})
 if(TC_APP_PYTHON)
   # Embedded Python: the tech_comper module compiled into the app (registered before Python
   # starts), nanobind built as a static library, libpython linked.
@@ -54,4 +64,9 @@ endif()
 add_executable(tech-comper main.cpp)
 target_link_libraries(tech-comper PRIVATE tc::app_ui)
 set_target_properties(tech-comper PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+if(NOT WIN32)
+  # Function names in crash reports' stack traces (backtrace_symbols needs them in the dynamic
+  # symbol table).
+  set_target_properties(tech-comper PROPERTIES ENABLE_EXPORTS ON)
+endif()
 tc_target_warnings(tech-comper)

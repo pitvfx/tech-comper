@@ -21,8 +21,10 @@
 #include "tc/render/evaluator.h"
 #include "tc/render/tile_cache.h"
 #include "tc/scene/history.h"
+#include "tc/scene/scene_file.h"
 
 class QLabel;
+class QTimer;
 class QPushButton;
 
 namespace tc::io {
@@ -94,8 +96,29 @@ public:
     bool saveFile(const QString& path, bool quiet = false);
     const QString& currentFile() const { return file_; }
     bool isModified() const { return modified_; }
+
+    // Autosave (File > Autosave; QSettings "autosave/seconds", default 60, 0 = off): every interval,
+    // when the scene changed since the last autosave, the scene is written to autosavePath()
+    // (recovery::autosavePathFor: never the scene file). Save, New, Open, a normal quit and undo
+    // back to the saved state remove it. autosaveNow returns whether it wrote (force: even without
+    // changes; skipped mid-gesture, while loading or while a script runs unless forced).
+    bool autosaveNow(bool force = false);
+    QString autosavePath() const;
+    int autosaveSeconds() const { return autosaveSeconds_; }
+    void setAutosaveSeconds(int seconds);  // 0: off; saved in QSettings
+    void setAutosaveIntervalMs(int ms);    // tests: the timer alone, not saved
+    // Opening a scene whose autosave is newer than the file asks (a message box; tests replace it):
+    // open the autosave (as unsaved changes to the scene), the saved file (the autosave stays and
+    // is offered again), or the saved file deleting the autosave.
+    enum class Recover { Autosave, Saved, SavedDiscard };
+    void setRecoverPrompt(std::function<Recover(const QString& scene, const QString& autosave)> prompt) { recoverPrompt_ = std::move(prompt); }
+    // Opens an autosave as unsaved changes to `scene` (empty: an untitled scene). main() calls it
+    // after a crash when the user chooses Recover.
+    bool recoverAutosave(const QString& autosave, const QString& scene);
     // Removes every node (File > New does this after asking to save).
     void clearGraph();
+    // File > New: asks to save, then an empty untitled scene.
+    void newScene();
     // Shows the selected node in the viewer (key 1 in the node graph, View > View selected node).
     void viewSelected();
     // Macros: makes macro nodes plain scripts (their code shows), one undo step "Convert to
@@ -167,7 +190,6 @@ private:
     bool uiModified_ = false;
     void updateTitle();
     bool maybeSave();  // false: the user cancelled
-    void newScene();
     void open();
     bool save();
     bool saveAs();
@@ -205,6 +227,17 @@ private:
     std::map<std::string, QAction*> scriptMenus_;
     std::set<QMenu*> scriptMenuMenus_;  // menus made for script entries (removed when empty)
     QString file_;
+    // Autosave: the file this window last wrote (removed when the scene is saved or dropped).
+    QTimer* autosaveTimer_ = nullptr;
+    int autosaveSeconds_ = 60;
+    bool autosaveDirty_ = false;
+    QString autosaveFile_;
+    QString untitledId_;
+    std::function<Recover(const QString&, const QString&)> recoverPrompt_;
+    void removeAutosave();
+    void updateCrashContext();
+    scene::SceneUi currentUi() const;
+    bool loadScene(const QString& source, const QString& file, bool quiet, bool recovered);
     std::shared_ptr<const color::Config> defaultConfig_ = color::Config::current();  // $OCIO or OCIO's default, at start
     QString ocioError_;
     void showOcioStatus();

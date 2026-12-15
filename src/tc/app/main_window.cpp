@@ -16,6 +16,7 @@
 #include <QDockWidget>
 #include <QPlainTextEdit>
 #include <QSettings>
+#include <QActionGroup>
 #include <QFile>
 #include <QDir>
 #include <QEventLoop>
@@ -37,7 +38,9 @@
 #include <QTimer>
 #include <QToolBar>
 
+#include "tc/app/crash_handler.h"
 #include "tc/app/curve_editor.h"
+#include "tc/app/recovery.h"
 #include "tc/app/history_panel.h"
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_graph_view.h"
@@ -263,6 +266,26 @@ MainWindow::MainWindow(QWidget* parent)
     file->addAction("&Open...", this, &MainWindow::open, QKeySequence::Open);
     file->addAction("&Save", this, &MainWindow::save, QKeySequence::Save);
     file->addAction("Save &As...", this, &MainWindow::saveAs, QKeySequence::SaveAs);
+    {
+        // Autosave: off or every 30 s .. 5 min, kept between sessions.
+        QMenu* autosave = file->addMenu("Auto&save");
+        autosave->setObjectName("autosaveMenu");
+        auto* group = new QActionGroup(autosave);
+        const int stored = QSettings().value("autosave/seconds", 60).toInt();
+        for (const auto& [seconds, label] : {std::pair<int, const char*>{0, "Off"}, {30, "Every 30 seconds"}, {60, "Every minute"},
+                                            {120, "Every 2 minutes"}, {300, "Every 5 minutes"}}) {
+            QAction* a = autosave->addAction(label);
+            a->setCheckable(true);
+            a->setObjectName(QString("autosave%1").arg(seconds));
+            a->setChecked(seconds == stored);
+            group->addAction(a);
+            connect(a, &QAction::triggered, this, [this, s = seconds] { setAutosaveSeconds(s); });
+        }
+        autosaveTimer_ = new QTimer(this);
+        connect(autosaveTimer_, &QTimer::timeout, this, [this] { autosaveNow(); });
+        autosaveSeconds_ = stored;
+        if (stored > 0) autosaveTimer_->start(stored * 1000);
+    }
     file->addSeparator();
     file->addAction("&Quit", this, &QWidget::close, QKeySequence::Quit);
     connect(scene_, &NodeGraphScene::graphChanged, this, [this] { setModified(true); });
@@ -302,6 +325,7 @@ MainWindow::MainWindow(QWidget* parent)
         undoAction_->setText(history_->canUndo() ? QString("&Undo %1").arg(QString::fromStdString(history_->undoLabel())) : QString("&Undo"));
         redoAction_->setText(history_->canRedo() ? QString("&Redo %1").arg(QString::fromStdString(history_->redoLabel())) : QString("&Redo"));
         updateModified();
+        updateCrashContext();
     });
     qApp->installEventFilter(this);
     // No shortcut here: Delete in the graph view deletes nodes; elsewhere (text fields) it must not.
@@ -451,6 +475,8 @@ void MainWindow::refreshCurveNodes() {
 
 void MainWindow::setModified(bool modified) {
     if (loading_) return;
+    if (modified) autosaveDirty_ = true;
+    else removeAutosave();  // saved, or undone back to the saved state
     if (modified_ == modified && !windowTitle().isEmpty()) return;
     modified_ = modified;
     updateTitle();
@@ -459,6 +485,85 @@ void MainWindow::setModified(bool modified) {
 void MainWindow::updateTitle() {
     const QString name = file_.isEmpty() ? "untitled" : QFileInfo(file_).fileName();
     setWindowTitle(QString("%1%2 - tech-comper").arg(name, modified_ ? "*" : ""));
+    recovery::SessionRecord::instance().update(file_, autosaveFile_);
+    updateCrashContext();
+}
+
+void MainWindow::updateCrashContext() {
+    if (!history_) return;
+    QString text = QString("Scene:    %1%2\n").arg(file_.isEmpty() ? "untitled" : file_, modified_ ? " (modified)" : "");
+    if (!autosaveFile_.isEmpty()) text += QString("Autosave: %1\n").arg(autosaveFile_);
+    text += QString("Nodes:    %1\n").arg(graph_->size());
+    const std::vector<std::string> steps = history_->undoLabels();
+    if (!steps.empty()) {
+        text += "Last undo steps (newest last):";
+        for (std::size_t i = steps.size() > 8 ? steps.size() - 8 : 0; i < steps.size(); ++i) text += "\n  " + QString::fromStdString(steps[i]);
+        text += "\n";
+    }
+    crash::setContext(text.toStdString());
+}
+
+QString MainWindow::autosavePath() const {
+    QString id = recovery::SessionRecord::instance().id();
+    if (id.isEmpty()) {
+        if (untitledId_.isEmpty())
+            const_cast<MainWindow*>(this)->untitledId_ =
+                QString("%1-%2").arg(QCoreApplication::applicationPid()).arg(reinterpret_cast<quintptr>(this), 0, 16);
+        id = untitledId_;
+    }
+    return recovery::autosavePathFor(file_, id);
+}
+
+scene::SceneUi MainWindow::currentUi() const {
+    scene::SceneUi ui;
+    ui.frame = timeline_->frame();
+    ui.first = timeline_->first();
+    ui.last = timeline_->last();
+    ui.fps = timeline_->fps();
+    ui.loop = timeline_->loops();
+    ui.display = viewer_->viewer()->display().toStdString();
+    ui.view = viewer_->viewer()->displayView().toStdString();
+    if (graph::Node* shown = viewer_->viewer()->node()) ui.viewed = shown->name();
+    return ui;
+}
+
+bool MainWindow::autosaveNow(bool force) {
+    if (!force && (!autosaveDirty_ || !modified_ || loading_ || gesture_ || scriptRunning_)) return false;
+    if (history_) history_->commit();  // a step of this turn's edits, so undo after a recovery starts here
+    const QString path = autosavePath();
+    QDir().mkpath(QFileInfo(path).path());
+    const std::string err = scene::saveFile(path.toStdString(), *graph_, currentUi());
+    if (!err.empty()) {
+        statusBar()->showMessage(QString("Autosave failed: %1").arg(QString::fromStdString(err)), 10000);
+        return false;
+    }
+    if (!autosaveFile_.isEmpty() && autosaveFile_ != path) QFile::remove(autosaveFile_);
+    autosaveFile_ = path;
+    autosaveDirty_ = false;
+    updateTitle();
+    return true;
+}
+
+void MainWindow::removeAutosave() {
+    autosaveDirty_ = false;
+    if (autosaveFile_.isEmpty()) return;
+    QFile::remove(autosaveFile_);
+    autosaveFile_.clear();
+    recovery::SessionRecord::instance().update(file_, autosaveFile_);
+}
+
+void MainWindow::setAutosaveSeconds(int seconds) {
+    seconds = std::max(0, seconds);
+    autosaveSeconds_ = seconds;
+    QSettings().setValue("autosave/seconds", seconds);
+    if (QAction* a = findChild<QAction*>(QString("autosave%1").arg(seconds))) a->setChecked(true);
+    if (seconds > 0) autosaveTimer_->start(seconds * 1000);
+    else autosaveTimer_->stop();
+}
+
+void MainWindow::setAutosaveIntervalMs(int ms) {
+    if (ms > 0) autosaveTimer_->start(ms);
+    else autosaveTimer_->stop();
 }
 
 void MainWindow::toggleDisabled(const std::vector<graph::Node*>& nodes) {
@@ -656,6 +761,7 @@ bool MainWindow::maybeSave() {
 
 void MainWindow::newScene() {
     if (!maybeSave()) return;
+    removeAutosave();
     loading_ = true;
     history_->setEnabled(false);
     clearGraph();
@@ -676,17 +782,54 @@ void MainWindow::open() {
 }
 
 bool MainWindow::openFile(const QString& path, bool quiet) {
+    // An autosave newer than the file: the last session ended with unsaved changes (a crash, or
+    // the machine went down).
+    const QString autosave = recovery::autosavePathFor(path, QString());
+    const QFileInfo autosaveInfo(autosave);
+    if (autosaveInfo.exists() && autosave != autosaveFile_ && autosaveInfo.lastModified() > QFileInfo(path).lastModified() &&
+        (!quiet || recoverPrompt_)) {
+        Recover choice = Recover::Saved;
+        if (recoverPrompt_) {
+            choice = recoverPrompt_(path, autosave);
+        } else {
+            QMessageBox box(QMessageBox::Question, "Open scene",
+                            QString("%1 has an autosave from %2, newer than the file (%3): the last session ended without saving it.")
+                                .arg(QFileInfo(path).fileName(), autosaveInfo.lastModified().toString("d MMM, HH:mm:ss"),
+                                     QFileInfo(path).lastModified().toString("d MMM, HH:mm:ss")),
+                            QMessageBox::NoButton, this);
+            QPushButton* recover = box.addButton("Recover the autosave", QMessageBox::AcceptRole);
+            QPushButton* saved = box.addButton("Open the saved file", QMessageBox::RejectRole);
+            QPushButton* discard = box.addButton("Open the saved file, delete the autosave", QMessageBox::DestructiveRole);
+            box.setDefaultButton(recover);
+            box.exec();
+            if (box.clickedButton() == recover) choice = Recover::Autosave;
+            else if (box.clickedButton() == discard) choice = Recover::SavedDiscard;
+            else if (box.clickedButton() == saved) choice = Recover::Saved;
+        }
+        if (choice == Recover::Autosave) return loadScene(autosave, path, quiet, true);
+        if (choice == Recover::SavedDiscard) QFile::remove(autosave);
+    }
+    return loadScene(path, path, quiet, false);
+}
+
+bool MainWindow::recoverAutosave(const QString& autosave, const QString& scene) {
+    if (!maybeSave()) return false;
+    return loadScene(autosave, scene, false, true);
+}
+
+bool MainWindow::loadScene(const QString& source, const QString& path, bool quiet, bool recovered) {
     // Read into a separate graph first: a bad file leaves the current scene alone.
     graph::Graph probe;
-    const auto check = scene::loadFile(path.toStdString(), probe);
+    const auto check = scene::loadFile(source.toStdString(), probe);
     if (!check.ok) {
-        if (!quiet) QMessageBox::critical(this, "Open scene", QString("Can't open %1:\n%2").arg(path, QString::fromStdString(check.error)));
+        if (!quiet) QMessageBox::critical(this, "Open scene", QString("Can't open %1:\n%2").arg(source, QString::fromStdString(check.error)));
         return false;
     }
+    removeAutosave();  // the scene being replaced: its changes were saved or discarded (maybeSave)
     loading_ = true;
     history_->setEnabled(false);
     clearGraph();
-    auto r = scene::loadFile(path.toStdString(), *graph_);
+    auto r = scene::loadFile(source.toStdString(), *graph_);
     history_->setEnabled(true);
     history_->clear();
     // The scene's OCIO config before the viewer's display and view (they are the config's names).
@@ -701,6 +844,15 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
     loading_ = false;
     file_ = path;
     markSaved();
+    if (recovered) {
+        // Unsaved changes to `path`: the autosave stays until the scene is saved (the next
+        // autosave replaces it).
+        autosaveFile_ = source;
+        uiModified_ = true;
+        setModified(true);
+        autosaveDirty_ = false;
+        statusBar()->showMessage(QString("Recovered the autosave of %1: save to keep it").arg(path.isEmpty() ? "an untitled scene" : QFileInfo(path).fileName()), 10000);
+    }
     updateTitle();
     scene_->clearSelection();
     viewer_->showNode(nullptr);
@@ -713,22 +865,13 @@ bool MainWindow::openFile(const QString& path, bool quiet) {
     if (!r.warnings.empty() && !quiet) {
         QStringList lines;
         for (const std::string& w : r.warnings) lines << QString::fromStdString(w);
-        QMessageBox::warning(this, "Open scene", QString("%1 opened, with problems:\n\n%2").arg(QFileInfo(path).fileName(), lines.join("\n")));
+        QMessageBox::warning(this, "Open scene", QString("%1 opened, with problems:\n\n%2").arg(QFileInfo(source).fileName(), lines.join("\n")));
     }
     return true;
 }
 
 bool MainWindow::saveFile(const QString& path, bool quiet) {
-    scene::SceneUi ui;
-    ui.frame = timeline_->frame();
-    ui.first = timeline_->first();
-    ui.last = timeline_->last();
-    ui.fps = timeline_->fps();
-    ui.loop = timeline_->loops();
-    ui.display = viewer_->viewer()->display().toStdString();
-    ui.view = viewer_->viewer()->displayView().toStdString();
-    if (graph::Node* shown = viewer_->viewer()->node()) ui.viewed = shown->name();
-    const std::string err = scene::saveFile(path.toStdString(), *graph_, ui);
+    const std::string err = scene::saveFile(path.toStdString(), *graph_, currentUi());
     if (!err.empty()) {
         if (!quiet) QMessageBox::critical(this, "Save scene", QString::fromStdString(err));
         return false;
@@ -899,8 +1042,12 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
-    if (maybeSave()) event->accept();
-    else event->ignore();
+    if (maybeSave()) {
+        removeAutosave();  // saved or discarded on purpose
+        event->accept();
+    } else {
+        event->ignore();
+    }
 }
 
 // tc.app for scripts: this window's graph, selection, frame, viewer and Script Editor.
@@ -1056,7 +1203,7 @@ void MainWindow::updateRecentScripts() {
 QString MainWindow::runStartupScript() {
     QString path = qEnvironmentVariable("TC_STARTUP");
     if (path.isEmpty()) {
-        path = QDir::homePath() + "/.tech-comper/startup.py";
+        path = QDir(recovery::appDir()).filePath("startup.py");
         if (!QFileInfo::exists(path)) return {};
     }
     QFile f(path);

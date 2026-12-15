@@ -562,6 +562,30 @@ one without uses `$OCIO` or the built-in config. Paths may use environment varia
 
 ---
 
+### 13.1 Autosave and crash recovery
+
+**Autosave.** Every minute (**File > Autosave**: off, 30 seconds, 1, 2 or 5 minutes, kept between
+sessions), when the scene changed since the last autosave, it is written to
+`~/.tech-comper/autosave/` as `<scene>.<id>.tcs` (`untitled.<id>.tcs` for an untitled scene).
+Your scene file is never touched. Saving, New, Open, a normal quit, and undoing back to the saved
+state remove the autosave.
+
+**Opening a scene with a newer autosave** (the last session ended without saving) asks:
+
+- **Recover the autosave:** opens it as unsaved changes to the scene; save to keep them.
+- **Open the saved file:** the autosave stays and is offered again next time.
+- **Open the saved file, delete the autosave.**
+
+**Crash reports.** If the app crashes (an invalid memory access, an abort, an uncaught error), it
+writes a report to `~/.tech-comper/crashes/crash-<date>-<time>-<pid>.txt`: the version and git
+commit, the system, what went wrong, the stack, the open scene and the last undo steps. Nothing is
+sent anywhere. The next start says the last session didn't close normally and offers **Recover**
+(its newest autosave), **Copy report** and **Open folder**; attaching the report to a GitHub
+issue helps fix the crash. Stack lines show `program(+offset)`;
+`addr2line -f -C -e tech-comper <offset>` turns an offset into a function and line.
+
+`TC_APP_DIR` moves all of this (and `startup.py`) to another folder than `~/.tech-comper`.
+
 ## 14. Python in the app
 
 The app embeds Python with the `tech_comper` module.
