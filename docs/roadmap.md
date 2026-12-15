@@ -138,6 +138,10 @@ The sections below hold everything open, in no fixed order.
   2026-12-07: 3D. `worley(vec3 p[, seed])` searches 27 cells (its feature points hash
   `(x, y, z, seed * 3 + axis)`); `curl(vec3 p[, seed])` is the curl of the vector potential
   (noise at seeds seed, seed + 1, seed + 2), so it has zero divergence. 2D results unchanged.
+  Later (2026-12-15, from the noise loop example): a `simplex(p[, seed])` built-in for vec2-vec4
+  (and fbm over it), both backends bit for bit and SPMD in the JIT; the example's 4D simplex
+  written in the script takes 65 / 355 ms per 1080p frame on 12 / 1 threads (4 octaves),
+  about 3.5x the built-in 3D fbm.
 - Done 2026-11-25: optional inputs (`optional input matte;`, `connected(matte)`; plain inputs are
   required) and input arrays (`input plates[];`, `plates[i](x, y)`, `plates.length`; a port per
   connection). Done 2026-12-07: several input arrays, anywhere among the inputs (`input fg[]; input
@@ -303,11 +307,11 @@ The sections below hold everything open, in no fixed order.
   read padded windows and request tight ROIs: cubic translate 75 -> 63 ms on 1 thread, a 5x5
   filtered blur 142 -> 113 ms on 12. The vectorising experiment (a windows-only kernel version
   LLVM widens 8 wide): up to 1.6x on 1 thread, nothing on 12 (memory-bound), compile time
-  doubled: kept off (`kWindowsOnlyVersion`). Later: filter weights computed once per call when
-  the fraction is uniform (translates), cheaper sin for the sincs (both done 2026-11-28: weights
+  doubled: kept off (`kWindowsOnlyVersion`). Done 2026-11-28: filter weights computed once per call when
+  the fraction is uniform (translates), cheaper sin for the sincs (weights
   reused while the fraction repeats, three sines per axis: translate lanczos4 160 -> 68 ms on one
   thread). Done 2026-11-28: one division per sinc tap and seams/edges read inline (sinc4 warp
-  365 -> 233 ms on 1 thread). Later: a vectorised sin (step 4 above).
+  365 -> 233 ms on 1 thread). Done 2026-12-08: a vectorised sin (the JIT's own math, 8 lanes).
 - Done 2026-11-28: channel requests and row reads. A request names its channels (viewer: the
   shown ones; Write: its channel list), nodes ask their inputs only for what they read, the cache
   keeps each tile of each channel on its own, and Read decodes only the rows of tiles and the
@@ -362,8 +366,8 @@ The sections below hold everything open, in no fixed order.
   change (value, keys or expression, from the UI, a script, undo or a load: compared with a snapshot
   of the param's scene JSON, so no change to the graph's events). Done 2026-12-04: type
   stubs (`tech_comper/*.pyi`, from `nanobind_add_stub` in the build: `tech_comper_stub`; tests check
-  they name every public name). Later: wheels/packaging, or custom nodes written in
-  Python (never per pixel).
+  they name every public name). Done 2026-12-04: wheels (docs/packaging.md). Later: custom nodes
+  written in Python (never per pixel).
 - Done 2026-11-26: OCIO in Read, Write and the viewer (`color` module, `scripts/build-ocio.sh`).
   Done 2026-11-26: a baked 129^3 LUT for heavy display transforms (ACES 1.0 SDR at 960x540:
   12 -> 3 ms; Exact checkbox). Tried 2026-12-08, not kept: the 129^3 lattice as 16-bit codes
