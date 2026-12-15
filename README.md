@@ -53,3 +53,9 @@ saved in scenes.
 ## Status
 
 Version 0.1.0, not yet on PyPI. The API may change before 1.0.
+
+## License
+
+[Apache License 2.0](LICENSE). Contributions are accepted under the same license (its section 5):
+by submitting a change you license it under Apache-2.0, including the patent grant. See also
+[NOTICE](NOTICE).

@@ -57,7 +57,7 @@ start with "recent account payments have failed or your spending limit needs to 
 Until it runs green, only the Linux x86_64 wheel has been built and tested, locally (installed
 in a clean venv, the 17 Python tests pass).
 
-License: MIT (`LICENSE`, `license` in `pyproject.toml`; chosen 2026-12-06). The wheel's page is
+License: Apache-2.0 (`LICENSE` and `NOTICE`, `license` in `pyproject.toml`; MIT from 2026-12-06, Apache-2.0 since 2026-12-15). The wheel's page is
 `README.md`.
 
 Open: caching the vcpkg binaries between CI runs (not set up: the first runs build everything from
