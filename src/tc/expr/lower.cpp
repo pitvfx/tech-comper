@@ -839,6 +839,8 @@ private:
             if (e->builtin == static_cast<int>(BuiltinFn::Cdl)) return cdl(args, e->type, e->loc);
             if (e->builtin == static_cast<int>(BuiltinFn::Worley)) return worley(args, e->type, e->loc);
             if (e->builtin == static_cast<int>(BuiltinFn::Curl)) return curl(args, e->type, e->loc);
+            if (e->builtin == static_cast<int>(BuiltinFn::Simplex)) return simplex(args[0], args[1], e->loc);
+            if (e->builtin == static_cast<int>(BuiltinFn::SimplexFbm)) return simplexFbm(args[0], args[1], args[2], e->loc);
             return emit(Op::Call, e->type, std::move(args), e->loc, e->builtin);
         }
         case ExprKind::Member:
@@ -1114,6 +1116,140 @@ private:
     // it (3 x 3 in 2D, 3 x 3 x 3 in 3D), one point per cell at cell + random(cell..., seed) per
     // axis. 2D hashes (cell.x, cell.y, seed, axis); 3D hashes (cell.x, cell.y, cell.z, seed * 3 +
     // axis), so the seeds of the three axes differ.
+    // simplex(p, seed): Stefan Gustavson's simplex noise in n = 2, 3 or 4 dimensions, in p's
+    // precision. The definition, operation by operation (the order is the language's: written as
+    // a script it gives the same bits; examples/scripts/noise_loop.tcx had the 4D one):
+    //   F = (sqrt(n + 1) - 1) / n, G = (n + 1 - sqrt(n + 1)) / (n (n + 1)) as the constants below;
+    //   s = (((p0 + p1) + p2) + p3) * F; c_k = int(floor(p_k + s)); t = float(((c0 + c1) + c2) + c3) * G;
+    //   d0_k = p_k - (float(c_k) - t);
+    //   ranks: for each pair a < b in order, d0_a > d0_b adds 1 to r_a, else to r_b;
+    //   corner m (1 .. n - 1): offsets o_k = r_k >= n - m, d_m = (d0 - o) + m G (m G computed as
+    //   float(m) * G for m > 1); the last corner d_n = (d0 - 1) + n G (n G computed likewise);
+    //   per corner: h = random((c0 + o0) + seed * 7919, c1 + o1, ...) (the corner's cell), the
+    //   gradient from g = int(h * N): n = 3, 4: N = n 2^(n-1), one coordinate (g / 2^(n-1)) is 0 and
+    //   the others, in order, are +1 or -1 by bit 0, 1, 2 of g (0 means +1); n = 2: N = 8, g < 4 as
+    //   that rule (N = 4), else the diagonal (+-1, +-1) by bits 0 and 1;
+    //   t_m = R - dot(d, d) (R = 0.5 for n = 2, else 0.6); value t_m <= 0 ? 0 : ((t^2)^2) * dot(gradient, d);
+    //   the corners summed in order from corner 0, times K (70, 32, 27 for n = 2, 3, 4).
+    ValueId simplex(ValueId pv, ValueId seed, SourceLoc loc) {
+        const Type vt = f_[pv].type, s = vt.element(), it = Type::intType(), bt = Type::boolType(), ft = Type::floatType();
+        const int n = vt.rows;
+        const double F = n == 2 ? 0.366025403784439 : n == 3 ? 0.333333333333333 : 0.309016994374947;
+        const double G = n == 2 ? 0.211324865405187 : n == 3 ? 0.166666666666667 : 0.138196601125011;
+        const double R = n == 2 ? 0.5 : 0.6, K = n == 2 ? 70.0 : n == 3 ? 32.0 : 27.0;
+        auto c = [&](double v) { return constant(s, {v}); };
+        auto ci = [&](int v) { return constant(it, {double(v)}); };
+        std::vector<ValueId> p, cell, d0;
+        for (int k = 0; k < n; ++k) p.push_back(part(pv, k, loc));
+        ValueId sum = p[0];
+        for (int k = 1; k < n; ++k) sum = emit(Op::Add, s, {sum, p[k]}, loc);
+        const ValueId sk = emit(Op::Mul, s, {sum, c(F)}, loc);
+        for (int k = 0; k < n; ++k)
+            cell.push_back(emit(Op::Convert, it,
+                                {emit(Op::Call, s, {emit(Op::Add, s, {p[k], sk}, loc)}, loc, static_cast<int>(BuiltinFn::Floor))}, loc));
+        ValueId isum = cell[0];
+        for (int k = 1; k < n; ++k) isum = emit(Op::Add, it, {isum, cell[k]}, loc);
+        const ValueId t = emit(Op::Mul, s, {emit(Op::Convert, s, {isum}, loc), c(G)}, loc);
+        for (int k = 0; k < n; ++k)
+            d0.push_back(emit(Op::Sub, s, {p[k], emit(Op::Sub, s, {emit(Op::Convert, s, {cell[k]}, loc), t}, loc)}, loc));
+        std::vector<ValueId> rank(static_cast<std::size_t>(n), ci(0));
+        const ValueId zero = ci(0), one = ci(1);
+        for (int a = 0; a < n; ++a)
+            for (int b = a + 1; b < n; ++b) {
+                const ValueId gt = emit(Op::Gt, bt, {d0[a], d0[b]}, loc);
+                rank[a] = emit(Op::Add, it, {rank[a], emit(Op::Select, it, {gt, one, zero}, loc)}, loc);
+                rank[b] = emit(Op::Add, it, {rank[b], emit(Op::Select, it, {gt, zero, one}, loc)}, loc);
+            }
+        const ValueId seedOff = emit(Op::Mul, it, {seed, ci(7919)}, loc);
+        // One corner: its integer offsets (ints, or nullopt: all 1) and its d.
+        auto corner = [&](const std::vector<ValueId>& off, const std::vector<ValueId>& d) {
+            std::vector<ValueId> args;
+            for (int k = 0; k < n; ++k) {
+                ValueId ck = emit(Op::Add, it, {cell[k], off[k]}, loc);
+                if (k == 0) ck = emit(Op::Add, it, {ck, seedOff}, loc);
+                args.push_back(ck);
+            }
+            const ValueId h = emit(Op::Call, ft, std::move(args), loc, static_cast<int>(BuiltinFn::Random));
+            const int N = n == 2 ? 8 : n * (1 << (n - 1));
+            const ValueId g = emit(Op::Convert, it, {emit(Op::Mul, ft, {h, constant(ft, {double(N)})}, loc)}, loc);
+            auto bit = [&](int b) {  // (g / 2^b) % 2 == 0 ? 1 : -1, in s
+                const ValueId q = b == 0 ? g : emit(Op::Div, it, {g, ci(1 << b)}, loc);
+                return emit(Op::Select, s, {emit(Op::Eq, bt, {emit(Op::Mod, it, {q, ci(2)}, loc), zero}, loc), c(1.0), c(-1.0)}, loc);
+            };
+            const int nsign = n - 1;
+            std::vector<ValueId> sign;
+            for (int b = 0; b < nsign; ++b) sign.push_back(bit(b));
+            const ValueId zpos = emit(Op::Div, it, {g, ci(1 << nsign)}, loc);
+            std::vector<ValueId> grad;
+            for (int k = 0; k < n; ++k) {
+                const ValueId isZero = emit(Op::Eq, bt, {zpos, ci(k)}, loc);
+                ValueId v = c(0.0);
+                if (k < n - 1) v = emit(Op::Select, s, {emit(Op::Gt, bt, {zpos, ci(k)}, loc), sign[k], v}, loc);
+                if (k > 0) {
+                    const ValueId below = k < n - 1 ? emit(Op::Select, s, {emit(Op::Gt, bt, {zpos, ci(k)}, loc), sign[k], sign[k - 1]}, loc)
+                                                    : sign[k - 1];
+                    v = emit(Op::Select, s, {isZero, c(0.0), below}, loc);
+                }
+                grad.push_back(v);
+            }
+            if (n == 2) {  // g >= 4: the diagonal by bits 0 and 1
+                const ValueId diag = emit(Op::Ge, bt, {g, ci(4)}, loc);
+                const ValueId s1 = bit(1);
+                grad[0] = emit(Op::Select, s, {diag, sign[0], grad[0]}, loc);
+                grad[1] = emit(Op::Select, s, {diag, s1, grad[1]}, loc);
+            }
+            const ValueId dv = emit(Op::Construct, vt, d, loc), gv = emit(Op::Construct, vt, grad, loc);
+            const ValueId tt = emit(Op::Sub, s, {c(R), emit(Op::Call, s, {dv, dv}, loc, static_cast<int>(BuiltinFn::Dot))}, loc);
+            const ValueId t2 = emit(Op::Mul, s, {tt, tt}, loc);
+            const ValueId val = emit(Op::Mul, s, {emit(Op::Mul, s, {t2, t2}, loc), emit(Op::Call, s, {gv, dv}, loc, static_cast<int>(BuiltinFn::Dot))}, loc);
+            return emit(Op::Select, s, {emit(Op::Le, bt, {tt, c(0.0)}, loc), c(0.0), val}, loc);
+        };
+        ValueId total = corner(std::vector<ValueId>(static_cast<std::size_t>(n), zero), d0);
+        for (int m = 1; m <= n; ++m) {
+            std::vector<ValueId> off, d;
+            const ValueId mg = m == 1 ? c(G) : emit(Op::Mul, s, {c(double(m)), c(G)}, loc);
+            for (int k = 0; k < n; ++k) {
+                const ValueId o = m == n ? one : emit(Op::Select, it, {emit(Op::Ge, bt, {rank[k], ci(n - m)}, loc), one, zero}, loc);
+                off.push_back(o);
+                d.push_back(emit(Op::Add, s, {emit(Op::Sub, s, {d0[k], m == n ? c(1.0) : emit(Op::Convert, s, {o}, loc)}, loc), mg}, loc));
+            }
+            total = emit(Op::Add, s, {total, corner(off, d)}, loc);
+        }
+        return emit(Op::Mul, s, {c(K), total}, loc);
+    }
+    // simplex_fbm(p, octaves, seed): octaves clamped to 1..16; sum = sum + amp * simplex(q, seed + i),
+    // norm = norm + amp, amp = amp * 0.5, q = q * 2 per octave (fbm's order, noise.cpp); sum / norm.
+    ValueId simplexFbm(ValueId pv, ValueId octaves, ValueId seed, SourceLoc loc) {
+        const Type vt = f_[pv].type, s = vt.element(), it = Type::intType();
+        const ValueId count = emit(Op::Call, it, {octaves, constant(it, {1.0}), constant(it, {16.0})}, loc, static_cast<int>(BuiltinFn::Clamp));
+        const ValueId zeroI = constant(it, {0.0}), oneI = constant(it, {1.0});
+        const ValueId zero = constant(s, {0.0}), one = constant(s, {1.0});
+        const BlockId header = newBlock(), bodyB = newBlock(), exit = newBlock();
+        emitBr(header);
+        cur_ = header;
+        const ValueId i = newPhi(header, it), q = newPhi(header, vt), sum = newPhi(header, s), norm = newPhi(header, s),
+                      amp = newPhi(header, s);
+        emitCondBr(emit(Op::Lt, Type::boolType(), {i, count}, loc), bodyB, exit);
+        seal(bodyB);
+        cur_ = bodyB;
+        const ValueId nv = simplex(q, emit(Op::Add, it, {seed, i}, loc), loc);
+        const ValueId sum2 = emit(Op::Add, s, {sum, emit(Op::Mul, s, {amp, nv}, loc)}, loc);
+        const ValueId norm2 = emit(Op::Add, s, {norm, amp}, loc);
+        const ValueId amp2 = emit(Op::Mul, s, {amp, constant(s, {0.5})}, loc);
+        const ValueId q2 = emit(Op::Mul, vt, {q, emit(Op::Convert, vt, {constant(s, {2.0})}, loc)}, loc);
+        const ValueId next = emit(Op::Add, it, {i, oneI}, loc);
+        emitBr(header);
+        f_[i].operands = {zeroI, next};
+        f_[q].operands = {pv, q2};
+        f_[sum].operands = {zero, sum2};
+        f_[norm].operands = {zero, norm2};
+        f_[amp].operands = {one, amp2};
+        seal(header);
+        seal(exit);
+        cur_ = exit;
+        return emit(Op::Div, s, {sum, norm}, loc);
+    }
+
     ValueId worley(const std::vector<ValueId>& a, Type t, SourceLoc loc) {
         const Type s = t.element(), it = Type::intType();
         const int dims = f_[a[0]].type.rows;

@@ -3095,6 +3095,39 @@ private:
             }
             return;
         }
+        case BuiltinFn::Simplex: case BuiltinFn::SimplexFbm: {
+            // simplex(p[, seed]) / simplex_fbm(p, octaves[, seed]): p a vec2, vec3 or vec4 (or
+            // the double kinds); ints for octaves and the seed (0 when left out). Lowering expands both.
+            const bool fbm = fn == BuiltinFn::SimplexFbm;
+            const std::size_t lo = fbm ? 2 : 1;
+            if (n < lo || n > lo + 1) {
+                fail(e, e->loc, fbm ? "'simplex_fbm' takes a position, the octaves and optionally a seed: simplex_fbm(p, 4) or simplex_fbm(p, 4, seed)"
+                                    : "'simplex' takes a position and optionally a seed: simplex(p) or simplex(p, seed)");
+                return;
+            }
+            Expr*& p = e->operands[0];
+            finish(p);
+            if (!(p->type.isVector() && p->type.isReal() && p->type.rows >= 2 && p->type.rows <= 4)) {
+                fail(e, p->loc, quoted(e->name) + " needs a 2D, 3D or 4D position: a vec2, vec3 or vec4 (or dvec2, dvec3, dvec4), found " +
+                                    withArticle(p->type));
+                return;
+            }
+            for (std::size_t i = 1; i < n; ++i) {
+                finish(e->operands[i]);
+                if (e->operands[i]->type != Type::intType()) {
+                    fail(e, e->operands[i]->loc, std::string(fbm && i == 1 ? "the octaves" : "the seed") + " of " + quoted(e->name) +
+                                                     " must be an int, found " + withArticle(e->operands[i]->type));
+                    return;
+                }
+            }
+            e->type = p->type.element();
+            if (n == lo) {
+                Expr* zero = ast_.newExpr(ExprKind::IntLit, e->loc);
+                zero->type = Type::intType();
+                e->operands.push_back(zero);  // (invalidates p)
+            }
+            return;
+        }
         case BuiltinFn::Worley: case BuiltinFn::Curl: {
             // worley(p[, seed]) and curl(p[, seed]): p a vec2, dvec2, vec3 or dvec3; the seed an
             // int (0 when left out, as noise's). Lowering expands both.

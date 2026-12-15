@@ -138,10 +138,10 @@ The sections below hold everything open, in no fixed order.
   2026-12-07: 3D. `worley(vec3 p[, seed])` searches 27 cells (its feature points hash
   `(x, y, z, seed * 3 + axis)`); `curl(vec3 p[, seed])` is the curl of the vector potential
   (noise at seeds seed, seed + 1, seed + 2), so it has zero divergence. 2D results unchanged.
-  Later (2026-12-15, from the noise loop example): a `simplex(p[, seed])` built-in for vec2-vec4
-  (and fbm over it), both backends bit for bit and SPMD in the JIT; the example's 4D simplex
-  written in the script takes 65 / 355 ms per 1080p frame on 12 / 1 threads (4 octaves),
-  about 3.5x the built-in 3D fbm.
+  Done 2026-12-15: `simplex(p[, seed])` (vec2-vec4) and `simplex_fbm(p, octaves[, seed])`, expanded
+  by lowering, branch-free; the noise loop example 63 -> 41 ms per 1080p frame (12 threads).
+  Later: a JIT-native simplex like noise() (shared out of line, integer gradient selects) if it
+  needs to be faster still.
 - Done 2026-11-25: optional inputs (`optional input matte;`, `connected(matte)`; plain inputs are
   required) and input arrays (`input plates[];`, `plates[i](x, y)`, `plates.length`; a port per
   connection). Done 2026-12-07: several input arrays, anywhere among the inputs (`input fg[]; input

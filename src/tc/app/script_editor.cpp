@@ -216,6 +216,8 @@ QString ScriptEditor::signature(const QString& name) {
         {"fbm", "fbm(p, octaves[, seed])  layered noise in about [-1, 1]"},
         {"worley", "worley(p[, seed])  distance to the nearest feature point (2D)"},
         {"curl", "curl(p[, seed])  2D curl of noise: divergence-free (2D)"},
+        {"simplex", "simplex(p[, seed])  simplex noise in about [-1, 1]; p: vec2, vec3 or vec4"},
+        {"simplex_fbm", "simplex_fbm(p, octaves[, seed])  layered simplex noise in about [-1, 1]"},
         {"color_transform", "color_transform(c, from, to)  OCIO: colorspaces as \"names\" or colorspace params; c vec3/vec4"},
         {"color_display", "color_display(c, display, view, forward|inverse[, colorspace])  OCIO display/view, from (or to) the working space; "
                           "or color_display(c, dv, forward|inverse[, colorspace]) with a `param display dv`"},

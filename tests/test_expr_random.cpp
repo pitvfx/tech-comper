@@ -286,3 +286,247 @@ TEST_CASE("Local arrays: 3x3 median cost at 1080p", "[!benchmark][expr][arrays]"
         }
     }
 }
+
+namespace {
+
+// simplex() written as a script, per lowering's definition (lower.cpp, simplex): the built-in must
+// give these bits. The 4D one is examples/scripts/noise_loop.tcx's (2026-12-15).
+const char* kSimplexScripts = R"(
+vec2 grad2(int i, int j, int sd) {
+    int g = int(random(i + sd * 7919, j) * 8.0);
+    float a = g % 2 == 0 ? 1.0 : -1.0;
+    float b = (g / 2) % 2 == 0 ? 1.0 : -1.0;
+    if (g >= 4) return vec2(a, b);
+    if (g / 2 == 0) return vec2(0.0, a);
+    return vec2(a, 0.0);
+}
+float corner2(vec2 d, int i, int j, int sd) {
+    float t = 0.5 - dot(d, d);
+    if (t <= 0.0) return 0.0;
+    t = t * t;
+    return t * t * dot(grad2(i, j, sd), d);
+}
+float sx2(vec2 p, int sd) {
+    float F = 0.366025403784439;
+    float G = 0.211324865405187;
+    float s = (p.x + p.y) * F;
+    int i = int(floor(p.x + s));
+    int j = int(floor(p.y + s));
+    float t = float(i + j) * G;
+    vec2 d0 = p - (vec2(float(i), float(j)) - vec2(t));
+    int rx = 0;
+    int ry = 0;
+    if (d0.x > d0.y) rx++; else ry++;
+    int i1 = rx >= 1 ? 1 : 0;
+    int j1 = ry >= 1 ? 1 : 0;
+    vec2 d1 = d0 - vec2(float(i1), float(j1)) + vec2(G);
+    vec2 d2 = d0 - vec2(1.0) + vec2(2.0 * G);
+    float n = corner2(d0, i, j, sd);
+    n += corner2(d1, i + i1, j + j1, sd);
+    n += corner2(d2, i + 1, j + 1, sd);
+    return 70.0 * n;
+}
+vec3 grad3(int i, int j, int k, int sd) {
+    int g = int(random(i + sd * 7919, j, k) * 12.0);
+    float a = g % 2 == 0 ? 1.0 : -1.0;
+    float b = (g / 2) % 2 == 0 ? 1.0 : -1.0;
+    int zero = g / 4;
+    if (zero == 0) return vec3(0.0, a, b);
+    if (zero == 1) return vec3(a, 0.0, b);
+    return vec3(a, b, 0.0);
+}
+float corner3(vec3 d, int i, int j, int k, int sd) {
+    float t = 0.6 - dot(d, d);
+    if (t <= 0.0) return 0.0;
+    t = t * t;
+    return t * t * dot(grad3(i, j, k, sd), d);
+}
+float sx3(vec3 p, int sd) {
+    float F = 0.333333333333333;
+    float G = 0.166666666666667;
+    float s = (p.x + p.y + p.z) * F;
+    int i = int(floor(p.x + s));
+    int j = int(floor(p.y + s));
+    int k = int(floor(p.z + s));
+    float t = float(i + j + k) * G;
+    vec3 d0 = p - (vec3(float(i), float(j), float(k)) - vec3(t));
+    int rx = 0;
+    int ry = 0;
+    int rz = 0;
+    if (d0.x > d0.y) rx++; else ry++;
+    if (d0.x > d0.z) rx++; else rz++;
+    if (d0.y > d0.z) ry++; else rz++;
+    int i1 = rx >= 2 ? 1 : 0;
+    int j1 = ry >= 2 ? 1 : 0;
+    int k1 = rz >= 2 ? 1 : 0;
+    int i2 = rx >= 1 ? 1 : 0;
+    int j2 = ry >= 1 ? 1 : 0;
+    int k2 = rz >= 1 ? 1 : 0;
+    vec3 d1 = d0 - vec3(float(i1), float(j1), float(k1)) + vec3(G);
+    vec3 d2 = d0 - vec3(float(i2), float(j2), float(k2)) + vec3(2.0 * G);
+    vec3 d3 = d0 - vec3(1.0) + vec3(3.0 * G);
+    float n = corner3(d0, i, j, k, sd);
+    n += corner3(d1, i + i1, j + j1, k + k1, sd);
+    n += corner3(d2, i + i2, j + j2, k + k2, sd);
+    n += corner3(d3, i + 1, j + 1, k + 1, sd);
+    return 32.0 * n;
+}
+vec4 grad4(int i, int j, int k, int l, int sd) {
+    int g = int(random(i + sd * 7919, j, k, l) * 32.0);
+    float a = g % 2 == 0 ? 1.0 : -1.0;
+    float b = (g / 2) % 2 == 0 ? 1.0 : -1.0;
+    float c = (g / 4) % 2 == 0 ? 1.0 : -1.0;
+    int zero = g / 8;
+    if (zero == 0) return vec4(0.0, a, b, c);
+    if (zero == 1) return vec4(a, 0.0, b, c);
+    if (zero == 2) return vec4(a, b, 0.0, c);
+    return vec4(a, b, c, 0.0);
+}
+float corner4(vec4 d, int i, int j, int k, int l, int sd) {
+    float t = 0.6 - dot(d, d);
+    if (t <= 0.0) return 0.0;
+    t = t * t;
+    return t * t * dot(grad4(i, j, k, l, sd), d);
+}
+float sx4(vec4 p, int sd) {
+    float F = 0.309016994374947;
+    float G = 0.138196601125011;
+    float s = (p.x + p.y + p.z + p.w) * F;
+    int i = int(floor(p.x + s));
+    int j = int(floor(p.y + s));
+    int k = int(floor(p.z + s));
+    int l = int(floor(p.w + s));
+    float t = float(i + j + k + l) * G;
+    vec4 d0 = p - (vec4(float(i), float(j), float(k), float(l)) - vec4(t));
+    int rx = 0;
+    int ry = 0;
+    int rz = 0;
+    int rw = 0;
+    if (d0.x > d0.y) rx++; else ry++;
+    if (d0.x > d0.z) rx++; else rz++;
+    if (d0.x > d0.w) rx++; else rw++;
+    if (d0.y > d0.z) ry++; else rz++;
+    if (d0.y > d0.w) ry++; else rw++;
+    if (d0.z > d0.w) rz++; else rw++;
+    int i1 = rx >= 3 ? 1 : 0;
+    int j1 = ry >= 3 ? 1 : 0;
+    int k1 = rz >= 3 ? 1 : 0;
+    int l1 = rw >= 3 ? 1 : 0;
+    int i2 = rx >= 2 ? 1 : 0;
+    int j2 = ry >= 2 ? 1 : 0;
+    int k2 = rz >= 2 ? 1 : 0;
+    int l2 = rw >= 2 ? 1 : 0;
+    int i3 = rx >= 1 ? 1 : 0;
+    int j3 = ry >= 1 ? 1 : 0;
+    int k3 = rz >= 1 ? 1 : 0;
+    int l3 = rw >= 1 ? 1 : 0;
+    vec4 d1 = d0 - vec4(float(i1), float(j1), float(k1), float(l1)) + vec4(G);
+    vec4 d2 = d0 - vec4(float(i2), float(j2), float(k2), float(l2)) + vec4(2.0 * G);
+    vec4 d3 = d0 - vec4(float(i3), float(j3), float(k3), float(l3)) + vec4(3.0 * G);
+    vec4 d4 = d0 - vec4(1.0) + vec4(4.0 * G);
+    float n = corner4(d0, i, j, k, l, sd);
+    n += corner4(d1, i + i1, j + j1, k + k1, l + l1, sd);
+    n += corner4(d2, i + i2, j + j2, k + k2, l + l2, sd);
+    n += corner4(d3, i + i3, j + j3, k + k3, l + l3, sd);
+    n += corner4(d4, i + 1, j + 1, k + 1, l + 1, sd);
+    return 27.0 * n;
+}
+float fbm3(vec3 p, int oct, int sd) {
+    int c = clamp(oct, 1, 16);
+    float sum = 0.0;
+    float norm = 0.0;
+    float amp = 1.0;
+    vec3 q = p;
+    for (int i = 0; i < c; ++i) {
+        sum = sum + amp * sx3(q, sd + i);
+        norm = norm + amp;
+        amp = amp * 0.5;
+        q = q * 2.0;
+    }
+    return sum / norm;
+}
+)";
+
+void sameBits(const tc::image::ImageBuffer& a, int c1, int c2, Box2i box) {
+    for (int y = box.y1; y < box.y2; ++y)
+        for (int x = box.x1; x < box.x2; ++x) {
+            const float u = a.at(c1, x, y), v = a.at(c2, x, y);
+            if (std::memcmp(&u, &v, sizeof u) != 0) FAIL("differs at " << x << "," << y << ": " << u << " vs " << v);
+        }
+}
+
+}  // namespace
+
+TEST_CASE("simplex(): the built-in is the script's simplex noise, bit for bit, in 2D, 3D and 4D", "[expr][random][simplex]") {
+    const Box2i box{-20, -13, 44, 51};
+    const std::string pos = "vec2 q = vec2(float(x), float(y)) * 0.173 + vec2(-3.1, 2.7);\n";
+    for (const char* body : {"out.r = sx2(q, 0);\nout.g = simplex(q);\nout.b = sx2(q * 2.3, -4);\nout.a = simplex(q * 2.3, -4);\n",
+                             "vec3 p = vec3(q, float(x - y) * 0.091);\nout.r = sx3(p, 0);\nout.g = simplex(p);\nout.b = sx3(p * 1.7, 9);\nout.a = simplex(p * 1.7, 9);\n",
+                             "vec4 p = vec4(q, cos(q.x) * 0.6, sin(q.y) * 0.6);\nout.r = sx4(p, 0);\nout.g = simplex(p);\nout.b = sx4(p * 3.1, 2);\nout.a = simplex(p * 3.1, 2);\n",
+                             "vec3 p = vec3(q, 0.37);\nout.r = fbm3(p, 4, 1);\nout.g = simplex_fbm(p, 4, 1);\nout.b = fbm3(p, 40, 0);\nout.a = simplex_fbm(p, 40);\n"}) {
+        INFO(body);
+        const auto img = render(std::string(kSimplexScripts) + pos + body, box);
+        sameBits(img, 0, 1, box);
+        sameBits(img, 2, 3, box);
+    }
+}
+
+TEST_CASE("simplex(): range, seeds, doubles, sampled and SPMD renders", "[expr][random][simplex]") {
+    const Box2i box{0, 0, 96, 64};
+    // About [-1, 1], with both signs; another seed is another pattern; doubles agree closely.
+    const auto img = render("vec2 q = vec2(float(x), float(y)) * 0.11;\n"
+                            "out.r = simplex(vec4(q, 0.3, -1.2));\nout.g = simplex(vec4(q, 0.3, -1.2), 7);\n"
+                            "out.b = float(simplex(dvec4(dvec2(double(x), double(y)) * 0.11d, 0.3d, -1.2d)));\n"
+                            "out.a = simplex(q);\n",
+                            box);
+    float lo = 1, hi = -1;
+    double differ = 0, worst = 0;
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 96; ++x) {
+            for (int c : {0, 3}) {
+                lo = std::min(lo, img.at(c, x, y));
+                hi = std::max(hi, img.at(c, x, y));
+            }
+            differ += std::abs(img.at(0, x, y) - img.at(1, x, y));
+            worst = std::max(worst, double(std::abs(img.at(0, x, y) - img.at(2, x, y))));
+        }
+    CHECK(lo < -0.4f);
+    CHECK(hi > 0.4f);
+    CHECK(lo >= -1.2f);
+    CHECK(hi <= 1.2f);
+    CHECK(differ / (96 * 64) > 0.1);
+    CHECK(worst < 1e-3);
+    // Sampled renders are the full render's pixels, with SPMD forced on and off.
+    if (kJitAvailable) {
+        const SpmdMode saved = jitSpmd();
+        for (const SpmdMode mode : {SpmdMode::Off, SpmdMode::Always}) {
+            jitSetSpmd(mode);
+            tc::graph::Graph g;
+            auto& e = g.create<Expression>();
+            e.setFormat(box);
+            REQUIRE_FALSE(e.setSource("param int oct = 3;\nout = vec4(simplex_fbm(vec4(float(x), float(y), 0.5, float(frame)) * 0.07, oct, 2));").hasErrors());
+            tc::render::TileCache cache(256ull << 20);
+            tc::render::Evaluator ev(cache);
+            const auto full = ev.readRegion(&e, RenderContext{3.0}, box);
+            for (const int step : {2, 4}) {
+                const auto s = ev.sampled(&e, RenderContext{3.0}, box, step);
+                for (int j = 0; j * step < 64; ++j)
+                    for (int i = 0; i * step < 96; ++i) {
+                        const float u = s.at(0, i, j), v = full.at(0, i * step, j * step);
+                        if (std::memcmp(&u, &v, sizeof u) != 0) FAIL("step " << step << " differs at " << i << "," << j);
+                    }
+            }
+        }
+        jitSetSpmd(saved);
+    }
+}
+
+TEST_CASE("simplex messages", "[expr][random][simplex]") {
+    CHECK(firstError("float n = simplex(1.0);") == "'simplex' needs a 2D, 3D or 4D position: a vec2, vec3 or vec4 (or dvec2, dvec3, dvec4), found a float");
+    CHECK(firstError("float n = simplex(vec4(1.0), 2);").empty());
+    CHECK(firstError("float n = simplex(vec2(1.0), 1.5);") == "the seed of 'simplex' must be an int, found a float");
+    CHECK(firstError("float n = simplex_fbm(vec3(1.0));") ==
+          "'simplex_fbm' takes a position, the octaves and optionally a seed: simplex_fbm(p, 4) or simplex_fbm(p, 4, seed)");
+    CHECK(firstError("float n = simplex_fbm(vec3(1.0), 2.0);") == "the octaves of 'simplex_fbm' must be an int, found a float");
+    CHECK(firstError("float simplex = 1.0;") != "");
+}

@@ -3,11 +3,9 @@
 // two are a point going once round a circle over the loop, (cos a, sin a) * radius, so the last
 // frame flows straight into the first. A larger radius changes the pattern more along the loop.
 //
-// The noise is Stefan Gustavson's 4D simplex noise written out here: the point is skewed onto the
-// simplex grid, its cell's corner is found, the order of its fractional coordinates picks the
-// 5 corners of the simplex it is in, and each corner adds a hashed gradient times a radial
-// falloff (0.6 - d^2)^4. Gradients are the 32 edge midpoints of a tesseract, picked by random() of
-// the corner's integer coordinates. Output about -1..1 before the octaves are normalised.
+// The noise is the built-in simplex() (Stefan Gustavson's simplex noise) in 4D. Until 2026-12-15
+// this script carried its own copy; the built-in gives the same bits, without the script's branches.
+// The octave loop stays here for the Roughness and Lacunarity knobs (simplex_fbm has 0.5 and 2).
 //
 // A generator over the node's format; frames before First frame repeat the loop backwards.
 
@@ -24,73 +22,6 @@ param int seed = 0 "Seed";
 param vec3 low = vec3(0.0) "Low colour" color;
 param vec3 high = vec3(1.0) "High colour" color;
 
-// The gradient for a corner: one of the 32 vectors with one coordinate 0 and the others +-1.
-vec4 gradient(int i, int j, int k, int l, int sd) {
-    int g = int(random(i + sd * 7919, j, k, l) * 32.0);
-    float a = g % 2 == 0 ? 1.0 : -1.0;
-    float b = (g / 2) % 2 == 0 ? 1.0 : -1.0;
-    float c = (g / 4) % 2 == 0 ? 1.0 : -1.0;
-    int zero = g / 8;
-    if (zero == 0) return vec4(0.0, a, b, c);
-    if (zero == 1) return vec4(a, 0.0, b, c);
-    if (zero == 2) return vec4(a, b, 0.0, c);
-    return vec4(a, b, c, 0.0);
-}
-
-// One corner's contribution: d is the point relative to the corner.
-float corner(vec4 d, int i, int j, int k, int l, int sd) {
-    float t = 0.6 - dot(d, d);
-    if (t <= 0.0) return 0.0;
-    t = t * t;
-    return t * t * dot(gradient(i, j, k, l, sd), d);
-}
-
-float simplex4(vec4 p, int sd) {
-    float F4 = 0.309016994374947;  // (sqrt(5) - 1) / 4
-    float G4 = 0.138196601125011;  // (5 - sqrt(5)) / 20
-    // The cell: skew, floor, unskew.
-    float s = (p.x + p.y + p.z + p.w) * F4;
-    int i = int(floor(p.x + s));
-    int j = int(floor(p.y + s));
-    int k = int(floor(p.z + s));
-    int l = int(floor(p.w + s));
-    float t = float(i + j + k + l) * G4;
-    vec4 d0 = p - (vec4(float(i), float(j), float(k), float(l)) - vec4(t));
-    // Rank the coordinates: the largest steps first.
-    int rx = 0;
-    int ry = 0;
-    int rz = 0;
-    int rw = 0;
-    if (d0.x > d0.y) rx++; else ry++;
-    if (d0.x > d0.z) rx++; else rz++;
-    if (d0.x > d0.w) rx++; else rw++;
-    if (d0.y > d0.z) ry++; else rz++;
-    if (d0.y > d0.w) ry++; else rw++;
-    if (d0.z > d0.w) rz++; else rw++;
-    int i1 = rx >= 3 ? 1 : 0;
-    int j1 = ry >= 3 ? 1 : 0;
-    int k1 = rz >= 3 ? 1 : 0;
-    int l1 = rw >= 3 ? 1 : 0;
-    int i2 = rx >= 2 ? 1 : 0;
-    int j2 = ry >= 2 ? 1 : 0;
-    int k2 = rz >= 2 ? 1 : 0;
-    int l2 = rw >= 2 ? 1 : 0;
-    int i3 = rx >= 1 ? 1 : 0;
-    int j3 = ry >= 1 ? 1 : 0;
-    int k3 = rz >= 1 ? 1 : 0;
-    int l3 = rw >= 1 ? 1 : 0;
-    vec4 d1 = d0 - vec4(float(i1), float(j1), float(k1), float(l1)) + vec4(G4);
-    vec4 d2 = d0 - vec4(float(i2), float(j2), float(k2), float(l2)) + vec4(2.0 * G4);
-    vec4 d3 = d0 - vec4(float(i3), float(j3), float(k3), float(l3)) + vec4(3.0 * G4);
-    vec4 d4 = d0 - vec4(1.0) + vec4(4.0 * G4);
-    float n = corner(d0, i, j, k, l, sd);
-    n += corner(d1, i + i1, j + j1, k + k1, l + l1, sd);
-    n += corner(d2, i + i2, j + j2, k + k2, l + l2, sd);
-    n += corner(d3, i + i3, j + j3, k + k3, l + l3, sd);
-    n += corner(d4, i + 1, j + 1, k + 1, l + 1, sd);
-    return 27.0 * n;
-}
-
 // Where on the loop this frame is: once round the circle per period.
 float a = 6.2831853 * float(mod(frame - first, period)) / float(period);
 vec4 p = vec4((float(x) + 0.5) / size, (float(y) + 0.5) / size, cos(a) * radius, sin(a) * radius);
@@ -100,7 +31,7 @@ float amp = 1.0;
 float total = 0.0;
 float freq = 1.0;
 for (int o = 0; o < octaves; ++o) {
-    v += amp * simplex4(p * freq, seed + o);
+    v += amp * simplex(p * freq, seed + o);
     total += amp;
     amp *= roughness;
     freq *= lacunarity;

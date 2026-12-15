@@ -79,6 +79,11 @@ enum class BuiltinFn {
     // worley(p[, seed]) (F1: the distance to the nearest feature point) and curl(p[, seed]) (the
     // 2D curl of noise): 2D positions, expanded by lowering into random, noise and arithmetic.
     Worley, Curl,
+    // simplex(p[, seed]) (Gustavson's simplex noise, 2D-4D, about [-1, 1]) and
+    // simplex_fbm(p, octaves[, seed]) (fbm's octaves over it): expanded by lowering into random
+    // and plain arithmetic, branch-free, so the backends never see them. Operands after sema:
+    // [p, seed] / [p, octaves, seed].
+    Simplex, SimplexFbm,
     // Paths (path.h), operands after sema: [site (int), ...]. PathDraw: [site, pos vec2, width at
     // the start, width at the end (with kStrokeTaper), softness, t0, t1, style (int)] -> float; PathFill: [site, pos, softness] -> float; PathDistance: [site,
     // pos] -> float; PathAt / PathTangent: [site, t, shape (int, -1: all)] -> vec2; PathLength:
@@ -97,7 +102,7 @@ inline constexpr std::string_view kBuiltinFnNames[] = {
     "random", "noise", "fbm",
     "@color",  // not a script name: rgb_to_hsv, color_transform, ... (sema)
     "inverse",
-    "color_cdl", "worley", "curl",
+    "color_cdl", "worley", "curl", "simplex", "simplex_fbm",
     "draw", "fill", "path_distance", "path_at", "path_tangent", "path_length", "@shapes",
 };
 static_assert(std::size(kBuiltinFnNames) == static_cast<std::size_t>(BuiltinFn::PathShapes) + 1);
