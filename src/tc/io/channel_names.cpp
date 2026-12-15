@@ -42,7 +42,47 @@ std::string fileChannelName(std::string_view tcName) {
     return std::string(layer) + "." + (letter.empty() ? std::string(chan) : std::string(letter));
 }
 
-std::string resolveFramePath(const std::string& path, double frame) {
+std::string expandPath(const std::string& in) {
+    std::string out;
+    std::size_t i = 0;
+    if (!in.empty() && in[0] == '~' && (in.size() == 1 || in[1] == '/' || in[1] == '\\')) {
+#ifdef _WIN32
+        const char* home = std::getenv("USERPROFILE");
+#else
+        const char* home = std::getenv("HOME");
+#endif
+        if (home && *home) {
+            out = home;
+            i = 1;
+        }
+    }
+    auto nameChar = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; };
+    while (i < in.size()) {
+        if (in[i] != '$') {
+            out += in[i++];
+            continue;
+        }
+        const bool braced = i + 1 < in.size() && in[i + 1] == '{';
+        std::size_t a = i + (braced ? 2 : 1), b = a;
+        while (b < in.size() && nameChar(in[b])) ++b;
+        const bool closed = !braced || (b < in.size() && in[b] == '}');
+        if (b == a || !closed) {  // not a variable: keep the '$'
+            out += in[i++];
+            continue;
+        }
+        const std::string name = in.substr(a, b - a);
+        const std::size_t end = braced ? b + 1 : b;
+        if (const char* v = std::getenv(name.c_str()))
+            out += v;
+        else
+            out += in.substr(i, end - i);  // unset: kept, so a "can't open" message names it
+        i = end;
+    }
+    return out;
+}
+
+std::string resolveFramePath(const std::string& pattern, double frame) {
+    const std::string path = expandPath(pattern);
     const long f = std::lround(frame);
     if (const auto hash = path.find('#'); hash != std::string::npos) {
         auto end = path.find_first_not_of('#', hash);

@@ -39,7 +39,16 @@ Images are zero-copy: `img["rgba.red"]` is a float32 array (row 0 at the bottom,
 NumPy, `memoryview` and DLPack consumers can read directly.
 
 Scene files written by the desktop app (`.tcs`) load with `tc.load_scene(path)`, and
-`tc.color` gives access to the OpenColorIO configuration in use.
+`tc.color` gives access to the OpenColorIO configuration in use. A graph has a scene format
+(`g.format`: the size of scripts without inputs) and an OCIO config setting (`g.ocio`), both
+saved in scenes.
+
+## Documentation
+
+- [The Expression node](docs/expression-node.md): the scripting language and every built-in.
+- [The app](docs/app.md): the desktop application.
+- [Examples](docs/examples.md): keyers, despill, edge blur, particles, ink and a noise loop, as
+  scripts (`examples/scripts/`) and ready-to-open scenes (`examples/scenes/`).
 
 ## Status
 

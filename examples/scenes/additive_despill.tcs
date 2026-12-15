@@ -1,0 +1,112 @@
+{
+  "tech-comper": 1,
+  "format": [
+    0,
+    0,
+    1920,
+    1080
+  ],
+  "ui": {
+    "frame": 1299,
+    "range": [
+      1276,
+      1323
+    ],
+    "fps": 24,
+    "loop": true,
+    "viewed": "despill"
+  },
+  "nodes": [
+    {
+      "type": "Read",
+      "name": "plate",
+      "id": "2d9615fd877e5ebe",
+      "position": [
+        0,
+        0
+      ],
+      "path": "$TC_FOOTAGE/tears_of_steel/07_1b/07_1b_#####.exr",
+      "colorspace": "Linear Rec.709 (sRGB)"
+    },
+    {
+      "type": "Expression",
+      "name": "backdrop",
+      "id": "94f967104d9d940d",
+      "position": [
+        260,
+        0
+      ],
+      "script": "// A plain backdrop: a soft vertical gradient.\nfloat t = float(y) / float(format_height);\nout = vec4(mix(vec3(0.05, 0.06, 0.09), vec3(0.35, 0.3, 0.25), t), 1.0);",
+      "format": [
+        0,
+        0,
+        1920,
+        1012
+      ],
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true
+    },
+    {
+      "type": "Expression",
+      "name": "despill",
+      "id": "7a62ffc56e01074a",
+      "position": [
+        130,
+        150
+      ],
+      "script": "// Additive despill (Victor Perez's VKeyer technique): despill the plate, then add the background\n// back where spill was taken out, in proportion to how much was taken. Fine detail (hair, motion\n// blur, see-through edges) picks up the background's light from the plate itself, no matte needed.\n//\n//   1. Despill: the screen channel (the Screen colour's largest component) limited by the other\n//      two (Average, Max or Min), or Screen: the Screen colour subtracted in proportion to how\n//      much of it the pixel shows (Keylight's colour difference). Amount mixes it in.\n//   2. The difference: the plate minus the despilled plate, what was taken out.\n//   3. Its luminance (AP1 weights), divided by the same for the Screen colour itself, so pure\n//      screen gives 1 and the foreground 0.\n//   4. Added back: that times the Background (its colour, or its luminance as grey) times Gain.\n//      Where the plate is pure screen the result is the background; in edges a blend.\n//\n// Output: Result (the despilled plate plus the background light), Despilled (step 1 only), Spill\n// (step 3 as grey) or Added (step 4 alone). Alpha and other channels pass through from the plate.\n// Typical use: as the foreground of the edges, or the whole comp where the screen was clean; the\n// Screen method gives the background exactly on clean screen.\n\ninput plate \"Plate\";\noptional input background \"Background\" tooltip \"Its light is added where spill was taken out\";\n\nparam vec3 screen = vec3(0.022, 0.12, 0.011) \"Screen colour\" color tooltip \"The screen's colour; pick it off the plate\";\nparam choice method {\"Average\", \"Max\", \"Min\", \"Screen\"} = \"Average\" \"Despill\" tooltip \"Limit the screen channel by the average, max or min of the other two, or subtract the screen colour\";\nparam float amount = 1.0 [0, 1] \"Amount\" tooltip \"How much of the despill to apply\";\nparam choice bg_as {\"Colour\", \"Luminance\"} = \"Colour\" \"Background as\" tooltip \"Add the background's colour, or its luminance as grey\";\nparam float gain = 1.0 [0, 2] \"Gain\" tooltip \"Strength of the added background light\";\nparam choice output {\"Result\", \"Despilled\", \"Spill\", \"Added\"} = \"Result\" \"Output\";\n\nfloat luma(vec3 c) { return 0.2722287 * c.r + 0.6740818 * c.g + 0.0536895 * c.b; }\n\n// The screen channel p (0 r, 1 g, 2 b) first, then the other two.\nvec3 order(vec3 v, int p) {\n    if (p == 0) return v;\n    if (p == 1) return vec3(v.g, v.r, v.b);\n    return vec3(v.b, v.r, v.g);\n}\nvec3 unorder(vec3 v, int p) {\n    if (p == 0) return v;\n    if (p == 1) return vec3(v.y, v.x, v.z);\n    return vec3(v.y, v.z, v.x);\n}\n\n// The despilled colour of c (p: the screen channel, s: the screen colour ordered, m: the method).\nvec3 despill(vec3 c, int p, vec3 s, int m, float amt) {\n    vec3 o = order(c, p);\n    vec3 d = o;\n    if (m == 3) {\n        // How much screen the pixel shows: its colour difference over the screen's.\n        float ds = s.x - 0.5 * (s.y + s.z);\n        float k = ds > 1e-6 ? clamp((o.x - 0.5 * (o.y + o.z)) / ds, 0.0, 1.0) : 0.0;\n        d = o - k * s;\n    } else {\n        float lim = m == 0 ? 0.5 * (o.y + o.z) : m == 1 ? max(o.y, o.z) : min(o.y, o.z);\n        d.x = min(o.x, lim);\n    }\n    return unorder(mix(o, d, amt), p);\n}\n\nint p = screen.g >= screen.r && screen.g >= screen.b ? 1 : screen.b >= screen.r ? 2 : 0;\nvec3 so = order(screen, p);\n\nvec3 c = plate(x, y).rgb;\nvec3 des = despill(c, p, so, method, amount);\nif (output == 1) {\n    out.rgb = des;\n    return;\n}\n// What pure screen gives up: the normaliser, so the screen's spill is 1.\nfloat full = luma(screen - despill(screen, p, so, method, amount));\nfloat spill = full > 1e-6 ? max(luma(c - des), 0.0) / full : 0.0;\nif (output == 2) {\n    out.rgb = vec3(spill);\n    return;\n}\nvec3 bg = connected(background) ? background(x, y).rgb : vec3(0.0);\nif (bg_as == 1) bg = vec3(luma(bg));\nvec3 added = spill * bg * gain;\nout.rgb = output == 3 ? added : des + added;\n",
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true,
+      "params": {
+        "screen": {
+          "value": [
+            0.022,
+            0.12,
+            0.011
+          ]
+        },
+        "method": {
+          "value": [
+            3
+          ]
+        },
+        "amount": {
+          "value": [
+            1
+          ]
+        },
+        "bg_as": {
+          "value": [
+            0
+          ]
+        },
+        "gain": {
+          "value": [
+            1
+          ]
+        },
+        "output": {
+          "value": [
+            0
+          ]
+        }
+      },
+      "inputs": [
+        {
+          "input": "plate",
+          "from": "plate"
+        },
+        {
+          "input": "background",
+          "from": "backdrop"
+        }
+      ]
+    }
+  ]
+}

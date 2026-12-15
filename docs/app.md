@@ -2,7 +2,8 @@
 
 This guide covers the application: the node graph, the properties panels, the viewer, the
 timeline, the curve editor, drawing paths, rendering, undo and scene files. The scripting
-language has its own guide: [The Expression node](expression-node.md).
+language has its own guide: [The Expression node](expression-node.md). Ready-made scenes to open
+and take apart are listed in [Examples](examples.md).
 
 Contents:
 
@@ -37,10 +38,12 @@ cmake --preset release-app && cmake --build --preset release-app -j
 
 A new scene starts with something to look at: a test-pattern Expression node (a colour ramp
 with a moving disc), shown in the viewer with its panel open, and a Read feeding an Expression
-for your own plate.
+for your own plate. The example scenes in `examples/scenes/` open the same way
+(`tech-comper examples/scenes/particles.tcs`); see [Examples](examples.md).
 
-Colour management uses the OpenColorIO config in `$OCIO`, or OCIO's built-in ACES config when
-it isn't set. Python scripts can run at startup: see [section 14](#14-python-in-the-app).
+Colour management uses the scene's OpenColorIO config when it has one
+([4.4](#44-scene-settings)), else the config in `$OCIO`, else OCIO's built-in ACES config.
+Python scripts can run at startup: see [section 14](#14-python-in-the-app).
 
 ---
 
@@ -70,6 +73,7 @@ Enter to create. The node appears at the cursor and its panel opens. The types:
 | **Expression** | runs a script: everything from a gain to a reprojection ([guide](expression-node.md)) |
 | **Read** | reads image files (EXR, TIFF, PNG, JPEG, DPX and whatever OpenImageIO reads) |
 | **Write** | writes its input to files |
+| *macros* | your saved scripts, listed by name after the built-in types ([3.7](#37-macros)) |
 
 ### 3.2 Connecting
 
@@ -118,10 +122,42 @@ Each node box shows its name and a status line:
 |---|---|
 | Expression | "gather" or "scatter", or its first compile error with a **red** outline |
 | Expression with an unconnected required input | "needs plate", with an **amber** outline |
+| a disabled Expression | greyed out and struck through, status "disabled" ([3.8](#38-disabling-nodes)) |
+| a macro | the macro's name; **amber** when its file wasn't found ([3.7](#37-macros)) |
 | Read | the file name |
 | Write | the file name and frame range |
 
 Renaming: type a new name in the name field at the top of the node's panel (names stay unique).
+
+### 3.7 Macros
+
+A macro is a script saved under a name, for handing tools to other artists: it shows up in the
+Tab menu like a node type, and its panel shows only its knobs, not its code.
+
+- **Making one:** in an Expression panel, **Save as macro...** asks for a name and saves the
+  applied script as `~/.tech-comper/macros/<name>.tcx`. Your own folder is searched first, so
+  your copy of a macro wins over a shared one with the same name.
+- **Shared macros:** list more folders in `TC_MACRO_PATH` (separated by `:`, `;` on Windows),
+  for example a studio-wide one.
+- **Using one:** Tab, type its name. New nodes are named after it (`Glow1`, `Glow2`, ...).
+- **Updating:** edit the file, then **Edit > Reload macros**: every macro node in the scene
+  takes the file's code, keeping its knob values (one undo step).
+- **Scenes** save the macro's name and a copy of its code. When the file is there it wins, so
+  fixes reach every scene; when it isn't, the scene uses its copy, warns, and the node turns
+  amber. `tc-render` does the same.
+- **Seeing the code again:** right-click the node, or **Edit > Convert to Expression**, makes
+  it a plain script.
+
+The code is hidden in the app only: the macro file and the scene are plain text.
+
+### 3.8 Disabling nodes
+
+**D** with nodes selected (or **Edit > Disable / enable nodes**, or the **Disable** checkbox at
+the top of an Expression panel) disables them, as in Nuke: a disabled node passes its first
+input through untouched, every channel at the same size, without rendering anything. Without a
+first input it gives black. The script and knob values stay, so enabling it again gives back
+what you had. With a mix selected, D disables them all; with all disabled, it enables them.
+Each toggle is one undo step. Ctrl+D still duplicates.
 
 ---
 
@@ -137,16 +173,34 @@ looking at another.
 
 ### 4.1 Expression panels
 
-From top to bottom: the clamp checkboxes (black, white, alpha), the knobs
-([section 5](#5-knobs)), and the script editor with its list of errors and warnings. Press
-**Ctrl+Enter** or Apply to apply the script. The editor's tools (completion, signature help,
-Ctrl+F find, Ctrl+click to jump to a knob or a definition) are described in the
-[Expression guide](expression-node.md#2-the-node-in-the-app).
+From top to bottom:
+
+- **Disable** ([3.8](#38-disabling-nodes)).
+- The knobs ([section 5](#5-knobs)).
+- The clamp checkboxes (black, white, alpha), and **Own format** with a width and height: off,
+  a node without a first input renders at the scene format ([4.4](#44-scene-settings)); on, at
+  its own size.
+- The script editor with its list of errors and warnings. Press **Ctrl+Enter** or Apply to
+  apply the script. The editor's tools (completion, signature help, Ctrl+F find, Ctrl+click to
+  jump to a knob or a definition) are described in the
+  [Expression guide](expression-node.md#2-the-node-in-the-app).
+- **Script** (left of "Ctrl+Enter applies") hides the knobs and clamps and makes the editor as
+  tall as the whole script, for reading long scripts; the properties dock scrolls. Click it
+  again to get the knobs back.
+- **Save as macro...** ([3.7](#37-macros)).
+
+A macro node's panel shows only Disable and the knobs (and compile errors without code).
+
+The properties dock can be made as wide as you like: the viewer and timeline wrap their
+controls onto more lines.
 
 ### 4.2 Read panels
 
 - **File:** the path, with a browse button. A frame pattern reads a sequence:
-  `plate.####.exr` or `plate.%04d.exr` (the frame number rounded and padded).
+  `plate.####.exr` or `plate.%04d.exr` (the frame number rounded and padded). Environment
+  variables (`$TC_FOOTAGE/shot/plate.####.exr`, `${NAME}`) and a leading `~` are expanded, so
+  scenes can point at footage that lives in different places on different machines; a variable
+  that isn't set stays in the path, so the error names it. Write paths expand the same way.
 - **Colorspace:** "auto" (float files are taken as the working space, 8/16-bit files as sRGB)
   or any colorspace of the config. The panel shows the space in use.
 - **File info** at the current frame: size, display and data windows, channels, and the parts
@@ -166,6 +220,27 @@ A file rewritten by another program is picked up within half a second.
   missing channels in red.
 - **Render** writes the frame range ([section 11](#11-rendering-files)).
 
+### 4.4 Scene settings
+
+**S** in the node graph (or **Edit > Scene Settings...**) opens the scene's settings at the
+top of the properties dock, like Nuke's Project Settings:
+
+- **Format:** a preset (HD 1920x1080, UHD, 2K and 4K DCI, 720p, square 1K and 2K) or a width
+  and height. Expression nodes without a first input and without their own format (Own format,
+  [4.1](#41-expression-panels)) render at this size, so changing it resizes every generator.
+  New scenes start at 1920x1080. Each change is one undo step ("Scene format").
+- **Frame range** and **frames per second:** the timeline's, kept in step both ways.
+- **OCIO config:** **Default** (`$OCIO`, else OCIO's built-in config), one of OCIO's built-in
+  configs, or **File...**. The field under it shows the setting and takes a path or an
+  `ocio://` name; a relative path is taken from the scene file's folder, so a show can keep its
+  config next to its scenes. The line under it says which config is in use and its working
+  space. Changing it re-renders everything that converts colour (Read nodes, colour functions,
+  the viewer) and refills the viewer's Display and View menus. A config file that can't be
+  loaded leaves the default in use, in red, and keeps the setting. One undo step ("OCIO
+  config").
+
+All of it is saved in the scene. `tc-render --ocio` overrides the scene's config.
+
 ---
 
 ## 5. Knobs
@@ -183,6 +258,9 @@ Each `param` of a script is a row: a label, a key button (◆) and editors.
 | `colorspace` | a menu of the config's colorspaces |
 | `display` | a display menu and a view menu |
 | `path` | the point and shape count, Closed, Edit, and W / F fields ([section 10](#10-drawing-paths)) |
+| `choice` | a menu of its options |
+| `circle` | center, radius and rotation rows, plus handles in the viewer ([6.7](#67-overlays-circles-and-paths)) |
+| `channel` | an editable menu of an input's channels |
 
 **Editing.** Drag a slider or type a value. A drag is one undo step.
 
@@ -277,6 +355,21 @@ You don't need to know this to use the viewer, but it explains what you see:
   you've seen shows it at once ("cached" in the status). Rendered tiles are kept too (2 GB), so
   edits re-render only what changed.
 
+### 6.7 Overlays: circles and paths
+
+While a node's panel is open, its `circle` params are drawn in the viewer with handles:
+
+- the **cross** in the middle moves the circle;
+- the **rings** on its own x and y axes set each radius (Shift keeps their ratio);
+- dragging the **outline** scales both radii;
+- the ring past the x radius **turns** it (Shift steps 15 degrees).
+
+A handle lights up under the cursor. Each drag is one undo step; an animated circle gets keys
+at the current frame. Paths of open panels are drawn faintly ([section 10](#10-drawing-paths)).
+
+**Q** in the viewer (or **View > Show overlays**) hides and shows them all; hidden circles take
+no clicks. A path you are editing stays visible.
+
 ---
 
 ## 7. Comparing two nodes
@@ -314,14 +407,16 @@ Under the viewer:
 
 **Playback** shows every frame: each one renders, then the next follows at the target speed,
 or as soon as it can when rendering takes longer. The speed shown is what was reached: heavy
-scripts play slower rather than dropping frames.
+scripts play slower rather than dropping frames. Frames are timed against the start of
+playback, so light scenes hold the target exactly (24.0, 29.97, 60.0).
 
 **Prefetch** renders the frames of the range you haven't seen, as the view is now, into the
 cache: while playing, after a frame change (ahead in the direction you're scrubbing), and
 300 ms after an edit. Once the green line covers the range, playback comes from memory. An edit
 invalidates what it changes and prefetch starts again. It stops when the 512 MB cache is full.
 
-The range, fps and loop setting are saved in the scene.
+The range, fps and loop setting are saved in the scene; the range and fps are also in the
+scene settings ([4.4](#44-scene-settings)).
 
 ---
 
@@ -414,7 +509,9 @@ image's region and its display window the format, so reading it back gives exact
 rendered.
 
 Scenes render from the command line too:
-`tc-render --scene shot.tcs` renders every Write node of a saved scene.
+`tc-render --scene shot.tcs` renders every Write node of a saved scene, with the scene's OCIO
+config (`--ocio` overrides it; a scene config that can't be loaded stops the render rather than
+writing frames in the wrong colours).
 
 ---
 
@@ -447,8 +544,10 @@ Ctrl+Shift+S). New, Open and Quit ask before discarding unsaved changes.
 
 A scene (`.tcs`) is a JSON file you can read and edit by hand. It holds:
 
+- the scene format and the OCIO config setting ([4.4](#44-scene-settings));
 - every node: its type, name, id, position, and its settings (an Expression's script, knobs,
-  keys, expressions, clamps; a Read's path and colorspace; a Write's settings);
+  keys, expressions, clamps, disabled, its macro name; a Read's path and colorspace; a Write's
+  settings);
 - the connections, by input name;
 - the view: the current frame, the viewed node, the frame range, fps, loop, and the display
   and view.
@@ -457,8 +556,9 @@ A file with problems loads as much as it can and lists warnings (an unknown node
 the script no longer declares, a missing input). A file that can't be read leaves the current
 scene untouched. Saving a loaded scene gives the same text back.
 
-The OCIO config isn't saved in the scene; it comes from `$OCIO` (or the built-in one) wherever
-the scene opens.
+A scene with an OCIO config opens with it (its warnings say so when the file isn't there);
+one without uses `$OCIO` or the built-in config. Paths may use environment variables
+([4.2](#42-read-panels)), so a scene can travel between machines.
 
 ---
 
@@ -519,6 +619,8 @@ The full Python API has its own guide.
 | F | frame the selection, or everything |
 | Delete, Backspace | delete the selected nodes |
 | Ctrl+C / X / V / D | copy, cut, paste, duplicate |
+| D | disable / enable the selected nodes |
+| S | scene settings |
 
 **Viewer**
 
@@ -528,6 +630,7 @@ The full Python API has its own guide.
 | H | 1:1 |
 | Ctrl+= / Ctrl+- | zoom in / out |
 | W | wipe on / off |
+| Q | overlays (circles, paths) on / off |
 | Alt+R | clear the region of interest |
 | Ctrl+drag | region of interest |
 

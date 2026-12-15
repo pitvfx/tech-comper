@@ -1,6 +1,8 @@
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdlib>
+
 #include <OpenImageIO/imageio.h>
 
 #include <cmath>
@@ -58,6 +60,31 @@ TEST_CASE("Channel names round-trip between tech-comper and files", "[io][write]
     for (const char* n : {"rgba.red", "rgba.blue", "depth.Z", "diffuse.red", "motion.u", "N.x", "other.Y", "write.weight"})
         CHECK(tcChannelName(fileChannelName(n)) == n);
     CHECK(tc::io::resolveFramePath("/o/out.####.exr", 12) == "/o/out.0012.exr");
+}
+
+TEST_CASE("Paths expand environment variables and ~", "[io][write]") {
+#ifdef _WIN32
+    _putenv_s("TC_TEST_FOOTAGE", "/data/footage");
+    const std::string home = std::getenv("USERPROFILE") ? std::getenv("USERPROFILE") : "";
+#else
+    setenv("TC_TEST_FOOTAGE", "/data/footage", 1);
+    unsetenv("TC_TEST_UNSET");
+    const std::string home = std::getenv("HOME") ? std::getenv("HOME") : "";
+#endif
+    using tc::io::expandPath;
+    CHECK(expandPath("$TC_TEST_FOOTAGE/a.exr") == "/data/footage/a.exr");
+    CHECK(expandPath("${TC_TEST_FOOTAGE}x/a.exr") == "/data/footagex/a.exr");
+    CHECK(expandPath("$TC_TEST_UNSET/a.exr") == "$TC_TEST_UNSET/a.exr");  // kept: errors name it
+    CHECK(expandPath("${TC_TEST_UNSET}/a.exr") == "${TC_TEST_UNSET}/a.exr");
+    CHECK(expandPath("/cost$/a$.exr") == "/cost$/a$.exr");
+    CHECK(expandPath("${unclosed/a.exr") == "${unclosed/a.exr");
+    CHECK(expandPath("/a/~b") == "/a/~b");
+    CHECK(expandPath("~user/a") == "~user/a");
+    if (!home.empty()) {
+        CHECK(expandPath("~/a.exr") == home + "/a.exr");
+        CHECK(expandPath("~") == home);
+    }
+    CHECK(tc::io::resolveFramePath("$TC_TEST_FOOTAGE/plate.#####.exr", 1299) == "/data/footage/plate.01299.exr");
 }
 
 TEST_CASE("Write then Read gives back the pixels, windows and channels", "[io][write]") {

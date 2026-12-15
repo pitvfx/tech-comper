@@ -93,7 +93,8 @@ input src;
 out = src(x, y);
 ```
 
-Its format (the image size it produces when it has no input) is 1920 x 1080.
+Without an input it renders at the scene format (S in the node graph: the scene settings;
+1920 x 1080 in a new scene), unless its panel's **Own format** gives it a size of its own.
 
 **Connecting.** Each `input` the script declares is a port on top of the node, labelled with its
 name. Drag a pipe from another node's output to it. Connections are kept by name: reordering the
@@ -101,13 +102,20 @@ name. Drag a pipe from another node's output to it. Connections are kept by name
 
 **The properties panel.** Double-click the node to open its panel. From top to bottom:
 
+- **Disable.** Passes the first input through untouched (black without one), keeping the
+  script and knobs; **D** in the node graph does the same.
 - **Clamp black / white / alpha.** Checkboxes that clamp what the script writes: black clamps
   red, green and blue at 0 from below, white at 1 from above (both off by default); alpha
   clamps alpha to 0..1 (on by default). They never touch channels the script doesn't write,
   nor other layers such as depth or motion. Turn alpha off if you store data above 1 there.
 - **Knobs.** One row per `param` (see [section 8](#8-params-the-nodes-knobs)).
+- **Own format.** Off: without a first input the node renders at the scene format. On: at
+  its own width and height.
 - **The script editor.** Edit the script, then press **Ctrl+Enter** (or the Apply button) to
-  compile and apply it. Until you apply it, the node keeps running the previous version.
+  compile and apply it. Until you apply it, the node keeps running the previous version. The
+  **Script** button hides the knobs and shows the whole script at full height.
+- **Save as macro...** saves the script as a named node type whose panel hides the code
+  (see the [app guide](app.md#37-macros)).
 
 **The script editor** checks your script 250 ms after you stop typing, without applying it:
 
@@ -129,10 +137,9 @@ and "needs plate".
 **Viewing.** Select the node and press **1** to view it. Press **2** with another node selected
 to compare the two (wipe, difference, side by side).
 
-**Settings that aren't in the panel yet.** The format of a node without inputs, the frame window
-(see [6.4](#64-reading-other-frames)) and the scatter settings (mode, depth tolerance) are set
-from Python, scene files or `tc-render`; see
-[section 18](#18-outside-the-app-python-and-tc-render).
+**Settings that aren't in the panel yet.** The frame window (see
+[6.4](#64-reading-other-frames)) and the scatter settings (mode, depth tolerance) are set from
+Python, scene files or `tc-render`; see [section 18](#18-outside-the-app-python-and-tc-render).
 
 ---
 
@@ -146,7 +153,7 @@ The conventions are Nuke's:
   **centre is at (3.5, 5.5)**. Reads with whole numbers read exact pixels; reads with real numbers
   interpolate, and `plate(float(x) + 0.5, float(y) + 0.5)` is exactly pixel (x, y).
 - `width` and `height` are the size of the first input (or of the node's format when it has no
-  input). `format_width` and `format_height` are the format's (the display window): different
+  input: its own, or the scene format). `format_width` and `format_height` are the format's (the display window): different
   from `width` and `height` when a plate has overscan or a tight data window.
 - Files on disk are stored top row first; the Read node flips them, so you never have to.
 
@@ -433,7 +440,7 @@ out = vec4(closer(h, g).p, 1.0);
 input plate;               // one input
 input fg, bg;              // two at once
 optional input matte;      // may stay unconnected (reads 0 everywhere)
-input layers[];            // an input array: a port per connection (declare it last)
+input layers[];            // an input array: a port per connection
 
 float m = connected(matte) ? matte(x, y).a : 1.0;
 vec4 sum = vec4(0.0);
@@ -447,15 +454,20 @@ out = mix(bg(x, y), fg(x, y), m) + sum;
 - A plain `input` is **required**: until it is connected the node is empty and says what it
   needs. `optional input` may stay unconnected, and then reads 0. `connected(matte)` tells you
   whether it is.
-- **Input arrays** (`input layers[];`, at most one, declared last) grow as you connect them,
-  like Nuke's Merge: the node always shows one free port. `layers.length` is how many there are
+- **Input arrays** (`input layers[];`, any number of them, anywhere among the inputs) grow as
+  you connect them, like Nuke's Merge: the node always shows one free port per array (after
+  the other inputs). `layers.length` is how many there are
   (a constant), `layers[i](x, y)` reads element i (an index out of range reads 0), and
   `connected(layers[i])` tells you whether one is connected.
 - Elements of an array are optional: a hole between connected ones reads 0. A required array
   with no connection at all makes the node wait for one. Connecting the free port, or
   disconnecting the last element, recompiles the script with the new length (a fraction of a
   second).
-- A script without inputs is a generator: it renders over the node's format.
+- A script without inputs is a generator: it renders over the node's format (the scene format
+  unless the panel's Own format is on).
+- **Labels and tooltips:** `input plate "Plate" tooltip "The background";` shows "Plate" on
+  the port and the note on hover (in any order with `max` and `frames`); connections, scenes
+  and messages keep the name `plate`.
 - Input names follow the same rules as variable names, and can't clash with params, built-ins
   or functions.
 
@@ -554,6 +566,32 @@ input plate max 16;
 vec2 mv = vec2(plate(x, y).motion.u, plate(x, y).motion.v);
 out = plate(float(x) + 0.5 - mv.x, float(y) + 0.5 - mv.y, cubic);
 ```
+
+### 6.7 Feedback: the node's own earlier frames
+
+```tcx
+input src;
+feedback prev start 1;              // the node's own output, read at earlier frames
+param float decay = 0.9 [0, 1];
+out = src(x, y) + prev(x, y, frame - 1) * decay;   // a trail that fades
+```
+
+`feedback prev start 1;` gives the script its own output as an input named `prev`, readable
+only at earlier frames (`frame - 1`, `frame - 3`: a constant offset of at least 1). Frames
+before `start` (a constant or an `int` param) read 0. It is no port on the node and nothing to
+connect. With it, simulations (particles, trails, growth, ink spreading) are a script: frame
+N is computed from frame N - 1.
+
+- Rendering frame 100 the first time computes frames 1 to 99 first, forward; their images stay
+  in memory, so playing forward costs one frame at a time. Going back to a frame you've seen is
+  instant; past what fits in memory, checkpoints are kept and the frames between are computed
+  again from the nearest one.
+- An edit at a frame changes that frame and every later one, not the earlier ones.
+- `prev` reads any channel the script writes, so extra channels can carry state from frame to
+  frame (`out.state.speed = ...;` and `prev(x, y, frame - 1).state.speed`).
+- It takes `max N`, a label and `tooltip` like an input; not in scatter scripts.
+
+The particles and ink splatter examples ([Examples](examples.md)) are built on it.
 
 ---
 
@@ -697,11 +735,54 @@ Right-click a field > Set expression... links a knob component to other knobs:
 | `param colorspace src = "ACEScg";` | a menu of the OCIO config's colorspaces | `color_transform` ([12](#12-colour)) |
 | `param display dv;` | a display menu and a view menu | `color_display` ([12](#12-colour)) |
 | `param path p;` | shapes drawn in the viewer | `draw`, `fill`, `path_at`, ... ([14](#14-paths-drawing-shapes)) |
+| `param circle c;` | center, radius, rotation, and handles in the viewer | `c.center`, `c.radius`, `c.rotation` |
+| `param channel ch from matte;` | a menu of an input's channels | `matte(x, y).ch` |
 
-These take an optional `"Label"` but no range, array length or default (except a colorspace's
-default name), and they aren't values: `cam`, `src`, `dv` or `p` alone is an error, and they
-can't be passed to your own functions. Colorspace and display knobs can't be animated; cameras
-and paths can (`cam@(f)` reads a camera at another frame; paths have no `@`).
+These take an optional `"Label"` but no range or array length, and they aren't values: `cam`,
+`src`, `dv`, `p`, `c` or `ch` alone is an error, and they can't be passed to your own
+functions. Colorspace, display and channel knobs can't be animated; cameras, paths and circles
+can (`cam@(f)` and `c@(f)` read them at another frame; paths have no `@`).
+
+**Choice** knobs are a menu that is an `int` in the script:
+
+```tcx
+param choice mode {"Add", "Screen", "Max"} = "Screen" "Blend";
+input a, b;
+vec4 p = a(x, y);
+vec4 q = b(x, y);
+out = mode == 0 ? p + q : mode == 1 ? p + q - p * q : max(p, q);
+```
+
+The options are texts in braces right after the name; the default is an option's text or its
+index (0 without one). The script compares the index; out-of-range values (from Python or a
+scene) are clamped to an option. Python takes `set("mode", "Max")` or an index.
+
+**Circle** knobs are an ellipse you can drag in the viewer (handles: the
+[app guide](app.md#67-overlays-circles-and-paths)):
+
+```tcx
+param circle area = circle(vec2(960, 540), vec2(300, 150), 0.0) "Area";
+vec2 d = vec2(float(x), float(y)) + 0.5 - area.center;
+float a = -area.rotation * 6.2831853;              // rotation in turns: 1 = 360 degrees
+vec2 q = vec2(d.x * cos(a) - d.y * sin(a), d.x * sin(a) + d.y * cos(a)) / area.radius;
+out.a = length(q) <= 1.0 ? 1.0 : 0.0;
+```
+
+`area.center` (vec2, pixels), `area.radius` (vec2: the half-axes before rotating) and
+`area.rotation` (turns, counter-clockwise). The default is optional (center (960, 540), radius
+200, rotation 0); one number fills a vec2.
+
+**Channel** knobs pick a channel at render time, without recompiling:
+
+```tcx
+optional input matte;
+param channel mask = "rgba.alpha" from matte "Mask channel";
+out.a = connected(matte) ? matte(x, y).mask : 1.0;
+```
+
+`matte(x, y).mask` reads the picked channel as one number (exact or filtered, any frame). The
+menu lists the `from` input's channels (the first input's without `from`); a name the input
+doesn't have reads 0. Only the picked channel is requested upstream.
 
 ---
 
@@ -749,6 +830,7 @@ which keep ints as ints. `float` arguments give a float result and `double` ones
 | `dot(a, b)` | dot product |
 | `cross(a, b)` | cross product (vec3) |
 | `length(v)` | length of a vector |
+| `hypot(v)` | `length` for a vec2 or vec3: `sqrt(x*x + y*y)`, `sqrt(x*x + y*y + z*z)` (the same bits) |
 | `normalize(v)` | `v / length(v)` |
 | `transpose(M)` | transposed matrix |
 | `inverse(M)` | inverse of a 3 x 3 or 4 x 4 matrix (singular: infinities or NaN) |
@@ -763,7 +845,7 @@ Division and remainder of ints by 0 give 0. Int overflow wraps around.
 
 Built-in function names, filter names, rotation orders (`xyz` ... `zyx`), colour keywords
 (`forward`, `inverse`, `rec601`, `rec709`, `rec2020`) and type words (`camera`, `colorspace`,
-`display`, `path`) can't be used as variable names. The editor tells you when you try.
+`display`, `path`, `choice`, `circle`, `channel`) can't be used as variable names. The editor tells you when you try.
 
 ---
 
@@ -803,8 +885,19 @@ All of these give the same values on every machine, in every mode, at every zoom
 | `fbm(p, octaves[, seed])` | layered noise: each octave twice the frequency at half the amplitude (octaves clamped to 1..16), each with its own seed, normalised to about -1..1 |
 | `worley(p[, seed])` | cellular noise (F1): the distance from a 2D position to the nearest feature point, one per cell (3 x 3 cells searched); 0 at a feature point, about 0.5 on average for unit cells |
 | `curl(p[, seed])` | the 2D curl of `noise`: (dN/dy, -dN/dx) by central differences, so its flow has no divergence (a 2D position, a vec2 result) |
+| `simplex(p[, seed])` | Stefan Gustavson's simplex noise for a vec2, vec3 or **vec4** position (double versions in double), about -1..1 |
+| `simplex_fbm(p, octaves[, seed])` | layered simplex noise, `fbm`'s rule (octaves 1..16, twice the frequency at half the amplitude, seed + octave), normalised |
 
 The seed is an int, 0 when left out. Int positions are converted to float.
+
+4D noise makes seamless loops: move the last two coordinates round a circle, and a whole loop
+later is the same frame bit for bit (the noise loop example, [Examples](examples.md)):
+
+```tcx
+param int period = 96;
+float a = 6.2831853 * float(frame % period) / float(period);
+out = vec4(simplex_fbm(vec4(float(x) / 400.0, float(y) / 400.0, cos(a), sin(a)), 4) * 0.5 + 0.5);
+```
 
 ```tcx
 input plate;
@@ -820,8 +913,9 @@ out.rgb = plate(x, y).rgb * (1.0 + amount * (grain + clouds));
 
 ## 12. Colour
 
-tech-comper uses OpenColorIO. The config is `$OCIO`, or OCIO's built-in ACES config (working
-space ACEScg). Pixels in scripts are in the working space: Read nodes convert files into it.
+tech-comper uses OpenColorIO. The config is the scene's (its scene settings), else `$OCIO`,
+else OCIO's built-in ACES config (working space ACEScg). Pixels in scripts are in the working
+space: Read nodes convert files into it.
 
 ### 12.1 Colour transforms
 
@@ -1135,7 +1229,9 @@ e = g.expression("input plate;\nparam float gain = 1.0;\nout = plate(x, y) * gai
 g.connect(e, "plate", read)
 e.set("gain", 1.5)
 e.set_key("gain", 1001, 1.0)
-e.format = (0, 0, 1920, 1080)      # for scripts without inputs
+g.format = (0, 0, 1920, 1080)      # the scene format: scripts without inputs render at it
+e.format = (0, 0, 640, 360)        # ... unless they have their own
+g.ocio = "ocio://default"          # the scene's OCIO config, saved with it (only stored: tc.color.load switches)
 e.frame_window = (-2, 2)           # frames loaded for computed frame reads
 e.mode = "additive"                # scatters: "normalized" (default) or "additive"
 e.depth_tolerance = 0.02
@@ -1152,12 +1248,18 @@ tc-render --script grade.tcx --input plate=/shots/plate.####.exr \
 ```
 
 It also takes `--key NAME@F=V`, `--keys-file cam=shot.chan`, `--format W,H`,
-`--frame-window A,B` and `--scene shot.tcs` (render a scene's Write nodes). `tc-sample` prints
+`--frame-window A,B` and `--scene shot.tcs` (render a scene's Write nodes, with the scene's
+OCIO config unless `--ocio` gives one). Paths may use environment variables
+(`$TC_FOOTAGE/plate.####.exr`) and `~`. `tc-sample` prints
 pixel values of a script for quick checks. Run either with `--help` for everything.
 
 ---
 
 ## 19. Examples
+
+Bigger, complete scripts are in `examples/scripts/`, each with a scene in `examples/scenes/`:
+keyers and despill, an edge blur, particles, ink spreading and a noise loop. They are described
+in [Examples](examples.md). The short ones below show single techniques.
 
 **Saturation with a luminance mask**
 

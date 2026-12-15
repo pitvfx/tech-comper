@@ -1,0 +1,130 @@
+{
+  "tech-comper": 1,
+  "format": [
+    0,
+    0,
+    1920,
+    1080
+  ],
+  "ui": {
+    "frame": 30,
+    "range": [
+      1,
+      48
+    ],
+    "fps": 24,
+    "loop": true,
+    "viewed": "ink"
+  },
+  "nodes": [
+    {
+      "type": "Expression",
+      "name": "ink",
+      "id": "df7a7e88d548fbbd",
+      "position": [
+        0,
+        0
+      ],
+      "script": "// Ink splatter: a dot of ink that spreads out to a circle (or an ellipse: the Area knob, dragged in\n// the viewer) over a number of frames, fast at first, then slowing down, further where a noise\n// field says so.\n//   tc-render --script ink_splatter.tcx --format 1920,1080 --frames 1-48 --out /tmp/ink.####.exr\n//\n// How: the ink runs out from the centre in straight lines at a speed a warped noise gives (fast\n// and slow streaks). A pixel's travel time is the time the ink takes to get there along its line,\n// summed in 4-pixel steps, divided by the area's radius in that direction (so 1 is the edge of the\n// area whatever its shape). The ink covers the pixels whose travel time is under the front, which\n// moves out as end * (time / duration) ^ (1 / time falloff).\n// The feedback keeps three channels from frame to frame:\n//   splat.speed the speed at each pixel, computed at the first frame (the noise is the costly\n//               part): later frames read it along the lines;\n//   splat.dist  each pixel's travel time, computed once, when the front can first reach it (-1\n//               before that), so a frame only computes the band the ink is entering;\n//   splat.end   the front's last value. At the first frame the pixels on the area's edge\n//               compute their travel time; the next frame reads 256 of them and takes the largest\n//               (Min: every direction reaches the radius), the smallest (Max: the first one does)\n//               or their average.\n\nparam int first = 1 \"First frame\";\nparam circle area = circle(vec2(960, 540), vec2(400), 0.0) \"Area\"\n    tooltip \"Where the ink starts (the centre) and how far it spreads (the circle or ellipse, see Radius reached by)\";\nparam float duration = 24.0 [1, 200] \"Duration\" tooltip \"Frames until the ink has spread to the area's edge; it stops there\";\nparam float falloff = 2.5 [0.1, 5] \"Time falloff\"\n    tooltip \"The speed curve, like a gamma: 1 spreads at a constant speed, above 1 starts fast and ends slow, below 1 starts slow\";\nparam choice fit_to {\"Min\", \"Max\", \"Avg\"} = \"Avg\" \"Radius reached by\"\n    tooltip \"Min: the slowest, least distorted parts reach the area's edge (the rest run past it). Max: the furthest parts reach it. Avg: parts reach both further and less far than it.\";\nparam float distortion = 0.6 [0, 0.9] \"Distortion\" tooltip \"How much faster and slower than average the ink runs in places\";\nparam float detail = 0.004 [0.0005, 0.03] \"Noise scale\";\nparam float fingers = 1.5 [0, 4] \"Fingers\" tooltip \"How much faster the ink runs out in fingers (0: none)\";\nparam float finger_count = 9.0 [1, 40] \"Finger count\" tooltip \"Roughly how many fingers around the splat\";\nparam float sharpness = 3.0 [1, 8] \"Finger sharpness\" tooltip \"Higher: thinner fingers\";\nparam float warp = 80.0 [0, 300] \"Warp\" tooltip \"Bends the streaks, in pixels\";\nparam float ragged = 6.0 [0, 30] \"Ragged edge\" tooltip \"Fine detail on the edge, in pixels\";\nparam float start = 8.0 [0, 100] \"Start size\" tooltip \"The dot's radius at the first frame\";\nparam float softness = 1.5 [0, 10] \"Softness\" tooltip \"The edge's width, in pixels\";\nparam int seed = 0 \"Seed\";\nparam vec3 tint = vec3(1.0) \"Colour\" color;\nfeedback prev start first;\n\n// The area's radius in a direction (a unit vector): the distance from the centre to its edge.\nfloat edgeAt(vec2 dir) {\n    float turn = area.rotation * 6.2831853;\n    vec2 u = vec2(dir.x * cos(turn) + dir.y * sin(turn), dir.y * cos(turn) - dir.x * sin(turn));\n    return 1.0 / max(length(u / max(abs(area.radius), vec2(1.0))), 1e-6);\n}\n\n// The speed at a point: 1 - distortion to 1 + distortion, times 1 to 1 + fingers in the directions\n// the fingers run (a sharpened noise around the centre, bent by the warp: the same all along a\n// line, so the fingers keep going).\nfloat speedAt(vec2 q) {\n    vec2 w = vec2(fbm(q * detail * 0.6, 2, seed + 11), fbm(q * detail * 0.6 + 37.0, 2, seed + 23)) * warp;\n    float n = clamp(fbm((q + w) * detail, 3, seed) * 2.2, -1.0, 1.0);\n    // The direction bent by the warp, less near the centre (where the warp would fold it over).\n    vec2 around = q - area.center;\n    around += w * min(length(around) / (2.0 * warp + 1.0), 1.0);\n    float la = length(around);\n    vec2 u = la > 0.0 ? around / la : vec2(1.0, 0.0);\n    float f = clamp(fbm(u * (finger_count / 3.0) + 5.0, 3, seed + 31) * 1.6 + 0.5, 0.0, 1.0);\n    return (1.0 + clamp(distortion, 0.0, 0.9) * n) * (1.0 + max(fingers, 0.0) * pow(f, sharpness));\n}\n\n// The time the ink takes from the centre to p (distance d) along the line, or 1e9 past `limit`.\n// `stored`: the speeds from the previous frame's splat.speed (one read a step), else computed.\nfloat travel(vec2 p, float d, float limit, bool stored) {\n    vec2 dir = d > 0.0 ? (p - area.center) / d : vec2(0.0);\n    float t = 0.0;\n    float r = 0.0;\n    while (r + 4.0 < d) {  // whole steps, the speed at their middle (the same places on every line)\n        vec2 q = area.center + dir * (r + 2.0);\n        t += 4.0 / (stored ? prev(q.x, q.y, frame - 1).splat.speed : speedAt(q));\n        r += 4.0;\n        if (t > limit) return 1e9;\n    }\n    t += (d - r) / (stored ? prev(x, y, frame - 1).splat.speed : speedAt(p));\n    return t + ragged * fbm(p * detail * 12.0, 3, seed + 5);\n}\n\nvec2 center = area.center;\nfloat turn = area.rotation * 6.2831853;\nvec2 axisX = vec2(cos(turn), sin(turn));\nvec2 axisY = vec2(-axisX.y, axisX.x);\nvec2 radii = max(abs(area.radius), vec2(1.0));\nvec2 p = vec2(float(x), float(y)) + 0.5;\nfloat d = length(p - center);\n// The area's radius along this pixel's line: travel times are in units of it (1: the edge).\nfloat rd = d > 0.0 ? edgeAt((p - center) / d) : min(radii.x, radii.y);\nfloat v = clamp(distortion, 0.0, 0.9);\n// No part needs a front past this to reach the edge (the slowest speed is 1 - v).\nfloat cap = (1.0 + ragged / min(radii.x, radii.y)) / (1.0 - v);\n\nfloat dist = -1.0;  // the travel time; -1: not computed yet\nfloat end = 0.0;    // the front's last value\nfloat front = 0.0;\nfloat speed = 0.0;  // the speed here, computed once (the noise is the costly part) and kept\nif (frame <= first) {\n    speed = speedAt(p);\n    // The edge the next frame measures (the pixels it reads are within a pixel of it).\n    if (abs(d - rd) < 1.5) dist = travel(p, d, cap * rd, false) / rd;\n} else {\n    speed = prev(x, y, frame - 1).splat.speed;\n    dist = prev(x, y, frame - 1).splat.dist;\n    if (frame == first + 1) {\n        // Once, by one pixel (the others read it from there next frame): the front's last value.\n        if (x == 0 && y == 0) {\n            float lo = 1e9;\n            float hi = 0.0;\n            float sum = 0.0;\n            for (int k = 0; k < 256; ++k) {\n                float angle = 6.2831853 * (float(k) + 0.5) / 256.0;\n                vec2 q = center + axisX * (radii.x * cos(angle)) + axisY * (radii.y * sin(angle));\n                float t = prev(int(floor(q.x)), int(floor(q.y)), frame - 1).splat.dist;\n                t = t < 0.0 ? cap : min(t, cap);  // off the image: as far as it goes\n                lo = min(lo, t);\n                hi = max(hi, t);\n                sum += t;\n            }\n            end = fit_to == 0 ? hi : fit_to == 1 ? lo : sum / 256.0;\n        }\n    } else {\n        end = frame == first + 2 ? prev(0, 0, frame - 1).splat.end : prev(x, y, frame - 1).splat.end;\n    }\n    // The front at this frame: 0 to end over the duration (from first + 1), through the time falloff.\n    float time = clamp(float(frame - first - 1) / max(duration, 1.0), 0.0, 1.0);\n    front = end * pow(time, 1.0 / clamp(falloff, 0.1, 5.0));\n    // Pixels the front may reach now get their travel time (the fastest speed is (1 + v) * (1 + fingers)).\n    if (frame > first + 1 && dist < 0.0 && (d - ragged - softness) / ((1.0 + v) * (1.0 + max(fingers, 0.0))) <= front * rd)\n        dist = travel(p, d, end * rd + softness, true) / rd;\n}\n\nfloat a = dist < 0.0 || frame <= first ? 0.0 : clamp((front - dist) * rd / max(softness, 0.001) + 0.5, 0.0, 1.0);\na = max(a, clamp(start - d + 0.5, 0.0, 1.0));  // the dot it starts from\n\nout.rgb = tint * a;\nout.a = a;\nout.splat.dist = dist;\nout.splat.end = end;\nout.splat.speed = speed;\n",
+      "format": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true,
+      "params": {
+        "first": {
+          "value": [
+            1
+          ]
+        },
+        "area": {
+          "value": [
+            960,
+            540,
+            400,
+            400,
+            0
+          ]
+        },
+        "duration": {
+          "value": [
+            24
+          ]
+        },
+        "falloff": {
+          "value": [
+            2.5
+          ]
+        },
+        "fit_to": {
+          "value": [
+            2
+          ]
+        },
+        "distortion": {
+          "value": [
+            0.6000000238418579
+          ]
+        },
+        "detail": {
+          "value": [
+            0.004000000189989805
+          ]
+        },
+        "fingers": {
+          "value": [
+            1.5
+          ]
+        },
+        "finger_count": {
+          "value": [
+            9
+          ]
+        },
+        "sharpness": {
+          "value": [
+            3
+          ]
+        },
+        "warp": {
+          "value": [
+            80
+          ]
+        },
+        "ragged": {
+          "value": [
+            6
+          ]
+        },
+        "start": {
+          "value": [
+            8
+          ]
+        },
+        "softness": {
+          "value": [
+            1.5
+          ]
+        },
+        "seed": {
+          "value": [
+            0
+          ]
+        },
+        "tint": {
+          "value": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "tech-comper": 1,
+  "format": [
+    0,
+    0,
+    1920,
+    1080
+  ],
+  "ui": {
+    "frame": 1,
+    "viewed": "noise_loop",
+    "range": [
+      1,
+      96
+    ],
+    "fps": 24,
+    "loop": true
+  },
+  "nodes": [
+    {
+      "type": "Expression",
+      "name": "noise_loop",
+      "id": "c12c345eed2b6e84",
+      "position": [
+        0,
+        0
+      ],
+      "script": "// Noise loop: a seamlessly looping animated noise, from 4D simplex noise (the technique of The\n// Coding Train's \"4D OpenSimplex noise loop\"). Each pixel's x and y are two dimensions; the other\n// two are a point going once round a circle over the loop, (cos a, sin a) * radius, so the last\n// frame flows straight into the first. A larger radius changes the pattern more along the loop.\n//\n// The noise is the built-in simplex() (Stefan Gustavson's simplex noise) in 4D. Until 2026-12-15\n// this script carried its own copy; the built-in gives the same bits, without the script's branches.\n// The octave loop stays here for the Roughness and Lacunarity knobs (simplex_fbm has 0.5 and 2).\n//\n// A generator over the node's format; frames before First frame repeat the loop backwards.\n\nparam float size = 500.0 [10, 2000] \"Size\" tooltip \"Feature size of the first octave, in pixels\";\nparam int period = 96 [2, 480] \"Loop length\" tooltip \"Frames per loop\";\nparam int first = 1 \"First frame\" tooltip \"The frame the loop starts at\";\nparam float radius = 0.6 [0, 4] \"Loop radius\" tooltip \"How far the pattern travels along the loop: larger changes it more\";\nparam int octaves = 4 [1, 8] \"Octaves\";\nparam float roughness = 0.5 [0, 1] \"Roughness\" tooltip \"Amplitude of each octave relative to the one before\";\nparam float lacunarity = 2.0 [1, 4] \"Lacunarity\" tooltip \"Frequency of each octave relative to the one before\";\nparam float contrast = 2.0 [0, 4] \"Contrast\";\nparam float offset = 0.0 [-1, 1] \"Offset\" tooltip \"Added before the contrast: raises or lowers the whole range\";\nparam int seed = 0 \"Seed\";\nparam vec3 low = vec3(0.0) \"Low colour\" color;\nparam vec3 high = vec3(1.0) \"High colour\" color;\n\n// Where on the loop this frame is: once round the circle per period.\nfloat a = 6.2831853 * float(mod(frame - first, period)) / float(period);\nvec4 p = vec4((float(x) + 0.5) / size, (float(y) + 0.5) / size, cos(a) * radius, sin(a) * radius);\n\nfloat v = 0.0;\nfloat amp = 1.0;\nfloat total = 0.0;\nfloat freq = 1.0;\nfor (int o = 0; o < octaves; ++o) {\n    v += amp * simplex(p * freq, seed + o);\n    total += amp;\n    amp *= roughness;\n    freq *= lacunarity;\n}\nv = v / max(total, 1e-6);\nv = clamp((v + offset) * contrast * 0.5 + 0.5, 0.0, 1.0);\nout = vec4(mix(low, high, v), 1.0);\n",
+      "format": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true,
+      "params": {
+        "size": {
+          "value": [
+            500
+          ]
+        },
+        "period": {
+          "value": [
+            96
+          ]
+        },
+        "first": {
+          "value": [
+            1
+          ]
+        },
+        "radius": {
+          "value": [
+            0.6000000238418579
+          ]
+        },
+        "octaves": {
+          "value": [
+            4
+          ]
+        },
+        "roughness": {
+          "value": [
+            0.5
+          ]
+        },
+        "lacunarity": {
+          "value": [
+            2
+          ]
+        },
+        "contrast": {
+          "value": [
+            2
+          ]
+        },
+        "offset": {
+          "value": [
+            0
+          ]
+        },
+        "seed": {
+          "value": [
+            0
+          ]
+        },
+        "low": {
+          "value": [
+            0,
+            0,
+            0
+          ]
+        },
+        "high": {
+          "value": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    }
+  ]
+}

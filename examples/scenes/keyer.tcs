@@ -1,0 +1,216 @@
+{
+  "tech-comper": 1,
+  "format": [
+    0,
+    0,
+    1920,
+    1080
+  ],
+  "ui": {
+    "frame": 1299,
+    "viewed": "edgeblur",
+    "range": [
+      1276,
+      1323
+    ],
+    "fps": 24,
+    "loop": true
+  },
+  "nodes": [
+    {
+      "type": "Read",
+      "name": "plate",
+      "id": "2d9615fd877e5ebe",
+      "position": [
+        0,
+        0
+      ],
+      "path": "$TC_FOOTAGE/tears_of_steel/07_1b/07_1b_#####.exr",
+      "colorspace": "Linear Rec.709 (sRGB)"
+    },
+    {
+      "type": "Expression",
+      "name": "backdrop",
+      "id": "94f967104d9d940d",
+      "position": [
+        260,
+        0
+      ],
+      "script": "// A plain backdrop: a soft vertical gradient.\nfloat t = float(y) / float(format_height);\nout = vec4(mix(vec3(0.05, 0.06, 0.09), vec3(0.35, 0.3, 0.25), t), 1.0);",
+      "format": [
+        0,
+        0,
+        1920,
+        1012
+      ],
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true
+    },
+    {
+      "type": "Expression",
+      "name": "keyer",
+      "id": "9b2da952577ab361",
+      "position": [
+        0,
+        300
+      ],
+      "script": "// Keyer: a colour-difference key for green or blue screens, with despill (Keylight style).\n//\n// Pick the screen colour (the swatch's Pick button, then drag over the screen in the viewer).\n// The screen channel is the largest component of that colour (green for a green screen). A\n// pixel's key value is its screen channel minus a blend of the other two (Screen balance: 1\n// takes the first of them, 0 the second), divided by the same for the screen colour, so the\n// screen reads 1 and colours with no more of the screen channel than the others read 0. The\n// matte is 1 minus that times Screen gain, then Clip black / Clip white stretch it to 0..1.\n// The values are used as they are: a screen outside the working gamut (negative red) keys too.\n//\n// Despill takes the screen's colour out of the foreground:\n//   Screen   subtracts the screen colour in proportion to the key value (Keylight's way: a 50%\n//            edge becomes the foreground at half strength, with no screen left in it)\n//   Average  limits the screen channel to the average of the other two\n//   Max      ... to the larger of them (gentlest on skin and yellows)\n//   Min      ... to the smaller (strongest)\n// Spill replacement puts the light that was removed back, at the same luminance: as grey, in\n// the background's colour at the pixel (edges take on the new scene's light), or a colour.\n//\n// Inputs: plate; optional background (under the Composite output, and a replacement), garbage\n// (its alpha removes from the matte) and core (its alpha adds to it).\n// Works in the working space: read the plate into it (the Read node's colourspace).\n\ninput plate \"Plate\";\noptional input background \"Background\";\noptional input garbage \"Garbage matte\" tooltip \"Its alpha takes the matte to 0\";\noptional input core \"Core matte\" tooltip \"Its alpha takes the matte to 1\";\n\nparam vec3 screen = vec3(0.02, 0.12, 0.01) \"Screen colour\" color tooltip \"Pick it from the screen in the viewer\";\nparam float balance = 0.5 [0, 1] \"Screen balance\" tooltip \"How the two other channels are weighed against the screen channel (for green: 1 red, 0 blue)\";\nparam float gain = 1.0 [0, 2] \"Screen gain\" tooltip \"More takes more of the screen out (a lower matte)\";\nparam float clip_black = 0.0 [0, 1] \"Clip black\" tooltip \"Matte values below this become 0\";\nparam float clip_white = 1.0 [0, 1] \"Clip white\" tooltip \"Matte values above this become 1\";\nparam choice despill {\"None\", \"Screen\", \"Average\", \"Max\", \"Min\"} = \"Screen\" \"Despill\";\nparam float amount = 1.0 [0, 1] \"Despill amount\";\nparam choice replace {\"None\", \"Grey\", \"Background\", \"Colour\"} = \"Grey\" \"Spill replacement\" tooltip \"What the removed spill is replaced with, at the same luminance\";\nparam vec3 replace_colour = vec3(0.18) \"Replacement colour\" color tooltip \"For Spill replacement: Colour\";\nparam choice output {\"Composite\", \"Premultiplied\", \"Unpremultiplied\", \"Matte\", \"Status\"} = \"Composite\" \"Output\" tooltip \"Status: black where the matte is 0, white where it is 1, grey between\";\n\n// Luminance with the working space's (ACEScg, AP1) weights; they sum to 1.\nfloat luma(vec3 c) { return 0.2722287 * c.r + 0.6740818 * c.g + 0.0536895 * c.b; }\n\n// The screen channel first, then the two others.\nvec3 order(vec3 v, int p) {\n    if (p == 0) return vec3(v.r, v.g, v.b);\n    if (p == 1) return vec3(v.g, v.r, v.b);\n    return vec3(v.b, v.r, v.g);\n}\n\n// Colour difference: the screen channel minus the balanced blend of the others.\nfloat difference(vec3 o) { return o.x - (balance * o.y + (1.0 - balance) * o.z); }\n\nint p = 1;\nif (screen.r > screen.g && screen.r >= screen.b) p = 0;\nelse if (screen.b > screen.g) p = 2;\n\nvec3 c = plate(x, y).rgb;\nvec3 co = order(c, p);\nfloat ds = difference(order(screen, p));\n// A screen colour with no stronger channel (grey) keys nothing.\nfloat k = ds > 1e-6 ? gain * difference(co) / ds : 0.0;\nfloat a = clamp((1.0 - k - clip_black) / max(clip_white - clip_black, 1e-6), 0.0, 1.0);\nif (connected(garbage)) a = a * (1.0 - clamp(garbage(x, y).a, 0.0, 1.0));\nif (connected(core)) a = max(a, clamp(core(x, y).a, 0.0, 1.0));\n\n// Despill: what is removed from the plate.\nvec3 removed = vec3(0.0);\nif (despill == 1) {\n    removed = clamp(k, 0.0, 1.0) * screen;\n} else if (despill >= 2) {\n    float limit = despill == 2 ? 0.5 * (co.y + co.z) : despill == 3 ? max(co.y, co.z) : min(co.y, co.z);\n    float s = max(co.x - limit, 0.0);\n    removed = p == 0 ? vec3(s, 0.0, 0.0) : p == 1 ? vec3(0.0, s, 0.0) : vec3(0.0, 0.0, s);\n}\nremoved = removed * amount;\n\n// Spill replacement: the removed luminance back, in a colour.\nvec3 tint = vec3(1.0);\nif (replace == 2 && connected(background)) tint = background(x, y).rgb;\nif (replace == 3) tint = replace_colour;\nfloat lt = luma(tint);\nvec3 added = replace == 0 || abs(lt) < 1e-6 ? vec3(0.0) : tint * (luma(removed) / lt);\n\nvec3 pre = vec3(0.0);\nvec3 un = vec3(0.0);\nif (despill == 1) {\n    // Screen: the plate minus k times the screen is the foreground premultiplied by its cover,\n    // 1 - k. Divided by the larger of the cover and the (clipped) matte, it is the foreground:\n    // with the clips at 0 and 1 the result is the plate minus the screen (Keylight); a pixel\n    // clip white made opaque is despilled, not brightened; and a screen brighter or darker\n    // than the picked colour leaves no residue where the matte is 0.\n    float cover = 1.0 - clamp(k, 0.0, 1.0);\n    float d = max(cover, a);\n    un = d > 1e-4 ? (c - removed) / d + added : vec3(0.0);\n    pre = un * a;\n} else {\n    un = c - removed + added;\n    pre = un * a;\n}\n\nif (output == 0) {\n    vec4 bg = connected(background) ? background(x, y) : vec4(0.0);\n    out.rgb = pre + bg.rgb * (1.0 - a);\n    out.a = a + bg.a * (1.0 - a);\n} else if (output == 1) {\n    out.rgb = pre;\n    out.a = a;\n} else if (output == 2) {\n    out.rgb = un;\n    out.a = a;\n} else if (output == 3) {\n    out.rgb = vec3(a);\n    out.a = a;\n} else {\n    out.rgb = vec3(a <= 0.0 ? 0.0 : a >= 1.0 ? 1.0 : 0.5);\n    out.a = 1.0;\n}\n",
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true,
+      "params": {
+        "screen": {
+          "value": [
+            0.022,
+            0.12,
+            0.011
+          ]
+        },
+        "balance": {
+          "value": [
+            0.5
+          ]
+        },
+        "gain": {
+          "value": [
+            1.4
+          ]
+        },
+        "clip_black": {
+          "value": [
+            0.1
+          ]
+        },
+        "clip_white": {
+          "value": [
+            0.85
+          ]
+        },
+        "despill": {
+          "value": [
+            1
+          ]
+        },
+        "amount": {
+          "value": [
+            1
+          ]
+        },
+        "replace": {
+          "value": [
+            1
+          ]
+        },
+        "replace_colour": {
+          "value": [
+            0.18000000715255737,
+            0.18000000715255737,
+            0.18000000715255737
+          ]
+        },
+        "output": {
+          "value": [
+            1
+          ]
+        }
+      },
+      "inputs": [
+        {
+          "input": "plate",
+          "from": "plate"
+        },
+        {
+          "input": "background",
+          "from": "backdrop"
+        }
+      ]
+    },
+    {
+      "type": "Expression",
+      "name": "edgeblur",
+      "id": "a32da7dff2681034",
+      "position": [
+        130,
+        600
+      ],
+      "script": "// Edge blur: softens a matte only along its edges, like Nuke's EdgeBlur. The solid inside and the\n// empty outside stay exactly as they are.\n//\n// Finding the edge: each pixel reads the alpha at two rings of 8 pixels around it, at Edge width\n// and half of it (rounded to whole pixels). Where they disagree with each other (and with the pixel), the pixel is near an\n// edge: the edge strength is (largest alpha - smallest) x Edge mult, clamped to [0, 1]. So the\n// edge band reaches Edge width to both sides of a hard edge.\n//\n// Blurring: near an edge, the pixel averages Quality bilinear samples spread over a disc of\n// radius Size (a sunflower pattern, weighted by a Gaussian of the distance), and mixes that in by\n// the edge strength. Pixels with no edge skip it, so the cost follows the amount of edge, not the\n// frame size; the samples keep a large Size round and cheap.\n//\n// Edge mask: an optional input whose Mask channel (rgba.alpha by default; any channel of that\n// input) is the matte the edges are found in, instead of the image's alpha. So the blur can go\n// after a merge: the comp is opaque everywhere, the keyer's matte still has its edge.\n//\n// Channels: Alpha blurs the matte only; RGBA blurs colour and alpha together, which keeps a\n// premultiplied foreground (the keyer's Premultiplied output) consistent.\n// Output: Result, or Edge mask (the edge strength as grey, alpha 1) to see where it applies.\n// Reads reach at most 64 pixels, so Size and Edge width stop there.\n\ninput src \"Image\" tooltip \"An image with alpha, e.g. the keyer's Premultiplied output\" max 64;\noptional input edge_mask \"Edge mask\" tooltip \"The matte whose edges are blurred (its Mask channel), instead of the image's alpha\";\n\nparam float size = 4.0 [0, 64] \"Size\" tooltip \"Blur radius in pixels\";\nparam int edge_width = 4 [0, 64] \"Edge width\" tooltip \"How far from an edge the blur reaches, in pixels\";\nparam float edge_mult = 2.0 [0, 10] \"Edge mult\" tooltip \"Strength of the edge detection\";\nparam channel mask_channel from edge_mask \"Mask channel\" tooltip \"The Edge mask's channel whose edges are blurred\";\nparam int quality = 32 [8, 128] \"Quality\" tooltip \"Samples per blurred pixel\";\nparam choice channels {\"Alpha\", \"RGBA\"} = \"RGBA\" \"Channels\";\nparam choice output {\"Result\", \"Edge mask\"} = \"Result\" \"Output\";\n\nvec2 c = vec2(float(x), float(y)) + 0.5;\nvec4 o = src(x, y);\n\n// The edge: the spread of the matte (the Edge mask's channel, else the image's alpha) over two\n// rings around the pixel.\nbool masked = connected(edge_mask);\nfloat m = masked ? edge_mask(x, y).mask_channel : o.a;\nfloat lo = m;\nfloat hi = m;\nint ew = clamp(edge_width, 0, 64);\nif (ew > 0) {\n    for (int i = 0; i < 8; ++i) {\n        float t = float(i) * 0.78539816;\n        // Whole-pixel offsets: exact reads are one load each.\n        int dx = int(floor(cos(t) * float(ew) + 0.5));\n        int dy = int(floor(sin(t) * float(ew) + 0.5));\n        int hx = int(floor(cos(t) * float(ew) * 0.5 + 0.5));\n        int hy = int(floor(sin(t) * float(ew) * 0.5 + 0.5));\n        // Clamped to the knob, so the engine reads only Edge width around each tile.\n        int ax = x + clamp(dx, -ew, ew);\n        int ay = y + clamp(dy, -ew, ew);\n        int bx = x + clamp(hx, -ew, ew);\n        int by = y + clamp(hy, -ew, ew);\n        float a1 = 0.0;\n        float a2 = 0.0;\n        if (masked) {\n            a1 = edge_mask(ax, ay).mask_channel;\n            a2 = edge_mask(bx, by).mask_channel;\n        } else {\n            a1 = src(ax, ay).a;\n            a2 = src(bx, by).a;\n        }\n        lo = min(lo, min(a1, a2));\n        hi = max(hi, max(a1, a2));\n    }\n}\nfloat edge = clamp((hi - lo) * edge_mult, 0.0, 1.0);\n\nif (output == 1) return vec4(vec3(edge), 1.0);\nif (edge <= 0.0 || size <= 0.0) return;\n\n// The blur: a sunflower of samples over the disc, Gaussian weights.\nvec4 sum = vec4(0.0);\nfloat wsum = 0.0;\nfor (int i = 0; i < quality; ++i) {\n    float r = sqrt((float(i) + 0.5) / float(quality));\n    float t = float(i) * 2.39996323;\n    float w = exp(-2.0 * r * r);\n    // Clamped to the knob, so the engine reads only Size around each tile.\n    float ox = clamp(cos(t) * r * size, -size, size);\n    float oy = clamp(sin(t) * r * size, -size, size);\n    sum += w * src(float(x) + 0.5 + ox, float(y) + 0.5 + oy);\n    wsum += w;\n}\nvec4 blurred = sum / wsum;\n\nif (channels == 0) out.a = mix(o.a, blurred.a, edge);\nelse out = mix(o, blurred, edge);\n",
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true,
+      "params": {
+        "size": {
+          "value": [
+            4
+          ]
+        },
+        "edge_width": {
+          "value": [
+            4
+          ]
+        },
+        "edge_mult": {
+          "value": [
+            2
+          ]
+        },
+        "quality": {
+          "value": [
+            32
+          ]
+        },
+        "channels": {
+          "value": [
+            1
+          ]
+        },
+        "output": {
+          "value": [
+            0
+          ]
+        }
+      },
+      "inputs": [
+        {
+          "input": "src",
+          "from": "over"
+        },
+        {
+          "input": "edge_mask",
+          "from": "keyer"
+        }
+      ]
+    },
+    {
+      "type": "Expression",
+      "name": "over",
+      "id": "854cfc4aa0c3b338",
+      "position": [
+        130,
+        450
+      ],
+      "script": "input fg \"Foreground\", bg \"Background\";\nvec4 f = fg(x, y);\nout = f + bg(x, y) * (1.0 - f.a);",
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true,
+      "inputs": [
+        {
+          "input": "fg",
+          "from": "keyer"
+        },
+        {
+          "input": "bg",
+          "from": "backdrop"
+        }
+      ]
+    }
+  ]
+}
