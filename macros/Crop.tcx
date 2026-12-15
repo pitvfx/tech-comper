@@ -1,0 +1,16 @@
+// Crop: keeps the box from Lower left to Upper right (pixels, y up) and makes the rest black
+// (rgba 0), with Softness pixels of fall-off inside its edges.
+
+input src "Image";
+
+param vec2 lower_left = vec2(0.0) "Lower left";
+param vec2 upper_right = vec2(1920.0, 1080.0) "Upper right";
+param float softness = 0.0 [0, 100] "Softness" tooltip "Pixels inside the edges over which it fades";
+
+vec2 p = vec2(float(x), float(y)) + 0.5;
+float s = max(softness, 0.0);
+// Distance inside the box to its nearest edge, as coverage: a one-pixel ramp without softness.
+float d = min(min(p.x - lower_left.x, upper_right.x - p.x), min(p.y - lower_left.y, upper_right.y - p.y));
+float cover = s > 0.0 ? smoothstep(0.0, s, d) : clamp(d + 0.5, 0.0, 1.0);
+if (cover <= 0.0) return vec4(0.0);
+out = src(x, y) * cover;

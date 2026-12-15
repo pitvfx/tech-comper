@@ -1,0 +1,5 @@
+// Constant: one colour over the scene format (or the node's own format).
+
+param vec4 color = vec4(0.0, 0.0, 0.0, 1.0) "Colour" color;
+
+out = color;

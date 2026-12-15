@@ -1,0 +1,19 @@
+// Clamp: values limited to [Minimum, Maximum], on rgb, rgba or alpha. NaN stays NaN.
+
+input src "Image";
+
+param float minimum = 0.0 [-1, 1] "Minimum";
+param float maximum = 1.0 [0, 2] "Maximum";
+param choice channels {"RGB", "RGBA", "Alpha"} = "RGBA" "Channels";
+param bool clamp_min = true "Clamp minimum";
+param bool clamp_max = true "Clamp maximum";
+
+float lim(float v) {
+    if (clamp_min && v < minimum) v = minimum;
+    if (clamp_max && v > maximum) v = maximum;
+    return v;
+}
+
+vec4 c = src(x, y);
+if (channels != 2) out.rgb = vec3(lim(c.r), lim(c.g), lim(c.b));
+if (channels != 0) out.a = lim(c.a);

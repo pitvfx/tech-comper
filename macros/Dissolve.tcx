@@ -1,0 +1,11 @@
+// Dissolve: from B (Which 0) to A (Which 1), a linear blend of rgba. Animate Which for a
+// cross-fade.
+
+input B "B" tooltip "Which = 0";
+optional input A "A" tooltip "Which = 1";
+
+param float which = 0.5 [0, 1] "Which";
+
+vec4 b = B(x, y);
+float t = clamp(which, 0.0, 1.0);
+out = b + (A(x, y) - b) * t;

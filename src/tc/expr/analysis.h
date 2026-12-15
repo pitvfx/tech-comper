@@ -53,6 +53,16 @@ struct InputAccess {
     bool framesBounded = true;
     std::vector<int> frameOffsets;
     SourceLoc unboundedFrameAt;  // the first read whose frame isn't frame + constant
+    // Reads at a frame given by an int param (uniform index): frame + u, frame - u or u alone
+    // (also either side of a `?:`). They keep framesBounded: the node loads frame +- the knob's
+    // value, or the value, at each frame it renders.
+    struct FrameRef {
+        int uniform = -1;
+        int sign = 1;           // frame + sign * u
+        bool absolute = false;  // the frame is u itself
+        bool operator==(const FrameRef& o) const { return uniform == o.uniform && sign == o.sign && absolute == o.absolute; }
+    };
+    std::vector<FrameRef> frameRefs;
 };
 
 std::vector<InputAccess> analyzeAccess(const ir::Function& f, int numInputs);

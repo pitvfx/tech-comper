@@ -126,8 +126,8 @@ inside and the outside untouched. **Size**, **Edge width**, **Edge mult**, **Qua
 finds the edges in another image's matte (**Mask channel**, a channel param), so the blur can go
 after the merge.
 
-The scene: plate -> keyer (Premultiplied) -> over a gradient backdrop -> edge blur, with the
-keyer's matte as the edge blur's `edge_mask`. Disable the edge blur (select it, **D**) to
+The scene: plate -> keyer (Premultiplied) -> a Merge (the starter macro) over a gradient
+backdrop -> edge blur, with the keyer's matte as the edge blur's `edge_mask`. Disable the edge blur (select it, **D**) to
 compare.
 
 ## Diamond keyer

@@ -1,0 +1,16 @@
+// Copy: one channel of A into B's red, green, blue or alpha (by default A's alpha into B's
+// alpha). B is the first input: the rest of the image is B's.
+
+input B "B";
+optional input A "A" tooltip "Where the channel comes from";
+
+param channel from_channel = "rgba.alpha" from A "From" tooltip "A's channel to copy";
+param choice to {"Red", "Green", "Blue", "Alpha"} = "Alpha" "To";
+
+float v = A(x, y).from_channel;
+vec4 o = B(x, y);
+if (to == 0) o.r = v;
+else if (to == 1) o.g = v;
+else if (to == 2) o.b = v;
+else o.a = v;
+out = o;

@@ -520,8 +520,11 @@ out = (prev + plate(x, y) + next) / 3.0;
 ```
 
 `frame` is the frame being rendered. When the frame is `frame` plus or minus a constant, the
-node knows exactly which frames to load. When it is computed some other way (from a knob, a
-loop or a pixel value), the node needs to know how far it may reach. Either:
+node knows exactly which frames to load. So it does when the frame comes from an `int` param:
+`frame + offset`, `frame - offset`, or `hold_frame` alone, also either side of a `?:`
+(`hold ? hold_frame : frame + offset`, the FrameOffset macro): it loads the frames the knobs give
+at each frame. When it is computed some other way (a loop, arithmetic on the knob, a pixel
+value), the node needs to know how far it may reach. Either:
 
 - declare a **frame radius** on the input: `input plate frames 2;` clamps every read of `plate`
   to frame - 2 .. frame + 2 and loads those frames (a constant or an `int` param); or

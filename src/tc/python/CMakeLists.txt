@@ -28,3 +28,5 @@ nanobind_add_stub(tech_comper_stub
   OUTPUT_PATH ${PROJECT_BINARY_DIR}/python
   MARKER_FILE ${PROJECT_BINARY_DIR}/python/tech_comper.stubs.stamp
   DEPENDS tech_comper)
+# The starter macros, beside the module's stubs (MacroLibrary::bundledFolder finds them there).
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/macros/ DESTINATION tech_comper/macros FILES_MATCHING PATTERN "*.tcx")

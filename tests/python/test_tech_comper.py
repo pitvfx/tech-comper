@@ -157,7 +157,9 @@ class MacroTest(unittest.TestCase):
         self.assertTrue(folders)
         folder = os.environ.get("TC_MACRO_PATH")
         if folder:
-            self.assertEqual(folders[-1], folder)
+            self.assertIn(folder, folders)
+            # The starter macros come last.
+            self.assertIn("Merge", tc.macros())
             os.makedirs(folder, exist_ok=True)
             with open(os.path.join(folder, "PyGlow.tcx"), "w") as f:
                 f.write("param float gain = 1.0;\nout = vec4(gain);\n")

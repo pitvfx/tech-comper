@@ -1,0 +1,14 @@
+// Noise: layered simplex noise (fbm) over the scene format, evolving over time. Grey in rgb,
+// alpha 1: Contrast and Offset shape it around 0.5.
+
+param float size = 200.0 [1, 2000] "Size" tooltip "Feature size of the first octave, in pixels";
+param int octaves = 4 [1, 16] "Octaves";
+param float evolution = 0.02 [0, 0.5] "Evolution" tooltip "How fast it changes per frame";
+param float contrast = 1.0 [0, 4] "Contrast";
+param float offset = 0.0 [-1, 1] "Offset";
+param vec2 translate = vec2(0.0) "Translate";
+param int seed = 0 "Seed";
+
+vec2 p = (vec2(float(x), float(y)) + 0.5 - translate) / max(size, 1e-3);
+float n = simplex_fbm(vec3(p, float(frame) * evolution), octaves, seed);
+out = vec4(vec3(clamp(0.5 + (n + offset) * 0.5 * contrast, 0.0, 1.0)), 1.0);

@@ -1,0 +1,10 @@
+// Switch: shows one of its inputs (rgba), by number from 0. Connect as many as you like: a
+// free input always waits after the last. Which past the last shows the last. Other layers
+// (not rgba) come from input 0.
+
+input inputs[] "Input";
+
+param int which = 0 [0, 16] "Which" tooltip "The input shown, from 0";
+
+int i = clamp(which, 0, inputs.length - 1);
+out = inputs[i](x, y);

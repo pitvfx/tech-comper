@@ -1,0 +1,9 @@
+// Invert: 1 - value, on rgb, rgba or alpha.
+
+input src "Image";
+
+param choice channels {"RGB", "RGBA", "Alpha"} = "RGB" "Channels";
+
+vec4 c = src(x, y);
+if (channels != 2) out.rgb = vec3(1.0) - c.rgb;
+if (channels != 0) out.a = 1.0 - c.a;

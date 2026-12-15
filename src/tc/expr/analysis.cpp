@@ -187,6 +187,46 @@ std::optional<int> offsetFrom(const Function& f, ValueId v, BuiltinVar which) {
 
 std::optional<int> exactFrameOffset(const ir::Function& f, ir::ValueId v) { return offsetFrom(f, v, BuiltinVar::Frame); }
 
+namespace {
+
+// `v` is a frame given by int params: frame +- u, u + frame, u alone, or a select of such frames
+// (or of exact offsets, collected into `offsets`). False otherwise.
+bool frameRefsOf(const Function& f, ValueId v, std::vector<InputAccess::FrameRef>& refs, std::vector<int>& offsets, int depth = 0) {
+    if (depth > 8) return false;
+    if (const auto c = offsetFrom(f, v, BuiltinVar::Frame)) {
+        offsets.push_back(*c);
+        return true;
+    }
+    const Inst& I = f[v];
+    auto intUniform = [&](ValueId x) -> int {
+        const Inst& u = f[x];
+        return u.op == Op::Uniform && u.operands.empty() && u.type == Type::intType() ? u.imm : -1;
+    };
+    auto isFrame = [&](ValueId x) { return f[x].op == Op::Builtin && f[x].imm == static_cast<int>(BuiltinVar::Frame); };
+    if (const int u = intUniform(v); u >= 0) {
+        refs.push_back({u, 1, true});
+        return true;
+    }
+    if (I.op == Op::Select && I.operands.size() == 3)
+        return frameRefsOf(f, I.operands[1], refs, offsets, depth + 1) && frameRefsOf(f, I.operands[2], refs, offsets, depth + 1);
+    if ((I.op == Op::Add || I.op == Op::Sub) && I.type == Type::intType()) {
+        const ValueId a = I.operands[0], b = I.operands[1];
+        if (isFrame(a))
+            if (const int u = intUniform(b); u >= 0) {
+                refs.push_back({u, I.op == Op::Add ? 1 : -1, false});
+                return true;
+            }
+        if (I.op == Op::Add && isFrame(b))
+            if (const int u = intUniform(a); u >= 0) {
+                refs.push_back({u, 1, false});
+                return true;
+            }
+    }
+    return false;
+}
+
+}  // namespace
+
 std::vector<InputAccess> analyzeAccess(const Function& f, int numInputs) {
     std::vector<InputAccess> out(static_cast<std::size_t>(std::max(numInputs, 0)));
     std::vector<bool> haveOffsets(out.size(), false);
@@ -215,9 +255,14 @@ std::vector<InputAccess> analyzeAccess(const Function& f, int numInputs) {
             } else {
                 a.roiBounded = false;
             }
-            if (df) {
-                if (std::find(a.frameOffsets.begin(), a.frameOffsets.end(), *df) == a.frameOffsets.end())
-                    a.frameOffsets.push_back(*df);
+            std::vector<InputAccess::FrameRef> refs;
+            std::vector<int> offsets;
+            if (df) offsets.push_back(*df);
+            if (df || frameRefsOf(f, I.operands[2], refs, offsets)) {
+                for (int o : offsets)
+                    if (std::find(a.frameOffsets.begin(), a.frameOffsets.end(), o) == a.frameOffsets.end()) a.frameOffsets.push_back(o);
+                for (const InputAccess::FrameRef& r : refs)
+                    if (std::find(a.frameRefs.begin(), a.frameRefs.end(), r) == a.frameRefs.end()) a.frameRefs.push_back(r);
             } else {
                 if (a.framesBounded) a.unboundedFrameAt = I.loc;
                 a.framesBounded = false;

@@ -1,0 +1,7 @@
+// Exposure: rgb times 2^Stops (alpha passes through).
+
+input src "Image";
+
+param float stops = 0.0 [-6, 6] "Stops";
+
+out.rgb = src(x, y).rgb * pow(2.0, stops);

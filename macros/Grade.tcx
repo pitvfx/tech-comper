@@ -1,0 +1,34 @@
+// Grade: Nuke's Grade on rgb (alpha passes through):
+//   A = multiply (gain - lift) / (whitepoint - blackpoint),  B = offset + lift - A blackpoint
+//   out = A in + B, then out^(1 / gamma) where out > 0; optional clamps at 0 and 1.
+// So blackpoint goes to lift and whitepoint to gain.
+
+input src "Image";
+
+param vec3 blackpoint = vec3(0.0) "Blackpoint" color;
+param vec3 whitepoint = vec3(1.0) "Whitepoint" color;
+param vec3 lift = vec3(0.0) "Lift" color;
+param vec3 gain = vec3(1.0) "Gain" color;
+param vec3 multiply = vec3(1.0) "Multiply" color;
+param vec3 offset = vec3(0.0) "Offset" color;
+param vec3 gamma = vec3(1.0) "Gamma" color;
+param bool black_clamp = true "Black clamp";
+param bool white_clamp = false "White clamp";
+param float amount = 1.0 [0, 1] "Mix";
+
+float level(float v, float bp, float wp, float lf, float gn, float mu, float of, float ga) {
+    float d = wp - bp;
+    float a = mu * (gn - lf) / (abs(d) < 1e-9 ? 1e-9 : d);
+    float b = of + lf - a * bp;
+    float o = a * v + b;
+    if (o > 0.0 && ga != 1.0) o = ga > 0.0 ? pow(o, 1.0 / ga) : 0.0;
+    if (black_clamp) o = max(o, 0.0);
+    if (white_clamp) o = min(o, 1.0);
+    return o;
+}
+
+vec3 c = src(x, y).rgb;
+vec3 g = vec3(level(c.r, blackpoint.r, whitepoint.r, lift.r, gain.r, multiply.r, offset.r, gamma.r),
+              level(c.g, blackpoint.g, whitepoint.g, lift.g, gain.g, multiply.g, offset.g, gamma.g),
+              level(c.b, blackpoint.b, whitepoint.b, lift.b, gain.b, multiply.b, offset.b, gamma.b));
+out.rgb = c + (g - c) * amount;

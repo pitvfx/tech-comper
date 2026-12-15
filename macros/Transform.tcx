@@ -1,0 +1,34 @@
+// Transform: translate, rotate and scale (about Center), read back through a filter. The
+// result keeps the input's size: what moves outside it is cut, and outside the moved image is
+// black (its border is anti-aliased over one pixel). Rotation in degrees, counter-clockwise.
+
+input src "Image";
+
+param vec2 translate = vec2(0.0) "Translate";
+param float rotate = 0.0 [-180, 180] "Rotate" tooltip "Degrees, counter-clockwise";
+param vec2 scale = vec2(1.0) "Scale";
+param vec2 center = vec2(960.0, 540.0) "Center" tooltip "The point rotation and scale turn about";
+param choice filter {"Impulse", "Bilinear", "Cubic", "Mitchell", "Lanczos4", "Lanczos6"} = "Cubic" "Filter";
+
+// The output pixel's centre mapped back into the input.
+vec2 p = vec2(float(x), float(y)) + 0.5 - translate - center;
+float t = -rotate * 0.017453292519943295;
+float c = cos(t);
+float s = sin(t);
+p = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+vec2 sc = vec2(abs(scale.x) < 1e-6 ? 1e-6 : scale.x, abs(scale.y) < 1e-6 ? 1e-6 : scale.y);
+p = p / sc + center;
+
+// Coverage of the input's area (a one-pixel ramp at its border).
+float w = float(width);
+float h = float(height);
+float cover = clamp(min(p.x, w - p.x) + 0.5, 0.0, 1.0) * clamp(min(p.y, h - p.y) + 0.5, 0.0, 1.0);
+if (cover <= 0.0) return vec4(0.0);
+vec4 v = vec4(0.0);
+if (filter == 0) v = src(p.x, p.y, impulse);
+else if (filter == 1) v = src(p.x, p.y, bilinear);
+else if (filter == 2) v = src(p.x, p.y, cubic);
+else if (filter == 3) v = src(p.x, p.y, mitchell);
+else if (filter == 4) v = src(p.x, p.y, lanczos4);
+else v = src(p.x, p.y, lanczos6);
+out = v * cover;

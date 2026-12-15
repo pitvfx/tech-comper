@@ -123,7 +123,9 @@ TEST_CASE("Macros: default folders", "[macro]") {
     setEnv("TC_MACRO_PATH", std::string("/studio/macros") + sep + "/show/macros");
     const auto folders = MacroLibrary::defaultFolders();
     setEnv("TC_MACRO_PATH", saved);
-    REQUIRE(folders.size() == 3);
+    REQUIRE(folders.size() >= 3);
+    // The bundled starter macros come last when there are any.
+    if (folders.size() == 4) CHECK(folders[3] == MacroLibrary::bundledFolder());
     CHECK(fs::path(folders[0]).filename() == "macros");
     CHECK(fs::path(folders[0]).parent_path().filename() == ".tech-comper");
     CHECK(folders[1] == "/studio/macros");

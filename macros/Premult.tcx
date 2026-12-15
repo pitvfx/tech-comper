@@ -1,0 +1,6 @@
+// Premult: rgb times alpha.
+
+input src "Image";
+
+vec4 c = src(x, y);
+out.rgb = c.rgb * c.a;

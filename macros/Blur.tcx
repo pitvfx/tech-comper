@@ -1,0 +1,23 @@
+// Blur: a round, Gaussian-weighted blur of rgba, Size pixels in radius (up to 64). It averages
+// Quality bilinear samples spread over the disc (a sunflower pattern), so a large Size costs
+// no more than a small one; raise Quality if a large blur looks grainy.
+
+input src "Image" max 64;
+
+param float size = 8.0 [0, 64] "Size" tooltip "Radius in pixels";
+param int quality = 32 [8, 256] "Quality" tooltip "Samples per pixel";
+
+if (size <= 0.0) return;
+vec4 sum = vec4(0.0);
+float wsum = 0.0;
+int n = clamp(quality, 1, 256);
+for (int i = 0; i < n; ++i) {
+    float r = sqrt((float(i) + 0.5) / float(n));
+    float t = float(i) * 2.39996323;
+    float w = exp(-2.0 * r * r);
+    float ox = clamp(cos(t) * r * size, -size, size);
+    float oy = clamp(sin(t) * r * size, -size, size);
+    sum += w * src(float(x) + 0.5 + ox, float(y) + 0.5 + oy);
+    wsum += w;
+}
+out = sum / wsum;

@@ -1,0 +1,23 @@
+// Vignette: darkens the image outside an ellipse (drag it in the viewer), fading over Softness.
+// Without an input it gives the vignette itself (white inside, black outside) over the scene
+// format.
+
+optional input src "Image";
+
+param circle area = circle(vec2(960.0, 540.0), vec2(900.0, 500.0), 0.0) "Area";
+param float softness = 0.5 [0, 2] "Softness" tooltip "The fall-off, as a fraction of the radius";
+param float amount = 1.0 [0, 1] "Amount";
+
+vec2 d = vec2(float(x), float(y)) + 0.5 - area.center;
+float t = -area.rotation * 6.283185307179586;
+vec2 q = vec2(d.x * cos(t) - d.y * sin(t), d.x * sin(t) + d.y * cos(t));
+vec2 r = vec2(max(abs(area.radius.x), 1e-3), max(abs(area.radius.y), 1e-3));
+float e = length(q / r);
+float inside = 1.0 - smoothstep(1.0 - softness, 1.0, e);
+float k = 1.0 - amount * (1.0 - inside);
+if (connected(src)) {
+    vec4 c = src(x, y);
+    out.rgb = c.rgb * k;
+} else {
+    out = vec4(vec3(k), 1.0);
+}

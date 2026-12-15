@@ -18,8 +18,14 @@ public:
     // The process's library over defaultFolders(), scanned on first use.
     static MacroLibrary& instance();
     // ~/.tech-comper/macros (%USERPROFILE% on Windows), then each entry of TC_MACRO_PATH
-    // (':'-separated, ';' on Windows).
+    // (':'-separated, ';' on Windows), then bundledFolder() when there is one (last: any other
+    // folder's macro of the same name wins).
     static std::vector<std::string> defaultFolders();
+    // The starter macros that ship with tech-comper: $TC_BUNDLED_MACROS, else
+    // share/tech-comper/macros next to the binary holding this code (an installed app, tc-render
+    // or the Python module: <dir>/../share/..., <dir>/share/..., <dir>/macros, the wheel's <dir>/tech_comper/macros), else the source
+    // tree's macros/ (development builds). Empty when none exists.
+    static std::string bundledFolder();
     static bool validName(const std::string& name);
 
     void setFolders(std::vector<std::string> folders);  // rescans

@@ -1,0 +1,6 @@
+// Unpremult: rgb divided by alpha where alpha isn't 0 (unchanged where it is).
+
+input src "Image";
+
+vec4 c = src(x, y);
+out.rgb = c.a != 0.0 ? c.rgb / c.a : c.rgb;

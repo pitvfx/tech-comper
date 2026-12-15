@@ -47,6 +47,8 @@ saved in scenes.
 
 - [The Expression node](docs/expression-node.md): the scripting language and every built-in.
 - [The app](docs/app.md): the desktop application.
+- [Starter macros](docs/macros.md): Merge, Grade, Blur, Transform and other everyday tools,
+  shipped as scripts.
 - [Examples](docs/examples.md): keyers, despill, edge blur, particles, ink and a noise loop, as
   scripts (`examples/scripts/`) and ready-to-open scenes (`examples/scenes/`).
 

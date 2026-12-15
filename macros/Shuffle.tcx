@@ -1,0 +1,18 @@
+// Shuffle: each of red, green, blue and alpha taken from any channel of the input, or set to
+// black (0) or white (1). Other layers pass through.
+
+input src "Image";
+
+param choice red_from {"Channel", "Black", "White"} = "Channel" "Red";
+param channel red_channel = "rgba.red" from src "Red channel";
+param choice green_from {"Channel", "Black", "White"} = "Channel" "Green";
+param channel green_channel = "rgba.green" from src "Green channel";
+param choice blue_from {"Channel", "Black", "White"} = "Channel" "Blue";
+param channel blue_channel = "rgba.blue" from src "Blue channel";
+param choice alpha_from {"Channel", "Black", "White"} = "Channel" "Alpha";
+param channel alpha_channel = "rgba.alpha" from src "Alpha channel";
+
+float pick(int how, float v) { return how == 0 ? v : how == 1 ? 0.0 : 1.0; }
+
+out = vec4(pick(red_from, src(x, y).red_channel), pick(green_from, src(x, y).green_channel),
+           pick(blue_from, src(x, y).blue_channel), pick(alpha_from, src(x, y).alpha_channel));

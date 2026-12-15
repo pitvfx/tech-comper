@@ -1,0 +1,16 @@
+// KeyMix: A where the Mask is 1, B where it is 0, blended between (rgba). Without a Mask, A.
+// B is the first input: the result has its size and other layers.
+
+input B "B" tooltip "Where the mask is 0";
+optional input A "A" tooltip "Where the mask is 1";
+optional input mask "Mask";
+
+param channel mask_channel from mask "Mask channel";
+param float amount = 1.0 [0, 1] "Mix";
+param bool invert = false "Invert mask";
+
+float m = connected(mask) ? clamp(mask(x, y).mask_channel, 0.0, 1.0) : 1.0;
+if (invert) m = 1.0 - m;
+m = m * amount;
+vec4 b = B(x, y);
+out = b + (A(x, y) - b) * m;

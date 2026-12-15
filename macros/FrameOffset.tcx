@@ -1,0 +1,10 @@
+// FrameOffset: the input at another frame: frame + Offset, or Hold frame when Hold is on. Only
+// that frame is read (the engine loads frame + the knob's value at each frame).
+
+input src "Image";
+
+param int offset = 0 "Offset" tooltip "Frames to shift by: -1 shows the previous frame";
+param bool hold = false "Hold" tooltip "Show Hold frame at every frame";
+param int hold_frame = 1 "Hold frame";
+
+out = hold ? src(x, y, hold_frame) : src(x, y, frame + offset);

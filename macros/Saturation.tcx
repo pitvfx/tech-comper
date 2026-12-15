@@ -1,0 +1,22 @@
+// Saturation: moves rgb away from (above 1) or towards (below 1) its grey of the same
+// luminance, and turns its hue by Hue shift degrees about the grey axis, keeping the luminance
+// (the working space's, ACEScg AP1 weights). Alpha passes through.
+
+input src "Image";
+
+param float saturation = 1.0 [0, 4] "Saturation";
+param float hue_shift = 0.0 [-180, 180] "Hue shift" tooltip "Degrees";
+
+float luma(vec3 c) { return 0.2722287 * c.r + 0.6740818 * c.g + 0.0536895 * c.b; }
+
+vec3 c = src(x, y).rgb;
+float l = luma(c);
+vec3 d = c - vec3(l);
+if (hue_shift != 0.0) {
+    // Rotate the chroma about the grey axis (Rodrigues), then put back the luminance it lost.
+    float t = hue_shift * 0.017453292519943295;
+    vec3 k = vec3(0.57735026919);
+    d = d * cos(t) + cross(k, d) * sin(t) + k * dot(k, d) * (1.0 - cos(t));
+    d = d - vec3(luma(d));
+}
+out.rgb = vec3(l) + d * saturation;

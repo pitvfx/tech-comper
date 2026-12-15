@@ -370,6 +370,10 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     analyzeRanges(p->function);
     analyzeHoisting(p->function);
     p->access = analyzeAccess(p->function, full.numInputs());
+    // Frames from int uniforms are knobs the node reads per frame: host uniforms aren't.
+    for (InputAccess& a : p->access)
+        for (const InputAccess::FrameRef& r : a.frameRefs)
+            if (!full.uniforms[static_cast<std::size_t>(r.uniform)].param) a.framesBounded = false;
     p->frameRadius.resize(static_cast<std::size_t>(full.numInputs()));
     for (std::size_t i = 0; i < ast.inputFrameRadius.size() && i < p->frameRadius.size(); ++i)
         if (const Expr* fr = ast.inputFrameRadius[i]) {

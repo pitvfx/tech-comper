@@ -607,6 +607,10 @@ void Expression::recompileImpl() {
     }
     program_ = std::move(r.program);
     cheap_ = program_ && cheapKernel(program_->function);
+    // Reads at frames from knobs aren't fused (fusion splices reads at constant frames).
+    if (program_)
+        for (const expr::InputAccess& a : program_->access)
+            if (!a.frameRefs.empty()) cheap_ = false;
     channelReads_ = false;
     if (program_)
         for (const expr::ir::SampleRef& s : program_->function.samples)
@@ -749,6 +753,14 @@ std::vector<std::vector<int>> Expression::framesFor(const graph::RenderContext& 
         if (!a.read && !copy) continue;
         std::vector<int> offsets = a.read ? a.frameOffsets : std::vector<int>{};
         if (copy) offsets.push_back(0);
+        // Frames given by int params, at their values at this frame (as the kernel reads them).
+        for (const expr::InputAccess::FrameRef& r : a.read ? a.frameRefs : std::vector<expr::InputAccess::FrameRef>{}) {
+            const std::string& name = program_->host.uniforms[static_cast<std::size_t>(r.uniform)].name;
+            const graph::Knob* k = program_->host.uniforms[static_cast<std::size_t>(r.uniform)].param ? knob(name) : nullptr;
+            const double v = k ? k->value(ctx.frame, 0) : 0.0;
+            const int value = v != v ? 0 : static_cast<int>(std::clamp(std::round(v), double(INT32_MIN / 4), double(INT32_MAX / 4)));
+            offsets.push_back(r.absolute ? value - f0 : r.sign * value);
+        }
         if (a.read && !a.framesBounded) {
             // Computed frames: the declared frame radius (`input plate frames r;`, clamped there),
             // else the node's frame window.
@@ -1468,7 +1480,7 @@ bool Expression::describeFused(const graph::RenderContext& ctx, const graph::Vie
         if (nodes > 0) {
             if (nodes != count || i >= plan.inputs.size()) return false;
             const expr::InputAccess& a = program_->access[i];
-            if (a.read && (!a.roiBounded || a.dxMin || a.dxMax || a.dyMin || a.dyMax || !a.framesBounded)) return false;
+            if (a.read && (!a.roiBounded || a.dxMin || a.dxMax || a.dyMin || a.dyMax || !a.framesBounded || !a.frameRefs.empty())) return false;
             Fused f{static_cast<int>(i), {}};
             for (std::size_t k = 0; k < count; ++k) {
                 const int offset = plan.frames[i][k] - frame;

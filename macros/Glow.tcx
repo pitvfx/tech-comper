@@ -1,0 +1,27 @@
+// Glow: the parts of the image brighter than Threshold, blurred over Size pixels, tinted and
+// added back (rgb). Alpha passes through; Glow only gives the glow itself.
+
+input src "Image" max 128;
+
+param float threshold = 1.0 [0, 4] "Threshold" tooltip "Light above this glows";
+param float size = 24.0 [1, 128] "Size" tooltip "Radius in pixels";
+param float gain = 1.0 [0, 4] "Gain";
+param vec3 tint = vec3(1.0) "Tint" color;
+param int quality = 32 [8, 256] "Quality" tooltip "Samples per pixel";
+param bool glow_only = false "Glow only";
+
+vec3 sum = vec3(0.0);
+float wsum = 0.0;
+int n = clamp(quality, 1, 256);
+for (int i = 0; i < n; ++i) {
+    float r = sqrt((float(i) + 0.5) / float(n));
+    float t = float(i) * 2.39996323;
+    float w = exp(-3.0 * r * r);
+    float ox = clamp(cos(t) * r * size, -size, size);
+    float oy = clamp(sin(t) * r * size, -size, size);
+    vec3 s = src(float(x) + 0.5 + ox, float(y) + 0.5 + oy).rgb;
+    sum += w * max(s - vec3(threshold), vec3(0.0));
+    wsum += w;
+}
+vec3 glow = sum / wsum * gain * tint;
+out.rgb = glow_only ? glow : src(x, y).rgb + glow;

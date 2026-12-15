@@ -1,6 +1,12 @@
 #include "tc/scene/macros.h"
 
 #include <cstdlib>
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -52,7 +58,37 @@ std::vector<std::string> MacroLibrary::defaultFolders() {
             start = end + 1;
         }
     }
+    if (const std::string bundled = bundledFolder(); !bundled.empty()) out.push_back(bundled);
     return out;
+}
+
+std::string MacroLibrary::bundledFolder() {
+    std::error_code ec;
+    auto isDir = [&](const fs::path& p) { return !p.empty() && fs::is_directory(p, ec); };
+    if (const char* env = std::getenv("TC_BUNDLED_MACROS"); env && *env) return isDir(env) ? std::string(env) : std::string();
+    // The folder of the binary this code is in (the app or tool, or the Python module).
+    fs::path binary;
+#if defined(_WIN32)
+    HMODULE module = nullptr;
+    wchar_t name[MAX_PATH] = {};
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&MacroLibrary::bundledFolder), &module) &&
+        GetModuleFileNameW(module, name, MAX_PATH))
+        binary = fs::path(name);
+#else
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(&MacroLibrary::bundledFolder), &info) && info.dli_fname) binary = fs::path(info.dli_fname);
+#endif
+    if (!binary.empty()) {
+        const fs::path dir = fs::absolute(binary, ec).parent_path();
+        for (const fs::path& p : {dir.parent_path() / "share" / "tech-comper" / "macros", dir / "share" / "tech-comper" / "macros", dir / "macros",
+                                  dir / "tech_comper" / "macros"})
+            if (isDir(p)) return p.string();
+    }
+#ifdef TC_SOURCE_MACRO_DIR
+    if (isDir(TC_SOURCE_MACRO_DIR)) return TC_SOURCE_MACRO_DIR;
+#endif
+    return {};
 }
 
 bool MacroLibrary::validName(const std::string& name) {

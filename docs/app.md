@@ -139,6 +139,9 @@ Tab menu like a node type, and its panel shows only its knobs, not its code.
   your copy of a macro wins over a shared one with the same name.
 - **Shared macros:** list more folders in `TC_MACRO_PATH` (separated by `:`, `;` on Windows),
   for example a studio-wide one.
+- **Starter macros:** Merge, Grade, Blur, Transform and about twenty more everyday tools ship
+  with the app and are listed too ([Starter macros](macros.md)); a macro of yours with the same
+  name replaces one.
 - **Using one:** Tab, type its name. New nodes are named after it (`Glow1`, `Glow2`, ...).
 - **Updating:** edit the file, then **Edit > Reload macros**: every macro node in the scene
   takes the file's code, keeping its knob values (one undo step).

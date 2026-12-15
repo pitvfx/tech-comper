@@ -177,3 +177,8 @@ add_subdirectory(src)
 if(TC_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
+
+# The starter macros (MacroLibrary::bundledFolder looks in <prefix>/share/tech-comper/macros).
+if(NOT SKBUILD)
+  install(DIRECTORY ${PROJECT_SOURCE_DIR}/macros/ DESTINATION share/tech-comper/macros FILES_MATCHING PATTERN "*.tcx")
+endif()

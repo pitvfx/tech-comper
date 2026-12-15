@@ -48,6 +48,7 @@ add_executable(tc_tests
   test_diamond_keyer.cpp
   test_additive_despill.cpp
   test_noise_loop.cpp
+  test_starter_macros.cpp
   test_example_scenes.cpp
   test_sampled.cpp
   test_expr_ranges.cpp

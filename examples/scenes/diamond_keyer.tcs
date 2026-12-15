@@ -137,7 +137,8 @@
         130,
         300
       ],
-      "script": "input fg \"Foreground\", bg \"Background\";\nvec4 f = fg(x, y);\nout = f + bg(x, y) * (1.0 - f.a);",
+      "macro": "Merge",
+      "script": "// Merge: A combined with B, Nuke's operations on premultiplied colour (rgba).\n// B is the background and the first input: the result has B's size, format and other layers.\n// Without A, the operations see A = 0. Mix fades the result back to B; a Mask limits it (its\n// Mask channel, alpha by default: where it is 0, B shows).\n//   over      A + B (1 - a)          under     A (1 - b) + B        plus     A + B\n//   minus     A - B                  from      B - A                multiply A B\n//   screen    A + B - A B (both in 0..1, else max)                   max, min\n//   difference |A - B|               in        A b                  out      A (1 - b)\n//   atop      A b + B (1 - a)        mask      B a                  stencil  B (1 - a)\n//   divide    A / B (0 where B is 0) average   (A + B) / 2          copy     A\n// (a and b are A's and B's alpha.)\n\ninput B \"B\" tooltip \"The background: the result has its size and other layers\";\noptional input A \"A\" tooltip \"The foreground\";\noptional input mask \"Mask\" tooltip \"Limits the merge: where its Mask channel is 0, B shows\";\n\nparam choice operation {\"over\", \"under\", \"plus\", \"minus\", \"from\", \"multiply\", \"screen\", \"max\", \"min\", \"difference\",\n                        \"in\", \"out\", \"atop\", \"mask\", \"stencil\", \"divide\", \"average\", \"copy\"} = \"over\" \"Operation\";\nparam float amount = 1.0 [0, 1] \"Mix\" tooltip \"0: B, 1: the merge\";\nparam channel mask_channel from mask \"Mask channel\";\n\nvec4 b = B(x, y);\nvec4 a = A(x, y);\nfloat aa = a.a;\nfloat ba = b.a;\nvec4 r = a + b * (1.0 - aa);\nif (operation == 1) r = a * (1.0 - ba) + b;\nelse if (operation == 2) r = a + b;\nelse if (operation == 3) r = a - b;\nelse if (operation == 4) r = b - a;\nelse if (operation == 5) r = a * b;\nelse if (operation == 6) {\n    r = max(a, b);\n    if (a.r <= 1.0 && b.r <= 1.0 && a.r >= 0.0 && b.r >= 0.0) r.r = a.r + b.r - a.r * b.r;\n    if (a.g <= 1.0 && b.g <= 1.0 && a.g >= 0.0 && b.g >= 0.0) r.g = a.g + b.g - a.g * b.g;\n    if (a.b <= 1.0 && b.b <= 1.0 && a.b >= 0.0 && b.b >= 0.0) r.b = a.b + b.b - a.b * b.b;\n    if (a.a <= 1.0 && b.a <= 1.0 && a.a >= 0.0 && b.a >= 0.0) r.a = a.a + b.a - a.a * b.a;\n}\nelse if (operation == 7) r = max(a, b);\nelse if (operation == 8) r = min(a, b);\nelse if (operation == 9) r = abs(a - b);\nelse if (operation == 10) r = a * ba;\nelse if (operation == 11) r = a * (1.0 - ba);\nelse if (operation == 12) r = a * ba + b * (1.0 - aa);\nelse if (operation == 13) r = b * aa;\nelse if (operation == 14) r = b * (1.0 - aa);\nelse if (operation == 15) r = vec4(b.r != 0.0 ? a.r / b.r : 0.0, b.g != 0.0 ? a.g / b.g : 0.0, b.b != 0.0 ? a.b / b.b : 0.0,\n                                   b.a != 0.0 ? a.a / b.a : 0.0);\nelse if (operation == 16) r = (a + b) * 0.5;\nelse if (operation == 17) r = a;\n\nfloat m = amount;\nif (connected(mask)) m = m * clamp(mask(x, y).mask_channel, 0.0, 1.0);\nout = b + (r - b) * m;\n",
       "mode": "normalized",
       "depthTolerance": 0.02,
       "clampBlack": false,
@@ -145,14 +146,15 @@
       "clampAlpha": true,
       "inputs": [
         {
-          "input": "fg",
-          "from": "diamond"
+          "input": "B",
+          "from": "backdrop"
         },
         {
-          "input": "bg",
-          "from": "backdrop"
+          "input": "A",
+          "from": "diamond"
         }
-      ]
+      ],
+      "params": {}
     }
   ]
 }
