@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tc/core/edit_epoch.h"
+
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -60,7 +62,10 @@ public:
     const std::string& name() const { return name_; }
     // Text knobs: the value, and its default.
     const std::string& text() const { return text_; }
-    void setText(std::string text) { text_ = std::move(text); }
+    void setText(std::string text) {
+        core::bumpEditEpoch();
+        text_ = std::move(text);
+    }
     const std::string& defaultText() const { return defaultText_; }
     void setDefaultText(std::string text) { defaultText_ = std::move(text); }
     // A text knob's link (2026-12-08): `Node.param` (or a bare `param`: this node's) names another

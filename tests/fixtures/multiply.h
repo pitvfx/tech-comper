@@ -9,7 +9,11 @@ class Multiply final : public graph::Node {
 public:
     explicit Multiply(float gain = 1.0f) : Node(1), gain_(gain) {}
 
-    void setGain(float gain) { gain_ = gain; }
+    void setGain(float gain) {
+        aboutToChange();
+        core::bumpEditEpoch();
+        gain_ = gain;
+    }
 
     std::string_view typeName() const override { return "Multiply"; }
     core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;

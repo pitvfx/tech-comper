@@ -1,14 +1,17 @@
 #include "tc/render/evaluator.h"
 
+#include "tc/core/edit_epoch.h"
 #include "tc/graph/hash_memo.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstdlib>
 #include <string_view>
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -109,6 +112,7 @@ struct Evaluator::InFlight {
 Evaluator::Evaluator(TileCache& cache, EvaluatorOptions options)
     : cache_(cache), arena_(std::make_unique<detail::Arena>(options.threads)), interleave_(options.interleave) {
     if (const char* v = std::getenv("TC_INTERLEAVE"); v && std::string_view(v) == "off") interleave_ = false;  // A/B
+    if (const char* v = std::getenv("TC_FEEDBACK_KEYS"); v && std::string_view(v) == "off") keepFeedbackKeys_ = false;  // A/B
 }
 
 Evaluator::~Evaluator() = default;
@@ -248,10 +252,25 @@ core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderConte
     if (node.readsItself()) {
         // Frame N's key includes frame N - 1's, and so on back to the start: hashed from the
         // bottom up (a recursion as deep as the frames since the start would overflow the stack).
+        // Keys of earlier requests are reused while nothing changed (feedbackKeys).
+        FeedbackKeys* kept = feedbackKeys(node);
+        auto keptKey = [&](double g, core::Hash& out) {
+            if (!kept) return false;
+            const std::lock_guard lock(feedbackKeysMutex_);
+            const auto it = kept->keys.find(std::bit_cast<std::uint64_t>(g));
+            if (it == kept->keys.end()) return false;
+            out = it->second;
+            return true;
+        };
         std::vector<double> todo{ctx.frame};
         while (!todo.empty()) {
             const double g = todo.back();
             if (ctx.hashes->find(&node, g, memo)) {
+                todo.pop_back();
+                continue;
+            }
+            if (keptKey(g, memo)) {
+                ctx.hashes->insert(&node, g, memo);
                 todo.pop_back();
                 continue;
             }
@@ -264,12 +283,45 @@ core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderConte
                 }
             if (!ready) continue;
             todo.pop_back();
-            hashOne(node, atFrame(ctx, g));
+            const core::Hash key = hashOne(node, atFrame(ctx, g));
+            if (kept) {
+                const std::lock_guard lock(feedbackKeysMutex_);
+                if (kept->keys.size() >= kMaxFeedbackKeys) kept->keys.clear();
+                kept->keys.emplace(std::bit_cast<std::uint64_t>(g), key);
+            }
         }
         ctx.hashes->find(&node, ctx.frame, memo);
         return memo;
     }
     return hashOne(node, ctx);
+}
+
+Evaluator::FeedbackKeys* Evaluator::feedbackKeys(const graph::Node& node) const {
+    if (!keepFeedbackKeys_) return nullptr;
+    const std::uint64_t epoch = core::editEpoch();
+    const std::lock_guard lock(feedbackKeysMutex_);
+    FeedbackKeys& k = feedbackKeys_[&node];
+    if (k.epoch != epoch) {
+        // Another epoch: something may have changed anywhere upstream. Entries of other nodes
+        // from older epochs (removed nodes among them) go too.
+        for (auto it = feedbackKeys_.begin(); it != feedbackKeys_.end();)
+            it = it->second.epoch != epoch && it->first != &node ? feedbackKeys_.erase(it) : std::next(it);
+        k.keys.clear();
+        k.epoch = epoch;
+        // Kept only when nothing upstream follows files (inputs of inputs, without frames).
+        k.keep = true;
+        std::vector<const graph::Node*> todo{&node};
+        std::unordered_set<const graph::Node*> seen;
+        while (!todo.empty() && k.keep) {
+            const graph::Node* n = todo.back();
+            todo.pop_back();
+            if (!seen.insert(n).second) continue;
+            if (n->hashFollowsFiles()) k.keep = false;
+            for (int i = 0; i < n->inputCount(); ++i)
+                if (const graph::Node* in = n->input(i)) todo.push_back(in);
+        }
+    }
+    return k.keep ? &k : nullptr;
 }
 
 core::Hash Evaluator::hashOne(const graph::Node& node, const graph::RenderContext& ctx) const {
@@ -945,7 +997,17 @@ void Evaluator::warmFeedback(const graph::Node& node, const graph::RenderContext
     }
 }
 
-void Evaluator::releaseFeedback(const graph::Node* node) { cache_.unpin(reinterpret_cast<std::uintptr_t>(node)); }
+std::size_t Evaluator::keptFeedbackKeys(const graph::Node* node) const {
+    const std::lock_guard lock(feedbackKeysMutex_);
+    const auto it = feedbackKeys_.find(node);
+    return it == feedbackKeys_.end() || !it->second.keep || it->second.epoch != core::editEpoch() ? 0 : it->second.keys.size();
+}
+
+void Evaluator::releaseFeedback(const graph::Node* node) {
+    cache_.unpin(reinterpret_cast<std::uintptr_t>(node));
+    const std::lock_guard lock(feedbackKeysMutex_);
+    feedbackKeys_.erase(node);
+}
 
 std::shared_ptr<image::ImageBuffer> Evaluator::render(const graph::Node& node, const graph::RenderContext& ctx,
                                                       const core::Box2i& box, const image::ChannelSet& channels) {

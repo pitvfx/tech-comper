@@ -5,6 +5,7 @@
 namespace tc::graph {
 
 Graph::~Graph() {
+    core::bumpEditEpoch();  // its nodes' addresses may come back as other nodes
     // No guard here: whoever renders stops before the graph goes (its guard may be gone already).
     for (auto& n : nodes_) n->onChanged_ = nullptr, n->onAboutToChange_ = nullptr;
 }

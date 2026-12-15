@@ -191,6 +191,83 @@ TEST_CASE("Feedback: only earlier frames, a start, and not in scatters", "[feedb
     CHECK(e.inputLabel(0) == "A");
 }
 
+namespace {
+// A Ramp whose hash follows a file on disk (as Read's does).
+class FileRamp final : public tc::graph::Node {
+public:
+    FileRamp() : Node(0) {}
+    std::string_view typeName() const override { return "test.FileRamp"; }
+    Box2i getRegionOfDefinition(const RenderContext&) const override { return {0, 0, 8, 8}; }
+    tc::image::ChannelSet getChannels(const RenderContext&) const override { return tc::image::rgbaChannels(); }
+    void hashParams(tc::core::Hasher& h, const RenderContext&) const override { h.add(1); }
+    bool hashFollowsFiles() const override { return true; }
+    void renderTile(const RenderContext&, std::span<const tc::image::ImageBuffer>, tc::image::ImageBuffer& out) const override {
+        const Box2i& b = out.bounds();
+        for (int c = 0; c < 4; ++c)
+            for (int y = b.y1; y < b.y2; ++y)
+                for (int x = b.x1; x < b.x2; ++x) out.at(c, x, y) = 1.0f;
+    }
+};
+}  // namespace
+
+TEST_CASE("Feedback keys are kept across requests until anything changes", "[feedback]") {
+    tc::graph::Graph g;
+    auto& gen = g.create<Expression>();
+    gen.setFormat(Box2i{0, 0, 8, 8});
+    REQUIRE(errorsOf(gen.setSource("param float level = 1.0;\nout = vec4(level);")).empty());
+    auto& acc = g.create<Expression>();
+    REQUIRE(errorsOf(acc.setSource("input src;\nfeedback prev start 1;\nparam float decay = 0.5;\nout = src(x, y) + prev(x, y, frame - 1) * decay;")).empty());
+    REQUIRE(g.connect(acc, 0, &gen));
+    tc::render::TileCache cache(64ull << 20);
+    tc::render::Evaluator ev(cache);
+    auto fresh = [&](double f) {  // the key from scratch
+        tc::render::TileCache c(16ull << 20);
+        tc::render::Evaluator e(c);
+        e.releaseFeedback(&acc);
+        // A new evaluator keeps nothing yet: its first request hashes the whole chain.
+        REQUIRE(e.keptFeedbackKeys(&acc) == 0);
+        return e.nodeHash(acc, RenderContext{f});
+    };
+    const auto k200 = ev.nodeHash(acc, RenderContext{200.0});
+    CHECK(ev.keptFeedbackKeys(&acc) >= 200);
+    CHECK(ev.nodeHash(acc, RenderContext{200.0}) == k200);
+    CHECK(fresh(200.0) == k200);
+    CHECK(ev.nodeHash(acc, RenderContext{150.0}) == fresh(150.0));
+
+    // A setter (through the graph's edit guard): the kept keys go, the new ones are right.
+    acc.setParam("decay", {0.25});
+    CHECK(ev.keptFeedbackKeys(&acc) == 0);
+    const auto a = ev.nodeHash(acc, RenderContext{200.0});
+    CHECK(a != k200);
+    CHECK(a == fresh(200.0));
+    // A knob edited directly upstream (no aboutToChange): still seen.
+    gen.knob("level")->setValue(0, 2.0);
+    const auto b = ev.nodeHash(acc, RenderContext{200.0});
+    CHECK(b != a);
+    CHECK(b == fresh(200.0));
+    // A connection.
+    auto& other = g.create<Expression>();
+    other.setFormat(Box2i{0, 0, 8, 8});
+    REQUIRE(errorsOf(other.setSource("out = vec4(3.0);")).empty());
+    (void)ev.nodeHash(acc, RenderContext{200.0});
+    REQUIRE(g.connect(acc, 0, &other));
+    const auto c = ev.nodeHash(acc, RenderContext{200.0});
+    CHECK(c != b);
+    CHECK(c == fresh(200.0));
+    // The pixels after the edits are the fresh ones.
+    {
+        tc::render::TileCache c2(16ull << 20);
+        tc::render::Evaluator e2(c2);
+        CHECK(sameBits(ev.readRegion(&acc, RenderContext{30.0}, Box2i{0, 0, 8, 8}), e2.readRegion(&acc, RenderContext{30.0}, Box2i{0, 0, 8, 8})));
+    }
+
+    // Upstream that follows files: not kept (a file may change without an edit).
+    FileRamp& file = g.create<FileRamp>();
+    REQUIRE(g.connect(acc, 0, &file));
+    (void)ev.nodeHash(acc, RenderContext{100.0});
+    CHECK(ev.keptFeedbackKeys(&acc) == 0);
+}
+
 TEST_CASE("Feedback 1080p: the next frame of an accumulation, and keys 1000 frames deep", "[!benchmark][feedback]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>(Box2i{0, 0, 1920, 1080});

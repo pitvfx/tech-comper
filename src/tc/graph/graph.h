@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "tc/core/edit_epoch.h"
 #include "tc/graph/node.h"
 
 namespace tc::graph {
@@ -91,6 +92,7 @@ public:
     void setEditGuard(std::function<void()> guard) { guard_ = std::move(guard); }
     void guardEdit() const {
         if (guard_) guard_();
+        core::bumpEditEpoch();  // after the guard: the change comes once renders stopped
     }
 
     // The scene format (2026-12-15, as Nuke's root format): the image of generators (Expression

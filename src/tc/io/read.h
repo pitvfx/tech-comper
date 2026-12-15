@@ -97,6 +97,7 @@ public:
     // Rows of tiles: a request reads the 256-row bands of its tiles across the file's width (scanlines
     // decompress whole), and only the channels asked for (see renderTile).
     bool rendersTileRows() const override { return true; }
+    bool hashFollowsFiles() const override { return true; }  // the file's mtime and size
     // r, g and b together when the file is converted into the working space (the conversion mixes them).
     image::ChannelSet channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const override;
     core::Box2i getRegionOfDefinition(const graph::RenderContext& ctx) const override;

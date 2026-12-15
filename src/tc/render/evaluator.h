@@ -107,6 +107,8 @@ public:
 
     // Drops the pinned tiles of a feedback node (Node::readsItself): call it when the node goes.
     void releaseFeedback(const graph::Node* node);
+    // How many frame keys of a feedback node are kept across requests now (tests).
+    std::size_t keptFeedbackKeys(const graph::Node* node) const;
 
 private:
     struct InFlight;
@@ -188,6 +190,21 @@ private:
     };
     std::mutex keysMutex_;
     std::unordered_map<core::Hash, KeySeen> keys_;
+
+    // Feedback nodes' frame keys kept across requests (2026-12-15): frame N's key hashes every
+    // frame back to the start (~1.4 us each), so a request at frame 1000 cost ~1.4 ms in hashing
+    // alone. Kept per node while core::editEpoch() is unchanged and nothing upstream follows files
+    // (Node::hashFollowsFiles); any edit drops them (an edit at a frame changes the keys after it).
+    struct FeedbackKeys {
+        std::uint64_t epoch = 0;
+        bool keep = false;  // nothing upstream follows files
+        std::unordered_map<std::uint64_t, core::Hash> keys;  // frame bits -> key
+    };
+    static constexpr std::size_t kMaxFeedbackKeys = 1 << 20;  // per node; past it, cleared
+    // The node's entry at the current epoch (made, or cleared if older), or null when not kept.
+    FeedbackKeys* feedbackKeys(const graph::Node& node) const;
+    mutable std::mutex feedbackKeysMutex_;
+    mutable std::unordered_map<const graph::Node*, FeedbackKeys> feedbackKeys_;
     // Puts the interleaved sources' tiles into the cache.
     void cacheSources(std::vector<Source>& sources);
 
@@ -211,6 +228,7 @@ private:
     TileCache& cache_;
     std::unique_ptr<detail::Arena> arena_;
     bool interleave_ = true;
+    bool keepFeedbackKeys_ = true;  // env TC_FEEDBACK_KEYS=off for A/B
     // Renders in progress, by render unit (a tile, a row of tiles or the whole image) and channels.
     std::mutex inFlightMutex_;
     std::unordered_map<core::Hash, std::shared_ptr<InFlight>> inFlight_;

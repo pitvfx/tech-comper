@@ -14,7 +14,10 @@ public:
     std::string_view typeName() const override { return "Constant"; }
     core::Box2i getRegionOfDefinition(const graph::RenderContext&) const override { return format_; }
     // A display window other than the RoD (overscan, tight data windows): setDisplay; unset, the default.
-    void setDisplay(core::Box2i d) { display_ = d; }
+    void setDisplay(core::Box2i d) {
+        core::bumpEditEpoch();
+        display_ = d;
+    }
     core::Box2i getFormat(const graph::RenderContext& ctx) const override { return display_.empty() ? Node::getFormat(ctx) : display_; }
     image::ChannelSet getChannels(const graph::RenderContext&) const override;
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;

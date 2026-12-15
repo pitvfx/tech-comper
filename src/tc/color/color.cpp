@@ -1,4 +1,5 @@
 #include "tc/color/color.h"
+#include "tc/core/edit_epoch.h"
 
 #include <cmath>
 #include <cstdint>
@@ -420,6 +421,7 @@ std::shared_ptr<const Config> Config::current() {
 }
 
 void Config::setCurrent(std::shared_ptr<const Config> config) {
+    core::bumpEditEpoch();  // hashes that include the config id (Read, colour functions) change
     std::lock_guard lock(currentMutex());
     currentConfig() = std::move(config);
     fallback().clear();

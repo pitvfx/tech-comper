@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tc/core/edit_epoch.h"
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -110,7 +112,10 @@ public:
     const Node* input(int i) const { return inputs_.at(static_cast<std::size_t>(i)); }
     // Connects input i (no notification: Graph::connect is the observable way). Virtual: nodes
     // that track their connections (Expression: by input name) see every change.
-    virtual void setInput(int i, const Node* node) { inputs_.at(static_cast<std::size_t>(i)) = node; }
+    virtual void setInput(int i, const Node* node) {
+        core::bumpEditEpoch();
+        inputs_.at(static_cast<std::size_t>(i)) = node;
+    }
 
     // Pixel bounds produced at ctx.frame. Pixels outside are zero.
     virtual core::Box2i getRegionOfDefinition(const RenderContext& ctx) const = 0;
@@ -143,6 +148,10 @@ public:
     virtual bool readsItself() const { return false; }
     // How many frames back it reads itself at most (the cache keeps that many in a row at checkpoints).
     virtual int readsItselfDepth() const { return 1; }
+    // True for nodes whose hash follows something outside the graph that changes without an edit
+    // (Read: the file on disk). The evaluator keeps feedback nodes' frame keys across requests
+    // (core::editEpoch) only when nothing upstream says so.
+    virtual bool hashFollowsFiles() const { return false; }
 
     // True for nodes whose tiles can't be rendered independently, e.g. scatter (Splat): any output
     // pixel may depend on any input pixel. The evaluator then renders the whole RoD in one call
@@ -204,7 +213,10 @@ public:
 protected:
     // For nodes whose inputs follow their settings (an Expression's script declares them). New
     // slots are unconnected. Never while a render runs.
-    void setInputCount(int n) { inputs_.resize(static_cast<std::size_t>(n), nullptr); }
+    void setInputCount(int n) {
+        core::bumpEditEpoch();
+        inputs_.resize(static_cast<std::size_t>(n), nullptr);
+    }
 
 private:
     friend class Graph;

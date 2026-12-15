@@ -1,5 +1,7 @@
 #include "tc/graph/knob.h"
 
+#include "tc/core/edit_epoch.h"
+
 #include "tc/graph/graph.h"
 
 #include <algorithm>
@@ -26,6 +28,7 @@ void requirePath(const Knob& k) {
 }  // namespace
 
 void Knob::insertPathPoint(int index, std::span<const double> point, bool newShape) {
+    core::bumpEditEpoch();
     requirePath(*this);
     if (point.size() != static_cast<std::size_t>(kPathComponents)) throw std::invalid_argument("knob '" + name_ + "': a point has " + std::to_string(kPathComponents) + " numbers");
     if (index < 0 || index > pathPoints()) throw std::out_of_range("knob '" + name_ + "' has no point " + std::to_string(index));
@@ -72,6 +75,7 @@ int Knob::shapeStart(int shape) const {
 }
 
 void Knob::setShapes(std::vector<PathShape> shapes) {
+    core::bumpEditEpoch();
     requirePath(*this);
     shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [](const PathShape& s) { return s.points <= 0; }), shapes.end());
     int total = 0;
@@ -87,6 +91,7 @@ bool Knob::closed(int shape) const {
 }
 
 void Knob::removePathPoint(int index) {
+    core::bumpEditEpoch();
     requirePath(*this);
     if (index < 0 || index >= pathPoints()) throw std::out_of_range("knob '" + name_ + "' has no point " + std::to_string(index));
     const auto at = static_cast<std::ptrdiff_t>(index) * kPathComponents;
@@ -100,16 +105,19 @@ void Knob::removePathPoint(int index) {
 }
 
 void Knob::setClosed(bool closed) {
+    core::bumpEditEpoch();
     requirePath(*this);
     for (PathShape& s : shapes_) s.closed = closed;
 }
 
 void Knob::setClosed(int shape, bool closed) {
+    core::bumpEditEpoch();
     requirePath(*this);
     shapes_.at(static_cast<std::size_t>(shape)).closed = closed;
 }
 
 void Knob::setSmooth(int point, bool smooth) {
+    core::bumpEditEpoch();
     requirePath(*this);
     smooth_.at(static_cast<std::size_t>(point)) = smooth;
 }
@@ -124,6 +132,7 @@ std::vector<double> Knob::keyFrames() const {
 }
 
 std::string Knob::setExpression(int i, const std::string& text) {
+    core::bumpEditEpoch();
     const std::size_t k = static_cast<std::size_t>(i);
     if (k >= exprText_.size()) throw std::out_of_range("knob '" + name_ + "' has no component " + std::to_string(i));
     if (text.find_first_not_of(" \t\n") == std::string::npos) {
@@ -148,6 +157,7 @@ bool Knob::hasExpression() const {
 }
 
 std::string Knob::setTextLink(const std::string& text) {
+    core::bumpEditEpoch();
     if (kind_ != KnobKind::Text) return "'" + name_ + "' isn't text: its expressions are per component";
     const auto b = text.find_first_not_of(" \t\n");
     if (b == std::string::npos) {
@@ -180,6 +190,7 @@ std::string Knob::textValue() const {
 }
 
 bool Knob::renameNode(const std::string& from, const std::string& to) {
+    core::bumpEditEpoch();
     bool changed = false;
     if (!linkNode_.empty() && linkNode_ == from) {
         setTextLink(to + "." + linkKnob_);
@@ -216,6 +227,7 @@ double Knob::raw(double frame, int i) const {
 }
 
 void Knob::setValue(int i, double v) {
+    core::bumpEditEpoch();
     constants_.at(static_cast<std::size_t>(i)) = v;
     curves_[static_cast<std::size_t>(i)].clear();
 }
@@ -228,11 +240,13 @@ void Knob::setValues(std::span<const double> values) {
 }
 
 void Knob::setKey(double frame, int i, double v, Interp interp) {
+    core::bumpEditEpoch();
     if (!std::isfinite(frame)) throw std::invalid_argument("knob '" + name_ + "': a key needs a finite frame");
     curves_.at(static_cast<std::size_t>(i)).setKey(frame, v, interp);
 }
 
 void Knob::setKey(int i, const Key& key) {
+    core::bumpEditEpoch();
     if (!std::isfinite(key.frame)) throw std::invalid_argument("knob '" + name_ + "': a key needs a finite frame");
     if (key.userSlope && !(std::isfinite(key.slopeIn) && std::isfinite(key.slopeOut)))
         throw std::invalid_argument("knob '" + name_ + "': slopes must be finite");
@@ -240,22 +254,29 @@ void Knob::setKey(int i, const Key& key) {
 }
 
 bool Knob::setSlopes(double frame, int i, double in, double out, bool broken) {
+    core::bumpEditEpoch();
     if (!std::isfinite(in) || (broken && !std::isfinite(out))) throw std::invalid_argument("knob '" + name_ + "': slopes must be finite");
     return curves_.at(static_cast<std::size_t>(i)).setSlopes(frame, in, out, broken);
 }
 
-bool Knob::setAutoSlopes(double frame, int i) { return curves_.at(static_cast<std::size_t>(i)).setAutoSlopes(frame); }
+bool Knob::setAutoSlopes(double frame, int i) {
+    core::bumpEditEpoch();
+    return curves_.at(static_cast<std::size_t>(i)).setAutoSlopes(frame); }
 
 void Knob::setKeys(double frame, std::span<const double> values, Interp interp) {
+    core::bumpEditEpoch();
     if (values.size() != constants_.size())
         throw std::invalid_argument("knob '" + name_ + "' has " + std::to_string(constants_.size()) + " values, got " +
                                     std::to_string(values.size()));
     for (std::size_t i = 0; i < values.size(); ++i) setKey(frame, static_cast<int>(i), values[i], interp);
 }
 
-bool Knob::removeKey(double frame, int i) { return curves_.at(static_cast<std::size_t>(i)).removeKey(frame); }
+bool Knob::removeKey(double frame, int i) {
+    core::bumpEditEpoch();
+    return curves_.at(static_cast<std::size_t>(i)).removeKey(frame); }
 
 void Knob::reset() {
+    core::bumpEditEpoch();
     text_ = defaultText_;
     linkText_.clear(), linkNode_.clear(), linkKnob_.clear();
     constants_ = defaults_;
