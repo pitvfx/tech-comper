@@ -10,6 +10,10 @@
 #include "tc/expr/camera.h"
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
+
+namespace {
+constexpr double kPi = 3.14159265358979323846;  // M_PI is POSIX, not standard C++
+}
 #include "tc/nodes/expression.h"
 #include "tc/render/evaluator.h"
 
@@ -38,7 +42,7 @@ M3 mul(const M3& a, const M3& b) {
     return d;
 }
 M3 axis(char a, double deg) {
-    const double c = std::cos(deg * M_PI / 180.0), s = std::sin(deg * M_PI / 180.0);
+    const double c = std::cos(deg * kPi / 180.0), s = std::sin(deg * kPi / 180.0);
     if (a == 'x') return {1, 0, 0, 0, c, -s, 0, s, c};
     if (a == 'y') return {c, 0, s, 0, 1, 0, -s, 0, c};
     return {c, -s, 0, s, c, 0, 0, 0, 1};

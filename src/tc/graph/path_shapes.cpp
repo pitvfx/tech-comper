@@ -10,6 +10,7 @@
 namespace tc::graph {
 
 namespace {
+
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kKappa = 0.5522847498307936;  // a quarter circle's handle length / radius
 constexpr std::size_t K = kPathComponents;
@@ -153,7 +154,7 @@ void arcTo(double x1, double y1, double rx, double ry, double angleDeg, bool lar
         cubic(x1, y1, x2, y2, x2, y2);
         return;
     }
-    const double phi = angleDeg * M_PI / 180.0;
+    const double phi = angleDeg * kPi / 180.0;
     const double cp = std::cos(phi), sp = std::sin(phi);
     const double hx = (x1 - x2) / 2, hy = (y1 - y2) / 2;
     const double x1p = cp * hx + sp * hy, y1p = -sp * hx + cp * hy;
@@ -175,10 +176,10 @@ void arcTo(double x1, double y1, double rx, double ry, double angleDeg, bool lar
     const double ux = (x1p - cxp) / rx, uy = (y1p - cyp) / ry;
     const double vx = (-x1p - cxp) / rx, vy = (-y1p - cyp) / ry;
     const double theta1 = angleOf(1.0, 0.0, ux, uy);
-    double dtheta = std::fmod(angleOf(ux, uy, vx, vy), 2 * M_PI);
-    if (!sweep && dtheta > 0) dtheta -= 2 * M_PI;
-    if (sweep && dtheta < 0) dtheta += 2 * M_PI;
-    const int segments = std::max(1, int(std::ceil(std::fabs(dtheta) / (M_PI / 2) - 1e-9)));
+    double dtheta = std::fmod(angleOf(ux, uy, vx, vy), 2 * kPi);
+    if (!sweep && dtheta > 0) dtheta -= 2 * kPi;
+    if (sweep && dtheta < 0) dtheta += 2 * kPi;
+    const int segments = std::max(1, int(std::ceil(std::fabs(dtheta) / (kPi / 2) - 1e-9)));
     const double delta = dtheta / segments;
     const double t = 4.0 / 3.0 * std::tan(delta / 4);
     auto pointAt = [&](double th) { return std::pair{cx + rx * std::cos(th) * cp - ry * std::sin(th) * sp, cy + rx * std::cos(th) * sp + ry * std::sin(th) * cp}; };

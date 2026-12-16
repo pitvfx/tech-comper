@@ -16,6 +16,16 @@
 
 namespace tc::io::exr {
 
+namespace {
+inline std::uint64_t bswap64(std::uint64_t v) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return _byteswap_uint64(v);
+#else
+    return __builtin_bswap64(v);
+#endif
+}
+}  // namespace
+
 static_assert(std::endian::native == std::endian::little, "EXR data is little-endian; this decoder copies it as it is");
 
 namespace {
@@ -350,7 +360,7 @@ bool hufDecodeFast(const HufTables& t, const unsigned char* in, const unsigned c
         if (inEnd - p >= 8) {
             std::uint64_t v;
             std::memcpy(&v, p, 8);
-            v = __builtin_bswap64(v);
+            v = bswap64(v);
             buf |= v >> nb;
             p += (63 - nb) >> 3;
             nb |= 56;

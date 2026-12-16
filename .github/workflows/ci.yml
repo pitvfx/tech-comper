@@ -50,7 +50,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DTC_BUILD_PYTHON=ON -DLLVM_DIR=/usr/lib/llvm-14/lib/cmake/llvm
       - name: Build
-        run: cmake --build build/ci
+        run: cmake --build build/ci -- -k 0  # keep going: one run shows every compile error
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
@@ -164,7 +164,7 @@ jobs:
           path: vcpkg-cache
           key: vcpkg-${{ matrix.triplet }}-${{ steps.baseline.outputs.value }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*') }}
       - name: Build
-        run: cmake --build build/ci
+        run: cmake --build build/ci -- -k 0  # keep going: one run shows every compile error
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
