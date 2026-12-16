@@ -379,8 +379,11 @@ TEST_CASE("Column (.chan) files of keys", "[io][write]") {
 // parts, windows, channel names and types, attributes that matter, and the same pixel bits.
 // The decoded pixels of two files with one layout, bit for bit, except that any NaN equals any NaN:
 // which payload bits a NaN keeps through float -> half differs between OpenEXR builds (software
-// rounding, or the CPU's conversion on ARM), and nothing defines it. Prints the first difference.
-static bool samePixels(const OIIO::ImageSpec& spec, const std::vector<char>& a, const std::vector<char>& b) {
+// rounding, or the CPU's conversion on ARM), and nothing defines it. With pxr24 (lossy to 24-bit
+// floats), floats that agree once rounded to 24 bits: a chunk that doesn't get smaller is stored
+// raw (full floats), and whether a tiny one does depends on the deflate (libdeflate vs zlib).
+// Prints the first difference.
+static bool samePixels(const OIIO::ImageSpec& spec, const std::vector<char>& a, const std::vector<char>& b, bool pxr24 = false) {
     std::size_t at = 0;
     const std::size_t pixels = std::size_t(spec.width) * std::size_t(spec.height);
     for (std::size_t i = 0; i < pixels; ++i)
@@ -394,6 +397,7 @@ static bool samePixels(const OIIO::ImageSpec& spec, const std::vector<char>& a, 
             const bool nanA = size == 2 ? (va & 0x7c00u) == 0x7c00u && (va & 0x3ffu) : std::isnan(std::bit_cast<float>(va));
             const bool nanB = size == 2 ? (vb & 0x7c00u) == 0x7c00u && (vb & 0x3ffu) : std::isnan(std::bit_cast<float>(vb));
             if (nanA && nanB) continue;
+            if (pxr24 && size == 4 && !nanA && !nanB && (std::uint64_t(va) + 0x80u) >> 8 == (std::uint64_t(vb) + 0x80u) >> 8) continue;
             UNSCOPED_INFO("pixel " << i << " channel " << c << ": ours 0x" << std::hex << va << ", OIIO's 0x" << vb << std::dec);
             return false;
         }
@@ -529,7 +533,7 @@ TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, cha
                         CHECK(a[s].get_string_attribute("Software") == b[s].get_string_attribute("Software"));
                         CHECK(a[s].get_float_attribute("PixelAspectRatio") == b[s].get_float_attribute("PixelAspectRatio"));
                         REQUIRE(pa[s].size() == pb[s].size());
-                        CHECK(samePixels(a[s], pa[s], pb[s]));
+                        CHECK(samePixels(a[s], pa[s], pb[s], std::string(comp) == "pxr24"));
                     }
                     ++n;
                 }
