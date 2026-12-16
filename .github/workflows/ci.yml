@@ -16,9 +16,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A pull request's newer push cancels its older run; runs of main (one group per commit) neither
+# cancel nor wait: a cancelled run loses hours of uncached vcpkg builds (caches are saved after configure).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # main runs finish: the vcpkg caches are only saved after configure
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || format('ci-{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
