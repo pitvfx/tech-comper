@@ -646,8 +646,10 @@ LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOption
 std::string resolveOcio(const std::string& setting, const std::string& sceneFile) {
     if (setting.empty() || setting.rfind("ocio://", 0) == 0) return setting;
     const fs::path p(setting);
-    if (p.is_absolute() || sceneFile.empty()) return setting;
-    return (fs::path(sceneFile).parent_path() / p).lexically_normal().string();
+    // A path from the root ("/show/c.ocio", or "\\show" on Windows, where it isn't absolute without a
+    // drive) is used as it is. Joined paths use forward slashes on every system (Windows takes them).
+    if (p.is_absolute() || p.has_root_directory() || sceneFile.empty()) return setting;
+    return (fs::path(sceneFile).parent_path() / p).lexically_normal().generic_string();
 }
 
 std::shared_ptr<const color::Config> sceneConfig(const graph::Graph& graph, const std::string& sceneFile, std::string& error) {

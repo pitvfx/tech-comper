@@ -368,6 +368,16 @@ TEST_CASE("Read: asking for one of r, g, b converts them together", "[io][render
     CHECK(cache.size() == 3);  // the first request converted (and cached) all three
 }
 
+// OpenEXR's DWA transforms give other bits per build (its scalar, SSE2 and AVX code group the sums
+// differently); ours are its AVX ones on every machine, which OpenEXR gives on x86-64 with GCC or
+// Clang (the Linux CI checks them). Elsewhere (MSVC, ARM) a DWA comparison with OpenEXR tests its
+// build, not ours: skipped there.
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_MSC_VER)
+constexpr bool kDwaBitsAsOpenExr = true;
+#else
+constexpr bool kDwaBitsAsOpenExr = false;
+#endif
+
 TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half and float, windows, parts, channels)", "[io][render][exr]") {
     TempDir dir;
     struct Restore {
@@ -480,6 +490,7 @@ TEST_CASE("Read: our EXR decoder gives OpenImageIO's bits (compressions, half an
                       {"diffuse", "dwab", {"R", "G", "B"}, {H, H, H}, 20, 10, 150, 240}},
                      {true, true}});
     for (const File& file : files) {
+        if (!kDwaBitsAsOpenExr && file.name.rfind("dwa", 0) == 0) continue;
         INFO(file.name);
         const std::string path = dir.file((file.name + ".exr").c_str());
         write(path, file.parts);

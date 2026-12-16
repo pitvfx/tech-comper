@@ -26,11 +26,16 @@ namespace {
 
 // OpenEXR's own thread pool off: Read decompresses on the evaluator's threads (see renderTile);
 // 1080p zip EXR, 5 channels, cold: 86 ms vs 108 ms with the pool. writeImage turns it on for its
-// own writes, which compress through it.
-const bool kExrThreadsOff = [] {
-    OIIO::attribute("exr_threads", -1);
-    return true;
-}();
+// own writes, which compress through it. Set on first use, not by a static initializer: that ran
+// before OIIO's own statics on macOS (its attribute mutex wasn't constructed yet: "recursive_mutex
+// lock failed" before main).
+void exrThreadsOff() {
+    static const bool once = [] {
+        OIIO::attribute("exr_threads", -1);
+        return true;
+    }();
+    (void)once;
+}
 
 std::atomic<bool> gFastExr{[] {
     const char* v = std::getenv("TC_FAST_EXR");
@@ -42,6 +47,7 @@ std::shared_ptr<Read::Header> loadHeader(const std::string& path) {
     h->path = path;
     const std::vector<std::shared_ptr<const exr::Layout>> layouts = exr::readLayouts(path);
 
+    exrThreadsOff();
     auto in = OIIO::ImageInput::open(path);
     if (!in) {
         h->error = OIIO::geterror();
@@ -307,6 +313,7 @@ void Read::renderTile(const graph::RenderContext& ctx, std::span<const image::Im
             if (!err.empty()) err = hdr->path + ": " + err;
             return;
         }
+        exrThreadsOff();
         auto in = OIIO::ImageInput::open(hdr->path);
         if (!in) {
             err = OIIO::geterror();

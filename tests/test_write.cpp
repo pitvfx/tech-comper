@@ -377,6 +377,16 @@ TEST_CASE("Column (.chan) files of keys", "[io][write]") {
 
 // Our EXR writer (none, rle, zips, zip, piz) against OpenImageIO's: read back through OIIO, the same
 // parts, windows, channel names and types, attributes that matter, and the same pixel bits.
+// OpenEXR's DWA transforms give other bits per build (its scalar, SSE2 and AVX code group the sums
+// differently); ours are its AVX ones on every machine, which OpenEXR gives on x86-64 with GCC or
+// Clang (the Linux CI checks them). Elsewhere (MSVC, ARM) a DWA comparison with OpenEXR tests its
+// build, not ours: skipped there.
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_MSC_VER)
+constexpr bool kDwaBitsAsOpenExr = true;
+#else
+constexpr bool kDwaBitsAsOpenExr = false;
+#endif
+
 TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, channels, parts)", "[io][write][exr]") {
     TempDir dir;
     const tc::image::ChannelSet channels{"rgba.red",     "rgba.green", "rgba.blue",  "rgba.alpha", "depth.Z",
@@ -429,6 +439,7 @@ TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, cha
         for (const char* comp : {"none", "rle", "zips", "zip", "piz", "pxr24", "b44", "b44a", "dwaa", "dwab", "dwaa:150"})
             for (const bool half : {false, true})
                 for (const bool multipart : {false, true}) {
+                    if (!kDwaBitsAsOpenExr && std::string(comp).rfind("dwa", 0) == 0) continue;
                     tc::io::WriteOptions opt;
                     opt.format = format;
                     opt.compression = comp;
