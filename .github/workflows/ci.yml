@@ -139,7 +139,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ matrix.triplet }}-${{ steps.baseline.outputs.value }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*') }}
+          key: vcpkg-${{ matrix.triplet }}-v2-${{ steps.baseline.outputs.value }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*') }}
           restore-keys: vcpkg-${{ matrix.triplet }}-
       - uses: jurplel/install-qt-action@v4
         with:
@@ -158,11 +158,14 @@ jobs:
             -DTC_BUILD_APP=ON -DTC_VCPKG_QT=OFF -DTC_APP_PYTHON=OFF -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/dist/tech-comper"
       - name: Save the vcpkg binary cache
-        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        # Only after a configure that succeeded: a cancelled or failed one saved a partial cache under
+        # the final key, and caches are never replaced (every run then rebuilt LLVM). v2 in the key
+        # skips the partial v1 entries; a run restores the newest entry of its triplet to start from.
+        if: success() && steps.vcpkg-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ matrix.triplet }}-${{ steps.baseline.outputs.value }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*') }}
+          key: vcpkg-${{ matrix.triplet }}-v2-${{ steps.baseline.outputs.value }}-${{ hashFiles('vcpkg.json', 'vcpkg-triplets/*') }}
       - name: Build
         run: cmake --build build/ci -- -k 0  # keep going: one run shows every compile error
       - name: Test

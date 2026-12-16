@@ -6,8 +6,9 @@
 Linux x86_64 (Ubuntu 22.04's packages plus `scripts/build-ocio.sh`), Windows x86_64 and macOS
 arm64 (vcpkg dependencies with the triplets below, static; Qt 6.8 from Qt's binaries through
 `install-qt-action`, `-DTC_VCPKG_QT=OFF`). The vcpkg binaries are cached between runs
-(`VCPKG_BINARY_SOURCES` files cache, saved right after configure, so a failing build still keeps
-them).
+(`VCPKG_BINARY_SOURCES` files cache, saved right after a configure that succeeded, so a failing
+build still keeps them; never after a cancelled or failed configure, whose partial cache would stay
+under the final key: GitHub never replaces a cache entry).
 
 On a tag `v*` (and manual runs) it also packages the app:
 
