@@ -45,7 +45,7 @@ jobs:
       - name: Build OpenColorIO
         run: scripts/build-ocio.sh
       - name: Configure
-        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DTC_BUILD_PYTHON=ON
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DTC_BUILD_PYTHON=ON -DLLVM_DIR=/usr/lib/llvm-14/lib/cmake/llvm
       - name: Build
         run: cmake --build build/ci
       - name: Test
@@ -73,7 +73,7 @@ jobs:
         run: scripts/build-ocio.sh
       - name: Build and install
         run: |
-          cmake -S . -B build/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DTC_APP_PYTHON=OFF \
+          cmake -S . -B build/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DTC_APP_PYTHON=OFF -DLLVM_DIR=/usr/lib/llvm-14/lib/cmake/llvm \
             -DTC_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/usr
           cmake --build build/pkg
           DESTDIR="$PWD/AppDir" cmake --install build/pkg

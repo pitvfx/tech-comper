@@ -118,7 +118,8 @@ if(TC_ENABLE_JIT)
   # LLVM >= 14 works (14 is Ubuntu 22.04's; vcpkg ships newer).
   find_package(LLVM CONFIG)
   if(NOT LLVM_FOUND OR LLVM_VERSION_MAJOR LESS 14)
-    message(FATAL_ERROR "TC_ENABLE_JIT needs LLVM >= 14 (Ubuntu: llvm-14-dev; vcpkg: feature 'jit'). "
+    message(FATAL_ERROR "TC_ENABLE_JIT needs LLVM >= 14 (found: '${LLVM_PACKAGE_VERSION}' in '${LLVM_DIR}'; "
+                        "Ubuntu: llvm-14-dev with -DLLVM_DIR=/usr/lib/llvm-14/lib/cmake/llvm; vcpkg: feature 'jit'). "
                         "Build without the JIT (expressions run interpreted) with -DTC_ENABLE_JIT=OFF.")
   endif()
   message(STATUS "Expression JIT: LLVM ${LLVM_PACKAGE_VERSION} (${LLVM_DIR})")
