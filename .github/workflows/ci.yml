@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build libopenimageio-dev libopenexr-dev llvm-14-dev \
+          sudo apt-get install -y --no-install-recommends ninja-build libopenimageio-dev openimageio-tools libopenexr-dev llvm-14-dev \
             libtbb-dev qt6-base-dev libqt6opengl6-dev libgl-dev libxkbcommon-dev python3-dev
       - name: Cache OpenColorIO
         uses: actions/cache@v4
@@ -62,7 +62,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build libopenimageio-dev libopenexr-dev llvm-14-dev \
+          sudo apt-get install -y --no-install-recommends ninja-build libopenimageio-dev openimageio-tools libopenexr-dev llvm-14-dev \
             libtbb-dev qt6-base-dev libqt6opengl6-dev libgl-dev libxkbcommon-dev libfuse2 file
       - name: Cache OpenColorIO
         uses: actions/cache@v4
