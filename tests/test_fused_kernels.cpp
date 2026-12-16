@@ -210,10 +210,10 @@ TEST_CASE("Fused kernels: a reader of several frames merges a copy of its input 
             if (backend == tc::expr::Backend::Interpreter && threads == 1) continue;
             TileCache cacheA(std::size_t{1} << 30), cacheB(std::size_t{1} << 30);
             Evaluator plain(cacheA, {threads, false}), fused(cacheB, {threads, true});
-            for (int f = 0; f <= 9; ++f) (void)fused.view(&plate, {f}, rod);
+            for (int f = 0; f <= 9; ++f) (void)fused.view(&plate, {double(f)}, rod);
             const int before = Expression::fusedKernelCompiles();
             for (int f : {3, 5}) {
-                const RenderContext ctx{f};
+                const RenderContext ctx{double(f)};
                 for (const tc::graph::Node* n : {static_cast<const tc::graph::Node*>(&reader), static_cast<const tc::graph::Node*>(&late)}) {
                     requireSame(plain.readRegion(n, ctx, rod), fused.readRegion(n, ctx, rod), "full");
                     requireSame(plain.readRegion(n, ctx, {21, 13, 290, 170}), fused.readRegion(n, ctx, {21, 13, 290, 170}), "a region");

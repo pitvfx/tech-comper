@@ -106,7 +106,7 @@ TEST_CASE("Write: EXR as it is, PNG in sRGB; a round trip comes back within an 8
     auto in = OIIO::ImageInput::open(dir.file("out.0001.png"));
     REQUIRE(in);
     std::vector<unsigned char> px(64 * 4 * 4);
-    REQUIRE(in->read_image(OIIO::TypeDesc::UINT8, px.data()));
+    REQUIRE(in->read_image(0, 0, 0, 4, OIIO::TypeDesc::UINT8, px.data()));  // the form OIIO 2 and 3 both have
     in->close();
     const int x = 32;
     CHECK(int(px[std::size_t(x) * 4 + 0]) == int(std::lround(tc::color::linearToSrgb(x / 63.0) * 255.0)));

@@ -109,9 +109,9 @@ TEST_CASE("Python in the app: run files, the startup script, stale handles, the 
         // The startup script: run once, not undoable.
         const std::string startup = (dir / "startup.py").string();
         std::ofstream(startup) << "import tech_comper as tc\ntc.app.graph().expression('out = vec4(0.5);', name='fromStartup')\n";
-        ::setenv("TC_STARTUP", startup.c_str(), 1);
+        qputenv("TC_STARTUP", QByteArray::fromStdString(startup));
         CHECK(w.runStartupScript() == QString::fromStdString(startup));
-        ::unsetenv("TC_STARTUP");
+        qunsetenv("TC_STARTUP");
         CHECK(w.graph().find("fromStartup"));
         CHECK_FALSE(w.history().canUndo());
     }
