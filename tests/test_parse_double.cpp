@@ -14,6 +14,11 @@
 
 namespace {
 
+// Apple's libc++ has no from_chars(double) before macOS 15 (the reason parseDouble exists): nothing to compare
+// against there, so the comparison runs with libstdc++ and MSVC only.
+#if defined(_LIBCPP_VERSION)
+void same(std::string_view) { SKIP("no std::from_chars(double) in this libc++"); }
+#else
 void same(std::string_view text) {
     double a = -7.0, b = -7.0;
     const char* end = text.data() + text.size();
@@ -25,6 +30,7 @@ void same(std::string_view text) {
     if (ra.ec == std::errc()) CHECK(a == b);
     if (rb.ec != std::errc()) CHECK(b == -7.0);  // unchanged on failure
 }
+#endif
 
 }  // namespace
 
