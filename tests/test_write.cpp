@@ -377,6 +377,29 @@ TEST_CASE("Column (.chan) files of keys", "[io][write]") {
 
 // Our EXR writer (none, rle, zips, zip, piz) against OpenImageIO's: read back through OIIO, the same
 // parts, windows, channel names and types, attributes that matter, and the same pixel bits.
+// The decoded pixels of two files with one layout, bit for bit, except that any NaN equals any NaN:
+// which payload bits a NaN keeps through float -> half differs between OpenEXR builds (software
+// rounding, or the CPU's conversion on ARM), and nothing defines it. Prints the first difference.
+static bool samePixels(const OIIO::ImageSpec& spec, const std::vector<char>& a, const std::vector<char>& b) {
+    std::size_t at = 0;
+    const std::size_t pixels = std::size_t(spec.width) * std::size_t(spec.height);
+    for (std::size_t i = 0; i < pixels; ++i)
+        for (int c = 0; c < spec.nchannels; ++c) {
+            const std::size_t size = spec.channelformat(c).size();
+            std::uint32_t va = 0, vb = 0;
+            std::memcpy(&va, a.data() + at, size);
+            std::memcpy(&vb, b.data() + at, size);
+            at += size;
+            if (va == vb) continue;
+            const bool nanA = size == 2 ? (va & 0x7c00u) == 0x7c00u && (va & 0x3ffu) : std::isnan(std::bit_cast<float>(va));
+            const bool nanB = size == 2 ? (vb & 0x7c00u) == 0x7c00u && (vb & 0x3ffu) : std::isnan(std::bit_cast<float>(vb));
+            if (nanA && nanB) continue;
+            UNSCOPED_INFO("pixel " << i << " channel " << c << ": ours 0x" << std::hex << va << ", OIIO's 0x" << vb << std::dec);
+            return false;
+        }
+    return at == a.size() && a.size() == b.size();
+}
+
 // OpenEXR's DWA transforms give other bits per build (its scalar, SSE2 and AVX code group the sums
 // differently); ours are its AVX ones on every machine, which OpenEXR gives on x86-64 with GCC or
 // Clang (the Linux CI checks them). Elsewhere (MSVC, ARM) a DWA comparison with OpenEXR tests its
@@ -506,7 +529,7 @@ TEST_CASE("Write: our EXR writer gives OpenImageIO's files (pixels, windows, cha
                         CHECK(a[s].get_string_attribute("Software") == b[s].get_string_attribute("Software"));
                         CHECK(a[s].get_float_attribute("PixelAspectRatio") == b[s].get_float_attribute("PixelAspectRatio"));
                         REQUIRE(pa[s].size() == pb[s].size());
-                        CHECK(std::memcmp(pa[s].data(), pb[s].data(), pa[s].size()) == 0);
+                        CHECK(samePixels(a[s], pa[s], pb[s]));
                     }
                     ++n;
                 }

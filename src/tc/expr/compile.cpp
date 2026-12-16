@@ -51,7 +51,10 @@ std::optional<std::vector<double>> fold(const Expr& e) {
     case ExprKind::Convert: {
         auto v = fold(*e.operands[0]);
         if (!v) return std::nullopt;
-        if (v->size() == 1 && e.type.components() > 1) v->assign(static_cast<std::size_t>(e.type.components()), (*v)[0]);
+        if (v->size() == 1 && e.type.components() > 1) {
+            const double one = (*v)[0];  // a copy: assign() with a reference into the vector read 0 with libc++
+            v->assign(static_cast<std::size_t>(e.type.components()), one);
+        }
         for (double& c : *v) c = toKind(c, e.type.scalar);
         return v;
     }

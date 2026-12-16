@@ -29,6 +29,9 @@
 #endif
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
+#include <sys/ucontext.h>
+#elif defined(__linux__)
+#include <ucontext.h>
 #endif
 #endif
 
@@ -198,8 +201,13 @@ void writeReport(const char* what, const void* address, const void* const* frame
         put(f, line.buf, line.n);
     }
 #elif defined(TC_HAVE_BACKTRACE)
-    (void)frames;
-    (void)frameCount;
+    // The faulting instruction first (from the signal's registers): unwinding from the handler may
+    // skip it (a leaf function without a frame record on arm64), so the function that crashed is
+    // named even then.
+    if (frames && frameCount > 0) {
+        put(f, "  at: ");
+        backtrace_symbols_fd(const_cast<void* const*>(frames), frameCount, f);
+    }
     void* stack[128];
     const int n = backtrace(stack, 128);
     backtrace_symbols_fd(stack, n, f);
@@ -282,8 +290,30 @@ void onAbort(int sig) {
 constexpr int kSignals[] = {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL};
 struct sigaction g_old[sizeof(kSignals) / sizeof(kSignals[0])];
 
-void onSignal(int sig, siginfo_t* info, void*) {
-    if (!g_inHandler.exchange(true)) writeReport(signalName(sig), sig == SIGABRT || !info ? nullptr : info->si_addr, nullptr, 0);
+// The program counter of the faulting instruction, from the signal's saved registers (null where
+// the layout isn't known here).
+const void* faultPc(void* context) {
+    if (!context) return nullptr;
+    auto* uc = static_cast<ucontext_t*>(context);
+#if defined(__APPLE__) && defined(__aarch64__)
+    return reinterpret_cast<const void*>(uc->uc_mcontext->__ss.__pc);
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return reinterpret_cast<const void*>(uc->uc_mcontext->__ss.__rip);
+#elif defined(__linux__) && defined(__x86_64__)
+    return reinterpret_cast<const void*>(uc->uc_mcontext.gregs[REG_RIP]);
+#elif defined(__linux__) && defined(__aarch64__)
+    return reinterpret_cast<const void*>(uc->uc_mcontext.pc);
+#else
+    (void)uc;
+    return nullptr;
+#endif
+}
+
+void onSignal(int sig, siginfo_t* info, void* context) {
+    if (!g_inHandler.exchange(true)) {
+        const void* pc = sig == SIGABRT ? nullptr : faultPc(context);  // abort's is inside libc: the stack says it
+        writeReport(signalName(sig), sig == SIGABRT || !info ? nullptr : info->si_addr, pc ? &pc : nullptr, pc ? 1 : 0);
+    }
     // Hand the crash to whatever handled it before (the default ends the process; ASan prints its
     // report). A fault raised by the CPU (si_code > 0) happens again on return, now going to the
     // old handler with its real details; others are raised again.
