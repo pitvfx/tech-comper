@@ -665,7 +665,8 @@ class StubsTest(unittest.TestCase):
     def test_every_public_name_has_a_stub(self):
         top = self.stub_text("__init__.pyi")
         for name in dir(tc):
-            if name.startswith("_") or name in ("app", "color", "path"):
+            # "Expression" is the node's old name, an attribute alias (stubgen emits no stub for those).
+            if name.startswith("_") or name in ("app", "color", "path", "Expression"):
                 continue
             self.assertTrue(f"class {name}" in top or f"def {name}" in top, name)
 
