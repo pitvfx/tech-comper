@@ -10,6 +10,7 @@ option(TC_ENABLE_COLOR "Colour management with OpenColorIO >= 2.1 (vcpkg feature
 option(TC_BUILD_APP "Build the Qt 6 application (vcpkg feature: app)" OFF)
 option(TC_BUILD_PYTHON "Build the tech_comper Python module (nanobind, fetched)" OFF)
 option(TC_APP_PYTHON "Embed Python in the app (Script Editor, Run file, startup script; needs libpython)" ON)
+option(TC_BUNDLE_PYTHON "Install the Python the app embeds (its library and standard library) with the app: release packages, docs/packaging.md" OFF)
 option(TC_SANITIZE "Enable ASan + UBSan (GCC/Clang only)" OFF)
 option(TC_VCPKG_QT "With vcpkg and TC_BUILD_APP: Qt from vcpkg (off: Qt found elsewhere, e.g. an installed Qt in CMAKE_PREFIX_PATH)" ON)
 option(TC_NATIVE_ARCH "Optimise for the build machine's CPU (-march=native); binaries may not run on other CPUs" OFF)
@@ -200,6 +201,46 @@ if(NOT SKBUILD)
   endif()
   install(DIRECTORY ${PROJECT_SOURCE_DIR}/macros/ DESTINATION share/tech-comper/macros FILES_MATCHING PATTERN "*.tcx")
   install(FILES LICENSE NOTICE DESTINATION share/doc/tech-comper)
+  # The embedded Python (TC_BUNDLE_PYTHON): the Python found at configure (in CI a
+  # python-build-standalone build) installed as a prefix of its own, its library beside the
+  # app's binaries, its standard library where that Python looks for it from the home the app
+  # gives it (python_console.cpp, bundledHome: found through share/tech-comper/python-bundled).
+  # Linux: lib/libpython3.X.so*, lib/python3.X; macOS: the same in the bundle's Contents;
+  # Windows: bin/python3*.dll, bin/Lib, bin/DLLs.
+  if(TC_BUNDLE_PYTHON AND TARGET tech-comper)
+    if(NOT _tc_embed_python)
+      message(FATAL_ERROR "TC_BUNDLE_PYTHON needs the app's embedded Python (TC_APP_PYTHON)")
+    endif()
+    set(_py_exclude PATTERN "__pycache__" EXCLUDE PATTERN "test" EXCLUDE PATTERN "tests" EXCLUDE
+        PATTERN "idlelib" EXCLUDE PATTERN "tkinter" EXCLUDE PATTERN "turtledemo" EXCLUDE PATTERN "_tkinter*" EXCLUDE
+        PATTERN "config-*" EXCLUDE)
+    if(WIN32)
+      get_filename_component(_py_prefix "${Python_STDLIB}" DIRECTORY)
+      file(GLOB _py_dlls "${_py_prefix}/python3*.dll")
+      install(FILES ${_py_dlls} DESTINATION bin)
+      install(DIRECTORY "${Python_STDLIB}/" DESTINATION bin/Lib ${_py_exclude})
+      install(DIRECTORY "${_py_prefix}/DLLs/" DESTINATION bin/DLLs PATTERN "_tkinter*" EXCLUDE PATTERN "tcl*" EXCLUDE PATTERN "tk*" EXCLUDE)
+      set(_py_share share)
+    else()
+      get_filename_component(_py_libdir "${Python_STDLIB}" DIRECTORY)
+      get_filename_component(_py_stdname "${Python_STDLIB}" NAME)
+      set(_py_dest .)
+      if(APPLE)
+        set(_py_dest tech-comper.app/Contents)
+      endif()
+      file(GLOB _py_libs "${_py_libdir}/libpython3*${CMAKE_SHARED_LIBRARY_SUFFIX}*")
+      install(FILES ${_py_libs} DESTINATION ${_py_dest}/lib)
+      install(DIRECTORY "${Python_STDLIB}/" DESTINATION ${_py_dest}/lib/${_py_stdname} ${_py_exclude})
+      set(_py_share ${_py_dest}/share)
+      if(APPLE)
+        set_target_properties(tech-comper PROPERTIES INSTALL_RPATH "@executable_path/../lib")
+      else()
+        set_target_properties(tech-comper PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+      endif()
+    endif()
+    file(WRITE ${PROJECT_BINARY_DIR}/python-bundled "Python ${Python_VERSION}, the app's own (TC_BUNDLE_PYTHON)\n")
+    install(FILES ${PROJECT_BINARY_DIR}/python-bundled DESTINATION ${_py_share}/tech-comper)
+  endif()
   # The MSVC runtime (msvcp140, vcruntime140, vcruntime140_1, ...) next to the executables: Windows
   # machines without the Visual C++ Redistributable refused to start the 0.2.0-beta.1 zip. The UCRT
   # is part of Windows 10 and later.

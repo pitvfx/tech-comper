@@ -5,8 +5,10 @@
 # Linux uses Ubuntu 22.04's packages (as the main dev machine) plus OpenColorIO from
 # scripts/build-ocio.sh. Windows and macOS take their dependencies from vcpkg (static, release,
 # the triplets in vcpkg-triplets/; cached between runs: the first run builds LLVM and the rest,
-# about an hour) and Qt from Qt's own binaries. The packaged apps are built without embedded
-# Python (the Script Editor) for now; the Python module is tested on Linux.
+# about an hour) and Qt from Qt's own binaries. The packaged apps embed their own Python (the
+# Script Editor): a python-build-standalone build, pinned below by version and checksum, which they
+# are built against and which TC_BUNDLE_PYTHON installs into the package; the Python module is
+# tested on Linux.
 name: ci
 
 on:
@@ -27,6 +29,10 @@ permissions:
 
 env:
   QT_VERSION: '6.8.3'
+  # The Python inside the release packages (docs/packaging.md): python-build-standalone's
+  # install_only builds. A new version: change both and the checksums in the jobs below.
+  PBS_TAG: '20261215'
+  PBS_PYTHON: '3.13.18'
 
 jobs:
   linux:
@@ -74,9 +80,15 @@ jobs:
           key: ocio-${{ runner.os }}-${{ hashFiles('scripts/build-ocio.sh') }}
       - name: Build OpenColorIO
         run: scripts/build-ocio.sh
+      - name: Get the app's Python
+        run: |
+          curl -fsSLo pbs.tar.gz "https://github.com/astral-sh/python-build-standalone/releases/download/$PBS_TAG/cpython-$PBS_PYTHON+$PBS_TAG-x86_64-unknown-linux-gnu-install_only.tar.gz"
+          echo "f047c0214cc4e037b2189b0d48be9e499bb51d8342fe981d4584b2e1414f9740  pbs.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/pbs" && tar -xzf pbs.tar.gz -C "$RUNNER_TEMP/pbs"
       - name: Build and install
         run: |
-          cmake -S . -B build/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DTC_APP_PYTHON=OFF -DLLVM_DIR=/usr/lib/llvm-14/lib/cmake/llvm \
+          cmake -S . -B build/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release -DTC_BUILD_APP=ON -DLLVM_DIR=/usr/lib/llvm-14/lib/cmake/llvm \
+            -DTC_BUNDLE_PYTHON=ON -DPython_EXECUTABLE="$RUNNER_TEMP/pbs/python/bin/python3" \
             -DTC_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/usr
           cmake --build build/pkg
           DESTDIR="$PWD/AppDir" cmake --install build/pkg
@@ -98,6 +110,10 @@ jobs:
         run: |
           app=$(ls dist/*.AppImage)
           QT_QPA_PLATFORM=offscreen TC_APP_DIR="$RUNNER_TEMP/tc" timeout 20 "$app" || test $? -eq 124
+          # The bundled Python: its own standard library, compiled modules and tech_comper.
+          QT_QPA_PLATFORM=offscreen TC_APP_DIR="$RUNNER_TEMP/tc" TC_STARTUP="$PWD/packaging/python_check.py" \
+            TC_PY_CHECK="$RUNNER_TEMP/py-check.txt" timeout 60 "$app" || true
+          cat "$RUNNER_TEMP/py-check.txt" && head -1 "$RUNNER_TEMP/py-check.txt" | grep -qx ok
       - uses: actions/upload-artifact@v4
         with:
           name: tech-comper-linux-x86_64
@@ -115,10 +131,14 @@ jobs:
             os: windows-2022
             triplet: tc-x64-windows-release
             qt_arch: win64_msvc2022_64
+            pbs: x86_64-pc-windows-msvc
+            pbs_sha256: 92289fa6f7d1a60d0f2d16518af4e18061a6a2f9408876ff8b74a7c7e87c212b
           - name: macos arm64
             os: macos-15
             triplet: tc-arm64-osx-release
             qt_arch: clang_64
+            pbs: aarch64-apple-darwin
+            pbs_sha256: 181427362c2020b901e316118aecf7f1c8960a5cba34981c597e2dde35b01793
     env:
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
@@ -148,6 +168,22 @@ jobs:
           cache: true
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
+      - name: Get the app's Python
+        shell: bash
+        run: |
+          curl -fsSLo pbs.tar.gz "https://github.com/astral-sh/python-build-standalone/releases/download/$PBS_TAG/cpython-$PBS_PYTHON+$PBS_TAG-${{ matrix.pbs }}-install_only.tar.gz"
+          echo "${{ matrix.pbs_sha256 }}  pbs.tar.gz" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/pbs" && tar -xzf pbs.tar.gz -C "$RUNNER_TEMP/pbs" && rm pbs.tar.gz
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Its library is found through the app's rpath (@executable_path/../lib in the bundle);
+            # changing the install name breaks its signature, so it is signed again (ad hoc).
+            lib=$(ls "$RUNNER_TEMP"/pbs/python/lib/libpython3*.dylib)
+            install_name_tool -id "@rpath/$(basename "$lib")" "$lib"
+            codesign --force --sign - "$lib"
+            echo "PBS_EXE=$RUNNER_TEMP/pbs/python/bin/python3" >> "$GITHUB_ENV"
+          else
+            echo "PBS_EXE=$RUNNER_TEMP/pbs/python/python.exe" >> "$GITHUB_ENV"
+          fi
       - name: Configure (builds the vcpkg dependencies on a cache miss)
         shell: bash
         run: |
@@ -155,7 +191,7 @@ jobs:
           cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_HOST_TRIPLET=${{ matrix.triplet }} \
             -DVCPKG_OVERLAY_TRIPLETS="$GITHUB_WORKSPACE/vcpkg-triplets" -DVCPKG_INSTALL_OPTIONS=--clean-after-build \
-            -DTC_BUILD_APP=ON -DTC_VCPKG_QT=OFF -DTC_APP_PYTHON=OFF -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DTC_BUILD_APP=ON -DTC_VCPKG_QT=OFF -DTC_BUNDLE_PYTHON=ON -DPython_EXECUTABLE="$PBS_EXE" -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/dist/tech-comper"
       - name: Save the vcpkg binary cache
         # Only after a configure that succeeded: a cancelled or failed one saved a partial cache under
@@ -169,9 +205,16 @@ jobs:
       - name: Build
         run: cmake --build build/ci -- -k 0  # keep going: one run shows every compile error
       - name: Test
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build/ci --output-on-failure -j 3 --timeout 1800
+        run: |
+          # Tests run in the build tree, outside the package: the app tests' Python is found
+          # through PYTHONHOME (and on Windows its DLL through PATH). Only this step: vcpkg's own
+          # Python must not see them.
+          export PYTHONHOME="$RUNNER_TEMP/pbs/python"
+          if [ "$RUNNER_OS" = Windows ]; then export PATH="$(cygpath -u "$PYTHONHOME"):$PATH"; fi
+          ctest --test-dir build/ci --output-on-failure -j 3 --timeout 1800
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -183,6 +226,10 @@ jobs:
           for dll in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
             test -f "dist/tech-comper/bin/$dll" || { echo "missing $dll in the package"; exit 1; }
           done
+          # The bundled Python: its own standard library, compiled modules and tech_comper.
+          TC_APP_DIR="$RUNNER_TEMP/tc" TC_STARTUP="$(cygpath -w "$PWD/packaging/python_check.py")" TC_PY_PACKAGE="$(cygpath -w "$PWD/dist/tech-comper")" \
+            TC_PY_CHECK="$RUNNER_TEMP/py-check.txt" timeout 120 dist/tech-comper/bin/tech-comper.exe || true
+          cat "$RUNNER_TEMP/py-check.txt" && head -1 "$RUNNER_TEMP/py-check.txt" | tr -d '\r' | grep -qx ok
           cd dist && 7z a ../tech-comper-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-windows-x86_64.zip tech-comper
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -191,6 +238,10 @@ jobs:
           cmake --install build/ci
           macdeployqt dist/tech-comper/tech-comper.app
           codesign --force --deep --sign - dist/tech-comper/tech-comper.app
+          # The bundled Python: its own standard library, compiled modules and tech_comper.
+          TC_APP_DIR="$RUNNER_TEMP/tc" TC_STARTUP="$PWD/packaging/python_check.py" TC_PY_PACKAGE="$PWD/dist/tech-comper" \
+            TC_PY_CHECK="$RUNNER_TEMP/py-check.txt" perl -e 'alarm 120; exec @ARGV' dist/tech-comper/tech-comper.app/Contents/MacOS/tech-comper || true
+          cat "$RUNNER_TEMP/py-check.txt" && head -1 "$RUNNER_TEMP/py-check.txt" | grep -qx ok
           cd dist && ditto -c -k --keepParent tech-comper ../tech-comper-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:

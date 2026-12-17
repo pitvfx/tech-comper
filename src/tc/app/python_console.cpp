@@ -2,6 +2,9 @@
 
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QStringListModel>
 #include <QTextBlock>
@@ -19,6 +22,7 @@
 
 #include <chrono>
 #include <optional>
+#include <string>
 
 #if defined(TC_HAVE_PYTHON)
 #include <Python.h>
@@ -45,10 +49,35 @@ namespace {
 // thread holds the GIL only while a script runs.
 PyObject* mainDict = nullptr;
 
+// The Python shipped with a release package (TC_BUNDLE_PYTHON), marked by
+// share/tech-comper/python-bundled beside the binaries' folder: its home is the install prefix
+// (<prefix>/lib/pythonX.Y; on macOS the bundle's Contents), or on Windows the executable's folder
+// (bin/Lib, bin/DLLs). Empty for builds run in place: Python finds its own home as before.
+QString bundledHome() {
+    const QDir exe(QCoreApplication::applicationDirPath());
+    if (!QFileInfo::exists(exe.filePath("../share/tech-comper/python-bundled"))) return {};
+#if defined(_WIN32)
+    return exe.absolutePath();
+#else
+    return QDir::cleanPath(exe.absoluteFilePath(".."));
+#endif
+}
+
 void start() {
     if (Py_IsInitialized()) return;
     PyImport_AppendInittab("tech_comper", &PyInit_tech_comper);
-    Py_InitializeEx(0);  // no signal handlers: Ctrl+C stays the app's
+    PyConfig config;
+    PyConfig_InitPythonConfig(&config);
+    config.install_signal_handlers = 0;  // Ctrl+C stays the app's
+    const QString home = bundledHome();
+    if (!home.isEmpty()) {
+        // Set explicitly, it wins over $PYTHONHOME (which would name another Python).
+        const std::wstring w = home.toStdWString();
+        PyConfig_SetString(&config, &config.home, w.c_str());
+    }
+    const PyStatus status = Py_InitializeFromConfig(&config);
+    PyConfig_Clear(&config);
+    if (PyStatus_Exception(status)) Py_ExitStatusException(status);
     // print() goes to the app's Script Editor (python::App::write), or the terminal without one.
     PyRun_SimpleString(
         "import sys as _sys, tech_comper as _tc\n"

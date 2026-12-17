@@ -22,9 +22,29 @@ and for tags publishes them as a GitHub pre-release with `docs/release-notes.md`
 `cmake --install` lays them out (root CMakeLists: `bin/`, `share/tech-comper/macros`, the macOS
 bundle with the macros in `Contents/share/...`, `share/doc/tech-comper` with the licence).
 
-The packaged apps are built with `-DTC_APP_PYTHON=OFF` (no Script Editor): embedding Python needs
-its standard library shipped beside the app, which isn't done yet. The Python module covers
-scripting meanwhile.
+The packaged apps embed their own Python (the Script Editor, Run file, the startup script),
+CPython 3.13 (the VFX Reference Platform's for CY2027) from
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone)'s `install_only`
+builds, pinned in `ci.yml` (`PBS_TAG`, `PBS_PYTHON` and a SHA-256 per platform). CI downloads it,
+builds the app against it (`-DPython_EXECUTABLE=...`) and installs it into the package with
+`-DTC_BUNDLE_PYTHON=ON`:
+
+| Platform | Library | Standard library |
+|---|---|---|
+| Linux (AppImage, prefix `/usr`) | `lib/libpython3.13.so*` | `lib/python3.13` |
+| macOS | `tech-comper.app/Contents/lib/libpython3.13.dylib` (install name `@rpath/...`, set in CI) | `Contents/lib/python3.13` |
+| Windows | `bin/python313.dll`, `bin/python3.dll` | `bin/Lib`, `bin/DLLs` |
+
+The stdlib's tests, tkinter, idlelib, turtledemo, `__pycache__` and `config-*` (the static
+library) are left out. The marker file `share/tech-comper/python-bundled` tells the app
+(`python_console.cpp`, `bundledHome`) to give Python that home explicitly, so it wins over a
+`$PYTHONHOME` naming another Python; `PYTHONPATH` and the user's site-packages
+(`~/.local/lib/python3.13/site-packages`) still apply, so packages built for CPython 3.13 can be
+added. Without the marker (builds run in place) Python finds its own home as before. Each package
+job runs `packaging/python_check.py` as the startup script: the standard library must come from
+inside the package, compiled stdlib modules (ssl, sqlite3, ctypes) must load and `tech_comper`
+must render a pixel. A new Python: change `PBS_TAG` / `PBS_PYTHON` and the three checksums
+(the release's `SHA256SUMS`).
 
 A release: bump `project(VERSION)` and `TC_VERSION_LABEL` in CMakeLists.txt, `vcpkg.json`,
 `pyproject.toml` (PEP 440: `0.2.0b1`), update `docs/release-notes.md`, then tag
