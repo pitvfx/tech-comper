@@ -177,7 +177,12 @@ jobs:
         shell: bash
         run: |
           cmake --install build/ci
-          windeployqt --release --no-translations --compiler-runtime dist/tech-comper/bin/tech-comper.exe
+          windeployqt --release --no-translations dist/tech-comper/bin/tech-comper.exe
+          # The runner has the Visual C++ runtime installed, so starting the app here can't show a
+          # missing one: check that the install put it next to the executables.
+          for dll in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+            test -f "dist/tech-comper/bin/$dll" || { echo "missing $dll in the package"; exit 1; }
+          done
           cd dist && 7z a ../tech-comper-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-windows-x86_64.zip tech-comper
       - name: Package (macOS)
         if: runner.os == 'macOS'

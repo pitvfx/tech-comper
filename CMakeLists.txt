@@ -200,4 +200,12 @@ if(NOT SKBUILD)
   endif()
   install(DIRECTORY ${PROJECT_SOURCE_DIR}/macros/ DESTINATION share/tech-comper/macros FILES_MATCHING PATTERN "*.tcx")
   install(FILES LICENSE NOTICE DESTINATION share/doc/tech-comper)
+  # The MSVC runtime (msvcp140, vcruntime140, vcruntime140_1, ...) next to the executables: Windows
+  # machines without the Visual C++ Redistributable refused to start the 0.2.0-beta.1 zip. The UCRT
+  # is part of Windows 10 and later.
+  if(MSVC)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION bin)
+    set(CMAKE_INSTALL_UCRT_LIBRARIES FALSE)
+    include(InstallRequiredSystemLibraries)
+  endif()
 endif()
