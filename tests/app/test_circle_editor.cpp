@@ -21,7 +21,7 @@
 #include "tc/app/viewer_widget.h"
 #include "tc/expr/circle.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "settle.h"
 
@@ -51,7 +51,7 @@ TEST_CASE("Circle editor: handles move the centre, set the radii, scale and rota
     tc::graph::Graph g;
     tc::render::TileCache cache(256ull << 20);
     tc::render::Evaluator ev(cache);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("param circle c = circle(vec2(150, 100), vec2(60, 30), 0.0);\n"
                         "vec2 d = vec2(float(x), float(y)) + 0.5 - c.center;\n"
@@ -128,7 +128,7 @@ TEST_CASE("Circle editor: handles move the centre, set the radii, scale and rota
 
 TEST_CASE("Knobs: a circle param is center, radius and rotation fields", "[app][knobs][circle]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param circle c = circle(vec2(10, 20), vec2(5, 6), 0.125) \"Spot\";\nout = vec4(c.radius, c.center);").empty());
     tc::app::KnobsWidget k;
     k.setNode(&e);
@@ -149,7 +149,7 @@ TEST_CASE("Circle editor: the overlay's shadows on the OpenGL canvas stay on the
     tc::graph::Graph g;
     tc::render::TileCache cache(256ull << 20);
     tc::render::Evaluator ev(cache);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("param circle c = circle(vec2(150, 100), vec2(60), 0.0);\nout = vec4(1.0);").empty());
     ViewerWidget v(ev);
@@ -179,8 +179,8 @@ TEST_CASE("Viewer overlays: Q and View > Show overlays hide the circles' handles
     tc::app::MainWindow w;
     w.resize(1200, 800);
     w.show();
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
-    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(0, 0));
+    auto* e = dynamic_cast<tc::nodes::Script*>(n);
     REQUIRE(e);
     REQUIRE(e->setSource("param circle c = circle(vec2(150, 100), vec2(60), 0.0);\nout = vec4(1.0);").empty());
     e->setFormat(Box2i{0, 0, 300, 200});

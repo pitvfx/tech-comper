@@ -23,7 +23,7 @@
 #include "tc/app/viewer_widget.h"
 #include "tc/color/color.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/render/tile_cache.h"
 
@@ -70,7 +70,7 @@ TEST_CASE("Viewer: knob edit to new image, 1080p", "[!benchmark][app][viewer]") 
     tc::graph::Graph g;
     auto& read = g.create<tc::io::Read>(path);
     for (const auto& [name, src] : scripts) {
-        auto& e = g.create<tc::nodes::Expression>();
+        auto& e = g.create<tc::nodes::Script>();
         e.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
         REQUIRE(e.setSource(src).empty());
         if (e.inputCount()) REQUIRE(g.connect(e, 0, &read));
@@ -107,11 +107,11 @@ TEST_CASE("Viewer: knob edit to new image, 4K fitted", "[!benchmark][app][viewer
     tc::render::TileCache cache(std::size_t{4} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 4096, 4096});
     REQUIRE(src.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
     (void)ev.view(&src, {1}, src.format());
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("input src;\nparam float gain = 1.0;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
                         "out.rgb = s / 81.0 * gain;\n").empty());
     REQUIRE(g.connect(e, 0, &src));
@@ -142,11 +142,11 @@ TEST_CASE("Viewer: pans after the region prefetch, 4K at 1:1", "[!benchmark][app
     tc::render::TileCache cache(std::size_t{4} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 4096, 2160});
     REQUIRE(src.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
     (void)ev.view(&src, {1}, src.format());
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("input src;\nparam float gain = 1.0;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
                         "out.rgb = s / 81.0 * gain;\n").empty());
     REQUIRE(g.connect(e, 0, &src));
@@ -187,11 +187,11 @@ TEST_CASE("Viewer: zooms after the region prefetch, 4K fitted", "[!benchmark][ap
     tc::render::TileCache cache(std::size_t{4} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 4096, 2160});
     REQUIRE(src.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
     (void)ev.view(&src, {1}, src.format());
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("input src;\nparam float gain = 1.0;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
                         "out.rgb = s / 81.0 * gain;\n").empty());
     REQUIRE(g.connect(e, 0, &src));
@@ -242,16 +242,16 @@ TEST_CASE("Viewer: upstream knob edit in a chain, fitted", "[!benchmark][app][vi
         tc::render::TileCache cache(std::size_t{4} << 30);
         tc::render::Evaluator ev(cache);
         tc::graph::Graph g;
-        auto& src = g.create<tc::nodes::Expression>();
+        auto& src = g.create<tc::nodes::Script>();
         const tc::core::Box2i format{0, 0, size, size == 1920 ? 1080 : 4096};
         src.setFormat(format);
         REQUIRE(src.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
         (void)ev.view(&src, {1}, format);
         for (const auto& [name, script] : below) {
-            auto& gr = g.create<tc::nodes::Expression>();
+            auto& gr = g.create<tc::nodes::Script>();
             REQUIRE(gr.setSource(grade).empty());
             REQUIRE(g.connect(gr, 0, &src));
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             REQUIRE(e.setSource(script).empty());
             REQUIRE(g.connect(e, 0, &gr));
             tc::app::ViewerWidget viewer(ev);
@@ -280,10 +280,10 @@ TEST_CASE("Viewer: playback, rendering and from the display cache", "[!benchmark
     tc::render::TileCache cache(std::size_t{4} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
     REQUIRE(src.setSource("out = vec4(float((x + frame * 7) % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("input s;\nparam float gain = 1.2;\nvec3 a = vec3(0.0);\n"
                         "for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) a += s(x + i, y + j).rgb;\n"
                         "out.rgb = pow(a / 9.0 * gain, vec3(0.8));").empty());
@@ -341,11 +341,11 @@ TEST_CASE("Viewer: a knob drag on a heavy script doesn't block the UI", "[!bench
     tc::render::TileCache cache(std::size_t{4} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 4096, 4096});
     REQUIRE(src.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
     (void)ev.view(&src, {1}, src.format());
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("input src;\nparam float gain = 1.0;\nvec3 s = vec3(0.0);\nfor (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) s += src(x + i, y + j).rgb;\n"
                         "out.rgb = s / 81.0 * gain;\n").empty());
     REQUIRE(g.connect(e, 0, &src));
@@ -383,15 +383,15 @@ TEST_CASE("Viewer: interactive renders and prefetch", "[!benchmark][app][viewer]
     tc::render::TileCache cache(std::size_t{4} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
     REQUIRE(src.setSource("param int gen;\nout = vec4(float((x + frame * 7 + gen) % 97) / 97.0, float(y % 89) / 89.0, 0.5, 1.0);").empty());
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("input s;\nparam float gain = 1.2;\nvec3 a = vec3(0.0);\n"
                         "for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) a += s(x + i, y + j).rgb;\n"
                         "out.rgb = pow(a / 25.0 * gain, vec3(0.8));").empty());
     REQUIRE(g.connect(e, 0, &src));
-    auto& heavy = g.create<tc::nodes::Expression>();  // ~45 ms per frame: about the frame period
+    auto& heavy = g.create<tc::nodes::Script>();  // ~45 ms per frame: about the frame period
     heavy.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
     REQUIRE(heavy.setSource("param int gen;\nout = vec4(vec3(fbm(vec3(float(x) * 0.01, float(y) * 0.01, float(frame + gen) * 0.1), 3)), 1.0);").empty());
     tc::app::ViewerWidget viewer(ev);
@@ -515,7 +515,7 @@ TEST_CASE("Viewer: display conversion, built-in sRGB vs OCIO views", "[!benchmar
     tc::render::TileCache cache(std::size_t{4} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
     REQUIRE(e.setSource("out = vec4(float(x) / 1920.0 * 4.0, float(y) / 1080.0, 0.18, 1.0);").empty());
     std::string error;
@@ -575,7 +575,7 @@ TEST_CASE("Viewer: paint cost of the shown image", "[!benchmark][app][viewer]") 
     tc::render::TileCache cache(std::size_t{2} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
     REQUIRE(e.setSource("param float gain = 1.0; out = vec4(float(x) / 1920.0, float(y) / 1080.0, 0.18, 1.0) * gain;").empty());
     if (auto* gpu = tc::app::GpuDisplay::instance()) {
@@ -659,7 +659,7 @@ TEST_CASE("Viewer: knob edit to the screen with a GPU display", "[!benchmark][ap
     tc::render::TileCache cache(std::size_t{2} << 30);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
     REQUIRE(e.setSource("param float gain = 1.0; out = vec4(float(x) / 1920.0, float(y) / 1080.0, 0.18, 1.0) * gain;").empty());
     for (const auto& [w, h] : {std::pair{960, 540}, std::pair{1920, 1080}}) {
@@ -717,14 +717,14 @@ TEST_CASE("Viewer: playback of a feedback node, the timeline's cached marks", "[
     w.resize(1900, 1050);
     w.show();
     tc::graph::Graph& g = w.graph();
-    auto& trail = g.create<tc::nodes::Expression>();
+    auto& trail = g.create<tc::nodes::Script>();
     trail.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
     REQUIRE(trail.setSource("optional input sprites[] frames 32;\nfeedback prev start 1;\n"
                             "vec4 s = vec4(0.0);\n"
                             "for (int i = 0; i < sprites.length; ++i) s += sprites[i](x % 128, y % 128, frame + i * 8 - 8);\n"
                             "out = s * 0.2 + prev(x, y, frame - 1) * 0.8;").empty());
     for (int i = 0; i < 3; ++i) {
-        auto& sprite = g.create<tc::nodes::Expression>();
+        auto& sprite = g.create<tc::nodes::Script>();
         sprite.setFormat(tc::core::Box2i{0, 0, 128, 128});
         REQUIRE(sprite.setSource("out = vec4(float((x + frame) % 128) / 128.0, float(y) / 128.0, 0.5, 1.0);").empty());
         REQUIRE(g.connect(trail, trail.inputIndex("sprites[" + std::to_string(i) + "]"), &sprite));

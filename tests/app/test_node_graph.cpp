@@ -16,7 +16,7 @@
 #include "tc/app/properties_panel.h"
 #include "tc/app/script_editor.h"
 #include "tc/app/theme.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/write.h"
 #endif
@@ -28,8 +28,8 @@ using tc::app::PortItem;
 
 namespace {
 
-tc::nodes::Expression& expression(tc::graph::Graph& g, const char* src) {
-    auto& e = g.create<tc::nodes::Expression>();
+tc::nodes::Script& expression(tc::graph::Graph& g, const char* src) {
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 64, 64});
     e.setSource(src);
     return e;
@@ -136,11 +136,11 @@ TEST_CASE("Scene: drag pipes between ports; re-route, disconnect, refuse cycles"
 
 TEST_CASE("Main window: start graph, create menu types, properties panel applies scripts", "[app]") {
     tc::app::MainWindow window;
-    // Read (with I/O) -> Expression, and a test pattern.
+    // Read (with I/O) -> Script, and a test pattern.
     CHECK(window.graph().size() == (NodeGraphScene::nodeTypes().contains("Read") ? 3u : 2u));
-    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(200, 0));
+    tc::graph::Node* n = window.scene()->createNode("Script", QPointF(200, 0));
     REQUIRE(n);
-    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    auto* e = dynamic_cast<tc::nodes::Script*>(n);
     REQUIRE(e);
     tc::app::PropertiesPanel* panel = window.properties()->open(n);
     CHECK(panel->node() == n);
@@ -164,17 +164,17 @@ TEST_CASE("Screenshot of the main window", "[.][screenshot]") {
     tc::app::useDarkTheme(*qApp);
     tc::app::MainWindow window;
     auto& g = window.graph();
-    tc::graph::Node* comp = window.scene()->createNode("Expression", QPointF(220, 140));
-    auto* e = dynamic_cast<tc::nodes::Expression*>(comp);
+    tc::graph::Node* comp = window.scene()->createNode("Script", QPointF(220, 140));
+    auto* e = dynamic_cast<tc::nodes::Script*>(comp);
     e->setSource("input plate, matte;\nparam float gain = 1.0;\nout.rgb = plate(x, y).rgb * matte(x, y).a * gain;\n");
-    tc::graph::Node* broken = window.scene()->createNode("Expression", QPointF(220, 300));
-    dynamic_cast<tc::nodes::Expression*>(broken)->setSource("input src;\nout = src(x, y) * gian;");
+    tc::graph::Node* broken = window.scene()->createNode("Script", QPointF(220, 300));
+    dynamic_cast<tc::nodes::Script*>(broken)->setSource("input src;\nout = src(x, y) * gian;");
     for (tc::graph::Node* n : g.nodes())
         if (n->typeName() == "Read") g.connect(*comp, 0, n);
     g.connect(*broken, 0, comp);
     if (tc::graph::Node* w = window.scene()->createNode("Write", QPointF(440, 140))) {
         g.rename(*w, "out");
-        g.connect(*w, 0, g.find("Expression2"));
+        g.connect(*w, 0, g.find("Script2"));
 #ifdef TC_HAVE_IO
         if (auto* write = dynamic_cast<tc::io::Write*>(w)) {
             write->setPath("/renders/pattern.####.exr");
@@ -185,7 +185,7 @@ TEST_CASE("Screenshot of the main window", "[.][screenshot]") {
     window.scene()->clearSelection();
     // The start graph's test pattern, or the node TC_SCREENSHOT_SELECT names.
     const QByteArray select = qgetenv("TC_SCREENSHOT_SELECT");
-    tc::graph::Node* shown = g.find(select.isEmpty() ? "Expression2" : select.toStdString());
+    tc::graph::Node* shown = g.find(select.isEmpty() ? "Script2" : select.toStdString());
     REQUIRE(shown);
     window.scene()->itemFor(shown)->setSelected(true);
     window.viewSelected();

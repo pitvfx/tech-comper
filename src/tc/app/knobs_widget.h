@@ -19,12 +19,12 @@ namespace tc::graph {
 class Knob;
 }
 namespace tc::nodes {
-class Expression;
+class Script;
 }
 
 namespace tc::app {
 
-// One row per param of an Expression: its label, a key button, and editors. A scalar number
+// One row per param of a Script: its label, a key button, and editors. A scalar number
 // gets a slider (the param's range hint, else 0..1 widened to fit the value) and a field;
 // vectors and matrices one field per component; bools a checkbox; arrays a read-only summary
 // (they come from key files or code).
@@ -38,7 +38,7 @@ class KnobsWidget final : public QWidget {
 public:
     explicit KnobsWidget(QWidget* parent = nullptr);
 
-    void setNode(nodes::Expression* node);  // null: no rows
+    void setNode(nodes::Script* node);  // null: no rows
     void setFrame(double frame);
     // The node changed elsewhere (recompiled, keyed): rows rebuilt if its params changed, else
     // values and tints refreshed.
@@ -56,7 +56,7 @@ public:
     // A knob expression on component i ("" removes it), as the field's menu does: an error, or "".
     QString setExpression(const QString& knob, int i, const QString& text);  // i = -1 on a text param: its link
     // What the Set expression dialog completes: the knob-expression functions, pi, frame, and
-    // every numeric param of the graph's Expression nodes as Node.param (vectors: also .x .y .z .w).
+    // every numeric param of the graph's Script nodes as Node.param (vectors: also .x .y .z .w).
     QStringList expressionCompletions() const;
     // Replaces path param `knob`'s points with the shapes of an SVG file: <path> (M L H V C S Q T
     // A Z), <rect>, <circle>, <ellipse>, <polygon>, <polyline>, <line>, one shape per subpath, in
@@ -143,7 +143,7 @@ private:
     Row* rowFor(const QString& name);
     std::string signature() const;
 
-    nodes::Expression* node_ = nullptr;
+    nodes::Script* node_ = nullptr;
     // A `param channel`'s menu: the channels of its `from` input (else the first input).
     QStringList channelsFor(const graph::Knob& k) const;
     double frame_ = 1.0;

@@ -9,7 +9,7 @@
 #include <QStyleOptionGraphicsItem>
 
 #include "tc/app/node_graph_scene.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
 #include "tc/io/write.h"
@@ -47,7 +47,7 @@ void NodeItem::refresh() {
     status_.clear();
     color_ = QColor(90, 90, 96);
     QString tip;
-    if (auto* e = dynamic_cast<const nodes::Expression*>(&node_)) {
+    if (auto* e = dynamic_cast<const nodes::Script*>(&node_)) {
         color_ = QColor(64, 88, 120);
         if (!e->ok()) {
             error_ = true;

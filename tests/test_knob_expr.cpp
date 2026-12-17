@@ -6,13 +6,13 @@
 
 #include "tc/graph/graph.h"
 #include "tc/graph/knob_expr.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/history.h"
 #include "tc/scene/scene_file.h"
 
 using tc::graph::KnobExpr;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -34,8 +34,8 @@ std::string parseError(const std::string& text) {
     return KnobExpr::parse(text, error) ? std::string("<ok>") : error;
 }
 
-Expression& gain(tc::graph::Graph& g, const std::string& name) {
-    auto& e = g.create<Expression>();
+Script& gain(tc::graph::Graph& g, const std::string& name) {
+    auto& e = g.create<Script>();
     g.rename(e, name);
     e.setFormat(tc::core::Box2i{0, 0, 4, 4});
     REQUIRE(e.setSource("param float gain = 1.0;\nparam vec2 size = vec2(3.0, 5.0);\nout = vec4(gain);").empty());
@@ -72,10 +72,10 @@ TEST_CASE("Knob expressions: syntax, precedence, functions, references", "[knob]
           "g1.gain * grade2.gain + a.grade + g1 . size.x");
 }
 
-TEST_CASE("Knob expressions on Expression nodes: renders, hashes, checks, renames, scenes, undo", "[knob][knobexpr][node]") {
+TEST_CASE("Knob expressions on Script nodes: renders, hashes, checks, renames, scenes, undo", "[knob][knobexpr][node]") {
     tc::graph::Graph g;
-    Expression& a = gain(g, "a");
-    Expression& b = gain(g, "b");
+    Script& a = gain(g, "a");
+    Script& b = gain(g, "b");
     tc::render::TileCache cache(16ull << 20);
     tc::render::Evaluator ev(cache);
     const tc::graph::RenderContext ctx{4.0};
@@ -117,7 +117,7 @@ TEST_CASE("Knob expressions on Expression nodes: renders, hashes, checks, rename
     CHECK(text.find("\"expr\": [\"base.gain * 2 + frame\"]") != std::string::npos);
     tc::graph::Graph g2;
     REQUIRE(tc::scene::load(text, g2).ok);
-    auto* a2 = static_cast<Expression*>(g2.find("a"));
+    auto* a2 = static_cast<Script*>(g2.find("a"));
     REQUIRE(a2);
     CHECK(a2->knob("gain")->value(4.0) == 10.0);
     CHECK(tc::scene::save(g2) == text);
@@ -135,7 +135,7 @@ TEST_CASE("Knob expressions on Expression nodes: renders, hashes, checks, rename
 
 TEST_CASE("Knob expressions: a bare param is the node's own, and survives renames", "[knob][knobexpr][node]") {
     tc::graph::Graph g;
-    Expression& a = gain(g, "a");
+    Script& a = gain(g, "a");
     CHECK(a.setParamExpression("gain", 0, "size * 2") == "");  // size's component being computed: 3
     CHECK(a.knob("gain")->value(1.0) == 6.0);
     CHECK(a.setParamExpression("gain", 0, "gain + 1") == "this makes a cycle: 'gain' would depend on itself");
@@ -152,15 +152,15 @@ TEST_CASE("Knob expressions: a bare param is the node's own, and survives rename
 
 TEST_CASE("Knob expressions: colorspace and display params link to another of their kind", "[knob][knobexpr][node]") {
     tc::graph::Graph g;
-    auto make = [&](const std::string& name) -> Expression& {
-        auto& e = g.create<Expression>();
+    auto make = [&](const std::string& name) -> Script& {
+        auto& e = g.create<Script>();
         g.rename(e, name);
         e.setFormat(tc::core::Box2i{0, 0, 4, 4});
         REQUIRE(e.setSource("param colorspace src;\nparam colorspace dst;\nparam display dv;\nparam float gain = 1.0;\nout = vec4(gain);").empty());
         return e;
     };
-    Expression& a = make("a");
-    Expression& b = make("b");
+    Script& a = make("a");
+    Script& b = make("b");
     tc::render::TileCache cache(16ull << 20);
     tc::render::Evaluator ev(cache);
     const tc::graph::RenderContext ctx{1.0};
@@ -206,7 +206,7 @@ TEST_CASE("Knob expressions: colorspace and display params link to another of th
     const auto loaded = tc::scene::load(text, g2);
     REQUIRE(loaded.ok);
     CHECK(loaded.warnings.empty());
-    auto* a2 = static_cast<Expression*>(g2.find("a"));
+    auto* a2 = static_cast<Script*>(g2.find("a"));
     REQUIRE(a2);
     CHECK(a2->knob("src")->textValue() == "other");
     CHECK(tc::scene::save(g2) == text);

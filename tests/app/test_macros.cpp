@@ -1,5 +1,5 @@
 // Macros in the app: macro nodes from the create menu, their node items, panels without code,
-// Save as macro, Convert to Expression and Reload macros.
+// Save as macro, Convert to Script and Reload macros.
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
@@ -22,7 +22,7 @@
 #include "tc/app/script_editor.h"
 #include "tc/app/node_item.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/macros.h"
 
 namespace fs = std::filesystem;
@@ -74,7 +74,7 @@ TEST_CASE("Macros: create from the menu's list", "[macro]") {
     tc::graph::Graph g;
     NodeGraphScene scene(g);
 
-    auto* n = dynamic_cast<tc::nodes::Expression*>(scene.createMacro("Glow", {}));
+    auto* n = dynamic_cast<tc::nodes::Script*>(scene.createMacro("Glow", {}));
     REQUIRE(n);
     CHECK(n->macro() == "Glow");
     CHECK(n->source() == kGlow);
@@ -114,11 +114,11 @@ void settle() {
 // A main window with one macro node ("Glow1") and its panel open.
 struct MacroWindow {
     tc::app::MainWindow w;
-    tc::nodes::Expression* node = nullptr;
+    tc::nodes::Script* node = nullptr;
     tc::app::PropertiesPanel* panel = nullptr;
     explicit MacroWindow(const QString& macro = "Glow") {
         w.resize(1400, 900);
-        node = dynamic_cast<tc::nodes::Expression*>(w.scene()->createMacro(macro, {}));
+        node = dynamic_cast<tc::nodes::Script*>(w.scene()->createMacro(macro, {}));
         if (node) panel = w.properties()->open(node);
         settle();
     }
@@ -146,7 +146,7 @@ TEST_CASE("Macros: the panel hides the code", "[macro]") {
     CHECK_FALSE(m.child<QPushButton>("saveMacro")->isVisible());
     CHECK_FALSE(m.child<QLabel>("macroErrors")->isVisible());
     CHECK(m.w.properties()->titleText(m.node).contains("Glow"));
-    CHECK_FALSE(m.w.properties()->titleText(m.node).contains("Expression"));
+    CHECK_FALSE(m.w.properties()->titleText(m.node).contains("Script"));
 
     // A plain script again: the code shows.
     m.node->setMacro("");
@@ -154,7 +154,7 @@ TEST_CASE("Macros: the panel hides the code", "[macro]") {
     CHECK(m.child<tc::app::ScriptEditor>("script")->isVisible());
     CHECK(m.child<QToolButton>("scriptMode")->isVisible());
     CHECK(m.child<QPushButton>("saveMacro")->isVisible());
-    CHECK(m.w.properties()->titleText(m.node).contains("Expression"));
+    CHECK(m.w.properties()->titleText(m.node).contains("Script"));
 }
 
 TEST_CASE("Macros: a broken macro", "[macro]") {
@@ -176,7 +176,7 @@ TEST_CASE("Macros: save as macro", "[macro]") {
     TempDir dir;
     UseFolders use({dir.str()});
     tc::app::MainWindow w;
-    auto* n = dynamic_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", {}));
+    auto* n = dynamic_cast<tc::nodes::Script*>(w.scene()->createNode("Script", {}));
     REQUIRE(n);
     n->setSource("param float gain = 2.0;\nout = vec4(gain);\n");
     auto* panel = w.properties()->open(n);
@@ -205,7 +205,7 @@ TEST_CASE("Macros: convert", "[macro]") {
     CHECK(m.node->macro().empty());
     CHECK(m.node->source() == kGlow);
     CHECK(m.child<tc::app::ScriptEditor>("script")->isVisible());
-    CHECK(m.w.history().undoLabel() == "Convert to Expression");
+    CHECK(m.w.history().undoLabel() == "Convert to Script");
     REQUIRE(m.w.history().undo());
     settle();
     CHECK(m.node->macro() == "Glow");

@@ -20,7 +20,7 @@
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "settle.h"
 
@@ -59,7 +59,7 @@ TEST_CASE("Path editor: clicks add points, drags move them and pull handles, the
     tc::graph::Graph g;
     tc::render::TileCache cache(256ull << 20);
     tc::render::Evaluator ev(cache);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("param path p;\nout = vec4(draw(p, 3.0), fill(p), 0.0, 1.0);").empty());
     ViewerWidget v(ev);
@@ -131,7 +131,7 @@ TEST_CASE("Path editor: on an animated path an edit keys the shape at the frame;
     tc::graph::Graph g;
     tc::render::TileCache cache(256ull << 20);
     tc::render::Evaluator ev(cache);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("param path p;\nout = vec4(draw(p, 3.0));").empty());
     tc::graph::Knob& k = *e.knob("p");
@@ -165,8 +165,8 @@ TEST_CASE("Path editor in the window: the Edit button, one undo step per drag, E
     tc::app::MainWindow w;
     w.resize(1200, 800);
     w.show();
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
-    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(0, 0));
+    auto* e = dynamic_cast<tc::nodes::Script*>(n);
     REQUIRE(e);
     REQUIRE(e->setSource("param path p;\nout = vec4(draw(p, 3.0));").empty());
     e->setFormat(Box2i{0, 0, 300, 200});
@@ -208,7 +208,7 @@ TEST_CASE("Path editor: box select, Ctrl+A, arrow nudges, the transform box move
     tc::graph::Graph g;
     tc::render::TileCache cache(256ull << 20);
     tc::render::Evaluator ev(cache);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("param path p;\nout = vec4(draw(p, 3.0));").empty());
     // A square of four points, (100, 50) .. (200, 150), handles pointing out on point 0.
@@ -305,8 +305,8 @@ TEST_CASE("Path row: Width and Feather fields set the selected points (all witho
     tc::app::MainWindow w;
     w.resize(1200, 800);
     w.show();
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
-    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(0, 0));
+    auto* e = dynamic_cast<tc::nodes::Script*>(n);
     REQUIRE(e);
     REQUIRE(e->setSource("param path p;\nout = vec4(fill(p));").empty());
     e->setFormat(Box2i{0, 0, 300, 200});
@@ -353,8 +353,8 @@ TEST_CASE("Path editor: several shapes (N, closing starts a new one), the Closed
     tc::app::MainWindow w;
     w.resize(1200, 800);
     w.show();
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
-    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(0, 0));
+    auto* e = dynamic_cast<tc::nodes::Script*>(n);
     REQUIRE(e);
     REQUIRE(e->setSource("param path p;\nout = vec4(fill(p, 1.0, evenodd));").empty());
     e->setFormat(Box2i{0, 0, 300, 200});
@@ -411,7 +411,7 @@ TEST_CASE("Path editor: feather handles on the outward normal set the feathers o
     tc::graph::Graph g;
     tc::render::TileCache cache(256ull << 20);
     tc::render::Evaluator ev(cache);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("param path p;\nout = vec4(fill(p));").empty());
     // A counter-clockwise square (100, 50) .. (200, 150).

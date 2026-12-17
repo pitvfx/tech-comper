@@ -18,7 +18,7 @@
 #include <set>
 
 #include "tc/graph/knob.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 namespace tc::app {
 
@@ -94,13 +94,13 @@ CurveEditor::CurveEditor(QWidget* parent) : QWidget(parent) {
     });
 }
 
-void CurveEditor::setNodes(const std::vector<nodes::Expression*>& nodes, std::size_t opened) {
-    const nodes::Expression* oldTop = nodes_.empty() ? nullptr : nodes_.front();
+void CurveEditor::setNodes(const std::vector<nodes::Script*>& nodes, std::size_t opened) {
+    const nodes::Script* oldTop = nodes_.empty() ? nullptr : nodes_.front();
     nodes_ = nodes;
     // The node on top (opened or raised last): all its curves shown.
     const bool shownTop = !nodes_.empty() && nodes_.front() != oldTop && opened > 0;
     if (shownTop) {
-        nodes::Expression* top = nodes_.front();
+        nodes::Script* top = nodes_.front();
         for (const auto& k : top->knobs())
             for (int i = 0; i < k->components(); ++i)
                 if (k->animated(i)) {
@@ -113,7 +113,7 @@ void CurveEditor::setNodes(const std::vector<nodes::Expression*>& nodes, std::si
     if (shownTop) view_->frameAll(false);
 }
 
-void CurveEditor::nodeUpdated(const nodes::Expression* node) {
+void CurveEditor::nodeUpdated(const nodes::Script* node) {
     if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end()) return;
     rebuildTree();
     collectShown();
@@ -121,7 +121,7 @@ void CurveEditor::nodeUpdated(const nodes::Expression* node) {
 
 void CurveEditor::setFrame(double frame) { view_->setFrame(frame); }
 
-void CurveEditor::showOnly(const nodes::Expression* node, const std::string& knob) {
+void CurveEditor::showOnly(const nodes::Script* node, const std::string& knob) {
     checked_.clear();
     for (const auto& k : node->knobs())
         if (k->name() == knob)
@@ -135,7 +135,7 @@ void CurveEditor::rebuildTree() {
     filling_ = true;
     tree_->clear();
     for (std::size_t n = 0; n < nodes_.size(); ++n) {
-        nodes::Expression* node = nodes_[n];
+        nodes::Script* node = nodes_[n];
         auto* ni = new QTreeWidgetItem(tree_, {QString::fromStdString(node->name())});
         ni->setFlags(ni->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate);
         bool any = false;
@@ -204,7 +204,7 @@ void CurveEditor::collectShown() {
     // Keep checks of nodes not listed (a panel closed and reopened finds them again).
     for (const std::string& c : checked_) {
         bool listed = false;
-        for (const nodes::Expression* n : nodes_)
+        for (const nodes::Script* n : nodes_)
             if (c.rfind(std::to_string(reinterpret_cast<std::uintptr_t>(n)) + "/", 0) == 0) listed = true;
         if (!listed) checked.push_back(c);
     }
@@ -212,7 +212,7 @@ void CurveEditor::collectShown() {
     for (; *it; ++it) {
         QTreeWidgetItem* item = *it;
         if (!item->data(0, kNodeRole).isValid()) continue;
-        auto* node = static_cast<nodes::Expression*>(item->data(0, kNodeRole).value<void*>());
+        auto* node = static_cast<nodes::Script*>(item->data(0, kNodeRole).value<void*>());
         const std::string knob = item->data(0, kKnobRole).toString().toStdString();
         const int comp = item->data(0, kCompRole).toInt();
         if (item->checkState(0) != Qt::Checked) continue;
@@ -366,7 +366,7 @@ void CurveView::moveSelected(double dFrame, double dValue) {
     // Per curve: its selected keys, taken out, then put back moved (in that order, so keys that
     // swap places don't overwrite each other).
     std::map<int, std::vector<graph::Key>> moved;
-    std::set<nodes::Expression*> touched;
+    std::set<nodes::Script*> touched;
     for (const KeyRef& r : selection_) {
         const CurveEditor::Shown& s = shown[std::size_t(r.curve)];
         const graph::Knob* k = s.node->knob(s.knob);
@@ -375,7 +375,7 @@ void CurveView::moveSelected(double dFrame, double dValue) {
             if (key.frame == r.frame) moved[r.curve].push_back(key);
         touched.insert(s.node);
     }
-    for (nodes::Expression* n : touched) n->aboutToChange();
+    for (nodes::Script* n : touched) n->aboutToChange();
     std::vector<KeyRef> next;
     for (auto& [c, keys] : moved) {
         const CurveEditor::Shown& s = shown[std::size_t(c)];
@@ -389,22 +389,22 @@ void CurveView::moveSelected(double dFrame, double dValue) {
         }
     }
     selection_ = std::move(next);
-    for (nodes::Expression* n : touched) n->notifyChanged();
+    for (nodes::Script* n : touched) n->notifyChanged();
     update();
 }
 
 void CurveView::deleteSelected() {
     const auto& shown = editor_.shown();
-    std::set<nodes::Expression*> touched;
+    std::set<nodes::Script*> touched;
     for (const KeyRef& r : selection_) touched.insert(shown[std::size_t(r.curve)].node);
-    for (nodes::Expression* n : touched) n->aboutToChange();
+    for (nodes::Script* n : touched) n->aboutToChange();
     const std::vector<KeyRef> sel = std::move(selection_);
     selection_.clear();
     for (const KeyRef& r : sel) {
         const CurveEditor::Shown& s = shown[std::size_t(r.curve)];
         if (graph::Knob* k = s.node->knob(s.knob)) k->removeKey(r.frame, s.component);
     }
-    for (nodes::Expression* n : touched) n->notifyChanged();
+    for (nodes::Script* n : touched) n->notifyChanged();
     update();
 }
 
@@ -442,16 +442,16 @@ bool CurveView::pasteAt(double frame) {
             puts.push_back({int(i), key});
         }
     if (puts.empty()) return false;
-    std::set<nodes::Expression*> touched;
+    std::set<nodes::Script*> touched;
     for (const Put& p : puts) touched.insert(shown[std::size_t(p.curve)].node);
-    for (nodes::Expression* n : touched) n->aboutToChange();
+    for (nodes::Script* n : touched) n->aboutToChange();
     std::vector<KeyRef> next;
     for (const Put& p : puts) {
         const CurveEditor::Shown& s = shown[std::size_t(p.curve)];
         if (graph::Knob* k = s.node->knob(s.knob)) k->setKey(s.component, p.key);
         next.push_back({p.curve, p.key.frame});
     }
-    for (nodes::Expression* n : touched) n->notifyChanged();
+    for (nodes::Script* n : touched) n->notifyChanged();
     selection_ = std::move(next);
     update();
     return true;
@@ -459,9 +459,9 @@ bool CurveView::pasteAt(double frame) {
 
 void CurveView::setSelectedInterp(graph::Interp interp) {
     const auto& shown = editor_.shown();
-    std::set<nodes::Expression*> touched;
+    std::set<nodes::Script*> touched;
     for (const KeyRef& r : selection_) touched.insert(shown[std::size_t(r.curve)].node);
-    for (nodes::Expression* n : touched) n->aboutToChange();
+    for (nodes::Script* n : touched) n->aboutToChange();
     for (const KeyRef& r : selection_) {
         const CurveEditor::Shown& s = shown[std::size_t(r.curve)];
         graph::Knob* k = s.node->knob(s.knob);
@@ -472,7 +472,7 @@ void CurveView::setSelectedInterp(graph::Interp interp) {
                 break;
             }
     }
-    for (nodes::Expression* n : touched) n->notifyChanged();
+    for (nodes::Script* n : touched) n->notifyChanged();
     update();
 }
 
@@ -544,9 +544,9 @@ void CurveView::dragHandle(const KeyRef& r, bool out, QPointF at, bool breakThem
 
 void CurveView::setSelectedSlopes(std::optional<double> slope) {
     const auto& shown = editor_.shown();
-    std::set<nodes::Expression*> touched;
+    std::set<nodes::Script*> touched;
     for (const KeyRef& r : selection_) touched.insert(shown[std::size_t(r.curve)].node);
-    for (nodes::Expression* n : touched) n->aboutToChange();
+    for (nodes::Script* n : touched) n->aboutToChange();
     for (const KeyRef& r : selection_) {
         const CurveEditor::Shown& s = shown[std::size_t(r.curve)];
         graph::Knob* k = s.node->knob(s.knob);
@@ -554,7 +554,7 @@ void CurveView::setSelectedSlopes(std::optional<double> slope) {
         if (slope) k->setSlopes(r.frame, s.component, *slope, *slope, false);
         else k->setAutoSlopes(r.frame, s.component);
     }
-    for (nodes::Expression* n : touched) n->notifyChanged();
+    for (nodes::Script* n : touched) n->notifyChanged();
     update();
 }
 
@@ -562,9 +562,9 @@ void CurveView::applyDrag(QPointF now, bool freeFrames) {
     const auto& shown = editor_.shown();
     const QPointF a = toData(pressAt_), b = toData(now);
     const double dv = b.y() - a.y(), df = b.x() - a.x();
-    std::set<nodes::Expression*> touched;
+    std::set<nodes::Script*> touched;
     for (const DragKey& d : drag_) touched.insert(shown[std::size_t(d.ref.curve)].node);
-    for (nodes::Expression* n : touched) n->aboutToChange();
+    for (nodes::Script* n : touched) n->aboutToChange();
     for (const DragKey& d : drag_) {
         const CurveEditor::Shown& s = shown[std::size_t(d.ref.curve)];
         if (graph::Knob* k = s.node->knob(s.knob)) k->removeKey(d.current, s.component);
@@ -584,7 +584,7 @@ void CurveView::applyDrag(QPointF now, bool freeFrames) {
         k->setKey(s.component, key);
         selection_.push_back({d.ref.curve, f});
     }
-    for (nodes::Expression* n : touched) n->notifyChanged();
+    for (nodes::Script* n : touched) n->notifyChanged();
     update();
 }
 

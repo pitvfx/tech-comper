@@ -5,13 +5,13 @@
 #include <string>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "fixtures/translate.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -42,7 +42,7 @@ private:
 struct Scene {
     tc::graph::Graph g;
     RgbRamp& ramp = g.create<RgbRamp>(Box2i{-20, -10, 600, 300});  // spans several tiles, negative coords
-    Expression& expr = g.create<Expression>();
+    Script& expr = g.create<Script>();
     tc::render::TileCache cache{256ull << 20};
     tc::render::Evaluator ev{cache};
     Scene() { expr.setInput("A", &ramp); }
@@ -50,7 +50,7 @@ struct Scene {
 
 }  // namespace
 
-TEST_CASE("Expression reads neighbours across tile boundaries like Translate", "[expr][node]") {
+TEST_CASE("Script reads neighbours across tile boundaries like Translate", "[expr][node]") {
     Scene s;
     auto& move = s.g.create<tc::fixtures::Translate>(-1, 2);  // out(x, y) = in(x + 1, y - 2)
     move.setInput(0, &s.ramp);
@@ -75,7 +75,7 @@ TEST_CASE("Expression reads neighbours across tile boundaries like Translate", "
     CHECK(s.ev.sample(s.expr, ctx, 10, -10, "rgba.green") == -10.0f);
 }
 
-TEST_CASE("Expression reads other frames; requests follow the code", "[expr][node][frames]") {
+TEST_CASE("Script reads other frames; requests follow the code", "[expr][node][frames]") {
     Scene s;
     REQUIRE(s.expr.setSource("input A;\nreturn vec4(A(x, y, frame - 2).b, A(x, y, frame + 1).b, A(x, y).b, 1.0);").empty());
     const RenderContext ctx{10.0};
@@ -87,7 +87,7 @@ TEST_CASE("Expression reads other frames; requests follow the code", "[expr][nod
     CHECK(s.ev.sample(s.expr, ctx, 300, 100, "rgba.blue") == 10.0f);
 }
 
-TEST_CASE("Expression: computed frames need a frame window", "[expr][node][frames]") {
+TEST_CASE("Script: computed frames need a frame window", "[expr][node][frames]") {
     Scene s;
     const std::string src =
         "input A;\n"
@@ -115,7 +115,7 @@ TEST_CASE("Expression: computed frames need a frame window", "[expr][node][frame
     CHECK(s.ev.sample(s.expr, ctx, 100, 3, "rgba.red") == 200.5f);  // reads x = 200, another tile
 }
 
-TEST_CASE("Expression: uniforms, cache keys, compile errors", "[expr][node][cache]") {
+TEST_CASE("Script: uniforms, cache keys, compile errors", "[expr][node][cache]") {
     Scene s;
     s.expr.declareUniform("gain", tc::expr::Type::floatType());
     s.expr.declareUniform("offsets", tc::expr::Type::vec(tc::expr::Scalar::Float, 2), 2);
@@ -155,10 +155,10 @@ TEST_CASE("Expression: uniforms, cache keys, compile errors", "[expr][node][cach
     CHECK(s.expr.diagnostics()[0].message == "'A' is a uniform the node provides; pick another name");
 }
 
-TEST_CASE("Expression: unconnected and unread inputs", "[expr][node]") {
+TEST_CASE("Script: unconnected and unread inputs", "[expr][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<RgbRamp>(Box2i{0, 0, 100, 100});
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setInput("A", &ramp);  // B stays unconnected
     REQUIRE(e.setSource("input A, B;\nreturn vec4(A(x, y).r, B(x, y).r, 0.0, 1.0);").empty());
     tc::render::TileCache cache(64ull << 20);
@@ -179,11 +179,11 @@ TEST_CASE("Expression: unconnected and unread inputs", "[expr][node]") {
     CHECK(ev.sample(e, {}, 7, 7, "rgba.alpha") == 1.0f);
 }
 
-TEST_CASE("Expression: the script declares its inputs; connections follow names", "[expr][node]") {
+TEST_CASE("Script: the script declares its inputs; connections follow names", "[expr][node]") {
     tc::graph::Graph g;
     auto& a = g.create<RgbRamp>(Box2i{0, 0, 100, 100});
     auto& b = g.create<RgbRamp>(Box2i{0, 0, 50, 50});
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     CHECK(e.inputCount() == 0);
     e.setInput("plate", &a);  // before any script: remembered by name
     REQUIRE(e.setSource("input plate, matte;\nout = plate(x, y) * matte(x, y).r;").empty());
@@ -230,13 +230,13 @@ TEST_CASE("Expression: the script declares its inputs; connections follow names"
     CHECK(err("out = 1.0;\ninput late;") == "inputs go at the top of the script, before the code");
 }
 
-TEST_CASE("Expression: outputs aren't cleared first, and recycled memory never shows", "[expr][node][cache]") {
+TEST_CASE("Script: outputs aren't cleared first, and recycled memory never shows", "[expr][node][cache]") {
     // Fill the plane pool with non-zero garbage: render big values, then supersede them.
     tc::render::TileCache cache(512ull << 20);
     tc::render::Evaluator ev(cache);
     tc::graph::Graph g;
     const Box2i box{-20, -10, 600, 300};  // several tiles, negative coordinates
-    auto& src = g.create<Expression>();
+    auto& src = g.create<Script>();
     src.setFormat(box);
     src.setClampAlpha(false);  // alpha 7 marks what passed through
     REQUIRE(src.setSource("param float k = 1.0; out = vec4(float(x) * k, float(y) * k, float(frame) * k, 7.0 * k); out.depth.Z = 3.0 * k;").empty());
@@ -247,7 +247,7 @@ TEST_CASE("Expression: outputs aren't cleared first, and recycled memory never s
     src.setParam("k", {1.0});
 
     const RenderContext ctx{5};
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     REQUIRE(g.connect(e, 0, &src) == false);  // no inputs before a script declares them
     // Writes red only: green, blue, alpha and depth.Z pass through.
     REQUIRE(e.setSource("input s; out.r = s(x, y).r + 1.0;").empty());
@@ -280,7 +280,7 @@ TEST_CASE("Expression: outputs aren't cleared first, and recycled memory never s
     }
 }
 
-TEST_CASE("Expression clamps what the script writes: black, white, alpha", "[expr][node]") {
+TEST_CASE("Script clamps what the script writes: black, white, alpha", "[expr][node]") {
     Scene s;  // A = (x + 0.5, y, frame, 1)
     const RenderContext ctx{5.0};
     auto px = [&](int x, int y, const char* c) { return s.ev.sample(s.expr, ctx, x, y, c); };
@@ -315,7 +315,7 @@ TEST_CASE("Expression clamps what the script writes: black, white, alpha", "[exp
     CHECK(px(10, 3, "rgba.green") == 1.0f);
 }
 
-TEST_CASE("Expression clamps change the cache key and notify", "[expr][node]") {
+TEST_CASE("Script clamps change the cache key and notify", "[expr][node]") {
     Scene s;
     REQUIRE(s.expr.setSource("input A;\nout.a = 2.0;").empty());
     int changes = 0;
@@ -349,7 +349,7 @@ TEST_CASE("Scatter scripts clamp the resolved rgba", "[expr][node][splat]") {
     CHECK(s.ev.sample(s.expr, ctx, 5, 5, "write.weight") == 1.0f);  // not a colour: unclamped
 }
 
-TEST_CASE("Expression requests exactly what loops over knobs read", "[expr][node][ranges]") {
+TEST_CASE("Script requests exactly what loops over knobs read", "[expr][node][ranges]") {
     Scene s;  // A: [-20, 600) x [-10, 300)
     REQUIRE(s.expr.setSource("input A;\nparam int r = 2;\nvec4 a = vec4(0.0);\n"
                              "for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += A(x + i, y + j);\n"

@@ -13,7 +13,7 @@
 #include "tc/app/node_item.h"
 #include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 #ifdef TC_HAVE_IO
 #include "tc/io/channel_names.h"
@@ -29,7 +29,7 @@ TEST_CASE("Write node in the app: panel edits its settings, Render writes its fr
 
     tc::app::MainWindow window;
     REQUIRE(tc::app::NodeGraphScene::nodeTypes().contains("Write"));
-    auto* gen = static_cast<tc::nodes::Expression*>(window.scene()->createNode("Expression", QPointF(400, 0)));
+    auto* gen = static_cast<tc::nodes::Script*>(window.scene()->createNode("Script", QPointF(400, 0)));
     gen->setFormat(tc::core::Box2i{0, 0, 40, 20});
     REQUIRE(gen->setSource("out = vec4(float(frame) * 0.25, 0.0, 0.0, 1.0);").empty());
     auto* w = dynamic_cast<tc::io::Write*>(window.scene()->createNode("Write", QPointF(400, 140)));

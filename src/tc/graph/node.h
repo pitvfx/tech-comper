@@ -69,7 +69,7 @@ public:
 
     virtual std::string_view typeName() const = 0;
 
-    // Unique within its Graph ("Read1", "Expression2"); empty for nodes made outside one.
+    // Unique within its Graph ("Read1", "Script2"); empty for nodes made outside one.
     const std::string& name() const { return name_; }
     // Stable identity within its Graph: a random nonzero 64-bit number given on creation, kept
     // through renames, saved in scene files and used by undo (the name is a free label). 0 outside
@@ -77,11 +77,11 @@ public:
     std::uint64_t id() const { return id_; }
     // What to call input i in a UI ("plate", "matte"); empty by default.
     virtual std::string inputLabel(int) const { return {}; }
-    // What a UI shows for input i (an Expression's `input plate "Plate";`), and a longer note
+    // What a UI shows for input i (a Script's `input plate "Plate";`), and a longer note
     // for its tooltip; by default the label and nothing.
     virtual std::string inputTitle(int i) const { return inputLabel(i); }
     virtual std::string inputTooltip(int) const { return {}; }
-    // The input labelled `label`, or -1. Nodes whose inputs grow on demand (an Expression's input
+    // The input labelled `label`, or -1. Nodes whose inputs grow on demand (a Script's input
     // array: "plates[3]") add it first. Scene files connect inputs through this.
     virtual int inputIndex(std::string_view label) {
         for (int i = 0; i < inputCount(); ++i)
@@ -111,7 +111,7 @@ public:
     int inputCount() const { return static_cast<int>(inputs_.size()); }
     const Node* input(int i) const { return inputs_.at(static_cast<std::size_t>(i)); }
     // Connects input i (no notification: Graph::connect is the observable way). Virtual: nodes
-    // that track their connections (Expression: by input name) see every change.
+    // that track their connections (Script: by input name) see every change.
     virtual void setInput(int i, const Node* node) {
         core::bumpEditEpoch();
         inputs_.at(static_cast<std::size_t>(i)) = node;
@@ -139,7 +139,7 @@ public:
     virtual std::optional<FramesNeeded> getFramesNeeded(const RenderContext&) const { return std::nullopt; }
 
     // Feedback (2026-12-10): true for a node that reads its own output at earlier frames (an
-    // Expression's `feedback prev start 1001;`). Its reads then have one more entry after its
+    // Script's `feedback prev start 1001;`). Its reads then have one more entry after its
     // inputs, index inputCount(): the node itself. getFramesNeeded, getRegionsOfInterest and
     // getChannelsNeeded give that entry too (inputCount() + 1 of each), and its frames must be
     // earlier than ctx.frame (none before the node's start): frame N's pixels depend on every
@@ -211,7 +211,7 @@ public:
     virtual void renameReferences(std::string_view, std::string_view) {}
 
 protected:
-    // For nodes whose inputs follow their settings (an Expression's script declares them). New
+    // For nodes whose inputs follow their settings (a Script's script declares them). New
     // slots are unconnected. Never while a render runs.
     void setInputCount(int n) {
         core::bumpEditEpoch();
@@ -230,7 +230,7 @@ private:
 };
 
 // Base for nodes that read their inputs with random access instead of from assembled buffers:
-// the Expression node, warps, reprojection. Each input frame arrives as a TileView over
+// the Script node, warps, reprojection. Each input frame arrives as a TileView over
 // roi ∩ input RoD, where roi comes from getRegionsOfInterest(). Return the input's full RoD (or
 // anything larger) there when the reads can't be bounded; nothing is copied, so that is cheap.
 class ViewNode : public Node {

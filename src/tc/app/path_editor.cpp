@@ -14,7 +14,7 @@
 
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/knob.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 namespace tc::app {
 
@@ -84,7 +84,7 @@ QPointF outwardNormal(const graph::Knob& k, const std::vector<double>& v, int i)
 
 }  // namespace
 
-void PathEditor::setTarget(nodes::Expression* node, const std::string& knob) {
+void PathEditor::setTarget(nodes::Script* node, const std::string& knob) {
     node_ = node;
     knob_ = node ? knob : std::string();
     selected_.clear();
@@ -97,7 +97,7 @@ bool PathEditor::active() const { return knob() != nullptr; }
 
 void PathEditor::forget(const graph::Node* node) {
     if (node_ == node) setTarget(nullptr, {});
-    overlays_.erase(std::remove_if(overlays_.begin(), overlays_.end(), [&](nodes::Expression* e) { return e == node; }), overlays_.end());
+    overlays_.erase(std::remove_if(overlays_.begin(), overlays_.end(), [&](nodes::Script* e) { return e == node; }), overlays_.end());
 }
 
 graph::Knob* PathEditor::knob() const {
@@ -198,7 +198,7 @@ void PathEditor::paint(QPainter& p) const {
         return path;
     };
     // Other paths of the nodes with open panels: thin and grey.
-    for (nodes::Expression* e : showOverlays_ ? overlays_ : std::vector<nodes::Expression*>{})
+    for (nodes::Script* e : showOverlays_ ? overlays_ : std::vector<nodes::Script*>{})
         for (const auto& kp : e->knobs()) {
             if (kp->kind() != graph::KnobKind::Path || (e == node_ && kp->name() == knob_)) continue;
             std::vector<double> v(std::size_t(kp->components()));

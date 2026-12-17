@@ -1,4 +1,4 @@
-// tc-sample: run a script (Expression node) on an optional Read, from flags, and read pixels
+// tc-sample: run a script (Script node) on an optional Read, from flags, and read pixels
 // through the tiled, cached evaluator. Prints values plus cold/warm timings.
 
 #include <algorithm>
@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
@@ -26,7 +26,7 @@ namespace {
 constexpr const char* kUsage = R"(usage: tc-sample [options] <x> <y> [channel]
        tc-sample [options] --region X1,Y1,X2,Y2
 
-Runs a script on   [Read] -> Expression   and reads pixels through the tiled,
+Runs a script on   [Read] -> Script   and reads pixels through the tiled,
 cached evaluator (the same path as Evaluator::sample / readRegion).
 Coordinates are Nuke style: origin bottom-left of the format, y up.
 
@@ -232,7 +232,7 @@ int main(int argc, char** argv) {
     }
     if (!o.hasScript) o.script = o.read ? "input src;\nout = src(x, y);" : "out = vec4(0.18, 0.18, 0.18, 1.0);";
 
-    auto& expr = g.create<tc::nodes::Expression>();
+    auto& expr = g.create<tc::nodes::Script>();
     expr.setFormat(Box2i{0, 0, o.format[0], o.format[1]});
     const auto& diags = expr.setSource(o.script);
     for (const auto& d : diags)
@@ -269,7 +269,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::printf("graph   %sExpression (%s)\n", sourceDesc, expr.isScatter() ? "scatter" : "gather");
+    std::printf("graph   %sScript (%s)\n", sourceDesc, expr.isScatter() ? "scatter" : "gather");
     for (const auto& k : expr.knobs()) {
         std::printf("param   %s =", k->name().c_str());
         for (int c = 0; c < k->components() && c < 8; ++c) std::printf(" %g", k->value(ctx.frame, c));

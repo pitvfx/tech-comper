@@ -10,7 +10,7 @@
 #include "tc/core/json.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/scene_file.h"
 
@@ -65,7 +65,7 @@ std::string sceneText(tc::graph::Graph& g, const tc::scene::SceneUi& ui = {}) { 
 
 TEST_CASE("Scene: save and load give back the graph, the same file and the same pixels", "[scene]") {
     tc::graph::Graph g;
-    auto& gen = g.create<tc::nodes::Expression>();
+    auto& gen = g.create<tc::nodes::Script>();
     gen.setFormat(Box2i{0, 0, 320, 180});
     REQUIRE(gen.setSource("param float gain = 1.0 [0, 4] \"Gain\";\nparam vec2 off;\nout = vec4(float(x) * 0.01 * gain + off.x, float(y) * 0.01 + off.y, 0.5, 1.0);").empty());
     gen.setParam("off", {0.125, -0.25});
@@ -73,17 +73,17 @@ TEST_CASE("Scene: save and load give back the graph, the same file and the same 
     gen.setParamKey("gain", 10, {2.5}, tc::graph::Interp::Smooth);
     g.rename(gen, "ramp");
     g.setPosition(gen, -40.5, 12.0);
-    auto& comp = g.create<tc::nodes::Expression>();
+    auto& comp = g.create<tc::nodes::Script>();
     REQUIRE(comp.setSource("input matte, plate;\nout = plate(x, y) * matte(x, y).a;").empty());
     comp.setFrameWindow(-2, 3);
-    comp.setMode(tc::nodes::Expression::Mode::Additive);
+    comp.setMode(tc::nodes::Script::Mode::Additive);
     comp.setDepthTolerance(0.05);
     comp.setClampWhite(true);
     comp.setClampAlpha(false);
     g.connect(comp, 1, &gen);  // plate; matte left open
     g.rename(comp, "comp");
     g.setPosition(comp, 0, 140);
-    auto& broken = g.create<tc::nodes::Expression>();
+    auto& broken = g.create<tc::nodes::Script>();
     broken.setSource("out = gian;");
     tc::scene::SceneUi ui;
     ui.frame = 5;
@@ -94,22 +94,22 @@ TEST_CASE("Scene: save and load give back the graph, the same file and the same 
     const auto r = tc::scene::load(text, h);
     REQUIRE(r.ok);
     REQUIRE(r.warnings.size() == 1);
-    CHECK(r.warnings[0] == "node 3 (Expression1): the script doesn't compile (it renders black until fixed)");
+    CHECK(r.warnings[0] == "node 3 (Script1): the script doesn't compile (it renders black until fixed)");
     CHECK(r.ui.frame == 5);
     CHECK(r.ui.viewed == "comp");
     REQUIRE(h.size() == 3);
-    auto* gen2 = dynamic_cast<tc::nodes::Expression*>(h.find("ramp"));
-    auto* comp2 = dynamic_cast<tc::nodes::Expression*>(h.find("comp"));
+    auto* gen2 = dynamic_cast<tc::nodes::Script*>(h.find("ramp"));
+    auto* comp2 = dynamic_cast<tc::nodes::Script*>(h.find("comp"));
     REQUIRE(gen2);
     REQUIRE(comp2);
-    CHECK(h.find("Expression1"));
+    CHECK(h.find("Script1"));
     CHECK(h.position(*gen2).x == -40.5);
     CHECK(gen2->format() == Box2i{0, 0, 320, 180});
     CHECK(gen2->knob("gain")->curve(0).keys().size() == 2);
     CHECK(gen2->knob("gain")->curve(0).keys()[1].interp == tc::graph::Interp::Smooth);
     CHECK(gen2->knob("off")->value(3.0, 1) == -0.25);
     CHECK(comp2->frameWindow() == std::make_pair(-2, 3));
-    CHECK(comp2->mode() == tc::nodes::Expression::Mode::Additive);
+    CHECK(comp2->mode() == tc::nodes::Script::Mode::Additive);
     CHECK(comp2->depthTolerance() == 0.05);
     CHECK_FALSE(comp2->clampBlack());
     CHECK(comp2->clampWhite());
@@ -140,11 +140,11 @@ TEST_CASE("Scene: save and load give back the graph, the same file and the same 
     std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("Scene: Expressions saved before the clamps load with the defaults", "[scene]") {
+TEST_CASE("Scene: Scripts saved before the clamps load with the defaults", "[scene]") {
     tc::graph::Graph g;
-    const auto r = tc::scene::load(R"({"tech-comper": 1, "nodes": [{"type": "Expression", "name": "e", "script": "out = 2.0;"}]})", g);
+    const auto r = tc::scene::load(R"({"tech-comper": 1, "nodes": [{"type": "Script", "name": "e", "script": "out = 2.0;"}]})", g);
     REQUIRE(r.ok);
-    auto* e = dynamic_cast<tc::nodes::Expression*>(g.find("e"));
+    auto* e = dynamic_cast<tc::nodes::Script*>(g.find("e"));
     REQUIRE(e);
     CHECK_FALSE(e->clampBlack());
     CHECK_FALSE(e->clampWhite());
@@ -153,7 +153,7 @@ TEST_CASE("Scene: Expressions saved before the clamps load with the defaults", "
 
 TEST_CASE("Scene: a camera knob saves and loads, keys included", "[scene][camera]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param camera cam;\nout = vec4(float(cam.position.x));").empty());
     e.setParam("cam", {1, 2, 3, 4, 5, 6, 35, 36, 1});
     e.knob("cam")->setKey(10, 0, 7.0, tc::graph::Interp::Linear);
@@ -163,7 +163,7 @@ TEST_CASE("Scene: a camera knob saves and loads, keys included", "[scene][camera
     const auto r = tc::scene::load(text, h);
     REQUIRE(r.ok);
     CHECK(r.warnings.empty());
-    auto* f = dynamic_cast<tc::nodes::Expression*>(h.nodes().front());
+    auto* f = dynamic_cast<tc::nodes::Script*>(h.nodes().front());
     REQUIRE(f);
     CHECK(f->knob("cam")->value(15, 0) == 8.0);
     CHECK(f->knob("cam")->value(1, 6) == 35.0);
@@ -173,7 +173,7 @@ TEST_CASE("Scene: a camera knob saves and loads, keys included", "[scene][camera
 
 TEST_CASE("Scene: key tangents (tied, broken, automatic) save, load and render the same", "[scene][knob]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
     e.setParamKey("gain", 1, {0.0});
     e.setParamKey("gain", 10, {5.0});
@@ -188,7 +188,7 @@ TEST_CASE("Scene: key tangents (tied, broken, automatic) save, load and render t
     const auto r = tc::scene::load(text, h);
     REQUIRE(r.ok);
     CHECK(r.warnings.empty());
-    auto* f = dynamic_cast<tc::nodes::Expression*>(h.nodes().front());
+    auto* f = dynamic_cast<tc::nodes::Script*>(h.nodes().front());
     REQUIRE(f);
     const auto keys = f->knob("gain")->curve(0).keys();
     CHECK((keys[1].userSlope && !keys[1].broken && keys[1].slopeIn == 0.75 && keys[1].slopeOut == 0.75));
@@ -208,22 +208,22 @@ TEST_CASE("Scene: problems become warnings or errors, with their place", "[scene
 
     r = tc::scene::load(R"({"tech-comper": 1, "nodes": [
         {"type": "Blur", "name": "b"},
-        {"type": "Expression", "name": "x", "script": "param float a;\ninput src;\nout = src(x, y) * a;",
+        {"type": "Script", "name": "x", "script": "param float a;\ninput src;\nout = src(x, y) * a;",
          "params": {"a": {"value": [2]}, "gone": {"value": [1]}, "a2": 5},
          "inputs": [{"input": "nope", "from": "y"}, {"input": "src", "from": "missing"}]},
-        {"type": "Expression", "name": "x", "script": "out = vec4(1.0);"},
-        {"type": "Expression", "name": "y", "script": "param vec2 p;\nout = vec4(p, 0.0, 1.0);",
+        {"type": "Script", "name": "x", "script": "out = vec4(1.0);"},
+        {"type": "Script", "name": "y", "script": "param vec2 p;\nout = vec4(p, 0.0, 1.0);",
          "params": {"p": {"value": [1, 2, 3]}}}
     ]})", g);
     REQUIRE(r.ok);
     CHECK(g.size() == 3);
-    CHECK(dynamic_cast<tc::nodes::Expression*>(g.find("x"))->knob("a")->value(0.0) == 2.0);
+    CHECK(dynamic_cast<tc::nodes::Script*>(g.find("x"))->knob("a")->value(0.0) == 2.0);
     const std::vector<std::string> want{
         "node 1 (b): unknown type 'Blur', skipped",
         "node 2 (x): param 'gone' isn't declared by the script, dropped",
         "node 2 (x): param 'a2' isn't declared by the script, dropped",
         "node 4 (y): param 'p' has 3 values, the script wants 2; kept the default",
-        "node 3 (x): the name 'x' is taken, renamed Expression1",
+        "node 3 (x): the name 'x' is taken, renamed Script1",
         "node 2 (x): no input 'nope', its connection dropped",
         "node 2 (x): input 'src' came from 'missing', which isn't in the scene",
     };
@@ -232,12 +232,12 @@ TEST_CASE("Scene: problems become warnings or errors, with their place", "[scene
 
 TEST_CASE("Scene format: generators without a format follow it; saved, loaded, pasted around", "[scene][sceneformat]") {
     tc::graph::Graph g;
-    auto& gen = g.create<tc::nodes::Expression>();
+    auto& gen = g.create<tc::nodes::Script>();
     REQUIRE_FALSE(gen.setSource("out = vec4(float(width), float(height), 0.0, 1.0);").hasErrors());
-    auto& own = g.create<tc::nodes::Expression>();
+    auto& own = g.create<tc::nodes::Script>();
     REQUIRE_FALSE(own.setSource("out = vec4(float(width), float(height), 0.0, 1.0);").hasErrors());
     own.setFormat(Box2i{0, 0, 64, 32});
-    auto& reader = g.create<tc::nodes::Expression>();
+    auto& reader = g.create<tc::nodes::Script>();
     REQUIRE_FALSE(reader.setSource("input src;\nout = src(x, y) * 2.0;").hasErrors());
     REQUIRE(g.connect(reader, 0, &gen));
     const tc::graph::RenderContext ctx{1.0};
@@ -267,11 +267,11 @@ TEST_CASE("Scene format: generators without a format follow it; saved, loaded, p
     REQUIRE(r.ok);
     CHECK(r.warnings.empty());
     CHECK(g2.format() == Box2i{0, 0, 300, 50});
-    auto* gen2 = static_cast<tc::nodes::Expression*>(g2.find(gen.name()));
+    auto* gen2 = static_cast<tc::nodes::Script*>(g2.find(gen.name()));
     REQUIRE(gen2);
     CHECK(gen2->format().empty());
     CHECK(gen2->getRegionOfDefinition(ctx) == Box2i{0, 0, 300, 50});
-    CHECK(static_cast<tc::nodes::Expression*>(g2.find(own.name()))->format() == Box2i{0, 0, 64, 32});
+    CHECK(static_cast<tc::nodes::Script*>(g2.find(own.name()))->format() == Box2i{0, 0, 64, 32});
     CHECK(tc::scene::save(g2) == text);
 
     // Files without one (older scenes) leave the graph's as it is.

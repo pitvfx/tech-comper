@@ -2,7 +2,7 @@
 
 This guide covers the application: the node graph, the properties panels, the viewer, the
 timeline, the curve editor, drawing paths, rendering, undo and scene files. The scripting
-language has its own guide: [The Expression node](expression-node.md). Ready-made scenes to open
+language has its own guide: [The Script node](script-node.md). Ready-made scenes to open
 and take apart are listed in [Examples](examples.md).
 
 Contents:
@@ -36,8 +36,8 @@ cmake --preset release-app && cmake --build --preset release-app -j
 ./build/release-app/bin/tech-comper shot.tcs   # open a scene
 ```
 
-A new scene starts with something to look at: a test-pattern Expression node (a colour ramp
-with a moving disc), shown in the viewer with its panel open, and a Read feeding an Expression
+A new scene starts with something to look at: a test-pattern Script node (a colour ramp
+with a moving disc), shown in the viewer with its panel open, and a Read feeding a Script
 for your own plate. The example scenes in `examples/scenes/` open the same way
 (`tech-comper examples/scenes/particles.tcs`); see [Examples](examples.md).
 
@@ -70,7 +70,7 @@ Enter to create. The node appears at the cursor and its panel opens. The types:
 
 | Node | What it does |
 |---|---|
-| **Expression** | runs a script: everything from a gain to a reprojection ([guide](expression-node.md)) |
+| **Script** | runs a script: everything from a gain to a reprojection ([guide](script-node.md)) |
 | **Read** | reads image files (EXR, TIFF, PNG, JPEG, DPX and whatever OpenImageIO reads) |
 | **Write** | writes its input to files |
 | *macros* | your saved scripts, listed by name after the built-in types ([3.7](#37-macros)) |
@@ -80,7 +80,7 @@ Enter to create. The node appears at the cursor and its panel opens. The types:
 - Drag from an output (bottom) to an input (top), or the other way.
 - Pick up a pipe's end near an input and drop it on another input to move it, or on empty
   space to disconnect.
-- An Expression's inputs are the ones its script declares, labelled with their names. An input
+- An Script's inputs are the ones its script declares, labelled with their names. An input
   array shows one free port more than it has connections.
 - Connections that would make a loop are refused.
 
@@ -120,9 +120,9 @@ Each node box shows its name and a status line:
 
 | Node | Status |
 |---|---|
-| Expression | "gather" or "scatter", or its first compile error with a **red** outline |
-| Expression with an unconnected required input | "needs plate", with an **amber** outline |
-| a disabled Expression | greyed out and struck through, status "disabled" ([3.8](#38-disabling-nodes)) |
+| Script | "gather" or "scatter", or its first compile error with a **red** outline |
+| Script with an unconnected required input | "needs plate", with an **amber** outline |
+| a disabled Script | greyed out and struck through, status "disabled" ([3.8](#38-disabling-nodes)) |
 | a macro | the macro's name; **amber** when its file wasn't found ([3.7](#37-macros)) |
 | Read | the file name |
 | Write | the file name and frame range |
@@ -134,7 +134,7 @@ Renaming: type a new name in the name field at the top of the node's panel (name
 A macro is a script saved under a name, for handing tools to other artists: it shows up in the
 Tab menu like a node type, and its panel shows only its knobs, not its code.
 
-- **Making one:** in an Expression panel, **Save as macro...** asks for a name and saves the
+- **Making one:** in a Script panel, **Save as macro...** asks for a name and saves the
   applied script as `~/.tech-comper/macros/<name>.tcx`. Your own folder is searched first, so
   your copy of a macro wins over a shared one with the same name.
 - **Shared macros:** list more folders in `TC_MACRO_PATH` (separated by `:`, `;` on Windows),
@@ -148,7 +148,7 @@ Tab menu like a node type, and its panel shows only its knobs, not its code.
 - **Scenes** save the macro's name and a copy of its code. When the file is there it wins, so
   fixes reach every scene; when it isn't, the scene uses its copy, warns, and the node turns
   amber. `tc-render` does the same.
-- **Seeing the code again:** right-click the node, or **Edit > Convert to Expression**, makes
+- **Seeing the code again:** right-click the node, or **Edit > Convert to Script**, makes
   it a plain script.
 
 The code is hidden in the app only: the macro file and the scene are plain text.
@@ -156,7 +156,7 @@ The code is hidden in the app only: the macro file and the scene are plain text.
 ### 3.8 Disabling nodes
 
 **D** with nodes selected (or **Edit > Disable / enable nodes**, or the **Disable** checkbox at
-the top of an Expression panel) disables them, as in Nuke: a disabled node passes its first
+the top of a Script panel) disables them, as in Nuke: a disabled node passes its first
 input through untouched, every channel at the same size, without rendering anything. Without a
 first input it gives black. The script and knob values stay, so enabling it again gives back
 what you had. With a mix selected, D disables them all; with all disabled, it enables them.
@@ -174,7 +174,7 @@ top. At most 10 stay open (the oldest closes); View > Close all properties close
 Selecting a node doesn't open its panel or change the viewer, so you can edit one node while
 looking at another.
 
-### 4.1 Expression panels
+### 4.1 Script panels
 
 From top to bottom:
 
@@ -186,7 +186,7 @@ From top to bottom:
 - The script editor with its list of errors and warnings. Press **Ctrl+Enter** or Apply to
   apply the script. The editor's tools (completion, signature help, Ctrl+F find, Ctrl+click to
   jump to a knob or a definition) are described in the
-  [Expression guide](expression-node.md#2-the-node-in-the-app).
+  [Script guide](script-node.md#2-the-node-in-the-app).
 - **Script** (left of "Ctrl+Enter applies") hides the knobs and clamps and makes the editor as
   tall as the whole script, for reading long scripts; the properties dock scrolls. Click it
   again to get the knobs back.
@@ -229,7 +229,7 @@ A file rewritten by another program is picked up within half a second.
 top of the properties dock, like Nuke's Project Settings:
 
 - **Format:** a preset (HD 1920x1080, UHD, 2K and 4K DCI, 720p, square 1K and 2K) or a width
-  and height. Expression nodes without a first input and without their own format (Own format,
+  and height. Script nodes without a first input and without their own format (Own format,
   [4.1](#41-expression-panels)) render at this size, so changing it resizes every generator.
   New scenes start at 1920x1080. Each change is one undo step ("Scene format").
 - **Frame range** and **frames per second:** the timeline's, kept in step both ways.
@@ -275,7 +275,7 @@ label, key button or field for: Set key, Delete key, Remove animation.
 **Expressions.** Right-click a field > Set expression... links it to other knobs
 (`grade.gain * 2`, `sin(frame * 0.1)`). Fields with an expression are **purple**, with the
 expression as tooltip. Remove expression takes it off. See
-[knob expressions](expression-node.md#85-knob-expressions).
+[knob expressions](script-node.md#85-knob-expressions).
 
 **Colour swatches.** A `color` param's swatch shows its value as the viewer displays it (through
 the viewer's display and view). Click it to pick a colour in display values; it is converted
@@ -548,7 +548,7 @@ Ctrl+Shift+S). New, Open and Quit ask before discarding unsaved changes.
 A scene (`.tcs`) is a JSON file you can read and edit by hand. It holds:
 
 - the scene format and the OCIO config setting ([4.4](#44-scene-settings));
-- every node: its type, name, id, position, and its settings (an Expression's script, knobs,
+- every node: its type, name, id, position, and its settings (a Script's script, knobs,
   keys, expressions, clamps, disabled, its macro name; a Read's path and colorspace; a Write's
   settings);
 - the connections, by input name;
@@ -679,7 +679,7 @@ The full Python API has its own guide.
 | Delete, Backspace | delete the selected points |
 | Escape | stop editing |
 
-**Script editor** (Expression panel)
+**Script editor** (Script panel)
 
 | Key | Action |
 |---|---|

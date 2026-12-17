@@ -8,7 +8,7 @@ Complete scripts in `examples/scripts/` (`.tcx`), each with a scene in `examples
 ```
 
 Double-click a node to see its knobs, press **Script** in its panel to read the whole script, and
-press Space in the viewer to play. Every script is plain text: copy it into an Expression node,
+press Space in the viewer to play. Every script is plain text: copy it into a Script node,
 or save it as a macro ([app guide](app.md#37-macros)) to hand it to others as a node with knobs
 and no code.
 
@@ -167,8 +167,8 @@ through from the plate.
 
 ## Writing your own
 
-The [Expression guide](expression-node.md) covers the language; its
-[section 19](expression-node.md#19-examples) has short scripts for single techniques. The
+The [Script guide](script-node.md) covers the language; its
+[section 19](script-node.md#19-examples) has short scripts for single techniques. The
 example scripts are tested: `tc_tests "[keyer]"`, `"[edgeblur]"`, `"[diamond]"`, `"[despill]"`,
 `"[noiseloop]"`, `"[feedback]"` (particles, ink), and `"[examples]"` loads every scene and
 renders the ones that don't need footage.

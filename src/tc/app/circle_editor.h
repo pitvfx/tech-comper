@@ -14,7 +14,7 @@ class Knob;
 class Node;
 }
 namespace tc::nodes {
-class Expression;
+class Script;
 }
 
 namespace tc::app {
@@ -38,9 +38,9 @@ class CircleEditor {
 public:
     explicit CircleEditor(ViewerWidget& viewer) : v_(viewer) {}
 
-    void setOverlays(std::vector<nodes::Expression*> nodes);
+    void setOverlays(std::vector<nodes::Script*> nodes);
     void forget(const graph::Node* node);  // it is going away
-    const std::vector<nodes::Expression*>& overlays() const { return overlays_; }
+    const std::vector<nodes::Script*>& overlays() const { return overlays_; }
 
     void paint(QPainter& p) const;
     // Mouse events; true when used (a press on a handle, and the drag that follows).
@@ -52,32 +52,32 @@ public:
     // What is under a widget point (tests, the cursor): which part of which circle.
     enum class Part { None, Center, RadiusX, RadiusY, Outline, Rotate };
     struct Hit {
-        nodes::Expression* node = nullptr;
+        nodes::Script* node = nullptr;
         std::string knob;
         Part part = Part::None;
     };
     Hit hitAt(QPointF widget) const;
     // A part's handle position in widget coordinates (tests drive drags with them).
-    QPointF handlePos(nodes::Expression* node, const std::string& knob, Part part) const;
+    QPointF handlePos(nodes::Script* node, const std::string& knob, Part part) const;
 
 private:
     using Values = std::array<double, 5>;
     struct Circle {
-        nodes::Expression* node;
+        nodes::Script* node;
         std::string knob;
         Values v;
     };
     std::vector<Circle> circles() const;  // the visible ones, at the viewer's frame
     QPointF at(const Values& v, double t, double scale = 1.0) const;  // a point of the outline (image)
     QPointF handle(const Values& v, Part part) const;                  // widget
-    graph::Knob* knob(nodes::Expression* node, const std::string& name) const;
+    graph::Knob* knob(nodes::Script* node, const std::string& name) const;
     void write(const Values& v);
 
     ViewerWidget& v_;
-    std::vector<nodes::Expression*> overlays_;
+    std::vector<nodes::Script*> overlays_;
     Part drag_ = Part::None;
     Hit hover_;
-    nodes::Expression* dragNode_ = nullptr;
+    nodes::Script* dragNode_ = nullptr;
     std::string dragKnob_;
     Values original_{};
     QPointF pressImage_;

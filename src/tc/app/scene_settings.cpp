@@ -33,7 +33,7 @@ SceneSettings::SceneSettings(graph::Graph& graph, QWidget* parent) : QWidget(par
     preset_->setObjectName("scenePreset");
     for (const Preset& p : presets()) preset_->addItem(p.name);
     preset_->addItem("Custom");
-    preset_->setToolTip("The scene format: the image of Expression nodes without a first input and without a format of their own");
+    preset_->setToolTip("The scene format: the image of Script nodes without a first input and without a format of their own");
     form->addRow("Format", preset_);
 
     auto* size = new QHBoxLayout;

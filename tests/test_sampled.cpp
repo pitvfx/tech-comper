@@ -8,12 +8,12 @@
 
 #include "fixtures/translate.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 using tc::render::Evaluator;
 
 namespace {
@@ -43,12 +43,12 @@ TEST_CASE("Sampled renders give exactly the full render's pixels", "[render][sam
     tc::graph::Graph g;
     tc::render::TileCache cache(512ull << 20);
     Evaluator ev(cache);
-    auto& src = g.create<Expression>();
+    auto& src = g.create<Script>();
     src.setFormat(Box2i{-37, -21, 300, 280});  // negative coordinates, across the tile seams at 0 and 256
     REQUIRE(src.setSource("out = vec4(float(x) * 0.01, float(y) * 0.013, float(frame) * 0.1, 1.0);\n"
                           "out.depth.Z = float(x + y);").empty());
     // Neighbours, a filtered read, another frame, a pass-through channel (depth.Z), clamps.
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     REQUIRE(e.setSource("input s;\nparam float gain = 1.5;\n"
                         "vec3 a = vec3(0.0);\n"
                         "for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) a += s(x + i, y + j).rgb;\n"
@@ -74,10 +74,10 @@ TEST_CASE("Sampled renders of nodes that can't sample: rendered fully, subsample
     tc::graph::Graph g;
     tc::render::TileCache cache(256ull << 20);
     Evaluator ev(cache);
-    auto& src = g.create<Expression>();
+    auto& src = g.create<Script>();
     src.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(src.setSource("out = vec4(float(x), float(y), 0.5, 1.0);").empty());
-    auto& scatter = g.create<Expression>();  // whole-image
+    auto& scatter = g.create<Script>();  // whole-image
     REQUIRE(scatter.setSource("input s;\nwrite(float(x) + 2.3, float(y) - 1.6, s(x, y));").empty());
     REQUIRE(g.connect(scatter, 0, &src));
     auto& move = g.create<tc::fixtures::Translate>(3, -2);  // a buffer node
@@ -92,7 +92,7 @@ TEST_CASE("Kernels with a pixel step run only those pixels", "[expr][sampled]") 
     tc::graph::Graph g;
     tc::render::TileCache cache(64ull << 20);
     Evaluator ev(cache);
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setFormat(Box2i{0, 0, 256, 256});
     REQUIRE(e.setSource("out = vec4(float(x), float(y), 0.0, 1.0);").empty());
     const auto s = ev.sampled(&e, RenderContext{1.0}, Box2i{0, 0, 256, 256}, 4);
@@ -111,26 +111,26 @@ TEST_CASE("Sampled chains: inputs read only at the samples render sampled too", 
     tc::graph::Graph g;
     tc::render::TileCache cache(512ull << 20), fullCache(512ull << 20);
     Evaluator ev(cache), evFull(fullCache);
-    auto& src = g.create<Expression>();
+    auto& src = g.create<Script>();
     src.setFormat(Box2i{-37, -21, 600, 380});
     REQUIRE(src.setSource("out = vec4(float(x) * 0.01, float(y) * 0.013, float(frame) * 0.1, 1.0);\n"
                           "out.depth.Z = float(x + y);").empty());
     // Pointwise: (x, y) at this frame and the one before; the depth passes through.
-    auto& grade = g.create<Expression>();
+    auto& grade = g.create<Script>();
     REQUIRE(grade.setSource("input s;\nparam float gain = 1.5;\n"
                             "out.rgb = s(x, y).rgb * gain + s(x, y, frame - 1).rgb * 0.25;").empty());
     REQUIRE(g.connect(grade, 0, &src));
     // Pointwise on grade, and a second, smaller input read at (x, y) (its clamp moves reads off
     // the samples: rendered at full resolution).
-    auto& small = g.create<Expression>();
+    auto& small = g.create<Script>();
     small.setFormat(Box2i{0, 0, 200, 150});
     REQUIRE(small.setSource("out = vec4(float(x) * 0.5, float(y), 0.0, 1.0);").empty());
-    auto& top = g.create<Expression>();
+    auto& top = g.create<Script>();
     REQUIRE(top.setSource("input a, b;\nout.rgb = a(x, y).rgb * 2.0 - b(x, y).rgb;\nout.a = a(x, y).a;").empty());
     REQUIRE(g.connect(top, 0, &grade));
     REQUIRE(g.connect(top, 1, &small));
     // A neighbourhood read of grade: grade renders at full resolution for it.
-    auto& blur = g.create<Expression>();
+    auto& blur = g.create<Script>();
     REQUIRE(blur.setSource("input s;\nout.rgb = (s(x - 1, y).rgb + s(x + 1, y).rgb) * 0.5;").empty());
     REQUIRE(g.connect(blur, 0, &grade));
 
@@ -139,7 +139,7 @@ TEST_CASE("Sampled chains: inputs read only at the samples render sampled too", 
     CHECK(!blur.readsAtSamples(RenderContext{}, 0));
 
     const RenderContext ctx{3.0};
-    auto check = [&](const Expression& node, int step) {
+    auto check = [&](const Script& node, int step) {
         const Box2i rod = node.getRegionOfDefinition(ctx);
         const auto s = ev.sampled(&node, ctx, rod, step);
         const auto full = evFull.readRegion(&node, ctx, rod);
@@ -157,7 +157,7 @@ TEST_CASE("Sampled chains: inputs read only at the samples render sampled too", 
         }
     };
     for (const tc::expr::Backend backend : {tc::expr::Backend::Interpreter, tc::expr::Backend::Auto}) {
-        for (Expression* e : {&src, &grade, &small, &top, &blur}) e->setBackend(backend);
+        for (Script* e : {&src, &grade, &small, &top, &blur}) e->setBackend(backend);
         fullCache.clear();
         for (int step : {2, 3, 8}) {
             cache.clear();

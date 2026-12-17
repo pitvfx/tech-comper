@@ -4,7 +4,7 @@
 
 #include "tc/graph/graph.h"
 #include "fixtures/constant.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "fixtures/multiply.h"
 #include "tc/render/evaluator.h"
 
@@ -170,17 +170,17 @@ TEST_CASE("Multi-frame gather: readRegion copy vs TileView", "[!benchmark][rende
 
 // What script params cost per kernel call (once per 16-row strip, ~640 calls for 2K) against host
 // uniforms: the same cheap kernel, upstream cached, re-rendered by bumping `generation`.
-TEST_CASE("Expression 2K gain: host uniforms vs script params", "[!benchmark][render][params]") {
+TEST_CASE("Script 2K gain: host uniforms vs script params", "[!benchmark][render][params]") {
     tc::graph::Graph g;
     const tc::core::Box2i full{0, 0, 2048, 1080};
     auto& constant = g.create<tc::fixtures::Constant>(full, std::array{0.5f, 0.5f, 0.5f, 1.0f});
-    auto& host = g.create<tc::nodes::Expression>();
+    auto& host = g.create<tc::nodes::Script>();
     host.setInput("A", &constant);
     host.declareUniform("gain", tc::expr::Type::floatType());
     host.declareUniform("generation", tc::expr::Type::intType());
     host.setSource("input A;\nreturn A(x, y).rgba * gain;");
     host.setUniform("gain", {1.5});
-    auto& script = g.create<tc::nodes::Expression>();
+    auto& script = g.create<tc::nodes::Script>();
     script.setInput("A", &constant);
     script.setSource("input A;\nparam float gain = 1.5;\nparam int generation;\nreturn A(x, y).rgba * gain;");
     script.setParamKey("gain", 0, {1.0});  // animated: evaluated per call
@@ -216,13 +216,13 @@ TEST_CASE("Translate 2K: gather vs scatter, bilinear vs cubic", "[!benchmark][re
         (void)ev.readRegion(&src, ctx, full);
         const std::string label = threads == 0 ? ", all threads" : ", 1 thread";
         for (const char* filter : {"bilinear", "cubic"}) {
-            auto& gather = g.create<tc::nodes::Expression>();
+            auto& gather = g.create<tc::nodes::Script>();
             gather.setInput("A", &src);
             gather.setSource(std::string("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
                                          "out = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, ") + filter + ");");
-            auto& scatter = g.create<tc::nodes::Expression>();
+            auto& scatter = g.create<tc::nodes::Script>();
             scatter.setInput("A", &src);
-            scatter.setMode(tc::nodes::Expression::Mode::Additive);
+            scatter.setMode(tc::nodes::Script::Mode::Additive);
             scatter.setSource(std::string("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nparam int generation;\n"
                                           "write(float(x) + 0.5 + pos.x, float(y) + 0.5 + pos.y, in, 1.0, ") + filter + ");");
             BENCHMARK(std::string("gather, ") + filter + label) {

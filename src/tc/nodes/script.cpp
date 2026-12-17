@@ -1,4 +1,4 @@
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 #include "tc/graph/graph.h"
 #include "tc/graph/hash_memo.h"
@@ -109,7 +109,7 @@ void clampRow(float* row, int n, float lo, float hi) {
 
 }  // namespace
 
-std::pair<float, float> Expression::clampRange(std::string_view channel) const {
+std::pair<float, float> Script::clampRange(std::string_view channel) const {
     float lo = -kInf, hi = kInf;
     if (channel == "rgba.alpha") {
         if (clampAlpha_) lo = 0.0f, hi = 1.0f;
@@ -120,20 +120,20 @@ std::pair<float, float> Expression::clampRange(std::string_view channel) const {
     return {lo, hi};
 }
 
-int Expression::kernelFrame(const graph::RenderContext& ctx) { return static_cast<int>(std::lround(ctx.frame)); }
+int Script::kernelFrame(const graph::RenderContext& ctx) { return static_cast<int>(std::lround(ctx.frame)); }
 
-Expression::Expression() : ViewNode(0) {}
+Script::Script() : ViewNode(0) {}
 
-std::vector<std::string> Expression::inputNames() const {
+std::vector<std::string> Script::inputNames() const {
     std::vector<std::string> out;
     for (const Slot& s : slots_) out.push_back(s.name);
     return out;
 }
 
-void Expression::setInput(int i, const graph::Node* node) {
+void Script::setInput(int i, const graph::Node* node) {
     aboutToChange();
     if (i < 0 || i >= inputCount())
-        throw std::out_of_range("Expression: no input " + std::to_string(i) + " (the script declares " +
+        throw std::out_of_range("Script: no input " + std::to_string(i) + " (the script declares " +
                                 std::to_string(inputCount()) + ")");
     slots_[static_cast<std::size_t>(i)].node = node;
     ViewNode::setInput(i, node);
@@ -152,14 +152,14 @@ int elementOf(std::string_view label, std::string_view name) {
 }
 }  // namespace
 
-std::optional<std::pair<std::string, int>> Expression::arrayElement(std::string_view label) const {
+std::optional<std::pair<std::string, int>> Script::arrayElement(std::string_view label) const {
     if (!program_) return std::nullopt;
     for (const expr::Program::InputArray& a : program_->inputArrays)
         if (const int k = elementOf(label, a.name); k >= 0) return std::pair{a.name, k};
     return std::nullopt;
 }
 
-bool Expression::resizeArrays(const std::map<std::string, int>& lengths) {
+bool Script::resizeArrays(const std::map<std::string, int>& lengths) {
     aboutToChange();
     if (!program_ || program_->inputArrays.empty() || lengths == host_.inputArrayLengths) return false;
     host_.inputArrayLengths = lengths;
@@ -170,7 +170,7 @@ bool Expression::resizeArrays(const std::map<std::string, int>& lengths) {
 }
 
 // Each array's length: up to its last element connected.
-void Expression::syncArrayLength() {
+void Script::syncArrayLength() {
     if (!program_ || program_->inputArrays.empty()) return;
     std::map<std::string, int> lengths;
     for (const expr::Program::InputArray& a : program_->inputArrays) lengths[a.name] = 0;
@@ -180,7 +180,7 @@ void Expression::syncArrayLength() {
     resizeArrays(lengths);
 }
 
-int Expression::inputIndex(std::string_view label) {
+int Script::inputIndex(std::string_view label) {
     if (const int i = ViewNode::inputIndex(label); i >= 0) return i;
     const auto e = arrayElement(label);
     if (!e || e->second + 1 <= program_->inputArray(e->first)->length) return -1;
@@ -191,7 +191,7 @@ int Expression::inputIndex(std::string_view label) {
     return ViewNode::inputIndex(label);
 }
 
-std::vector<std::string> Expression::missingInputs() const {
+std::vector<std::string> Script::missingInputs() const {
     std::vector<std::string> out;
     if (!program_ || disabled_) return out;
     for (int i = 0; i < graphInputs() && i < inputCount(); ++i)
@@ -201,7 +201,7 @@ std::vector<std::string> Expression::missingInputs() const {
     return out;
 }
 
-bool Expression::hasMissingInputs() const {
+bool Script::hasMissingInputs() const {
     if (!program_ || disabled_) return false;
     for (int i = 0; i < graphInputs() && i < inputCount(); ++i)
         if (!program_->inputOptional[static_cast<std::size_t>(i)] && !input(i)) return true;
@@ -209,12 +209,12 @@ bool Expression::hasMissingInputs() const {
                        [](const expr::Program::InputArray& a) { return !a.optional && a.length == 0; });
 }
 
-std::string Expression::inputLabel(int i) const {
+std::string Script::inputLabel(int i) const {
     return i >= 0 && static_cast<std::size_t>(i) < slots_.size() ? slots_[static_cast<std::size_t>(i)].name : std::string();
 }
 
 // An input's hint: its own, or its array's (an element's title gets its index: "Plates 2").
-std::string Expression::inputTitle(int i) const {
+std::string Script::inputTitle(int i) const {
     const std::string name = inputLabel(i);
     if (!program_) return name;
     if (const auto* h = program_->inputHint(name); h && !h->label.empty()) return h->label;
@@ -223,7 +223,7 @@ std::string Expression::inputTitle(int i) const {
     return name;
 }
 
-std::string Expression::inputTooltip(int i) const {
+std::string Script::inputTooltip(int i) const {
     const std::string name = inputLabel(i);
     if (!program_) return {};
     if (const auto* h = program_->inputHint(name)) return h->tooltip;
@@ -232,7 +232,7 @@ std::string Expression::inputTooltip(int i) const {
     return {};
 }
 
-void Expression::setInput(std::string_view name, const graph::Node* node) {
+void Script::setInput(std::string_view name, const graph::Node* node) {
     aboutToChange();
     for (std::size_t i = 0; i < slots_.size(); ++i)
         if (slots_[i].name == name) return setInput(static_cast<int>(i), node);
@@ -245,11 +245,11 @@ void Expression::setInput(std::string_view name, const graph::Node* node) {
     }
     std::string have;
     for (const Slot& s : slots_) have += (have.empty() ? "" : ", ") + s.name;
-    throw std::invalid_argument("Expression: no input '" + std::string(name) + "'" +
+    throw std::invalid_argument("Script: no input '" + std::string(name) + "'" +
                                 (have.empty() ? std::string(" (the script declares none)") : " (inputs: " + have + ")"));
 }
 
-void Expression::rebuildInputs() {
+void Script::rebuildInputs() {
     // Connections follow the input's name: reordering keeps them, renaming drops them.
     std::vector<Slot> next;
     std::vector<std::string> names = program_->host.inputs;
@@ -270,54 +270,54 @@ void Expression::rebuildInputs() {
     for (std::size_t i = 0; i < slots_.size(); ++i) ViewNode::setInput(static_cast<int>(i), slots_[i].node);
 }
 
-void Expression::setDepthTolerance(double tolerance) {
+void Script::setDepthTolerance(double tolerance) {
     aboutToChange();
     if (!(tolerance >= 0.0) || !std::isfinite(tolerance))
-        throw std::invalid_argument("Expression: the depth tolerance must be a finite number >= 0");
+        throw std::invalid_argument("Script: the depth tolerance must be a finite number >= 0");
     depthTolerance_ = tolerance;
 }
 
-void Expression::setMacro(std::string name) {
+void Script::setMacro(std::string name) {
     aboutToChange();
     if (name == macro_) return;
     macro_ = std::move(name);
     notifyChanged();
 }
 
-void Expression::setClampBlack(bool on) {
+void Script::setClampBlack(bool on) {
     aboutToChange();
     if (on == clampBlack_) return;
     clampBlack_ = on;
     notifyChanged();
 }
 
-void Expression::setClampWhite(bool on) {
+void Script::setClampWhite(bool on) {
     aboutToChange();
     if (on == clampWhite_) return;
     clampWhite_ = on;
     notifyChanged();
 }
 
-void Expression::setDisabled(bool on) {
+void Script::setDisabled(bool on) {
     aboutToChange();
     if (on == disabled_) return;
     disabled_ = on;
     notifyChanged();
 }
 
-std::optional<int> Expression::isIdentity(const graph::RenderContext&) const {
+std::optional<int> Script::isIdentity(const graph::RenderContext&) const {
     if (disabled_ && firstInput()) return 0;
     return std::nullopt;
 }
 
-void Expression::setClampAlpha(bool on) {
+void Script::setClampAlpha(bool on) {
     aboutToChange();
     if (on == clampAlpha_) return;
     clampAlpha_ = on;
     notifyChanged();
 }
 
-void Expression::declareUniform(const std::string& name, expr::Type type, int arrayLength) {
+void Script::declareUniform(const std::string& name, expr::Type type, int arrayLength) {
     aboutToChange();
     if (!isIdentifier(name) || reservedName(name))
         throw std::invalid_argument("Kernel node: '" + name + "' can't be used as a uniform name");
@@ -335,7 +335,7 @@ void Expression::declareUniform(const std::string& name, expr::Type type, int ar
     if (!source_.empty()) recompile();
 }
 
-void Expression::setUniform(std::string_view name, std::vector<double> values) {
+void Script::setUniform(std::string_view name, std::vector<double> values) {
     aboutToChange();
     auto it = std::find_if(host_.uniforms.begin(), host_.uniforms.end(), [&](const auto& u) { return u.name == name; });
     if (it == host_.uniforms.end())
@@ -346,21 +346,21 @@ void Expression::setUniform(std::string_view name, std::vector<double> values) {
     uniforms_[static_cast<std::size_t>(it - host_.uniforms.begin())] = std::move(values);
 }
 
-const expr::Diagnostics& Expression::setSource(std::string source) {
+const expr::Diagnostics& Script::setSource(std::string source) {
     aboutToChange();
     source_ = std::move(source);
     recompile();
     return diags_;
 }
 
-void Expression::clearFrameWindow() {
+void Script::clearFrameWindow() {
     if (!windowSet_) return;
     aboutToChange();
     windowSet_ = false;
     if (!source_.empty()) recompile();
 }
 
-void Expression::setFrameWindow(int first, int last) {
+void Script::setFrameWindow(int first, int last) {
     aboutToChange();
     windowSet_ = true;
     windowFirst_ = std::min(first, last);
@@ -368,17 +368,17 @@ void Expression::setFrameWindow(int first, int last) {
     if (!source_.empty()) recompile();  // the frame-window warning depends on it
 }
 
-graph::Knob* Expression::knob(std::string_view name) {
+graph::Knob* Script::knob(std::string_view name) {
     for (auto& k : knobs_)
         if (k->name() == name) return k.get();
     return nullptr;
 }
 
-const graph::Knob* Expression::knob(std::string_view name) const {
-    return const_cast<Expression*>(this)->knob(name);
+const graph::Knob* Script::knob(std::string_view name) const {
+    return const_cast<Script*>(this)->knob(name);
 }
 
-bool Expression::referencesNode(std::string_view node) const {
+bool Script::referencesNode(std::string_view node) const {
     for (const auto& k : knobs_) {
         const std::string& link = k->textLink();
         if (const auto dot = link.find('.'); dot != std::string::npos && std::string_view(link).substr(0, dot) == node) return true;
@@ -391,11 +391,11 @@ bool Expression::referencesNode(std::string_view node) const {
     return false;
 }
 
-void Expression::renameReferences(std::string_view from, std::string_view to) {
+void Script::renameReferences(std::string_view from, std::string_view to) {
     for (auto& k : knobs_) k->renameNode(std::string(from), std::string(to));
 }
 
-std::string Expression::setParamExpression(std::string_view name, int component, const std::string& text) {
+std::string Script::setParamExpression(std::string_view name, int component, const std::string& text) {
     graph::Knob* k = knob(name);
     if (!k) return "no param '" + std::string(name) + "'";
     if (k->kind() == graph::KnobKind::Text) return setTextLink(*k, text);
@@ -452,7 +452,7 @@ std::string Expression::setParamExpression(std::string_view name, int component,
 }
 
 // A text param (colorspace, display) links to another of the same kind: `Node.param` or `param`.
-std::string Expression::setTextLink(graph::Knob& k, const std::string& text) {
+std::string Script::setTextLink(graph::Knob& k, const std::string& text) {
     graph::Knob probe(k.name(), graph::KnobKind::Text, {});
     if (std::string error = probe.setTextLink(text); !error.empty()) return error;
     if (!probe.textLink().empty()) {
@@ -488,7 +488,7 @@ std::string Expression::setTextLink(graph::Knob& k, const std::string& text) {
     return {};
 }
 
-graph::Knob& Expression::knobOrThrow(std::string_view name) {
+graph::Knob& Script::knobOrThrow(std::string_view name) {
     if (graph::Knob* k = knob(name)) return *k;
     std::string have;
     for (const auto& k : knobs_) have += (have.empty() ? "" : ", ") + k->name();
@@ -496,13 +496,13 @@ graph::Knob& Expression::knobOrThrow(std::string_view name) {
                                 (have.empty() ? std::string(" (the script declares none)") : " (params: " + have + ")"));
 }
 
-void Expression::setParam(std::string_view name, const std::vector<double>& values) {
+void Script::setParam(std::string_view name, const std::vector<double>& values) {
     aboutToChange();
     knobOrThrow(name).setValues(values);
     notifyChanged();
 }
 
-void Expression::setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed,
+void Script::setParamPath(std::string_view name, std::span<const double> points, std::optional<bool> closed,
                               const std::vector<graph::PathShape>* shapes) {
     graph::Knob& k = knobOrThrow(name);
     if (k.kind() != graph::KnobKind::Path) throw std::invalid_argument("param '" + std::string(name) + "' isn't a path");
@@ -525,7 +525,7 @@ void Expression::setParamPath(std::string_view name, std::span<const double> poi
     notifyChanged();
 }
 
-void Expression::setParamText(std::string_view name, std::string text) {
+void Script::setParamText(std::string_view name, std::string text) {
     graph::Knob& k = knobOrThrow(name);
     if (k.kind() != graph::KnobKind::Text) throw std::invalid_argument("param '" + std::string(name) + "' isn't a colorspace (it holds numbers)");
     aboutToChange();
@@ -533,13 +533,13 @@ void Expression::setParamText(std::string_view name, std::string text) {
     notifyChanged();
 }
 
-void Expression::setParamKey(std::string_view name, double frame, const std::vector<double>& values, graph::Interp interp) {
+void Script::setParamKey(std::string_view name, double frame, const std::vector<double>& values, graph::Interp interp) {
     aboutToChange();
     knobOrThrow(name).setKeys(frame, values, interp);
     notifyChanged();
 }
 
-void Expression::rebuildKnobs() {
+void Script::rebuildKnobs() {
     std::vector<std::unique_ptr<graph::Knob>> next;
     for (const expr::ParamInfo& p : program_->params) {
         const graph::KnobKind kind = p.path                               ? graph::KnobKind::Path
@@ -585,7 +585,7 @@ void Expression::rebuildKnobs() {
     knobs_ = std::move(next);
 }
 
-void Expression::recompileImpl() {
+void Script::recompileImpl() {
     expr::CompileResult r = expr::compile(source_, host_);
     // An input array: as long as the connections by its elements' names need (they survive edits).
     if (r.program && !r.program->inputArrays.empty() && !fixedArrayLength_) {
@@ -636,13 +636,13 @@ void Expression::recompileImpl() {
     }
 }
 
-void Expression::recompile() {
+void Script::recompile() {
     recompileImpl();
     notifyChanged();  // inputs, kind or errors may have changed
 
 }
 
-std::pair<int, int> Expression::paramFrameRange(const graph::RenderContext& ctx) const {
+std::pair<int, int> Script::paramFrameRange(const graph::RenderContext& ctx) const {
     const expr::ParamFrames& pf = program_->paramFrames;
     const int f0 = kernelFrame(ctx);
     int lo = pf.exact ? pf.minOffset : 0, hi = pf.exact ? pf.maxOffset : 0;
@@ -654,7 +654,7 @@ std::pair<int, int> Expression::paramFrameRange(const graph::RenderContext& ctx)
     return {f0 + lo, f0 + hi};
 }
 
-std::vector<std::string> Expression::passThroughChannels(const graph::RenderContext& ctx) const {
+std::vector<std::string> Script::passThroughChannels(const graph::RenderContext& ctx) const {
     std::vector<std::string> out;
     if (!program_ || !firstInput()) return out;
     const auto& written = program_->function.outputs;
@@ -667,7 +667,7 @@ std::vector<std::string> Expression::passThroughChannels(const graph::RenderCont
 
 // RoD, format and channels follow the first input: within a request they come from its memo
 // (RenderContext::hashes), so a chain doesn't walk everything below it at every level.
-core::Box2i Expression::getRegionOfDefinition(const graph::RenderContext& ctx) const {
+core::Box2i Script::getRegionOfDefinition(const graph::RenderContext& ctx) const {
     if (hasMissingInputs()) return {};  // a required input isn't connected: nothing renders
     if (!firstInput()) return effectiveFormat();
     core::Box2i b;
@@ -677,7 +677,7 @@ core::Box2i Expression::getRegionOfDefinition(const graph::RenderContext& ctx) c
     return b;
 }
 
-std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderContext& ctx,
+std::vector<core::Box2i> Script::getRegionsOfInterest(const graph::RenderContext& ctx,
                                                           const core::Box2i& outRoi) const {
     std::vector<core::Box2i> rois(static_cast<std::size_t>(readCount()));
     if (!program_) return rois;
@@ -718,14 +718,14 @@ std::vector<core::Box2i> Expression::getRegionsOfInterest(const graph::RenderCon
     return rois;
 }
 
-int Expression::readsItselfDepth() const {
+int Script::readsItselfDepth() const {
     int depth = 1;
     if (readsItself())
         for (int o : program_->access[static_cast<std::size_t>(program_->feedback)].frameOffsets) depth = std::max(depth, -o);
     return depth;
 }
 
-int Expression::feedbackStart(const graph::RenderContext& ctx) const {
+int Script::feedbackStart(const graph::RenderContext& ctx) const {
     const expr::Program::FrameRadius& s = program_->feedbackStart;
     if (s.param.empty()) return s.constant;
     const graph::Knob* k = knob(s.param);
@@ -733,7 +733,7 @@ int Expression::feedbackStart(const graph::RenderContext& ctx) const {
     return v != v ? 0 : static_cast<int>(std::clamp(std::round(v), double(INT32_MIN / 2), double(INT32_MAX / 2)));  // as an int knob reads
 }
 
-std::vector<std::vector<int>> Expression::framesFor(const graph::RenderContext& ctx) const {
+std::vector<std::vector<int>> Script::framesFor(const graph::RenderContext& ctx) const {
     std::vector<std::vector<int>> frames(static_cast<std::size_t>(readCount()));
     if (!program_) return frames;
     const int f0 = kernelFrame(ctx);
@@ -777,7 +777,7 @@ std::vector<std::vector<int>> Expression::framesFor(const graph::RenderContext& 
     return frames;
 }
 
-int Expression::frameRadius(const graph::RenderContext& ctx, int input) const {
+int Script::frameRadius(const graph::RenderContext& ctx, int input) const {
     if (!program_ || input < 0 || static_cast<std::size_t>(input) >= program_->frameRadius.size()) return -1;
     const expr::Program::FrameRadius& r = program_->frameRadius[static_cast<std::size_t>(input)];
     if (r.constant >= 0) return r.constant;
@@ -788,13 +788,13 @@ int Expression::frameRadius(const graph::RenderContext& ctx, int input) const {
     return v != v ? 0 : static_cast<int>(std::clamp(std::round(v), 0.0, 256.0));  // as the kernel's clamp
 }
 
-std::optional<graph::FramesNeeded> Expression::getFramesNeeded(const graph::RenderContext& ctx) const {
+std::optional<graph::FramesNeeded> Script::getFramesNeeded(const graph::RenderContext& ctx) const {
     graph::FramesNeeded out;
     for (const auto& list : framesFor(ctx)) out.emplace_back(list.begin(), list.end());
     return out;
 }
 
-void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
+void Script::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
     h.add(disabled_);
     if (disabled_) return;  // the script and knobs don't matter then
     h.add(std::string_view(source_));
@@ -837,7 +837,7 @@ void Expression::hashParams(core::Hasher& h, const graph::RenderContext& ctx) co
     h.add(clampBlack_).add(clampWhite_).add(clampAlpha_);
 }
 
-expr::UniformValues Expression::callUniforms(const graph::RenderContext& ctx) const {
+expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx) const {
     if (!program_ || (program_->params.empty() && program_->connected.empty())) return uniforms_;
     expr::UniformValues uniforms = uniformsAt(ctx);
     // Per-frame tables for param@(f).
@@ -889,7 +889,7 @@ expr::UniformValues Expression::callUniforms(const graph::RenderContext& ctx) co
     return uniforms;
 }
 
-Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderContext& ctx,
+Script::CallSetup::CallSetup(const Script& node, const graph::RenderContext& ctx,
                                  std::span<const image::TileView> views)
     : frames(node.framesFor(ctx)), inputs(frames.size()) {
     std::size_t next = 0;
@@ -976,7 +976,7 @@ Expression::CallSetup::CallSetup(const Expression& node, const graph::RenderCont
     }
 }
 
-std::pair<std::string, std::string> Expression::displayOf(int param) const {
+std::pair<std::string, std::string> Script::displayOf(int param) const {
     const std::size_t k = static_cast<std::size_t>(param);
     const std::string s = k < knobs_.size() ? knobs_[k]->textValue() : std::string();
     const auto config = color::Config::current();
@@ -988,21 +988,21 @@ std::pair<std::string, std::string> Expression::displayOf(int param) const {
     return {display, view};
 }
 
-std::string Expression::channelOf(std::string_view param) const {
+std::string Script::channelOf(std::string_view param) const {
     const graph::Knob* k = knob(param);
     if (!k) return {};
     const std::string& t = k->textValue();
     return t.empty() ? k->defaultText() : t;
 }
 
-std::string Expression::colorspaceOf(int param) const {
+std::string Script::colorspaceOf(int param) const {
     const std::size_t k = static_cast<std::size_t>(param);
     std::string s = k < knobs_.size() ? knobs_[k]->textValue() : std::string();
     if (s.empty() && program_ && k < program_->params.size()) s = program_->params[k].defaultText;
     return s.empty() ? color::Config::current()->workingSpace() : s;
 }
 
-expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) const {
+expr::UniformValues Script::uniformsAt(const graph::RenderContext& ctx) const {
     expr::UniformValues uniforms = uniforms_;
     if (!program_) return uniforms;
     uniforms.resize(program_->host.uniforms.size());
@@ -1043,12 +1043,12 @@ expr::UniformValues Expression::uniformsAt(const graph::RenderContext& ctx) cons
     return uniforms;
 }
 
-core::Box2i Expression::effectiveFormat() const {
+core::Box2i Script::effectiveFormat() const {
     if (!format_.empty() || !graph()) return format_;
     return graph()->format();
 }
 
-core::Box2i Expression::getFormat(const graph::RenderContext& ctx) const {
+core::Box2i Script::getFormat(const graph::RenderContext& ctx) const {
     if (!firstInput()) return effectiveFormat();
     core::Box2i b;
     if (ctx.hashes && ctx.hashes->findFormat(this, ctx.frame, b)) return b;
@@ -1057,7 +1057,7 @@ core::Box2i Expression::getFormat(const graph::RenderContext& ctx) const {
     return b;
 }
 
-image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const {
+image::ChannelSet Script::getChannels(const graph::RenderContext& ctx) const {
     if (disabled_ && firstInput()) return firstInput()->getChannels(ctx);
     if (!program_ || disabled_) return image::rgbaChannels();  // a compile error or disabled without an input: black rgba
     if (!firstInput() || !ctx.hashes) return channelsOf(ctx);
@@ -1068,7 +1068,7 @@ image::ChannelSet Expression::getChannels(const graph::RenderContext& ctx) const
     return out;
 }
 
-image::ChannelSet Expression::channelsOf(const graph::RenderContext& ctx) const {
+image::ChannelSet Script::channelsOf(const graph::RenderContext& ctx) const {
     if (isScatter()) {
         // Every channel a write adds: the source's (warped with it), the script's new ones, then
         // the summed weight and nearest depth.
@@ -1087,14 +1087,14 @@ image::ChannelSet Expression::channelsOf(const graph::RenderContext& ctx) const 
     return out;
 }
 
-bool Expression::readsAtSamples(const graph::RenderContext&, int input) const {
+bool Script::readsAtSamples(const graph::RenderContext&, int input) const {
     // Not the node itself (a feedback read): its earlier frames render full, as the state is.
     if (!program_ || disabled_ || isScatter() || input < 0 || input >= graphInputs() || input >= inputCount()) return false;
     const expr::InputAccess& a = program_->access[static_cast<std::size_t>(input)];
     return !a.read || (a.roiBounded && a.dxMin == 0 && a.dxMax == 0 && a.dyMin == 0 && a.dyMax == 0);
 }
 
-image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const {
+image::ChannelSet Script::channelsToRender(const graph::RenderContext& ctx, const image::ChannelSet& missing) const {
     if (!program_ || disabled_) return getChannels(ctx);
     if (isScatter()) {  // only the channels asked for (the accumulators are per channel anyway)
         const image::ChannelSet all = getChannels(ctx);
@@ -1111,7 +1111,7 @@ image::ChannelSet Expression::channelsToRender(const graph::RenderContext& ctx, 
     return out;
 }
 
-std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const {
+std::vector<image::ChannelSet> Script::getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const {
     // A read's channel, a `param channel`'s placeholder resolved to the channel picked.
     auto readChannel = [this](const std::string& c) {
         return c.rfind(expr::kChannelParamPrefix, 0) == 0 ? channelOf(std::string_view(c).substr(expr::kChannelParamPrefix.size())) : c;
@@ -1151,7 +1151,7 @@ std::vector<image::ChannelSet> Expression::getChannelsNeeded(const graph::Render
     return out;
 }
 
-void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+void Script::renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                                  image::ImageBuffer& out, const core::Box2i& region) const {
     if (!program_ || disabled_) return;  // compile error, or disabled without an input: black (out starts zeroed)
     if (isScatter()) {
@@ -1162,13 +1162,13 @@ void Expression::renderTileViews(const graph::RenderContext& ctx, std::span<cons
     }
 }
 
-void Expression::renderSampledViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+void Script::renderSampledViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                                     image::ImageBuffer& out, const core::Box2i& region, int step) const {
     if (!program_ || disabled_ || isScatter()) return;
     renderGather(ctx, inputs, out, region, step);
 }
 
-void Expression::renderGather(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+void Script::renderGather(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                               image::ImageBuffer& out, const core::Box2i& region, int step) const {
     const CallSetup call(*this, ctx, inputs);
     // The kernel computes every written channel; a render of passed-through channels only skips it.
@@ -1200,7 +1200,7 @@ void Expression::renderGather(const graph::RenderContext& ctx, std::span<const i
     copyPassThrough(view, pass, out, region, step);
 }
 
-void Expression::copyPassThrough(const image::TileView* view, const std::vector<std::string>& pass, image::ImageBuffer& out,
+void Script::copyPassThrough(const image::TileView* view, const std::vector<std::string>& pass, image::ImageBuffer& out,
                                  const core::Box2i& region, int step) {
     if (step > 1) {  // the samples (sample i at pixel i * step), 0 outside the view
         // The samples inside the view: [sx1, sx2) x [sy1, sy2).
@@ -1288,13 +1288,13 @@ std::shared_ptr<const expr::Program> buildFused(const FuseRecipe& r) {
     return cur;
 }
 
-Expression::FusedKernels startMode() {
+Script::FusedKernels startMode() {
     const char* e = std::getenv("TC_FUSE_KERNELS");
-    if (e && std::string_view(e) == "off") return Expression::FusedKernels::Off;
-    if (e && std::string_view(e) == "now") return Expression::FusedKernels::Now;
-    return Expression::FusedKernels::Background;
+    if (e && std::string_view(e) == "off") return Script::FusedKernels::Off;
+    if (e && std::string_view(e) == "now") return Script::FusedKernels::Now;
+    return Script::FusedKernels::Background;
 }
-std::atomic<Expression::FusedKernels> fusedMode{startMode()};
+std::atomic<Script::FusedKernels> fusedMode{startMode()};
 
 // Merged kernels by key (the programs' keys, the slots, clamps and extra outputs), compiled on a
 // thread of their own; at most kMaxEntries, the least recently used dropped.
@@ -1421,13 +1421,13 @@ void appendClamp(std::string& key, float lo, float hi) {
 
 }  // namespace
 
-void Expression::setFusedKernels(FusedKernels mode) { fusedMode = mode; }
-Expression::FusedKernels Expression::fusedKernels() { return fusedMode; }
-void Expression::waitForFusedKernels() { FusedKernelCache::get().wait(); }
-int Expression::fusedKernelCompiles() { return FusedKernelCache::get().compiles(); }
+void Script::setFusedKernels(FusedKernels mode) { fusedMode = mode; }
+Script::FusedKernels Script::fusedKernels() { return fusedMode; }
+void Script::waitForFusedKernels() { FusedKernelCache::get().wait(); }
+int Script::fusedKernelCompiles() { return FusedKernelCache::get().compiles(); }
 
 // A node with its fused reads merged in: what to build (recipe, key), and what a call needs.
-struct Expression::FusePlan {
+struct Script::FusePlan {
     std::shared_ptr<FuseRecipe> recipe = std::make_shared<FuseRecipe>();
     std::string key;
     std::vector<std::string> outputs;               // of the merged program
@@ -1438,7 +1438,7 @@ struct Expression::FusePlan {
     expr::UniformValues uniforms;
 };
 
-bool Expression::describeFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, const image::ChannelSet& needed,
+bool Script::describeFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, const image::ChannelSet& needed,
                                FusePlan& plan) const {
     if (!program_ || isScatter()) return false;
     const int frame = kernelFrame(ctx);
@@ -1513,7 +1513,7 @@ bool Expression::describeFused(const graph::RenderContext& ctx, const graph::Vie
         std::vector<expr::InputFrames> copyInputs;
         for (std::size_t j = 0; j < f.reads.size(); ++j) {
             const auto [offset, k] = f.reads[j];
-            const auto* child = dynamic_cast<const Expression*>(reads.nodes[k]);
+            const auto* child = dynamic_cast<const Script*>(reads.nodes[k]);
             if (!child) return false;
             const graph::RenderContext& cctx = reads.ctxs[k];
             if (child->kernelFrame(cctx) != frame + offset) return false;
@@ -1566,7 +1566,7 @@ bool Expression::describeFused(const graph::RenderContext& ctx, const graph::Vie
 }
 
 // What a tile's strips share when they run a merged kernel (prepareFused).
-struct Expression::FusedCall {
+struct Script::FusedCall {
     FusePlan plan;
     std::shared_ptr<const expr::Program> merged;
     std::unique_ptr<CallSetup> call;
@@ -1574,7 +1574,7 @@ struct Expression::FusedCall {
     const image::TileView* passView = nullptr;  // where they pass through from (null: 0)
 };
 
-std::shared_ptr<const void> Expression::prepareFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads,
+std::shared_ptr<const void> Script::prepareFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads,
                                                      const image::ChannelSet& channels, int) const {
     const FusedKernels mode = fusedMode;
     if (mode == FusedKernels::Off || !program_ || disabled_ || channelReads_ || isScatter() || program_->feedback >= 0 || program_->function.outputs.empty() ||
@@ -1600,7 +1600,7 @@ std::shared_ptr<const void> Expression::prepareFused(const graph::RenderContext&
     return f;
 }
 
-void Expression::renderFused(const graph::RenderContext&, const void* prepared, image::ImageBuffer& out, const core::Box2i& region,
+void Script::renderFused(const graph::RenderContext&, const void* prepared, image::ImageBuffer& out, const core::Box2i& region,
                              int step) const {
     const auto& f = *static_cast<const FusedCall*>(prepared);
     const core::Box2i pixels{region.x1 * step, region.y1 * step, (region.x2 - 1) * step + 1, (region.y2 - 1) * step + 1};
@@ -1615,7 +1615,7 @@ void Expression::renderFused(const graph::RenderContext&, const void* prepared, 
     if (!f.pass.empty()) copyPassThrough(f.passView, f.pass, out, region, step);
 }
 
-void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
+void Script::renderScatter(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                                image::ImageBuffer& out) const {
     const core::Box2i& box = out.bounds();  // the whole RoD (rendersWholeImage)
     if (box.empty()) return;
@@ -1641,7 +1641,7 @@ void Expression::renderScatter(const graph::RenderContext& ctx, std::span<const 
         if (out.channels().contains(c)) pass.push_back(c);
     const std::size_t nch = values.size() + pass.size();
     if (static_cast<int>(nch) > expr::kMaxSplatChannels)
-        throw std::runtime_error("Expression: a scatter adds at most " + std::to_string(expr::kMaxSplatChannels) + " channels, this one " +
+        throw std::runtime_error("Script: a scatter adds at most " + std::to_string(expr::kMaxSplatChannels) + " channels, this one " +
                                  std::to_string(nch));
     const image::TileView* view = nullptr;
     if (!call.inputs.empty()) {

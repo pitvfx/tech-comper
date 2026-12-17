@@ -10,7 +10,7 @@
 
 namespace tc::expr {
 
-// A read-only value the host (the Expression node) passes to every pixel: a knob, a camera
+// A read-only value the host (the Script node) passes to every pixel: a knob, a camera
 // parameter. arrayLength 0 = a single value; N > 0 = an array indexed as name[i] (the index
 // clamps to [0, N-1]).
 struct UniformDecl {
@@ -31,11 +31,11 @@ enum class KernelKind { Gather, Splat };
 struct HostInterface {
     KernelKind kind = KernelKind::Gather;  // ignored by compile() (set from the code), used after it
     // Image inputs by name, in slot order. compile() appends the script's `input` declarations to
-    // these (the Expression node declares none itself: its inputs are exactly the script's).
+    // these (the Script node declares none itself: its inputs are exactly the script's).
     std::vector<std::string> inputs;
     int numInputs() const { return static_cast<int>(inputs.size()); }
     // The lengths of the script's input arrays (`input plates[];`), by name (missing: 0): compile()
-    // puts plates[0] .. plates[n - 1] among the inputs where the array is declared. The Expression
+    // puts plates[0] .. plates[n - 1] among the inputs where the array is declared. The Script
     // node sets them from its connections.
     std::map<std::string, int> inputArrayLengths;
     std::vector<UniformDecl> uniforms;

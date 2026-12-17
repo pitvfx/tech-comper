@@ -25,7 +25,7 @@ namespace tc::app {
 
 class ScriptHighlighter;
 
-// The Expression script editor: syntax highlighting, live checks and completion.
+// The Script script editor: syntax highlighting, live checks and completion.
 //
 // - Highlighting: keywords, types, built-in functions and variables, filters, numbers, strings,
 //   comments, and the script's own inputs and params (from the last check; while the script

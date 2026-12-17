@@ -14,14 +14,14 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/macros.h"
 
 using Catch::Approx;
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 namespace fs = std::filesystem;
 
 namespace {
@@ -47,15 +47,15 @@ struct Rig {
     tc::render::Evaluator ev{cache};
     Box2i format{0, 0, 40, 20};
 
-    Expression& gen(const std::string& script) {
-        Expression& e = g.create<Expression>();
+    Script& gen(const std::string& script) {
+        Script& e = g.create<Script>();
         e.setFormat(format);
         const auto d = e.setSource(script);
         REQUIRE(problems(d).empty());
         return e;
     }
-    Expression& macro(const std::string& name) {
-        Expression& e = g.create<Expression>();
+    Script& macro(const std::string& name) {
+        Script& e = g.create<Script>();
         e.setFormat(format);
         const std::string src = readMacro(name);
         REQUIRE(!src.empty());
@@ -65,7 +65,7 @@ struct Rig {
         e.setMacro(name);
         return e;
     }
-    Px px(Expression& n, int x, int y, double frame = 1.0) {
+    Px px(Script& n, int x, int y, double frame = 1.0) {
         const char* ch[] = {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
         Px p{};
         for (int c = 0; c < 4; ++c) p[static_cast<std::size_t>(c)] = ev.sample(n, RenderContext{frame}, x, y, ch[c]);
@@ -88,7 +88,7 @@ TEST_CASE("Starter macros: every one compiles without warnings and is in the bun
         const std::string name = entry.path().stem().string();
         INFO(name);
         CHECK(tc::scene::MacroLibrary::validName(name));
-        Expression e;
+        Script e;
         e.setFormat(Box2i{0, 0, 8, 8});
         CHECK(problems(e.setSource(readMacro(name))).empty());
     }
@@ -104,9 +104,9 @@ TEST_CASE("Starter macros: every one compiles without warnings and is in the bun
 TEST_CASE("Starter macros: Merge's operations", "[macro][starter]") {
     Rig r;
     // A: premultiplied orange at half alpha; B: blue at alpha 0.8.
-    Expression& a = r.gen("out = vec4(0.4, 0.2, 0.1, 0.5);");
-    Expression& b = r.gen("out = vec4(0.1, 0.3, 0.6, 0.8);");
-    Expression& m = r.macro("Merge");
+    Script& a = r.gen("out = vec4(0.4, 0.2, 0.1, 0.5);");
+    Script& b = r.gen("out = vec4(0.1, 0.3, 0.6, 0.8);");
+    Script& m = r.macro("Merge");
     m.setInput("B", &b);
     m.setInput("A", &a);
     const Px A{0.4f, 0.2f, 0.1f, 0.5f}, B{0.1f, 0.3f, 0.6f, 0.8f};
@@ -145,7 +145,7 @@ TEST_CASE("Starter macros: Merge's operations", "[macro][starter]") {
     for (std::size_t c = 0; c < 4; ++c) half[c] = B[c] + (over[c] - B[c]) * 0.5f;
     near(r.px(m, 3, 3), half);
     m.setParam("amount", {1.0});
-    Expression& mask = r.gen("out = vec4(0.0, 0.0, 0.0, x < 20 ? 1.0 : 0.0);");
+    Script& mask = r.gen("out = vec4(0.0, 0.0, 0.0, x < 20 ? 1.0 : 0.0);");
     m.setInput("mask", &mask);
     near(r.px(m, 5, 3), over);
     near(r.px(m, 30, 3), B);
@@ -157,11 +157,11 @@ TEST_CASE("Starter macros: Merge's operations", "[macro][starter]") {
 
 TEST_CASE("Starter macros: KeyMix, Dissolve, Switch, Copy", "[macro][starter]") {
     Rig r;
-    Expression& a = r.gen("out = vec4(1.0, 0.0, 0.0, 1.0);");
-    Expression& b = r.gen("out = vec4(0.0, 0.0, 1.0, 0.5);");
-    Expression& mask = r.gen("out = vec4(0.0, 0.0, 0.0, x < 20 ? 1.0 : 0.25);");
+    Script& a = r.gen("out = vec4(1.0, 0.0, 0.0, 1.0);");
+    Script& b = r.gen("out = vec4(0.0, 0.0, 1.0, 0.5);");
+    Script& mask = r.gen("out = vec4(0.0, 0.0, 0.0, x < 20 ? 1.0 : 0.25);");
 
-    Expression& k = r.macro("KeyMix");
+    Script& k = r.macro("KeyMix");
     k.setInput("B", &b);
     k.setInput("A", &a);
     near(r.px(k, 3, 3), {1, 0, 0, 1});  // no mask: A
@@ -171,13 +171,13 @@ TEST_CASE("Starter macros: KeyMix, Dissolve, Switch, Copy", "[macro][starter]") 
     k.setParam("invert", {1.0});
     near(r.px(k, 3, 3), {0, 0, 1, 0.5f});
 
-    Expression& d = r.macro("Dissolve");
+    Script& d = r.macro("Dissolve");
     d.setInput("B", &b);
     d.setInput("A", &a);
     d.setParam("which", {0.25});
     near(r.px(d, 3, 3), {0.25f, 0, 0.75f, 0.625f});
 
-    Expression& s = r.macro("Switch");
+    Script& s = r.macro("Switch");
     s.setInput("inputs[0]", &b);
     s.setInput("inputs[1]", &a);
     near(r.px(s, 3, 3), {0, 0, 1, 0.5f});
@@ -186,7 +186,7 @@ TEST_CASE("Starter macros: KeyMix, Dissolve, Switch, Copy", "[macro][starter]") 
     s.setParam("which", {7.0});  // past the last: the last
     near(r.px(s, 3, 3), {1, 0, 0, 1});
 
-    Expression& c = r.macro("Copy");
+    Script& c = r.macro("Copy");
     c.setInput("B", &b);
     c.setInput("A", &mask);
     near(r.px(c, 30, 3), {0, 0, 1, 0.25f});  // A's alpha into B's
@@ -198,8 +198,8 @@ TEST_CASE("Starter macros: KeyMix, Dissolve, Switch, Copy", "[macro][starter]") 
 TEST_CASE("Starter macros: Transform and FrameOffset", "[macro][starter]") {
     Rig r;
     // A ramp in x and y, and the frame number in blue.
-    Expression& src = r.gen("out = vec4(float(x), float(y), float(frame), 1.0);");
-    Expression& t = r.macro("Transform");
+    Script& src = r.gen("out = vec4(float(x), float(y), float(frame), 1.0);");
+    Script& t = r.macro("Transform");
     t.setInput("src", &src);
     t.setParam("filter", {0.0});  // impulse: exact pixels
     t.setParam("translate", {3.0, -2.0});
@@ -223,7 +223,7 @@ TEST_CASE("Starter macros: Transform and FrameOffset", "[macro][starter]") {
     t.setParam("translate", {30.0, 0.0});
     near(r.px(t, 10, 8), {0, 0, 0, 0});
 
-    Expression& f = r.macro("FrameOffset");
+    Script& f = r.macro("FrameOffset");
     f.setInput("src", &src);
     f.setParam("offset", {-3.0});
     near(r.px(f, 2, 2, 10.0), {2, 2, 7, 1});
@@ -241,11 +241,11 @@ TEST_CASE("Starter macros: Transform and FrameOffset", "[macro][starter]") {
 
 TEST_CASE("Starter macros: Blur, Sharpen, Glow", "[macro][starter]") {
     Rig r;
-    Expression& flat = r.gen("out = vec4(0.3, 0.5, 0.7, 1.0);");
-    Expression& b = r.macro("Blur");
+    Script& flat = r.gen("out = vec4(0.3, 0.5, 0.7, 1.0);");
+    Script& b = r.macro("Blur");
     b.setInput("src", &flat);
     near(r.px(b, 10, 10), {0.3f, 0.5f, 0.7f, 1});  // a flat image stays flat
-    Expression& edge = r.gen("out = vec4(x < 20 ? 1.0 : 0.0);");
+    Script& edge = r.gen("out = vec4(x < 20 ? 1.0 : 0.0);");
     b.setInput("src", &edge);
     b.setParam("size", {6.0});
     const float mid = r.px(b, 20, 10)[0];
@@ -255,15 +255,15 @@ TEST_CASE("Starter macros: Blur, Sharpen, Glow", "[macro][starter]") {
     b.setParam("size", {0.0});
     CHECK(r.px(b, 19, 10)[0] == 1.0f);
 
-    Expression& s = r.macro("Sharpen");
+    Script& s = r.macro("Sharpen");
     s.setInput("src", &flat);
     near(r.px(s, 10, 10), {0.3f, 0.5f, 0.7f, 1});
     s.setInput("src", &edge);
     CHECK(r.px(s, 19, 10)[0] > 1.0f);  // overshoot at the edge
     CHECK(r.px(s, 20, 10)[0] < 0.0f);
 
-    Expression& g = r.macro("Glow");
-    Expression& hot = r.gen("out = vec4(x == 20 && y == 10 ? 50.0 : 0.1, 0.1, 0.1, 1.0);");
+    Script& g = r.macro("Glow");
+    Script& hot = r.gen("out = vec4(x == 20 && y == 10 ? 50.0 : 0.1, 0.1, 0.1, 1.0);");
     g.setInput("src", &hot);
     g.setParam("size", {4.0});
     CHECK(r.px(g, 22, 10)[0] > 0.1f);              // glow spreads
@@ -273,9 +273,9 @@ TEST_CASE("Starter macros: Blur, Sharpen, Glow", "[macro][starter]") {
 
 TEST_CASE("Starter macros: colour", "[macro][starter]") {
     Rig r;
-    Expression& src = r.gen("out = vec4(0.2, 0.4, 0.8, 0.5);");
+    Script& src = r.gen("out = vec4(0.2, 0.4, 0.8, 0.5);");
 
-    Expression& g = r.macro("Grade");
+    Script& g = r.macro("Grade");
     g.setInput("src", &src);
     near(r.px(g, 1, 1), {0.2f, 0.4f, 0.8f, 0.5f});
     g.setParam("blackpoint", {0.1, 0.1, 0.1});
@@ -292,12 +292,12 @@ TEST_CASE("Starter macros: colour", "[macro][starter]") {
     };
     near(r.px(g, 1, 1), {nuke(0.2f), nuke(0.4f), nuke(0.8f), 0.5f}, 2e-6f);
 
-    Expression& e = r.macro("Exposure");
+    Script& e = r.macro("Exposure");
     e.setInput("src", &src);
     e.setParam("stops", {1.0});
     near(r.px(e, 1, 1), {0.4f, 0.8f, 1.6f, 0.5f});
 
-    Expression& s = r.macro("Saturation");
+    Script& s = r.macro("Saturation");
     s.setInput("src", &src);
     s.setParam("saturation", {0.0});
     const float l = 0.2722287f * 0.2f + 0.6740818f * 0.4f + 0.0536895f * 0.8f;
@@ -308,29 +308,29 @@ TEST_CASE("Starter macros: colour", "[macro][starter]") {
     CHECK(0.2722287f * h[0] + 0.6740818f * h[1] + 0.0536895f * h[2] == Approx(l).epsilon(1e-5));  // luminance kept
     CHECK(h[2] < 0.8f);  // the blue moved
 
-    Expression& inv = r.macro("Invert");
+    Script& inv = r.macro("Invert");
     inv.setInput("src", &src);
     near(r.px(inv, 1, 1), {0.8f, 0.6f, 0.2f, 0.5f});
     inv.setParam("channels", {2.0});
     near(r.px(inv, 1, 1), {0.2f, 0.4f, 0.8f, 0.5f});
 
-    Expression& c = r.macro("Clamp");
+    Script& c = r.macro("Clamp");
     c.setInput("src", &src);
     c.setParam("maximum", {0.3});
     near(r.px(c, 1, 1), {0.2f, 0.3f, 0.3f, 0.3f});
 
-    Expression& pre = r.macro("Premult");
+    Script& pre = r.macro("Premult");
     pre.setInput("src", &src);
     near(r.px(pre, 1, 1), {0.1f, 0.2f, 0.4f, 0.5f});
-    Expression& un = r.macro("Unpremult");
+    Script& un = r.macro("Unpremult");
     un.setInput("src", &pre);
     near(r.px(un, 1, 1), {0.2f, 0.4f, 0.8f, 0.5f});
 }
 
 TEST_CASE("Starter macros: Shuffle and Crop", "[macro][starter]") {
     Rig r;
-    Expression& src = r.gen("out = vec4(0.1, 0.2, 0.3, 0.4); out.depth.Z = 7.0;");
-    Expression& s = r.macro("Shuffle");
+    Script& src = r.gen("out = vec4(0.1, 0.2, 0.3, 0.4); out.depth.Z = 7.0;");
+    Script& s = r.macro("Shuffle");
     s.setInput("src", &src);
     near(r.px(s, 1, 1), {0.1f, 0.2f, 0.3f, 0.4f});
     s.setParamText("red_channel", "rgba.alpha");
@@ -340,8 +340,8 @@ TEST_CASE("Starter macros: Shuffle and Crop", "[macro][starter]") {
     near(r.px(s, 1, 1), {0.4f, 7.0f, 1.0f, 0.0f});
     CHECK(r.ev.sample(s, RenderContext{1.0}, 1, 1, "depth.Z") == 7.0f);  // other layers pass
 
-    Expression& c = r.macro("Crop");
-    Expression& one = r.gen("out = vec4(1.0);");
+    Script& c = r.macro("Crop");
+    Script& one = r.gen("out = vec4(1.0);");
     c.setInput("src", &one);
     c.setParam("lower_left", {10.0, 5.0});
     c.setParam("upper_right", {30.0, 15.0});
@@ -356,11 +356,11 @@ TEST_CASE("Starter macros: Shuffle and Crop", "[macro][starter]") {
 
 TEST_CASE("Starter macros: generators", "[macro][starter]") {
     Rig r;
-    Expression& k = r.macro("Constant");
+    Script& k = r.macro("Constant");
     k.setParam("color", {0.1, 0.2, 0.3, 0.4});
     near(r.px(k, 3, 3), {0.1f, 0.2f, 0.3f, 0.4f});
 
-    Expression& ramp = r.macro("Ramp");
+    Script& ramp = r.macro("Ramp");
     ramp.setParam("p0", {0.0, 10.0});
     ramp.setParam("p1", {40.0, 10.0});
     near(r.px(ramp, 19, 3), {0.4875f, 0.4875f, 0.4875f, 1.0f}, 1e-5f);  // pixel centre 19.5 of 40
@@ -369,7 +369,7 @@ TEST_CASE("Starter macros: generators", "[macro][starter]") {
     ramp.setParam("type", {2.0});  // radial from (0, 10), radius 40
     CHECK(r.px(ramp, 0, 10)[0] == Approx(std::sqrt(0.5f) / 40.0f));
 
-    Expression& n = r.macro("Noise");
+    Script& n = r.macro("Noise");
     n.setParam("size", {8.0});
     const Px a = r.px(n, 3, 3, 1.0), b = r.px(n, 3, 3, 30.0), c = r.px(n, 13, 7, 1.0);
     CHECK(a[3] == 1.0f);
@@ -378,12 +378,12 @@ TEST_CASE("Starter macros: generators", "[macro][starter]") {
     CHECK(a[0] != b[0]);  // evolves
     CHECK(a[0] != c[0]);  // varies
 
-    Expression& v = r.macro("Vignette");
+    Script& v = r.macro("Vignette");
     v.setParam("area", {20.0, 10.0, 10.0, 5.0, 0.0});
     v.setParam("softness", {0.0001});
     near(r.px(v, 20, 10), {1, 1, 1, 1});
     near(r.px(v, 0, 0), {0, 0, 0, 1});
-    Expression& src = r.gen("out = vec4(0.5, 0.5, 0.5, 1.0);");
+    Script& src = r.gen("out = vec4(0.5, 0.5, 0.5, 1.0);");
     v.setInput("src", &src);
     v.setParam("amount", {0.5});
     near(r.px(v, 20, 10), {0.5f, 0.5f, 0.5f, 1});
@@ -395,12 +395,12 @@ TEST_CASE("Starter macros 1080p", "[macro][starter][!benchmark]") {
     tc::render::TileCache cache{1ull << 30};
     tc::render::Evaluator ev{cache};
     const Box2i hd{0, 0, 1920, 1080};
-    Expression& plate = g.create<Expression>();
+    Script& plate = g.create<Script>();
     plate.setFormat(hd);
     REQUIRE(problems(plate.setSource("out = vec4(fract(float(x) * 0.01), fract(float(y) * 0.013), 0.4, 1.0);")).empty());
     // After a knob edit (`edit` changes one per run), the plate cached: full size and zoomed out.
     auto bench = [&](const std::string& name, auto setup, auto edit) {
-        Expression& m = g.create<Expression>();
+        Script& m = g.create<Script>();
         m.setFormat(hd);
         REQUIRE(problems(m.setSource(readMacro(name))).empty());
         setup(m);
@@ -414,12 +414,12 @@ TEST_CASE("Starter macros 1080p", "[macro][starter][!benchmark]") {
     };
     (void)ev.readRegion(&plate, RenderContext{1.0}, hd);
     auto tweak = [](const char* knob, double base) {
-        return [knob, base](Expression& m, int k) { m.setParam(knob, {base + 1e-4 * (k % 100)}); };
+        return [knob, base](Script& m, int k) { m.setParam(knob, {base + 1e-4 * (k % 100)}); };
     };
-    bench("Grade", [&](Expression& m) { m.setInput("src", &plate); }, [](Expression& m, int k) { m.setParam("gain", {1.2 + 1e-4 * (k % 100), 1.1, 1.0}); });
-    bench("Merge", [&](Expression& m) { m.setInput("B", &plate); m.setInput("A", &plate); }, tweak("amount", 0.9));
-    bench("Transform", [&](Expression& m) { m.setInput("src", &plate); }, tweak("rotate", 10.0));
-    bench("Blur", [&](Expression& m) { m.setInput("src", &plate); }, tweak("size", 8.0));
-    bench("Glow", [&](Expression& m) { m.setInput("src", &plate); }, tweak("threshold", 0.5));
-    bench("Noise", [](Expression&) {}, tweak("evolution", 0.02));
+    bench("Grade", [&](Script& m) { m.setInput("src", &plate); }, [](Script& m, int k) { m.setParam("gain", {1.2 + 1e-4 * (k % 100), 1.1, 1.0}); });
+    bench("Merge", [&](Script& m) { m.setInput("B", &plate); m.setInput("A", &plate); }, tweak("amount", 0.9));
+    bench("Transform", [&](Script& m) { m.setInput("src", &plate); }, tweak("rotate", 10.0));
+    bench("Blur", [&](Script& m) { m.setInput("src", &plate); }, tweak("size", 8.0));
+    bench("Glow", [&](Script& m) { m.setInput("src", &plate); }, tweak("threshold", 0.5));
+    bench("Noise", [](Script&) {}, tweak("evolution", 0.02));
 }

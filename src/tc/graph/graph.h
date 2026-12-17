@@ -47,7 +47,7 @@ public:
     Graph& operator=(const Graph&) = delete;
     ~Graph();
 
-    // Creates a node named after its type ("Read1", "Expression2", ...).
+    // Creates a node named after its type ("Read1", "Script2", ...).
     template <class T, class... Args>
     T& create(Args&&... args) {
         auto node = std::make_unique<T>(std::forward<Args>(args)...);
@@ -95,7 +95,7 @@ public:
         core::bumpEditEpoch();  // after the guard: the change comes once renders stopped
     }
 
-    // The scene format (2026-12-15, as Nuke's root format): the image of generators (Expression
+    // The scene format (2026-12-15, as Nuke's root format): the image of generators (Script
     // nodes without a first input) that have no format of their own. Empty by default (such nodes
     // render nothing); scene files that have one and the app set it (the app: 1920x1080 when none). A change
     // goes through the edit guard (renders see it) and the listeners (undo records it).

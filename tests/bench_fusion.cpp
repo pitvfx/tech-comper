@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
@@ -20,21 +20,21 @@ TEST_CASE("Fusion 1080p: a chain of five grades", "[!benchmark][render][fusion]"
     for (int threads : {0, 1})
         for (int variant : {0, 1, 2}) {  // node by node, interleaved and fused, fused into one kernel
             const bool fuse = variant > 0;
-            tc::nodes::Expression::setFusedKernels(variant == 2 ? tc::nodes::Expression::FusedKernels::Now
-                                                                : tc::nodes::Expression::FusedKernels::Off);
+            tc::nodes::Script::setFusedKernels(variant == 2 ? tc::nodes::Script::FusedKernels::Now
+                                                                : tc::nodes::Script::FusedKernels::Off);
             tc::render::TileCache cache(std::size_t{2} << 30);
             tc::render::Evaluator ev(cache, {threads, fuse});
             tc::graph::Graph g;
             // The plate: a script that isn't cheap (a loop), so it stays cached as a Read's frame would.
-            auto& src = g.create<tc::nodes::Expression>();
+            auto& src = g.create<tc::nodes::Script>();
             src.setFormat(hd);
             REQUIRE(src.setSource("param float k = 1.0; vec4 c = vec4(0.0);\n"
                                   "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 0.5) * k;\nout = c;")
                         .empty());
-            std::vector<tc::nodes::Expression*> chain;
+            std::vector<tc::nodes::Script*> chain;
             const tc::graph::Node* prev = &src;
             for (int i = 0; i < 5; ++i) {
-                auto& e = g.create<tc::nodes::Expression>();
+                auto& e = g.create<tc::nodes::Script>();
                 REQUIRE(e.setSource("input s; param float k = 1.0; out.rgb = s(x, y).rgb * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);").empty());
                 REQUIRE(g.connect(e, 0, prev));
                 chain.push_back(&e);
@@ -48,7 +48,7 @@ TEST_CASE("Fusion 1080p: a chain of five grades", "[!benchmark][render][fusion]"
                 std::printf("first render with a new merged kernel (compiled then): %.1f ms\n",
                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
             }
-            auto time = [&](tc::nodes::Expression& edit) {
+            auto time = [&](tc::nodes::Script& edit) {
                 double best = 1e9;
                 for (int i = 0; i < 10; ++i) {
                     edit.setParam("k", {1.0 + 0.001 * (i + 1)});
@@ -62,7 +62,7 @@ TEST_CASE("Fusion 1080p: a chain of five grades", "[!benchmark][render][fusion]"
             std::printf("%-8s %s: edit the first %6.1f ms, the last %6.1f ms, the plate (every node) %6.1f ms\n",
                         threads ? "1 thread" : "threads", variant == 2 ? "one kernel " : fuse ? "interleaved" : "plain      ", first, last, all);
         }
-    tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
+    tc::nodes::Script::setFusedKernels(tc::nodes::Script::FusedKernels::Background);
 }
 
 TEST_CASE("Fusion 1080p sampled: a chain of five grades vs one script", "[!benchmark][render][fusion]") {
@@ -70,31 +70,31 @@ TEST_CASE("Fusion 1080p sampled: a chain of five grades vs one script", "[!bench
     const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
     for (int threads : {0, 1})
       for (bool merged : {false, true}) {
-        tc::nodes::Expression::setFusedKernels(merged ? tc::nodes::Expression::FusedKernels::Now : tc::nodes::Expression::FusedKernels::Off);
+        tc::nodes::Script::setFusedKernels(merged ? tc::nodes::Script::FusedKernels::Now : tc::nodes::Script::FusedKernels::Off);
         tc::render::TileCache cache(std::size_t{2} << 30);
         tc::render::Evaluator ev(cache, {threads});
         tc::graph::Graph g;
-        auto& src = g.create<tc::nodes::Expression>();
+        auto& src = g.create<tc::nodes::Script>();
         src.setFormat(hd);
         REQUIRE(src.setSource("param float k = 1.0; vec4 c = vec4(0.0);\n"
                               "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 0.5) * k;\nout = c;")
                     .empty());
-        std::vector<tc::nodes::Expression*> chain;
+        std::vector<tc::nodes::Script*> chain;
         const tc::graph::Node* prev = &src;
         for (int i = 0; i < 5; ++i) {
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             REQUIRE(e.setSource("input s; param float k = 1.0; out.rgb = s(x, y).rgb * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);").empty());
             REQUIRE(g.connect(e, 0, prev));
             chain.push_back(&e);
             prev = &e;
         }
-        auto& one = g.create<tc::nodes::Expression>();
+        auto& one = g.create<tc::nodes::Script>();
         REQUIRE(one.setSource("input s; param float k = 1.0; vec3 c = s(x, y).rgb;\n"
                               "for (int i = 0; i < 5; ++i) c = c * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);\nout.rgb = c;")
                     .empty());
         REQUIRE(g.connect(one, 0, &src));
         for (int step : {1, 2, 4}) {
-            auto time = [&](tc::nodes::Expression& edit, const tc::graph::Node* view) {
+            auto time = [&](tc::nodes::Script& edit, const tc::graph::Node* view) {
                 (void)ev.sampledTiles(view, {1}, hd, step, rgba);
                 double best = 1e9;
                 for (int i = 0; i < 10; ++i) {
@@ -109,7 +109,7 @@ TEST_CASE("Fusion 1080p sampled: a chain of five grades vs one script", "[!bench
                         merged ? "one kernel" : "strips    ", step, time(*chain.front(), prev), time(one, &one));
         }
       }
-    tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
+    tc::nodes::Script::setFusedKernels(tc::nodes::Script::FusedKernels::Background);
 }
 
 // Fused inputs under an interleaved node: plate -> g1 -> g2 -> heavy (a loop: not fused, interleaved)
@@ -119,20 +119,20 @@ TEST_CASE("Fusion 1080p: grades under an interleaved script", "[!benchmark][rend
     const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
     for (int threads : {0, 1})
         for (bool merged : {false, true}) {
-            tc::nodes::Expression::setFusedKernels(merged ? tc::nodes::Expression::FusedKernels::Now : tc::nodes::Expression::FusedKernels::Off);
+            tc::nodes::Script::setFusedKernels(merged ? tc::nodes::Script::FusedKernels::Now : tc::nodes::Script::FusedKernels::Off);
             tc::render::TileCache cache(std::size_t{2} << 30);
             tc::render::Evaluator ev(cache, {threads});
             tc::graph::Graph g;
-            auto& src = g.create<tc::nodes::Expression>();
+            auto& src = g.create<tc::nodes::Script>();
             src.setFormat(hd);
             REQUIRE(src.setSource("param float k = 1.0; vec4 c = vec4(0.0);\n"
                                   "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 0.5) * k;\nout = c;")
                         .empty());
             const char* grade = "input s; param float k = 1.0; out.rgb = s(x, y).rgb * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);";
             const tc::graph::Node* prev = &src;
-            std::vector<tc::nodes::Expression*> nodes;
+            std::vector<tc::nodes::Script*> nodes;
             for (int i = 0; i < 5; ++i) {
-                auto& e = g.create<tc::nodes::Expression>();
+                auto& e = g.create<tc::nodes::Script>();
                 REQUIRE(e.setSource(i == 2 ? "input s; vec3 c = s(x, y).rgb;\n"
                                              "for (int i = 0; i < 3; ++i) c = c * 0.9 + vec3(0.05) * c * c;\nout.rgb = c;"
                                            : grade)
@@ -151,7 +151,7 @@ TEST_CASE("Fusion 1080p: grades under an interleaved script", "[!benchmark][rend
             }
             std::printf("%-8s %s: edit the first grade %6.2f ms\n", threads ? "1 thread" : "threads", merged ? "merged" : "strips", best);
         }
-    tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
+    tc::nodes::Script::setFusedKernels(tc::nodes::Script::FusedKernels::Background);
 }
 
 // A reader of three frames (a temporal blend) over two grades, the first edited: one copy of the
@@ -161,19 +161,19 @@ TEST_CASE("Fusion 1080p: a temporal blend over grades", "[!benchmark][render][fu
     const tc::image::ChannelSet rgba{"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
     for (int threads : {0, 1})
         for (bool merged : {false, true}) {
-            tc::nodes::Expression::setFusedKernels(merged ? tc::nodes::Expression::FusedKernels::Now : tc::nodes::Expression::FusedKernels::Off);
+            tc::nodes::Script::setFusedKernels(merged ? tc::nodes::Script::FusedKernels::Now : tc::nodes::Script::FusedKernels::Off);
             tc::render::TileCache cache(std::size_t{3} << 30);
             tc::render::Evaluator ev(cache, {threads});
             tc::graph::Graph g;
-            auto& src = g.create<tc::nodes::Expression>();
+            auto& src = g.create<tc::nodes::Script>();
             src.setFormat(hd);
             REQUIRE(src.setSource("vec4 c = vec4(0.0);\n"
                                   "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, float(frame) * 0.01, 0.5);\nout = c;")
                         .empty());
             const char* grade = "input s; param float k = 1.0; out.rgb = s(x, y).rgb * vec3(1.1, 0.9, 1.05) * k + vec3(0.01);";
-            auto& g1 = g.create<tc::nodes::Expression>();
-            auto& g2 = g.create<tc::nodes::Expression>();
-            auto& blend = g.create<tc::nodes::Expression>();
+            auto& g1 = g.create<tc::nodes::Script>();
+            auto& g2 = g.create<tc::nodes::Script>();
+            auto& blend = g.create<tc::nodes::Script>();
             REQUIRE(g1.setSource(grade).empty());
             REQUIRE(g2.setSource(grade).empty());
             REQUIRE(blend.setSource("input s; out.rgb = s(x, y, frame - 1).rgb * 0.25 + s(x, y).rgb * 0.5 + s(x, y, frame + 1).rgb * 0.25;").empty());
@@ -203,7 +203,7 @@ TEST_CASE("Fusion 1080p: a temporal blend over grades", "[!benchmark][render][fu
             std::printf("%-8s %s: edit the first grade %6.2f ms, step 2 %6.2f ms, step 4 %6.2f ms\n", threads ? "1 thread" : "threads",
                         merged ? "merged" : "strips", best, sampled[0], sampled[1]);
         }
-    tc::nodes::Expression::setFusedKernels(tc::nodes::Expression::FusedKernels::Background);
+    tc::nodes::Script::setFusedKernels(tc::nodes::Script::FusedKernels::Background);
 }
 
 // Long chains: the cost per node of a cached view and of re-rendering every node, as the chain
@@ -216,14 +216,14 @@ TEST_CASE("Long chains 1080p: cost per node", "[!benchmark][render][fusion]") {
             tc::render::TileCache cache(std::size_t{6} << 30);
             tc::render::Evaluator ev(cache, {0, interleave});
             tc::graph::Graph g;
-            auto& src = g.create<tc::nodes::Expression>();
+            auto& src = g.create<tc::nodes::Script>();
             src.setFormat(hd);
             REQUIRE(src.setSource("param float k = 1.0; vec4 c = vec4(0.0);\n"
                                   "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 0.5) * k;\nout = c;")
                         .empty());
             const tc::graph::Node* prev = &src;
             for (int i = 0; i < n; ++i) {
-                auto& e = g.create<tc::nodes::Expression>();
+                auto& e = g.create<tc::nodes::Script>();
                 REQUIRE(e.setSource("input s; param float k = 1.0; out.rgb = s(x, y).rgb * k + vec3(0.001);").empty());
                 REQUIRE(g.connect(e, 0, prev));
                 prev = &e;

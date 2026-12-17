@@ -1,4 +1,4 @@
-// Disabled Expression nodes: the first input passes through unchanged; without one, black rgba.
+// Disabled Script nodes: the first input passes through unchanged; without one, black rgba.
 #include <catch2/catch_test_macros.hpp>
 
 #include <string>
@@ -6,19 +6,19 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/history.h"
 #include "tc/scene/scene_file.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
-Expression& script(tc::graph::Graph& g, const std::string& src, const char* name = nullptr) {
-    auto& e = g.create<Expression>();
+Script& script(tc::graph::Graph& g, const std::string& src, const char* name = nullptr) {
+    auto& e = g.create<Script>();
     if (name) g.rename(e, name);
     e.setFormat(Box2i{0, 0, 300, 280});
     const auto& d = e.setSource(src);
@@ -43,7 +43,7 @@ const char* kPlate = "out = vec4(float(x) * 0.01, float(y) * 0.02, 0.3, 0.5); ou
 
 }  // namespace
 
-TEST_CASE("Disabled Expression: the first input passes through", "[disable][expr][node]") {
+TEST_CASE("Disabled Script: the first input passes through", "[disable][expr][node]") {
     tc::graph::Graph g;
     auto& plate = script(g, kPlate);
     auto& grade = script(g, "input src;\nparam float gain = 2.0;\nout.rgb = src(x, y).rgb * gain;\nout.extra.v = 1.0;");
@@ -74,7 +74,7 @@ TEST_CASE("Disabled Expression: the first input passes through", "[disable][expr
     CHECK(pixels(ev, grade, all) == on);
 }
 
-TEST_CASE("Disabled Expression: no first input gives black rgba", "[disable][expr][node]") {
+TEST_CASE("Disabled Script: no first input gives black rgba", "[disable][expr][node]") {
     tc::graph::Graph g;
     tc::render::TileCache cache{256ull << 20};
     tc::render::Evaluator ev{cache};
@@ -110,7 +110,7 @@ TEST_CASE("Disabled Expression: no first input gives black rgba", "[disable][exp
     }
 }
 
-TEST_CASE("Disabled Expression: scenes and undo", "[disable][scene][undo]") {
+TEST_CASE("Disabled Script: scenes and undo", "[disable][scene][undo]") {
     tc::graph::Graph g;
     auto& e = script(g, "out = vec4(1.0);", "e");
     e.setDisabled(true);
@@ -118,7 +118,7 @@ TEST_CASE("Disabled Expression: scenes and undo", "[disable][scene][undo]") {
     CHECK(text.find("\"disabled\": true") != std::string::npos);
     tc::graph::Graph g2;
     REQUIRE(tc::scene::load(text, g2).ok);
-    auto* e2 = dynamic_cast<Expression*>(g2.find("e"));
+    auto* e2 = dynamic_cast<Script*>(g2.find("e"));
     REQUIRE(e2);
     CHECK(e2->disabled());
     // Not written when off.

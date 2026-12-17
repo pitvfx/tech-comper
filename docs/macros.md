@@ -2,8 +2,8 @@
 
 tech-comper has no built-in Merge, Blur or Grade nodes: they are short scripts. The starter
 macros in `macros/` are those everyday tools, ready to use: press **Tab** in the node graph and
-type a name. Each is an Expression node with its knobs and no code on show
-([macros in the app guide](app.md#37-macros)); **Edit > Convert to Expression** shows the code,
+type a name. Each is a Script node with its knobs and no code on show
+([macros in the app guide](app.md#37-macros)); **Edit > Convert to Script** shows the code,
 and every script is a readable example of the language.
 
 They ship with the app (`share/tech-comper/macros`) and are searched **last**: a macro of the same

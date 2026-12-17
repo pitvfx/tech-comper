@@ -18,7 +18,7 @@
 #include "tc/expr/compile.h"
 #include "tc/expr/jit.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using namespace tc::expr;
@@ -353,7 +353,7 @@ TEST_CASE("JIT SPMD: the vector body gives the scalar body's bits, branches that
         "a += A(float(x + i) + 0.75, float(y + j) + 0.25, lanczos6); out = a / 25.0;",
     };
     tc::graph::Graph g;
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 64, 40});
     REQUIRE(src.setSource("out = vec4(float((x * 13 + y * 7) % 17) / 17.0 - 0.2, float(x) * 0.1, float(y % 5), 1.0);").empty());
     tc::render::TileCache cache(64ull << 20);
@@ -424,10 +424,10 @@ TEST_CASE("Gather calls split around borrowed windows give the bits of unsplit o
         std::vector<tc::image::ImageBuffer> results;
         for (int threads : {1, 12}) {
             tc::graph::Graph g;
-            auto& src = g.create<tc::nodes::Expression>();
+            auto& src = g.create<tc::nodes::Script>();
             src.setFormat(fmt);
             REQUIRE(src.setSource("out = vec4(float((x * 13 + y * 7) % 17) * 0.1, float(x) * 0.01, float(y % 5), float(x + y) * 0.001);").empty());
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             REQUIRE(e.setSource(script).empty());
             e.setBackend(backend);
             REQUIRE(g.connect(e, 0, &src));

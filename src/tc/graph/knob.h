@@ -70,7 +70,7 @@ public:
     void setDefaultText(std::string text) { defaultText_ = std::move(text); }
     // A text knob's link (2026-12-08): `Node.param` (or a bare `param`: this node's) names another
     // text knob whose value this one shows. Checked here for syntax only (empty text removes it;
-    // the owner checks names, kinds and cycles: Expression::setParamExpression).
+    // the owner checks names, kinds and cycles: Script::setParamExpression).
     std::string setTextLink(const std::string& text);
     const std::string& textLink() const { return linkText_; }
     // The value renders use: the linked knob's (followed through its own link), else text().
@@ -104,12 +104,12 @@ public:
 
     // Knob expressions (knob_expr.h): component i computed from other knobs per frame; empty text
     // removes it. Returns an error message (a parse error), empty on success. References are
-    // checked by the node that owns the knob (Expression::setParamExpression: names, cycles).
+    // checked by the node that owns the knob (Script::setParamExpression: names, cycles).
     std::string setExpression(int i, const std::string& text);
     const std::string& expression(int i) const { return exprText_.at(static_cast<std::size_t>(i)); }
     bool hasExpression() const;
     const KnobExpr* parsedExpression(int i) const { return expr_.at(static_cast<std::size_t>(i)).get(); }
-    // The node whose graph resolves references (Expression sets it on its knobs).
+    // The node whose graph resolves references (Script sets it on its knobs).
     void setOwner(const Node* owner) { owner_ = owner; }
     // Every expression's references to node `from` now name `to`.
     bool renameNode(const std::string& from, const std::string& to);

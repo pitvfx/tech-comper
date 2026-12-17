@@ -37,7 +37,7 @@
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
 #include "tc/graph/path_shapes.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/render/tile_cache.h"
 #include "tc/scene/macros.h"
@@ -65,7 +65,7 @@ struct GraphHandle;
 using GraphPtr = std::shared_ptr<GraphHandle>;
 
 // One Graph.on_event callable. cancel() deactivates it (the listener skips it from then on).
-// Expression.on_param subscriptions have a node and a param name: they see 'changed' events of
+// Script.on_param subscriptions have a node and a param name: they see 'changed' events of
 // that node only, and call fn(node, name) when the param's settings (value, keys, expression)
 // differ from the snapshot taken at the last call (or at subscription).
 struct EventSub {
@@ -215,7 +215,7 @@ struct NodeRef {
         return static_cast<T&>(node());
     }
 };
-struct ExpressionRef : NodeRef {};
+struct ScriptRef : NodeRef {};
 #if defined(TC_HAVE_IO)
 struct ReadRef : NodeRef {};
 struct WriteRef : NodeRef {};
@@ -245,14 +245,14 @@ void PyEvents::emit(const char* event, graph::Node& node) {
             }
             s->fn(event, wrap(self, &node));
         } catch (nb::python_error& e) {
-            e.discard_as_unraisable(s->param.empty() ? "tc.Graph.on_event callback" : "Expression.on_param callback");
+            e.discard_as_unraisable(s->param.empty() ? "tc.Graph.on_event callback" : "Script.on_param callback");
         }
     }
 }
 
 nb::object wrap(const GraphPtr& g, graph::Node* n) {
     if (!n) return nb::none();
-    if (dynamic_cast<nodes::Expression*>(n)) return nb::cast(ExpressionRef{{g, n->id()}});
+    if (dynamic_cast<nodes::Script*>(n)) return nb::cast(ScriptRef{{g, n->id()}});
 #if defined(TC_HAVE_IO)
     if (dynamic_cast<io::Read*>(n)) return nb::cast(ReadRef{{g, n->id()}});
     if (dynamic_cast<io::Write*>(n)) return nb::cast(WriteRef{{g, n->id()}});
@@ -499,7 +499,7 @@ NB_MODULE(tech_comper, m) {
                 for (int i = 0; i < n.inputCount(); ++i) out.emplace_back(n.inputTitle(i), n.inputTooltip(i));
                 return out;
             },
-            "Per input, (title, tooltip): an Expression's `input plate \"Plate\" tooltip \"...\";`, else the name and ''")
+            "Per input, (title, tooltip): a Script's `input plate \"Plate\" tooltip \"...\";`, else the name and ''")
         .def(
             "input",
             [](const NodeRef& r, const std::variant<int, std::string>& input) {
@@ -528,60 +528,60 @@ NB_MODULE(tech_comper, m) {
             return n ? "<" + std::string(n->typeName()) + " '" + n->name() + "'>" : std::string("<removed node>");
         });
 
-    nb::class_<ExpressionRef, NodeRef>(m, "Expression", "A script node (gather or scatter)")
+    nb::class_<ScriptRef, NodeRef>(m, "Script", "A script node (gather or scatter)")
         .def_prop_rw(
-            "script", [](const ExpressionRef& r) { return r.as<nodes::Expression>().source(); },
-            [](ExpressionRef& r, const std::string& s) {
-                r.as<nodes::Expression>().setSource(s);
+            "script", [](const ScriptRef& r) { return r.as<nodes::Script>().source(); },
+            [](ScriptRef& r, const std::string& s) {
+                r.as<nodes::Script>().setSource(s);
                 r.g->edited();
             },
             "The script; setting it compiles (see ok, diagnostics, check())")
         .def_prop_rw(
-            "macro", [](const ExpressionRef& r) { return r.as<nodes::Expression>().macro(); },
-            [](ExpressionRef& r, const std::string& s) {
-                r.as<nodes::Expression>().setMacro(s);
+            "macro", [](const ScriptRef& r) { return r.as<nodes::Script>().macro(); },
+            [](ScriptRef& r, const std::string& s) {
+                r.as<nodes::Script>().setMacro(s);
                 r.g->edited();
             },
             "The macro this node is (a name from tc.macros()), empty for a plain script; scenes load the macro's file when found")
-        .def_prop_ro("ok", [](const ExpressionRef& r) { return r.as<nodes::Expression>().ok(); }, "The script compiled")
-        .def_prop_ro("is_scatter", [](const ExpressionRef& r) { return r.as<nodes::Expression>().isScatter(); })
+        .def_prop_ro("ok", [](const ScriptRef& r) { return r.as<nodes::Script>().ok(); }, "The script compiled")
+        .def_prop_ro("is_scatter", [](const ScriptRef& r) { return r.as<nodes::Script>().isScatter(); })
         .def_prop_ro(
             "diagnostics",
-            [](const ExpressionRef& r) {
+            [](const ScriptRef& r) {
                 std::vector<std::tuple<std::string, int, int, std::string>> out;
-                for (const auto& d : r.as<nodes::Expression>().diagnostics())
+                for (const auto& d : r.as<nodes::Script>().diagnostics())
                     out.emplace_back(d.severity == expr::Diagnostic::Severity::Error ? "error" : "warning", d.line, d.column, d.message);
                 return out;
             },
             "(severity, line, column, message) of the last compile")
         .def(
             "check",
-            [](const ExpressionRef& r) {
-                const auto& e = r.as<nodes::Expression>();
+            [](const ScriptRef& r) {
+                const auto& e = r.as<nodes::Script>();
                 if (!e.ok()) throw std::runtime_error(expr::formatDiagnostics(e.source(), e.diagnostics()));
             },
             "Raises RuntimeError with the messages (line:col and the source line) if the script doesn't compile")
         .def_prop_ro(
             "params",
-            [](const ExpressionRef& r) {
+            [](const ScriptRef& r) {
                 std::vector<std::string> out;
-                for (const auto& k : r.as<nodes::Expression>().knobs()) out.push_back(k->name());
+                for (const auto& k : r.as<nodes::Script>().knobs()) out.push_back(k->name());
                 return out;
             },
             "The script's params (knobs), in declaration order")
         .def(
             "choices",
-            [](const ExpressionRef& r, const std::string& name) {
-                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+            [](const ScriptRef& r, const std::string& name) {
+                const graph::Knob* k = r.as<nodes::Script>().knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 return k->hints().choices;
             },
             "name"_a, "A choice param's options (its value is the index of one); [] for other params")
         .def(
             "on_param",
-            [](const ExpressionRef& r, const std::string& name, nb::callable fn) {
+            [](const ScriptRef& r, const std::string& name, nb::callable fn) {
                 graph::Node& n = r.node();
-                if (!r.as<nodes::Expression>().knob(name)) throw nb::key_error(("no param '" + name + "'").c_str());
+                if (!r.as<nodes::Script>().knob(name)) throw nb::key_error(("no param '" + name + "'").c_str());
                 if (!r.g->events) {
                     r.g->events = std::make_unique<PyEvents>();
                     r.g->graph().addListener(r.g->events.get());
@@ -604,8 +604,8 @@ NB_MODULE(tech_comper, m) {
             "Subscription; keep it or call cancel(). An exception in fn is printed, not raised into the edit.")
         .def(
             "get",
-            [](const ExpressionRef& r, const std::string& name, double frame) {
-                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+            [](const ScriptRef& r, const std::string& name, double frame) {
+                const graph::Knob* k = r.as<nodes::Script>().knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 if (k->kind() == graph::KnobKind::Text) return nb::object(nb::str(k->textValue().c_str()));  // a link's: the linked value
                 std::vector<double> v(std::size_t(k->components()));
@@ -630,8 +630,8 @@ NB_MODULE(tech_comper, m) {
             "feather), ...], 'shapes': [(count, closed), ...]}")
         .def(
             "set",
-            [](ExpressionRef& r, const std::string& name, nb::handle value) {
-                nodes::Expression& e = r.as<nodes::Expression>();
+            [](ScriptRef& r, const std::string& name, nb::handle value) {
+                nodes::Script& e = r.as<nodes::Script>();
                 const graph::Knob* k = e.knob(name);
                 if (k && k->kind() == graph::KnobKind::Path) {
                     const PathValue pv = pathValue(value);
@@ -660,17 +660,17 @@ NB_MODULE(tech_comper, m) {
             "[(count, closed), ...]} or {'shapes': [{'points': [...], 'closed': bool}, ...]} (tc.path's shapes)")
         .def(
             "set_key",
-            [](ExpressionRef& r, const std::string& name, double frame, nb::handle value, const std::string& interp) {
-                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+            [](ScriptRef& r, const std::string& name, double frame, nb::handle value, const std::string& interp) {
+                const graph::Knob* k = r.as<nodes::Script>().knob(name);
                 const bool path = k && k->kind() == graph::KnobKind::Path;
-                r.as<nodes::Expression>().setParamKey(name, frame, path ? pathValue(value).points : numbers(value), interpFrom(interp));
+                r.as<nodes::Script>().setParamKey(name, frame, path ? pathValue(value).points : numbers(value), interpFrom(interp));
                 r.g->edited();
             },
             "name"_a, "frame"_a, "value"_a, "interp"_a = "smooth", "Keys a param at a frame (smooth, linear or constant)")
         .def(
             "keys",
-            [](const ExpressionRef& r, const std::string& name) {
-                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+            [](const ScriptRef& r, const std::string& name) {
+                const graph::Knob* k = r.as<nodes::Script>().knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 std::vector<std::vector<std::tuple<double, double, std::string>>> out(std::size_t(k->components()));
                 for (int i = 0; i < k->components(); ++i)
@@ -680,8 +680,8 @@ NB_MODULE(tech_comper, m) {
             "name"_a, "Per component, its keys as (frame, value, interp); empty lists when not animated")
         .def(
             "set_expression",
-            [](ExpressionRef& r, const std::string& name, const std::string& text, std::optional<int> component) {
-                const std::string err = r.as<nodes::Expression>().setParamExpression(name, component.value_or(-1), text);
+            [](ScriptRef& r, const std::string& name, const std::string& text, std::optional<int> component) {
+                const std::string err = r.as<nodes::Script>().setParamExpression(name, component.value_or(-1), text);
                 if (!err.empty()) throw nb::value_error(err.c_str());
                 r.g->edited();
             },
@@ -690,8 +690,8 @@ NB_MODULE(tech_comper, m) {
             "param takes a link to another of its kind: 'grade.src'. Raises on errors (syntax, unknown names, cycles)")
         .def(
             "expressions",
-            [](const ExpressionRef& r, const std::string& name) {
-                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+            [](const ScriptRef& r, const std::string& name) {
+                const graph::Knob* k = r.as<nodes::Script>().knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 std::vector<std::string> out;
                 if (k->kind() == graph::KnobKind::Text) out.push_back(k->textLink());  // a text param's link
@@ -701,8 +701,8 @@ NB_MODULE(tech_comper, m) {
             "name"_a, "Per component, its knob expression ('' = none); a colorspace or display param: [its link]")
         .def(
             "set_slopes",
-            [](ExpressionRef& r, const std::string& name, double frame, double in, std::optional<double> out, std::optional<int> component) {
-                auto& e = r.as<nodes::Expression>();
+            [](ScriptRef& r, const std::string& name, double frame, double in, std::optional<double> out, std::optional<int> component) {
+                auto& e = r.as<nodes::Script>();
                 graph::Knob* k = e.knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 if (component && (*component < 0 || *component >= k->components())) throw nb::index_error("no such component");
@@ -719,8 +719,8 @@ NB_MODULE(tech_comper, m) {
             "Sets the tangent (value per frame) of the key at `frame` on every component (or one): tied, or broken when slope_out is given")
         .def(
             "auto_slopes",
-            [](ExpressionRef& r, const std::string& name, double frame, std::optional<int> component) {
-                auto& e = r.as<nodes::Expression>();
+            [](ScriptRef& r, const std::string& name, double frame, std::optional<int> component) {
+                auto& e = r.as<nodes::Script>();
                 graph::Knob* k = e.knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 if (component && (*component < 0 || *component >= k->components())) throw nb::index_error("no such component");
@@ -732,8 +732,8 @@ NB_MODULE(tech_comper, m) {
             "name"_a, "frame"_a, "component"_a = nb::none(), "Back to automatic tangents at the key at `frame`")
         .def(
             "slopes",
-            [](const ExpressionRef& r, const std::string& name) {
-                const graph::Knob* k = r.as<nodes::Expression>().knob(name);
+            [](const ScriptRef& r, const std::string& name) {
+                const graph::Knob* k = r.as<nodes::Script>().knob(name);
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 std::vector<std::vector<std::tuple<double, double, double, bool>>> out(std::size_t(k->components()));
                 for (int i = 0; i < k->components(); ++i) {
@@ -745,61 +745,62 @@ NB_MODULE(tech_comper, m) {
             },
             "name"_a, "Per component, its keys' tangents as (frame, slope_in, slope_out, set by the user)")
         .def_prop_rw(
-            "format", [](const ExpressionRef& r) { return toTuple(r.as<nodes::Expression>().format()); },
-            [](ExpressionRef& r, const Box& b) {
-                r.as<nodes::Expression>().setFormat(toBox(b));
+            "format", [](const ScriptRef& r) { return toTuple(r.as<nodes::Script>().format()); },
+            [](ScriptRef& r, const Box& b) {
+                r.as<nodes::Script>().setFormat(toBox(b));
                 r.g->edited();
             },
             "The image without a first input: (x1, y1, x2, y2); empty (0, 0, 0, 0): the graph's format")
         .def_prop_rw(
-            "frame_window", [](const ExpressionRef& r) { return r.as<nodes::Expression>().frameWindow(); },
-            [](ExpressionRef& r, std::optional<std::pair<int, int>> w) {
-                auto& e = r.as<nodes::Expression>();
+            "frame_window", [](const ScriptRef& r) { return r.as<nodes::Script>().frameWindow(); },
+            [](ScriptRef& r, std::optional<std::pair<int, int>> w) {
+                auto& e = r.as<nodes::Script>();
                 if (w) e.setFrameWindow(w->first, w->second);
                 else e.clearFrameWindow();
                 r.g->edited();
             },
             "Frames relative to the current one that computed-frame reads may use, or None")
         .def_prop_rw(
-            "disabled", [](const ExpressionRef& r) { return r.as<nodes::Expression>().disabled(); },
-            [](ExpressionRef& r, bool on) {
-                r.as<nodes::Expression>().setDisabled(on);
+            "disabled", [](const ScriptRef& r) { return r.as<nodes::Script>().disabled(); },
+            [](ScriptRef& r, bool on) {
+                r.as<nodes::Script>().setDisabled(on);
                 r.g->edited();
             },
             "Disabled: the first input passes through unchanged (black rgba without one)")
         .def_prop_rw(
-            "clamp_black", [](const ExpressionRef& r) { return r.as<nodes::Expression>().clampBlack(); },
-            [](ExpressionRef& r, bool on) {
-                r.as<nodes::Expression>().setClampBlack(on);
+            "clamp_black", [](const ScriptRef& r) { return r.as<nodes::Script>().clampBlack(); },
+            [](ScriptRef& r, bool on) {
+                r.as<nodes::Script>().setClampBlack(on);
                 r.g->edited();
             })
         .def_prop_rw(
-            "clamp_white", [](const ExpressionRef& r) { return r.as<nodes::Expression>().clampWhite(); },
-            [](ExpressionRef& r, bool on) {
-                r.as<nodes::Expression>().setClampWhite(on);
+            "clamp_white", [](const ScriptRef& r) { return r.as<nodes::Script>().clampWhite(); },
+            [](ScriptRef& r, bool on) {
+                r.as<nodes::Script>().setClampWhite(on);
                 r.g->edited();
             })
         .def_prop_rw(
-            "clamp_alpha", [](const ExpressionRef& r) { return r.as<nodes::Expression>().clampAlpha(); },
-            [](ExpressionRef& r, bool on) {
-                r.as<nodes::Expression>().setClampAlpha(on);
+            "clamp_alpha", [](const ScriptRef& r) { return r.as<nodes::Script>().clampAlpha(); },
+            [](ScriptRef& r, bool on) {
+                r.as<nodes::Script>().setClampAlpha(on);
                 r.g->edited();
             })
         .def_prop_rw(
             "mode",
-            [](const ExpressionRef& r) { return std::string(r.as<nodes::Expression>().mode() == nodes::Expression::Mode::Additive ? "additive" : "normalized"); },
-            [](ExpressionRef& r, const std::string& m) {
+            [](const ScriptRef& r) { return std::string(r.as<nodes::Script>().mode() == nodes::Script::Mode::Additive ? "additive" : "normalized"); },
+            [](ScriptRef& r, const std::string& m) {
                 if (m != "additive" && m != "normalized") throw nb::value_error("mode is 'normalized' or 'additive'");
-                r.as<nodes::Expression>().setMode(m == "additive" ? nodes::Expression::Mode::Additive : nodes::Expression::Mode::Normalized);
+                r.as<nodes::Script>().setMode(m == "additive" ? nodes::Script::Mode::Additive : nodes::Script::Mode::Normalized);
                 r.g->edited();
             },
             "Scatter scripts: how writes resolve")
         .def_prop_rw(
-            "depth_tolerance", [](const ExpressionRef& r) { return r.as<nodes::Expression>().depthTolerance(); },
-            [](ExpressionRef& r, double t) {
-                r.as<nodes::Expression>().setDepthTolerance(t);
+            "depth_tolerance", [](const ScriptRef& r) { return r.as<nodes::Script>().depthTolerance(); },
+            [](ScriptRef& r, double t) {
+                r.as<nodes::Script>().setDepthTolerance(t);
                 r.g->edited();
             });
+    m.attr("Expression") = m.attr("Script");  // the node's old name, for scripts written before the rename
 
 #if defined(TC_HAVE_IO)
     nb::class_<ReadRef, NodeRef>(m, "Read", "Reads image files (frame patterns: plate.####.exr)")
@@ -929,7 +930,7 @@ NB_MODULE(tech_comper, m) {
                 g->graph().setFormat(toBox(b));
                 g->edited();
             },
-            "The scene format (x1, y1, x2, y2): the image of Expression nodes without a first input and "
+            "The scene format (x1, y1, x2, y2): the image of Script nodes without a first input and "
             "without a format of their own. Empty in a new Graph; scene files that have one set it")
         .def_prop_rw(
             "ocio", [](const GraphPtr& g) { return g->graph().ocio(); },
@@ -955,7 +956,7 @@ NB_MODULE(tech_comper, m) {
                 g->edited();
                 return wrap(g, n);
             },
-            "type"_a, "name"_a = nb::none(), "A new node: 'Expression', 'Read' or 'Write'")
+            "type"_a, "name"_a = nb::none(), "A new node: 'Script', 'Read' or 'Write'")
         .def(
             "expression",
             [](const GraphPtr& g, const std::string& script, std::optional<std::string> name) {
@@ -966,15 +967,15 @@ NB_MODULE(tech_comper, m) {
                         if (g.history) g.history->get().end();
                     }
                 } end{*g};
-                graph::Node* n = scene::createNode(g->graph(), "Expression");
+                graph::Node* n = scene::createNode(g->graph(), "Script");
                 if (name && !g->graph().rename(*n, *name)) {
                     g->graph().remove(*n);
                     throw nb::value_error(("the name '" + *name + "' is empty or taken").c_str());
                 }
-                static_cast<nodes::Expression*>(n)->setSource(script);
+                static_cast<nodes::Script*>(n)->setSource(script);
                 return wrap(g, n);
             },
-            "script"_a, "name"_a = nb::none(), "A new Expression with a script (check .ok / .check())")
+            "script"_a, "name"_a = nb::none(), "A new Script with a script (check .ok / .check())")
         .def_prop_ro("nodes",
                      [](const GraphPtr& g) {
                          nb::list l;
@@ -1171,7 +1172,7 @@ NB_MODULE(tech_comper, m) {
         .def("step", [](History& h, const std::string& label) { return Step{&h.get(), label}; }, "label"_a = "", nb::keep_alive<0, 1>(),
              "A context manager: everything inside is one undo step");
 
-    // --- Path shapes (graph/path_shapes.h): dicts Expression.set / set_key take ---
+    // --- Path shapes (graph/path_shapes.h): dicts Script.set / set_key take ---
     nb::module_ path = m.def_submodule(
         "path", "Shapes for path params: each a dict {'points': [(x, y, in_x, in_y, out_x, out_y, width, feather), ...], 'closed': "
                 "bool}; shapes(a, b, ...) puts several in one param. Image coordinates (y up), counter-clockwise");
@@ -1257,7 +1258,7 @@ NB_MODULE(tech_comper, m) {
             d["shapes"] = l;
             return d;
         },
-        "Several shapes in one path param: {'shapes': [...]} (Expression.set takes it)");
+        "Several shapes in one path param: {'shapes': [...]} (Script.set takes it)");
     path.def(
         "svg",
         [shapeDict](const std::string& d, std::optional<double> height) {

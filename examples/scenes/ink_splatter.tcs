@@ -18,7 +18,7 @@
   },
   "nodes": [
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "ink",
       "id": "df7a7e88d548fbbd",
       "position": [

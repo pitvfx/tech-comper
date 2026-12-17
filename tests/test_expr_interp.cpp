@@ -958,7 +958,7 @@ TEST_CASE("Hoisting: per-iteration uniform work in a frame loop runs once per ca
 #include <catch2/benchmark/catch_benchmark.hpp>
 
 #include "tc/expr/jit.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 TEST_CASE("Hoisting 1080p: rotation(angles@(f)) in a frame loop vs a host-derived camera", "[!benchmark][expr][hoist]") {
     tc::graph::Graph g;
@@ -968,7 +968,7 @@ TEST_CASE("Hoisting 1080p: rotation(angles@(f)) in a frame loop vs a host-derive
     // nested: the rotation is computed in a loop over 4 samples inside the frame loop (it depends
     // only on the frame: hoisted into the frame loop's table all the same).
     auto make = [&](const std::string& rot, bool nested = false) {
-        auto& e = g.create<tc::nodes::Expression>();
+        auto& e = g.create<tc::nodes::Script>();
         e.setFormat(hd);
         e.setFrameWindow(-10, 10);
         const std::string body = nested ? "    for (int s = 0; s < 4; s++) {\n        dmat3 R = " + rot + ";\n"
@@ -983,9 +983,9 @@ TEST_CASE("Hoisting 1080p: rotation(angles@(f)) in a frame loop vs a host-derive
         if (e.program()->jit) std::printf("%-28s compile %.1f ms, hoisted loops %zu\n", rot.c_str(), e.program()->jit->compileMs, e.program()->function.hoisted.size());
         return &e;
     };
-    tc::nodes::Expression* lit = make("rotation(rot@(f), xzy)");
-    tc::nodes::Expression* knob = make("cam@(f).rotation");
-    tc::nodes::Expression* nested = make("rotation(rot@(f), xzy)", true);
+    tc::nodes::Script* lit = make("rotation(rot@(f), xzy)");
+    tc::nodes::Script* knob = make("cam@(f).rotation");
+    tc::nodes::Script* nested = make("rotation(rot@(f), xzy)", true);
     int gen = 0;
     BENCHMARK("rotation(rot@(f)) in a nested sample loop, all threads") {
         nested->setParam("gen", {double(++gen)});

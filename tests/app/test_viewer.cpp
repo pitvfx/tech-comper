@@ -22,7 +22,7 @@
 #include "tc/app/viewer_widget.h"
 #include "tc/color/color.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "settle.h"
 
@@ -40,7 +40,7 @@ QRgb shown(const ViewerWidget& v, int x, int y) { return v.displayed(x, y); }
 
 TEST_CASE("Viewer: renders a node, y up, sRGB display, channels, exposure, inspector", "[app][viewer]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("out = vec4(0.5, y < 100 ? 0.0 : 1.0, 0.25, 0.125);\nout.depth.Z = float(x);").empty());
     tc::render::TileCache cache(256ull << 20);
@@ -97,7 +97,7 @@ TEST_CASE("Viewer: renders a node, y up, sRGB display, channels, exposure, inspe
     settle(v);
     CHECK(v.message().contains("errors"));
     // An empty image says why.
-    auto& comp = g.create<tc::nodes::Expression>();
+    auto& comp = g.create<tc::nodes::Script>();
     REQUIRE(comp.setSource("input plate;\nout = plate(x, y);").empty());
     v.setNode(&comp);
     CHECK(v.message() == "Nothing to show: 'plate' needs to be connected (or declared optional: optional input name;).");
@@ -120,8 +120,8 @@ TEST_CASE("Viewer in the window: shows what key 1 asks for, follows edits, remov
     CHECK_FALSE(v->image().isNull());
     tc::graph::Node* start = v->node();
 
-    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
-    auto* e = static_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = window.scene()->createNode("Script", QPointF(400, 0));
+    auto* e = static_cast<tc::nodes::Script*>(n);
     e->setSource("out = vec4(1.0, 0.0, 0.0, 1.0);");
     // Selecting doesn't change the viewer; key 1 in the graph shows the selected node.
     window.scene()->clearSelection();
@@ -138,7 +138,7 @@ TEST_CASE("Viewer in the window: shows what key 1 asks for, follows edits, remov
     CHECK(qGreen(shown(*v, 5, 5)) == 255);
     CHECK(qRed(shown(*v, 5, 5)) == 0);
     // Selecting another node keeps this one shown.
-    tc::graph::Node* other = window.scene()->createNode("Expression", QPointF(600, 0));
+    tc::graph::Node* other = window.scene()->createNode("Script", QPointF(600, 0));
     window.scene()->clearSelection();
     window.scene()->itemFor(other)->setSelected(true);
     CHECK(v->node() == n);
@@ -151,7 +151,7 @@ TEST_CASE("Viewer in the window: shows what key 1 asks for, follows edits, remov
 
 TEST_CASE("Viewer: zoomed out renders every step-th pixel, exact values", "[app][viewer]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 2000, 1000});
     REQUIRE(e.setSource("out = vec4(float(x % 7) / 7.0, float(y % 5) / 5.0, 0.0, 1.0);\nout.depth.Z = float(x * 10000 + y);").empty());
     tc::render::TileCache cache(256ull << 20);
@@ -216,7 +216,7 @@ TEST_CASE("Viewer renders in the background: no waiting, edits stop the render, 
     ViewerWidget v(ev);
     g.setEditGuard([&] { v.stopRendering(); });
     v.resize(400, 200);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 1600, 800});
     // Slow on purpose: a long loop per pixel (s * 0.0 keeps it alive).
     REQUIRE(e.setSource("param float k = 1.0;\nfloat s = 0.0;\nfor (int i = 0; i < 1500; i++) s += sin(float(i + x) * 0.001);\n"
@@ -269,7 +269,7 @@ TEST_CASE("Viewer prefetch: fills the range from the playhead, wraps, follows ed
     ViewerWidget v(ev);
     g.setEditGuard([&] { v.stopRendering(); });
     v.resize(400, 200);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 800, 400});
     REQUIRE(e.setSource("param float k = 1.0;\nout = vec4(float(frame) * 0.1 * k, 0.0, 0.0, 1.0);").empty());
     std::vector<int> order;
@@ -326,7 +326,7 @@ TEST_CASE("Viewer region prefetch: idle, the rest of the image goes into the til
     ViewerWidget v(ev);
     g.setEditGuard([&] { v.stopRendering(); });
     v.resize(400, 200);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     const Box2i rod{0, 0, 2000, 1000};
     e.setFormat(rod);
     REQUIRE(e.setSource("param float k = 1.0;\nout = vec4(float(x) * 0.0005 * k, float(y) * 0.001, 0.0, 1.0);").empty());
@@ -389,7 +389,7 @@ TEST_CASE("Viewer prefetch: at once after frame changes (scrubbing, in their dir
     ViewerWidget v(ev);
     g.setEditGuard([&] { v.stopRendering(); });
     v.resize(400, 200);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 800, 400});
     REQUIRE(e.setSource("param float k = 1.0;\nout = vec4(float(frame) * 0.1 * k, 0.0, 0.0, 1.0);").empty());
     std::vector<int> order;
@@ -471,7 +471,7 @@ TEST_CASE("Viewer with OCIO's built-in config: Display and View menus, pixels fr
         ~Restore() { tc::color::Config::setCurrent(tc::color::Config::builtinSrgb()); }
     } restore;
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 200, 100});
     REQUIRE(e.setSource("out = vec4(0.18, 0.5, 2.0, 1.0);").empty());
     tc::render::TileCache cache(64ull << 20);

@@ -24,7 +24,7 @@ namespace tc::expr {
 struct FuseUpstream {
     std::shared_ptr<const Program> program;
     std::vector<std::pair<float, float>> clamps;
-    // The input its other channels pass through from (an Expression's first input), or -1 (none:
+    // The input its other channels pass through from (a Script's first input), or -1 (none:
     // they read 0).
     int passInput = 0;
 };

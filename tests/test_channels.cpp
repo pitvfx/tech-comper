@@ -8,13 +8,13 @@
 #include <string>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
 using tc::image::ChannelSet;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -127,13 +127,13 @@ TEST_CASE("Channels: a node that renders every channel has each one cached", "[r
     CHECK(all.at(2, 599, -10) == Source::value(2, 599, -10));
 }
 
-TEST_CASE("Channels: an Expression asks its inputs only for what it reads", "[render][channels][node]") {
+TEST_CASE("Channels: a Script asks its inputs only for what it reads", "[render][channels][node]") {
     for (const auto backend : {tc::expr::Backend::Interpreter, tc::expr::Backend::Jit}) {
     if (backend == tc::expr::Backend::Jit && !tc::expr::kJitAvailable) continue;
     INFO("backend " << int(backend));
     tc::graph::Graph g;
     auto& src = g.create<Source>();
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setBackend(backend);
     REQUIRE(e.setSource("input plate;\nout.rgb = plate(x, y).rgb * 2.0 + plate(x + 1, y).motion.u;").empty());
     REQUIRE(g.connect(e, 0, &src));
@@ -178,7 +178,7 @@ TEST_CASE("Channels: an Expression asks its inputs only for what it reads", "[re
 TEST_CASE("Channels: a scatter reads and renders the channels asked for", "[render][channels][splat]") {
     tc::graph::Graph g;
     auto& src = g.create<Source>();
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     REQUIRE(e.setSource("input A;\nwrite(float(x) + 0.5, float(y) + 0.5);").empty());
     REQUIRE(g.connect(e, 0, &src));
     tc::render::TileCache cache(256 << 20);
@@ -200,7 +200,7 @@ TEST_CASE("Channels: a scatter reads and renders the channels asked for", "[rend
 TEST_CASE("Channels: a written channel starts at the input's value, which is then read", "[render][channels][node]") {
     tc::graph::Graph g;
     auto& src = g.create<Source>();
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     REQUIRE(e.setSource("input plate;\nout.r += 1.0;\nout.depth.Z *= 2.0;").empty());
     REQUIRE(g.connect(e, 0, &src));
     tc::render::TileCache cache(256 << 20);

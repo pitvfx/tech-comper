@@ -27,16 +27,16 @@
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 using tc::app::PropertiesBin;
 
 TEST_CASE("Properties bin: several panels, newest on top, at most ten", "[app][bin]") {
     tc::graph::Graph g;
     PropertiesBin bin(g);
-    std::vector<tc::nodes::Expression*> n;
+    std::vector<tc::nodes::Script*> n;
     for (int i = 0; i < 12; ++i) {
-        n.push_back(&g.create<tc::nodes::Expression>());
+        n.push_back(&g.create<tc::nodes::Script>());
         REQUIRE(n.back()->setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
     }
     bin.open(n[0]);
@@ -80,7 +80,7 @@ TEST_CASE("Properties bin in the window: double-click opens, close button, title
     tc::app::ViewerWidget* v = window.viewer()->viewer();
     tc::graph::Node* viewed = v->node();
     REQUIRE(bin->panels().size() == 1);  // the start graph's test pattern
-    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(500, 300));
+    tc::graph::Node* n = window.scene()->createNode("Script", QPointF(500, 300));
     QCoreApplication::processEvents();
     // Double-click the node: its panel opens on top; the viewer stays where it was.
     tc::app::NodeItem* item = window.scene()->itemFor(n);
@@ -110,7 +110,7 @@ TEST_CASE("Properties bin in the window: double-click opens, close button, title
 
 TEST_CASE("Properties panel: script mode hides the knobs and shows the whole script", "[app][bin]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     std::string src = "param float gain = 1.0;\nparam vec3 tint = vec3(1.0);\nfloat v = 0.0;\n";
     for (int i = 0; i < 80; ++i) src += "v += float(" + std::to_string(i) + ") * 0.001;\n";
     src += "out = vec4(tint * gain * v, 1.0);\n";

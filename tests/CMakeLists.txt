@@ -30,7 +30,7 @@ add_executable(tc_tests
   test_expr_sema.cpp
   test_expr_ir.cpp
   test_expr_interp.cpp
-  test_expression_node.cpp
+  test_script_node.cpp
   test_params.cpp
   test_inout.cpp
   test_channels.cpp

@@ -55,13 +55,13 @@ namespace tc::nodes {
 // `frame` in the kernel is the rendered frame rounded to an int; `width`/`height` are the RoD's
 // size. Kernels run as machine code when the JIT is built in (TC_ENABLE_JIT), else on the
 // interpreter; both give identical pixels.
-class Expression final : public graph::ViewNode {
+class Script final : public graph::ViewNode {
 public:
     enum class Mode { Normalized, Additive };
 
     // No inputs until a script declares them (`input plate;`): the node's input slots follow the
     // script's declarations, in order, after each successful compile.
-    Expression();
+    Script();
 
     // The declared inputs, in slot order.
     std::vector<std::string> inputNames() const;
@@ -84,7 +84,7 @@ public:
     // array with no element connected ("plates[]"). The node's image is then empty.
     std::vector<std::string> missingInputs() const override;
 
-    std::string_view typeName() const override { return "Expression"; }
+    std::string_view typeName() const override { return "Script"; }
 
     // The image when the first input isn't connected: its own format, or (empty, the default)
     // the scene format of the graph it is in (Graph::format; none outside a graph: nothing renders).
@@ -237,7 +237,7 @@ public:
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;
     void renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                          image::ImageBuffer& out, const core::Box2i& region) const override;
-    // One kernel for a fused chain (2026-12-09): the fused Expressions this gather reads at its own
+    // One kernel for a fused chain (2026-12-09): the fused Scripts this gather reads at its own
     // pixels (and theirs, recursively) merged into its kernel (expr::fuse), compiled once per chain
     // of scripts (knob values are uniforms) and cached for the process. Null while the merged kernel
     // compiles (in the background, FusedKernels::Background) or when the chain can't be merged.
@@ -269,7 +269,7 @@ private:
                                 const core::Box2i& region, int step);
     // The inputs and context of one kernel call, from the views the evaluator passed.
     struct CallSetup {
-        CallSetup(const Expression& node, const graph::RenderContext& ctx, std::span<const image::TileView> views);
+        CallSetup(const Script& node, const graph::RenderContext& ctx, std::span<const image::TileView> views);
         std::vector<std::vector<int>> frames;
         std::vector<expr::InputFrames> inputs;
         expr::UniformValues uniforms;  // the host's values, then the knobs' at the frame (if any)

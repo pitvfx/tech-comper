@@ -32,7 +32,7 @@ class Write;
 }
 
 namespace tc::nodes {
-class Expression;
+class Script;
 }
 
 namespace tc::app {
@@ -122,10 +122,10 @@ public:
     // Shows the selected node in the viewer (key 1 in the node graph, View > View selected node).
     void viewSelected();
     // Macros: makes macro nodes plain scripts (their code shows), one undo step "Convert to
-    // Expression"; rescans the macro folders and gives every macro node its file's code where it
+    // Script"; rescans the macro folders and gives every macro node its file's code where it
     // differs, one undo step "Reload macros" (knob values kept as on any recompile).
     void convertMacros(const std::vector<graph::Node*>& nodes);
-    // D: disables the Expression nodes among `nodes` when any of them is enabled, else enables
+    // D: disables the Script nodes among `nodes` when any of them is enabled, else enables
     // them all; one undo step ("Disable" / "Enable").
     void toggleDisabled(const std::vector<graph::Node*>& nodes);
     // S in the node graph, Edit > Scene Settings...: opens the scene settings in the properties
@@ -178,10 +178,10 @@ private:
     void stopColorPick();
     void buildStartGraph();
     void setModified(bool modified);
-    // The curve editor's nodes: the open panels' first, then the graph's Expressions with
+    // The curve editor's nodes: the open panels' first, then the graph's Scripts with
     // animated params. Called when the graph or the panels change.
     void refreshCurveNodes();
-    std::vector<nodes::Expression*> curveNodes_;
+    std::vector<nodes::Script*> curveNodes_;
     std::size_t curveOpened_ = 0;
     const graph::Node* curveRemoving_ = nullptr;  // being removed: not listed
     // Modified: the history isn't at the saved step, or settings outside it (the timeline's) changed.

@@ -12,7 +12,7 @@
 #include "tc/expr/compile.h"
 #include "tc/expr/jit.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
@@ -90,17 +90,17 @@ TEST_CASE("SPMD at 1080p: math-heavy kernels, vector body vs scalar", "[!benchma
         tc::render::TileCache cache(std::size_t{2} << 30);
         tc::render::Evaluator ev(cache, {threads});
         tc::graph::Graph g;
-        auto& src = g.create<tc::nodes::Expression>();
+        auto& src = g.create<tc::nodes::Script>();
         src.setFormat(hd);
         REQUIRE(src.setSource("out = vec4(float(x) / 1920.0, float(y) / 1080.0, 0.5, 1.0);").empty());
         (void)ev.view(&src, {1}, hd);
         for (const Case& c : cases) {
             if (only && std::string(c.name).find(only) == std::string::npos) continue;
             double ms[2] = {0, 0}, compile[2] = {0, 0};
-            tc::nodes::Expression* nodes[2];
+            tc::nodes::Script* nodes[2];
             for (int on : {0, 1}) {
                 tc::expr::jitSetSpmd(on ? onMode : tc::expr::SpmdMode::Off);
-                auto& e = g.create<tc::nodes::Expression>();
+                auto& e = g.create<tc::nodes::Script>();
                 e.setFormat(hd);
                 REQUIRE(e.setSource(c.script).empty());
                 if (e.inputCount()) REQUIRE(g.connect(e, 0, &src));

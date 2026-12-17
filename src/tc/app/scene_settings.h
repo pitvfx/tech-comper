@@ -15,7 +15,7 @@ namespace tc::app {
 // The scene's settings (2026-12-15, as Nuke's Project Settings), a panel in the properties bin
 // (PropertiesBin::openScene, S in the node graph, Edit > Scene Settings...):
 //   Format: the graph's scene format (Graph::setFormat; one undo step per edit), as a preset or a
-//   width and height. Expression nodes without a first input and a format of their own follow it.
+//   width and height. Script nodes without a first input and a format of their own follow it.
 //   Frame range and fps: the timeline's, kept in step both ways (MainWindow wires them; like the
 //   timeline's fields they mark the scene modified, no undo step).
 //   OCIO config: the graph's setting (Graph::setOcio; one undo step): Default, one of OCIO's

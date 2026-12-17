@@ -8,14 +8,14 @@
 #include "fixtures/constant.h"
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/scene_file.h"
 
 using namespace tc::expr;
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -39,8 +39,8 @@ struct Plates {
     Plates() {
         for (int k = 1; k <= 4; ++k) c.push_back(&g.create<tc::fixtures::Constant>(kBox, std::array<float, 4>{float(k), 0.0f, 0.0f, 1.0f}));
     }
-    Expression& script(const std::string& src) {
-        auto& e = g.create<Expression>();
+    Script& script(const std::string& src) {
+        auto& e = g.create<Script>();
         e.setFormat(kBox);
         e.setClampAlpha(false);
         const auto& d = e.setSource(src);
@@ -49,14 +49,14 @@ struct Plates {
         if (kJitAvailable) e.setBackend(GENERATE(Backend::Interpreter, Backend::Jit));
         return e;
     }
-    float at(const Expression& e, int x, int y, const char* ch = "rgba.red") { return ev.sample(e, RenderContext{1.0}, x, y, ch); }
+    float at(const Script& e, int x, int y, const char* ch = "rgba.red") { return ev.sample(e, RenderContext{1.0}, x, y, ch); }
 };
 
 }  // namespace
 
 TEST_CASE("Optional inputs: unconnected ones read 0, connected() tells; required ones stop the node", "[expr][inputs]") {
     Plates p;
-    Expression& e = p.script(R"(
+    Script& e = p.script(R"(
 input plate;
 optional input matte;
 float m = connected(matte) ? matte(x, y).r : 1.0;
@@ -76,7 +76,7 @@ out = vec4(plate(x, y).r * m, connected(matte) ? 1.0 : 0.0, connected(in) ? 1.0 
 
 TEST_CASE("Input arrays grow as inputs are connected; reads by constant and computed index", "[expr][inputs]") {
     Plates p;
-    Expression& e = p.script(R"(
+    Script& e = p.script(R"(
 input plates[];
 vec4 sum = vec4(0.0);
 for (int i = 0; i < plates.length; i++) sum += plates[i](x, y);
@@ -117,7 +117,7 @@ out = vec4(sum.r, plates[k](x, y).r, float(plates.length), connected(plates[k]) 
 
 TEST_CASE("Several input arrays, one declared before a named input: each grows on its own", "[expr][inputs]") {
     Plates p;
-    Expression& e = p.script(R"(
+    Script& e = p.script(R"(
 input fg[];
 input bg;
 optional input mattes[];
@@ -158,10 +158,10 @@ out = vec4(f.r, bg(x, y).r, float(fg.length * 10 + mattes.length), m);
 
 TEST_CASE("Several input arrays: scene files keep each array's elements and holes", "[expr][inputs][scene]") {
     tc::graph::Graph g;
-    auto& a = g.create<Expression>();
+    auto& a = g.create<Script>();
     a.setFormat(kBox);
     REQUIRE(a.setSource("out = vec4(2.0);").empty());
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     REQUIRE(e.setSource("input fg[];\ninput bg;\noptional input mattes[];\nout = bg(x, y);").empty());
     e.setInput("fg[1]", &a);  // fg[0] stays a hole
     e.setInput("bg", &a);
@@ -172,7 +172,7 @@ TEST_CASE("Several input arrays: scene files keep each array's elements and hole
     const auto r = tc::scene::load(text, h);
     REQUIRE(r.ok);
     CHECK(r.warnings.empty());
-    auto* f = dynamic_cast<Expression*>(h.find(e.name()));
+    auto* f = dynamic_cast<Script*>(h.find(e.name()));
     REQUIRE(f);
     CHECK(f->inputNames() == e.inputNames());
     CHECK_FALSE(f->input(0));
@@ -185,7 +185,7 @@ TEST_CASE("Several input arrays: scene files keep each array's elements and hole
 
 TEST_CASE("Input arrays: each element keeps its own read site and region of interest", "[expr][inputs]") {
     Plates p;
-    Expression& e = p.script("input plates[];\nint i = y % 2;\nout = plates[i](x + 3, y);");
+    Script& e = p.script("input plates[];\nint i = y % 2;\nout = plates[i](x + 3, y);");
     REQUIRE(p.g.connect(e, 0, p.c[0]));
     REQUIRE(p.g.connect(e, 1, p.c[1]));
     const auto rois = e.getRegionsOfInterest({}, Box2i{0, 0, 10, 10});
@@ -199,10 +199,10 @@ TEST_CASE("Input arrays: each element keeps its own read site and region of inte
 
 TEST_CASE("Input arrays and optional inputs: scene files and the empty optional array", "[expr][inputs][scene]") {
     tc::graph::Graph g;
-    auto& a = g.create<Expression>();
+    auto& a = g.create<Script>();
     a.setFormat(kBox);
     REQUIRE(a.setSource("out = vec4(2.0);").empty());
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     REQUIRE(e.setSource("optional input plates[];\nout = vec4(float(plates.length));").empty());
     CHECK(e.missingInputs().empty());  // optional: may be empty
     e.setInput("plates[2]", &a);       // by name past the end: grows to it
@@ -212,7 +212,7 @@ TEST_CASE("Input arrays and optional inputs: scene files and the empty optional 
     const auto r = tc::scene::load(text, h);
     REQUIRE(r.ok);
     CHECK(r.warnings.empty());
-    auto* f = dynamic_cast<Expression*>(h.find(e.name()));
+    auto* f = dynamic_cast<Script*>(h.find(e.name()));
     REQUIRE(f);
     CHECK(f->inputNames() == e.inputNames());
     REQUIRE(f->input(2));
@@ -246,11 +246,11 @@ TEST_CASE("Input array loop vs named inputs, 1080p, 4 plates", "[!benchmark][exp
     tc::graph::Graph g;
     std::vector<tc::fixtures::Constant*> c;
     for (int k = 1; k <= 4; ++k) c.push_back(&g.create<tc::fixtures::Constant>(hd, std::array<float, 4>{float(k), 0.5f, 0.25f, 1.0f}));
-    auto& arr = g.create<Expression>();
+    auto& arr = g.create<Script>();
     REQUIRE(arr.setSource("input plates[];\nparam float k = 1.0;\nvec4 s = vec4(0.0);\n"
                           "for (int i = 0; i < plates.length; i++) s += plates[i](x, y);\nout = s * k;").empty());
     for (int i = 0; i < 4; ++i) REQUIRE(g.connect(arr, i, c[std::size_t(i)]));
-    auto& named = g.create<Expression>();
+    auto& named = g.create<Script>();
     REQUIRE(named.setSource("input a, b, c, d;\nparam float k = 1.0;\nout = (((vec4(0.0) + a(x, y)) + b(x, y)) + c(x, y) + d(x, y)) * k;").empty());
     for (int i = 0; i < 4; ++i) REQUIRE(g.connect(named, i, c[std::size_t(i)]));
     tc::render::TileCache cache(1ull << 30);
@@ -270,7 +270,7 @@ TEST_CASE("Input array loop vs named inputs, 1080p, 4 plates", "[!benchmark][exp
 
 TEST_CASE("Input parameters: functions read the input their call passes (ROIs per input)", "[expr][inputs][functions]") {
     Plates p;
-    Expression& e = p.script(R"(
+    Script& e = p.script(R"(
 input a;
 optional input b;
 vec4 tap(input src, int dx) { return src(x + dx, y); }
@@ -294,7 +294,7 @@ out = vec4(tap(a, 0).r, tap(b, 1).r, tap(in, 0).r, twice(b));
 
 TEST_CASE("Input array parameters: a whole array or one element (any index), .length and connected()", "[expr][inputs][functions]") {
     Plates p;
-    Expression& e = p.script(R"(
+    Script& e = p.script(R"(
 input plates[];
 float total(input p[]) {
     float s = 0.0;
@@ -342,7 +342,7 @@ TEST_CASE("Input parameters: messages and signatures", "[expr][inputs][functions
 
 TEST_CASE("Input hints: a label and a tooltip on input declarations, with the radii in any order", "[expr][inputs]") {
     Plates p;
-    Expression& e = p.script(R"(
+    Script& e = p.script(R"(
 input plate "Background" tooltip "The plate under it all" max 4;
 optional input matte frames 1 tooltip "Where the grade goes";
 input plates[] "Layer";

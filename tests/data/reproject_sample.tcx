@@ -1,4 +1,4 @@
-// Reprojection cleanup (bench/README.md) as an Expression node kernel, using the built-in
+// Reprojection cleanup (bench/README.md) as a Script node kernel, using the built-in
 // bilinear read A(px, py, f) instead of hand-written weights (compare tests/data/reproject.tcx).
 // Averages the colour of this pixel's world point as seen in the 2 * offset neighbouring frames,
 // skipping frames where it is occluded. Alpha = fraction of frames that saw it.

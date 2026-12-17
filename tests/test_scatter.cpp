@@ -9,13 +9,13 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "fixtures/translate.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -46,7 +46,7 @@ private:
 struct Scene {
     tc::graph::Graph g;
     RgbRamp& ramp = g.create<RgbRamp>(Box2i{-20, -10, 600, 300});  // 4 x 3 tiles, negative coordinates
-    Expression& splat = g.create<Expression>();
+    Script& splat = g.create<Script>();
     tc::render::TileCache cache{512ull << 20};
     tc::render::Evaluator ev{cache};
     const RenderContext ctx{5.0};
@@ -98,7 +98,7 @@ TEST_CASE("Splat: normalised averages overlaps, additive sums them", "[splat][no
     CHECK(out.at(0, 10, 20) == (1.0f * 10.5f + 3.0f * 21.0f) / 4.0f);
     CHECK(out.at(4, 10, 20) == 4.0f);
     const auto keyNormalized = s.ev.nodeHash(s.splat, s.ctx);
-    s.splat.setMode(Expression::Mode::Additive);
+    s.splat.setMode(Script::Mode::Additive);
     CHECK(s.ev.nodeHash(s.splat, s.ctx) != keyNormalized);
     out = s.all();
     CHECK(out.at(0, 10, 20) == 1.0f * 10.5f + 3.0f * 21.0f);
@@ -204,26 +204,26 @@ TEST_CASE("Scatter: int positions write exact pixels; negative-lobe filters matc
     // A fractional translate, scattered additively with a cubic, equals the gathered cubic inside
     // the image: the weights are the same, only the summation order (and precision) differs.
     tc::graph::Graph g;
-    auto& gather = g.create<Expression>();
+    auto& gather = g.create<Script>();
     gather.setInput("A", &s.ramp);
     REQUIRE(gather.setSource("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, cubic);").empty());
     for (const char* f : {"cubic", "lanczos4", "keys"}) {
         const std::string filter(f);
         REQUIRE(gather.setSource("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nout = A(float(x) + 0.5 - pos.x, float(y) + 0.5 - pos.y, " + filter + ");").empty());
         REQUIRE(s.splat.setSource("input A;\nparam vec2 pos = vec2(2.3, -1.6);\nwrite(float(x) + 0.5 + pos.x, float(y) + 0.5 + pos.y, in, 1.0, " + filter + ");").empty());
-        for (const auto mode : {Expression::Mode::Additive, Expression::Mode::Normalized}) {
+        for (const auto mode : {Script::Mode::Additive, Script::Mode::Normalized}) {
             s.splat.setMode(mode);
             const auto a = s.ev.readRegion(&gather, s.ctx, Box2i{20, 20, 560, 260});
             const auto b = s.ev.readRegion(&s.splat, s.ctx, Box2i{20, 20, 560, 260});
             for (int y = 20; y < 260; y += 7)
                 for (int x = 20; x < 560; x += 3)
                     for (int c = 0; c < 4; ++c) {
-                        INFO(filter << " " << (mode == Expression::Mode::Additive ? "additive" : "normalized") << " at " << x << "," << y);
+                        INFO(filter << " " << (mode == Script::Mode::Additive ? "additive" : "normalized") << " at " << x << "," << y);
                         REQUIRE(std::abs(a.at(c, x, y) - b.at(c, x, y)) < 2e-3f);
                     }
         }
     }
-    s.splat.setMode(Expression::Mode::Normalized);
+    s.splat.setMode(Script::Mode::Normalized);
 }
 
 namespace {
@@ -258,7 +258,7 @@ private:
 struct AovScene {
     tc::graph::Graph g;
     AovRamp& ramp = g.create<AovRamp>(Box2i{-20, -10, 600, 300});
-    Expression& splat = g.create<Expression>();
+    Script& splat = g.create<Script>();
     tc::render::TileCache cache{512ull << 20};
     tc::render::Evaluator ev{cache};
     const RenderContext ctx{5.0};

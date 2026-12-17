@@ -12,7 +12,7 @@
 #include "tc/graph/curve.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
@@ -269,7 +269,7 @@ public:
 TEST_CASE("Params: an animated gain renders per frame on both backends; a key edit keeps other frames' tiles", "[expr][params][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>();
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setInput("A", &ramp);
     REQUIRE(e.setSource("input A;\nparam float gain = 1.0;\nparam vec2 offset;\nreturn vec4(A(x, y).r * gain + offset.y, A(x, y).g, 0.0, 1.0);").empty());
     REQUIRE(e.knobs().size() == 2);
@@ -303,7 +303,7 @@ TEST_CASE("Params: an animated gain renders per frame on both backends; a key ed
 TEST_CASE("Params: knobs survive recompiles; untouched ones follow the default", "[expr][params][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>();
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setInput("A", &ramp);
     REQUIRE(e.setSource("input A;\nparam float gain = 1.0;\nparam float lift = 0.0;\nparam int n = 2;\nreturn vec4(A(x, y).r * gain + lift);").empty());
     e.setParam("gain", {4.0});
@@ -339,7 +339,7 @@ TEST_CASE("Params: knobs survive recompiles; untouched ones follow the default",
 TEST_CASE("Params: int, bool and array params reach the kernel; host uniforms still work", "[expr][params][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>();
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setInput("A", &ramp);
     e.declareUniform("hostGain", tc::expr::Type::floatType());
     e.setUniform("hostGain", {10.0});
@@ -386,7 +386,7 @@ TEST_CASE("Params at other frames: param@(f)", "[expr][params]") {
 TEST_CASE("Params at other frames render per frame; computed frames use the frame window", "[expr][params][node]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>();
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setInput("A", &ramp);
     REQUIRE(e.setSource("input A;\nparam float g;\nout = vec4(g@(frame - 1), g, g@(frame + 2), 1.0);").empty());
     for (int f = 0; f <= 20; ++f) e.setParamKey("g", f, {double(f * f)}, Interp::Linear);
@@ -435,7 +435,7 @@ TEST_CASE("Params: color, hidden and tooltip hints, in any order after the label
     CHECK(err("param float g = 1.0 wobbly;\nout = vec4(g);").find("one of its hints") != std::string::npos);
     // The knobs carry them.
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param vec3 tint = vec3(1.0) color tooltip \"T\";\nparam int s hidden;\nout = vec4(tint, float(s));").empty());
     CHECK(e.knob("tint")->hints().color);
     CHECK(e.knob("tint")->hints().tooltip == "T");
@@ -473,7 +473,7 @@ TEST_CASE("Params: choice params, an int index into named options", "[expr][para
 
     // The knob: options in its hints, values clamped to an option and rounded; renders read the index.
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 4, 4});
     REQUIRE(e.setSource("param choice mode {\"Min\", \"Max\", \"Average\"} = 1;\nout = vec4(float(mode));").empty());
     const Knob* k = e.knob("mode");
@@ -518,7 +518,7 @@ TEST_CASE("Params: circle params, a center, a radius and a rotation in turns", "
 
     // The knob: five numbers; renders read them per frame, c@(f) too.
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 4, 4});
     REQUIRE(e.setSource("param circle c;\nout = vec4(c.center, c.radius.y, c.rotation) - vec4(c@(frame - 1).center, 0.0, 0.0);").empty());
     const Knob* k = e.knob("c");
@@ -569,7 +569,7 @@ TEST_CASE("Params: UI hints (range, label) reach the knobs", "[expr][params]") {
 
     // The node's knobs carry them.
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param vec3 tint = vec3(1.0) [0, 2] \"Tint\";\nout = vec4(tint, 1.0);").empty());
     const auto& h = e.knob("tint")->hints();
     CHECK(h.hasRange);

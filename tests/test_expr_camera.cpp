@@ -14,7 +14,7 @@
 namespace {
 constexpr double kPi = 3.14159265358979323846;  // M_PI is POSIX, not standard C++
 }
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 #include "fixtures/constant.h"
@@ -51,7 +51,7 @@ M3 axis(char a, double deg) {
 // A generator node over a small format, on the chosen backend.
 struct Gen {
     tc::graph::Graph g;
-    tc::nodes::Expression& e = g.create<tc::nodes::Expression>();
+    tc::nodes::Script& e = g.create<tc::nodes::Script>();
     tc::render::TileCache cache{64ull << 20};
     tc::render::Evaluator ev{cache};
     explicit Gen(const std::string& src, Box2i format = {0, 0, 64, 32}) {
@@ -199,7 +199,7 @@ TEST_CASE("Camera params: knob, defaults, recompiles and messages", "[expr][came
     CHECK(r.program->host.uniforms[std::size_t(p.uniform) + 3].name == "cam.haperture");
 
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE_FALSE(e.setSource("param camera cam; param float k = 2.0; out = vec4(float(cam.focal) * k);").hasErrors());
     REQUIRE(e.knob("cam"));
     CHECK(e.knob("cam")->components() == kCameraComponents);
@@ -237,7 +237,7 @@ TEST_CASE("Cameras project onto the format, not the RoD: overscan and tight data
     tc::graph::Graph g;
     auto& plate = g.create<tc::fixtures::Constant>(Box2i{-8, -4, 72, 36}, std::array<float, 4>{0.f, 0.f, 0.f, 1.f});
     plate.setDisplay(Box2i{0, 0, 64, 32});
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setClampAlpha(false);
     const auto& d = e.setSource("input plate;\nparam camera cam;\ndvec3 p = project(cam, dvec3(1.0, -0.5, 0.0));\n"
                                 "out = vec4(float(p.x), float(p.y), float(format_width), float(width));");

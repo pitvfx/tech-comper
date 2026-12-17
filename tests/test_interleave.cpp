@@ -9,12 +9,12 @@
 #include <vector>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 using tc::render::Evaluator;
 using tc::render::TileCache;
 
@@ -34,8 +34,8 @@ void requireSame(const tc::image::ImageBuffer& a, const tc::image::ImageBuffer& 
             }
 }
 
-Expression& script(tc::graph::Graph& g, const char* source) {
-    auto& e = g.create<Expression>();
+Script& script(tc::graph::Graph& g, const char* source) {
+    auto& e = g.create<Script>();
     REQUIRE(e.setSource(source).empty());
     return e;
 }

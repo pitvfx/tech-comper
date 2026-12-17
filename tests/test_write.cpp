@@ -18,7 +18,7 @@
 #include "tc/io/channel_names.h"
 #include "tc/io/read.h"
 #include "tc/io/write.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/scene_file.h"
 
@@ -196,7 +196,7 @@ TEST_CASE("Write: multipart writes one EXR part per layer, read back as the same
 TEST_CASE("writeFrame renders a script per frame into a pattern", "[io][write]") {
     TempDir dir;
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource("param float gain = 1.0;\nout = vec4(float(x), float(y), float(frame), 1.0) * gain;").empty());
     e.setParamKey("gain", 1, {1.0}, tc::graph::Interp::Linear);
@@ -215,7 +215,7 @@ TEST_CASE("writeFrame renders a script per frame into a pattern", "[io][write]")
     }
 }
 
-TEST_CASE("Formats propagate from Read through Expressions", "[io][write]") {
+TEST_CASE("Formats propagate from Read through Scripts", "[io][write]") {
     TempDir dir;
     // A file whose data window is a part of its 64x40 format.
     tc::image::ImageBuffer img = makeImage(Box2i{5, 3, 50, 30}, {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"});
@@ -225,7 +225,7 @@ TEST_CASE("Formats propagate from Read through Expressions", "[io][write]") {
     REQUIRE(tc::io::writeImage(path, img, opt).empty());
     tc::graph::Graph g;
     auto& read = g.create<tc::io::Read>(path);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 7, 9});  // only without a first input
     REQUIRE(e.setSource("input plate;\nout = plate(x, y) * 2.0;").empty());
     const RenderContext ctx{1};
@@ -238,7 +238,7 @@ TEST_CASE("Formats propagate from Read through Expressions", "[io][write]") {
     REQUIRE(g.connect(w, 0, &e));
     CHECK(w.getFormat(ctx) == Box2i{0, 0, 64, 40});
     // A generator: its own format.
-    auto& gen = g.create<tc::nodes::Expression>();
+    auto& gen = g.create<tc::nodes::Script>();
     gen.setFormat(Box2i{0, 0, 32, 16});
     REQUIRE(gen.setSource("out = 1.0;").empty());
     CHECK(gen.getFormat(ctx) == Box2i{0, 0, 32, 16});
@@ -257,7 +257,7 @@ TEST_CASE("Write node: passes its input through and writes frames with its setti
 
     tc::graph::Graph g;
     auto& read = g.create<tc::io::Read>(src);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("input plate;\nout.rgb = plate(x, y).rgb + vec3(float(frame));").empty());
     REQUIRE(g.connect(e, 0, &read));
     auto& w = g.create<tc::io::Write>();
@@ -310,7 +310,7 @@ TEST_CASE("Write node: passes its input through and writes frames with its setti
 
 TEST_CASE("Scene: Write nodes save and load with their settings", "[io][write][scene]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 16, 8});
     REQUIRE(e.setSource("out = 0.5;").empty());
     auto& w = g.create<tc::io::Write>();

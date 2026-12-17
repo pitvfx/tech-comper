@@ -9,12 +9,12 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -35,8 +35,8 @@ const char* kMatte = "if (x < 50) out = vec4(0.8, 0.2, 0.1, 1.0); else out = vec
 
 struct EdgeBlur {
     tc::graph::Graph g;
-    Expression& plate = g.create<Expression>();
-    Expression& blur = g.create<Expression>();
+    Script& plate = g.create<Script>();
+    Script& blur = g.create<Script>();
     tc::render::TileCache cache{64ull << 20};
     tc::render::Evaluator ev{cache};
 
@@ -107,7 +107,7 @@ TEST_CASE("Edge blur: an Edge mask input gives the matte whose edges are blurred
     // the edge is in the mask's matte.m only (the keyer's alpha, say).
     REQUIRE(blurErrors(e.plate.setSource("out = x < 50 ? vec4(0.8, 0.2, 0.1, 1.0) : vec4(0.1, 0.2, 0.9, 1.0);")).empty());
     CHECK(e.at(49, "rgba.red") == 0.8f);  // no alpha edge: nothing blurred
-    auto& mask = e.g.create<Expression>();
+    auto& mask = e.g.create<Script>();
     mask.setFormat(Box2i{0, 0, 100, 20});
     REQUIRE(blurErrors(mask.setSource("out = vec4(0.0); out.matte.m = x < 50 ? 1.0 : 0.0;")).empty());
     e.blur.setInput("edge_mask", &mask);
@@ -131,13 +131,13 @@ TEST_CASE("Edge blur: an Edge mask input gives the matte whose edges are blurred
 TEST_CASE("Edge blur 1080p after a knob edit", "[edgeblur][!benchmark]") {
     for (const int threads : {0, 1}) {
         tc::graph::Graph g;
-        auto& plate = g.create<Expression>();
+        auto& plate = g.create<Script>();
         plate.setFormat(Box2i{0, 0, 1920, 1080});
         REQUIRE(blurErrors(plate.setSource("float r = length(vec2(float(x) - 960.0, float(y) - 540.0));\n"
                                            "float a = r < 400.0 + 30.0 * sin(float(y) * 0.05) ? 1.0 : 0.0;\n"
                                            "out = vec4(0.8 * a, 0.5 * a, 0.3 * a, a);"))
                     .empty());
-        auto& blur = g.create<Expression>();
+        auto& blur = g.create<Script>();
         REQUIRE(blurErrors(blur.setSource(blurSource())).empty());
         blur.setInput("src", &plate);
         tc::render::TileCache cache{2048ull << 20};

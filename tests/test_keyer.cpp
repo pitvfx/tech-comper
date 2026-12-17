@@ -9,12 +9,12 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -48,9 +48,9 @@ float luma(float r, float g, float b) { return 0.2722287f * r + 0.6740818f * g +
 
 struct Keyer {
     tc::graph::Graph g;
-    Expression& plate = g.create<Expression>();
-    Expression& bg = g.create<Expression>();
-    Expression& key = g.create<Expression>();
+    Script& plate = g.create<Script>();
+    Script& bg = g.create<Script>();
+    Script& key = g.create<Script>();
     tc::render::TileCache cache{64ull << 20};
     tc::render::Evaluator ev{cache};
 
@@ -97,10 +97,10 @@ TEST_CASE("Keyer: the matte from the colour difference", "[keyer][expr][node]") 
 
     // Garbage and core mattes.
     k.key.setParam("screen", {0.022, 0.12, 0.011});
-    Expression& garbage = k.g.create<Expression>();
+    Script& garbage = k.g.create<Script>();
     garbage.setFormat(Box2i{0, 0, 60, 4});
     REQUIRE(keyerErrors(garbage.setSource("out = vec4(x / 10 == 1 ? 1.0 : 0.0);")).empty());
-    Expression& core = k.g.create<Expression>();
+    Script& core = k.g.create<Script>();
     core.setFormat(Box2i{0, 0, 60, 4});
     REQUIRE(keyerErrors(core.setSource("out = vec4(x / 10 == 0 ? 1.0 : 0.0);")).empty());
     k.key.setInput("garbage", &garbage);
@@ -209,17 +209,17 @@ TEST_CASE("Keyer: outputs", "[keyer][expr][node]") {
 TEST_CASE("Keyer 1080p after a knob edit", "[keyer][!benchmark]") {
     for (const int threads : {0, 1}) {
         tc::graph::Graph g;
-        auto& plate = g.create<Expression>();
+        auto& plate = g.create<Script>();
         plate.setFormat(Box2i{0, 0, 1920, 1080});
         // A green screen with a grey disc and noise, so the key, despill and edges all vary.
         REQUIRE(keyerErrors(plate.setSource("float r = length(vec2(float(x) - 960.0, float(y) - 540.0));\n"
                                             "float m = clamp((400.0 - r) / 40.0, 0.0, 1.0) + 0.05 * random(x, y);\n"
                                             "out.rgb = mix(vec3(0.022, 0.12, 0.011), vec3(0.4, 0.43, 0.4), clamp(m, 0.0, 1.0));"))
                     .empty());
-        auto& bg = g.create<Expression>();
+        auto& bg = g.create<Script>();
         bg.setFormat(Box2i{0, 0, 1920, 1080});
         REQUIRE(keyerErrors(bg.setSource("out = vec4(0.2, 0.1, 0.05, 1.0);")).empty());
-        auto& key = g.create<Expression>();
+        auto& key = g.create<Script>();
         REQUIRE(keyerErrors(key.setSource(keyerSource())).empty());
         key.setInput("plate", &plate);
         key.setInput("background", &bg);

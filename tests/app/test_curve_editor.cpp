@@ -15,7 +15,7 @@
 #include "tc/app/timeline.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 using tc::app::CurveEditor;
 using tc::app::CurveView;
@@ -37,7 +37,7 @@ std::vector<std::pair<double, double>> keysOf(const tc::graph::Knob& k, int comp
 
 struct Fixture {
     tc::graph::Graph g;
-    tc::nodes::Expression& e = g.create<tc::nodes::Expression>();
+    tc::nodes::Script& e = g.create<tc::nodes::Script>();
     CurveEditor editor;
     Fixture() {
         e.setFormat(tc::core::Box2i{0, 0, 8, 8});
@@ -183,8 +183,8 @@ TEST_CASE("Curve editor in the window: a tab beside the node graph, open panels'
     w.resize(1400, 900);
     REQUIRE(w.lowerTabs());
     CHECK(w.lowerTabs()->tabText(1) == "Curve Editor");
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(600, 0));
-    auto* e = static_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(600, 0));
+    auto* e = static_cast<tc::nodes::Script*>(n);
     e->setSource("param float k = 0.0;\nout = vec4(k);");
     e->setParamKey("k", 1.0, {0.0});
     e->setParamKey("k", 20.0, {1.0});
@@ -221,8 +221,8 @@ TEST_CASE("Curve editor picture", "[curves][screenshot]") {
     if (path.isEmpty()) return;
     tc::app::MainWindow w;
     w.resize(1400, 900);
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(600, 0));
-    auto* e = static_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(600, 0));
+    auto* e = static_cast<tc::nodes::Script*>(n);
     e->setSource("param float gain = 1.0;\nparam vec3 tint = vec3(1.0);\nout = vec4(tint * gain, 1.0);");
     e->setParamKey("gain", 1.0, {0.2});
     e->setParamKey("gain", 30.0, {1.4});
@@ -248,7 +248,7 @@ TEST_CASE("Curve editor picture", "[curves][screenshot]") {
 
 TEST_CASE("Curve editor: a path's curves grouped by point (and shape)", "[app][curves][path]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 8, 8});
     REQUIRE(e.setSource("param path p;\nout = vec4(fill(p));").empty());
     tc::graph::Knob& k = *e.knob("p");
@@ -331,7 +331,7 @@ TEST_CASE("Curve editor: copy and paste keys (Ctrl+C, Ctrl+V) onto the same curv
 TEST_CASE("Curve editor: lists the graph's nodes, animated or not, without open panels", "[app][curves]") {
     tc::app::MainWindow w;
     while (w.graph().size()) w.graph().remove(*w.graph().nodes().front());  // the start graph has panels
-    auto& e = w.graph().create<tc::nodes::Expression>();
+    auto& e = w.graph().create<tc::nodes::Script>();
     REQUIRE(e.setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
     // Not animated yet: listed under its name (its param a flat line, to animate from here).
     REQUIRE(w.curveEditor()->tree()->topLevelItemCount() == 1);

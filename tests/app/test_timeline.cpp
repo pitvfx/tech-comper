@@ -18,7 +18,7 @@
 #include "tc/app/timeline.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 using tc::app::Timeline;
 
@@ -118,7 +118,7 @@ TEST_CASE("Timeline in the window: plays through the viewer, a second pass is ca
     CHECK(cached[5]);
     CHECK(v->cachedFrames(1, 5) == std::vector<int>{1, 2, 3, 4, 5});
     // A knob edit changes the node's key: not cached any more.
-    auto* ramp = dynamic_cast<tc::nodes::Expression*>(v->node());
+    auto* ramp = dynamic_cast<tc::nodes::Script*>(v->node());
     REQUIRE(ramp);
     ramp->setParam("radius", {50.0});
     settle(*v);

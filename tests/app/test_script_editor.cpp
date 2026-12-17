@@ -18,7 +18,7 @@
 #include "tc/expr/color_math.h"
 #include "tc/expr/host.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 using tc::app::ScriptEditor;
 
@@ -125,7 +125,7 @@ TEST_CASE("Script editor: live checks underline problems, with their message", "
 
 TEST_CASE("Script editor: the panel lists the live check and says when it isn't applied", "[app][editor]") {
     tc::graph::Graph g;
-    auto& n = g.create<tc::nodes::Expression>();
+    auto& n = g.create<tc::nodes::Script>();
     REQUIRE(n.setSource("out = vec4(1.0);").empty());
     tc::app::PropertiesPanel panel(g);
     panel.showNode(&n);
@@ -321,7 +321,7 @@ TEST_CASE("Script editor: find and replace", "[app][editor]") {
 
 TEST_CASE("Script editor: go to a definition, or a param's knob", "[app][editor]") {
     tc::graph::Graph g;
-    auto& n = g.create<tc::nodes::Expression>();
+    auto& n = g.create<tc::nodes::Script>();
     const std::string src = "input plate;\nparam float gain = 1.0;\nparam vec3 tint;\n"
                             "float luma(vec3 c) { return dot(c, vec3(0.3, 0.6, 0.1)); }\n"
                             "vec3 col = plate(x, y).rgb;\nfor (int i = 0; i < 3; ++i) col += vec3(float(i));\n"

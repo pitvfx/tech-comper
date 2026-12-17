@@ -6,7 +6,7 @@
 #include "fixtures/constant.h"
 #include "fixtures/multiply.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 using tc::core::Box2i;
 
@@ -71,11 +71,11 @@ TEST_CASE("Graph: connect, cycles, remove, listeners", "[graph]") {
     CHECK(rec.events.size() == 8);
 }
 
-TEST_CASE("Graph: an Expression's inputs follow its script, connections by name", "[graph][expr]") {
+TEST_CASE("Graph: a Script's inputs follow its script, connections by name", "[graph][expr]") {
     tc::graph::Graph g;
     Recorder rec;
     auto& plate = g.create<tc::fixtures::Constant>(Box2i{0, 0, 8, 8}, std::array{1.0f, 1.0f, 1.0f, 1.0f});
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     g.addListener(&rec);
     REQUIRE(e.setSource("input plate;\nout = plate(x, y);").empty());
     CHECK(e.inputCount() == 1);
@@ -84,8 +84,8 @@ TEST_CASE("Graph: an Expression's inputs follow its script, connections by name"
     REQUIRE(e.setSource("input matte, plate;\nout = plate(x, y) * matte(x, y).a;").empty());
     CHECK(e.inputLabel(0) == "matte");
     CHECK(e.input(1) == &plate);  // the connection followed its name
-    CHECK(rec.events == std::vector<std::string>{"changed Expression1", "connect Expression1.0", "changed Expression1"});
-    // Downstream of the Expression can't feed it.
+    CHECK(rec.events == std::vector<std::string>{"changed Script1", "connect Script1.0", "changed Script1"});
+    // Downstream of the Script can't feed it.
     auto& m = g.create<tc::fixtures::Multiply>(2.0f);
     CHECK(g.connect(m, 0, &e));
     CHECK_FALSE(g.connect(e, 0, &m));

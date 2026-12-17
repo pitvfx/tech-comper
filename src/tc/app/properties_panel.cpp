@@ -30,7 +30,7 @@
 #include "tc/app/knobs_widget.h"
 #include "tc/color/color.h"
 #include "tc/app/script_editor.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/macros.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
@@ -41,7 +41,7 @@
 namespace tc::app {
 
 namespace {
-enum Page { kNothing = 0, kExpression = 1, kRead = 2, kWrite = 3, kOther = 4 };
+enum Page { kNothing = 0, kScript = 1, kRead = 2, kWrite = 3, kOther = 4 };
 
 [[maybe_unused]] QStringList splitChannels(const QString& text) {
     return text.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
@@ -106,7 +106,7 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
     nothing->setAlignment(Qt::AlignCenter);
     stack_->addWidget(nothing);
 
-    // Expression: its knobs (scrolling), then the script and the compiler's messages.
+    // Script: its knobs (scrolling), then the script and the compiler's messages.
     auto* exprPage = new QWidget;
     auto* el = new QVBoxLayout(exprPage);
     el->setContentsMargins(0, 0, 0, 0);
@@ -333,7 +333,7 @@ PropertiesPanel::PropertiesPanel(graph::Graph& graph, QWidget* parent) : QWidget
 void PropertiesPanel::showNode(graph::Node* node) {
     node_ = node;
     // First, also for null: the rows point at the node's knobs, which may be about to go.
-    knobs_->setNode(dynamic_cast<nodes::Expression*>(node));
+    knobs_->setNode(dynamic_cast<nodes::Script*>(node));
     name_->setEnabled(node != nullptr);
     if (!node) {
         type_->setText("-");
@@ -343,7 +343,7 @@ void PropertiesPanel::showNode(graph::Node* node) {
     }
     type_->setText(QString::fromUtf8(node->typeName().data(), static_cast<int>(node->typeName().size())));
     name_->setText(QString::fromStdString(node->name()));
-    if (auto* e = dynamic_cast<nodes::Expression*>(node)) {
+    if (auto* e = dynamic_cast<nodes::Script*>(node)) {
         {
             const QSignalBlocker block(script_);  // one check, below
             script_->setPlainText(QString::fromStdString(e->source()));
@@ -353,7 +353,7 @@ void PropertiesPanel::showNode(graph::Node* node) {
         showClamps();
         showDiagnostics();
         showMacroMode();
-        stack_->setCurrentIndex(kExpression);
+        stack_->setCurrentIndex(kScript);
         return;
     }
 #ifdef TC_HAVE_IO
@@ -379,10 +379,10 @@ void PropertiesPanel::showNode(graph::Node* node) {
 void PropertiesPanel::nodeUpdated(graph::Node* node) {
     if (node != node_ || !node) return;
     if (!name_->hasFocus()) name_->setText(QString::fromStdString(node->name()));
-    if (stack_->currentIndex() == kExpression) {
+    if (stack_->currentIndex() == kScript) {
         // The script changed from elsewhere (undo, a script binding): show it, unless the editor
         // holds edits not applied yet (they stay, with the "not applied" note).
-        if (auto* e = dynamic_cast<nodes::Expression*>(node); e && e->source() != shownSource_) {
+        if (auto* e = dynamic_cast<nodes::Script*>(node); e && e->source() != shownSource_) {
             if (script_->toPlainText().toStdString() == shownSource_) {
                 const QSignalBlocker block(script_);
                 script_->setPlainText(QString::fromStdString(e->source()));
@@ -420,7 +420,7 @@ void PropertiesPanel::setFrame(double frame) {
 }
 
 void PropertiesPanel::applyScript() {
-    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    auto* e = dynamic_cast<nodes::Script*>(node_);
     if (!e) return;
     shownSource_ = script_->toPlainText().toStdString();
     e->setSource(shownSource_);  // notifies: ports, status, our messages
@@ -428,7 +428,7 @@ void PropertiesPanel::applyScript() {
 }
 
 void PropertiesPanel::applyClamps() {
-    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    auto* e = dynamic_cast<nodes::Script*>(node_);
     if (!e || fillingClamps_) return;
     e->setClampBlack(clampBlack_->isChecked());  // each notifies when it changes
     e->setClampWhite(clampWhite_->isChecked());
@@ -443,7 +443,7 @@ void PropertiesPanel::applyClamps() {
 }
 
 void PropertiesPanel::showClamps() {
-    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    auto* e = dynamic_cast<nodes::Script*>(node_);
     if (!e) return;
     fillingClamps_ = true;
     clampBlack_->setChecked(e->clampBlack());
@@ -580,7 +580,7 @@ void PropertiesPanel::browseWrite() {
 }
 
 void PropertiesPanel::showMacroMode() {
-    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    auto* e = dynamic_cast<nodes::Script*>(node_);
     const bool macro = e && !e->macro().empty();
     if (macro && scriptMode_) setScriptMode(false);
     script_->setVisible(!macro);
@@ -596,7 +596,7 @@ void PropertiesPanel::showMacroMode() {
 }
 
 QString PropertiesPanel::saveAsMacro(const QString& name, bool overwrite) {
-    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    auto* e = dynamic_cast<nodes::Script*>(node_);
     if (!e) return "not a script node";
     return QString::fromStdString(scene::MacroLibrary::instance().save(name.toStdString(), e->source(), overwrite));
 }
@@ -616,7 +616,7 @@ QString PropertiesPanel::macroReplaceQuestion(const std::string& name) {
 }
 
 void PropertiesPanel::askSaveAsMacro() {
-    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    auto* e = dynamic_cast<nodes::Script*>(node_);
     if (!e) return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, "Save as macro",
@@ -640,7 +640,7 @@ void PropertiesPanel::askSaveAsMacro() {
 
 void PropertiesPanel::showDiagnostics() {
     diags_->clear();
-    auto* e = dynamic_cast<nodes::Expression*>(node_);
+    auto* e = dynamic_cast<nodes::Script*>(node_);
     if (!e) return;
     // The editor's live check of the text as it is; the node runs the last applied script.
     const bool applied = script_->toPlainText().toStdString() == e->source();

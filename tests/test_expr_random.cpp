@@ -11,13 +11,13 @@
 #include "tc/expr/compile.h"
 #include "tc/expr/noise.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using namespace tc::expr;
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -32,7 +32,7 @@ std::string firstError(const std::string& src) {
 // are the same bits).
 tc::image::ImageBuffer render(const std::string& src, Box2i box, double frame = 7.0) {
     tc::graph::Graph g;
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setFormat(box);
     e.setClampAlpha(false);
     const auto& d = e.setSource(src);
@@ -157,8 +157,8 @@ TEST_CASE("random and noise messages", "[expr][random]") {
 TEST_CASE("random and noise cost at 1080p", "[!benchmark][expr][random]") {
     constexpr Box2i hd{0, 0, 1920, 1080};
     tc::graph::Graph g;
-    auto make = [&](const char* src) -> Expression& {
-        auto& e = g.create<Expression>();
+    auto make = [&](const char* src) -> Script& {
+        auto& e = g.create<Script>();
         e.setFormat(hd);
         REQUIRE(e.setSource(src).empty());
         return e;
@@ -172,7 +172,7 @@ TEST_CASE("random and noise cost at 1080p", "[!benchmark][expr][random]") {
         tc::render::TileCache cache(1ull << 30);
         tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
         const std::string label = threads == 0 ? "" : ", 1 thread";
-        for (auto [name, e] : {std::pair<const char*, Expression*>{"random(x, y, frame)", &r}, {"noise(vec2)", &n}, {"noise(vec3)", &n3}, {"fbm(vec3, 5)", &f}}) {
+        for (auto [name, e] : {std::pair<const char*, Script*>{"random(x, y, frame)", &r}, {"noise(vec2)", &n}, {"noise(vec3)", &n3}, {"fbm(vec3, 5)", &f}}) {
             BENCHMARK(name + label) {
                 e->setParam("k", {v += 1e-6});
                 return ev.readRegion(e, RenderContext{1.0}, hd).at(0, 10, 10);
@@ -270,7 +270,7 @@ TEST_CASE("Local arrays: 3x3 median cost at 1080p", "[!benchmark][expr][arrays]"
     };
     for (const auto& [name, src] : scripts) {
         const auto t0 = std::chrono::steady_clock::now();
-        auto& e = g.create<Expression>();
+        auto& e = g.create<Script>();
         e.setFormat(hd);
         REQUIRE(e.setSource(src).empty());
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -502,7 +502,7 @@ TEST_CASE("simplex(): range, seeds, doubles, sampled and SPMD renders", "[expr][
         for (const SpmdMode mode : {SpmdMode::Off, SpmdMode::Always}) {
             jitSetSpmd(mode);
             tc::graph::Graph g;
-            auto& e = g.create<Expression>();
+            auto& e = g.create<Script>();
             e.setFormat(box);
             REQUIRE_FALSE(e.setSource("param int oct = 3;\nout = vec4(simplex_fbm(vec4(float(x), float(y), 0.5, float(frame)) * 0.07, oct, 2));").hasErrors());
             tc::render::TileCache cache(256ull << 20);

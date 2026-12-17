@@ -1,4 +1,4 @@
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/macros.h"
 #include "tc/app/node_graph_view.h"
 
@@ -166,10 +166,10 @@ void NodeGraphView::contextMenuEvent(QContextMenuEvent* event) {
     for (QGraphicsItem* i = itemAt(event->pos()); i; i = i->parentItem()) {
         if (i->type() != NodeItem::Type) continue;
         graph::Node* node = &static_cast<NodeItem*>(i)->node();
-        auto* e = dynamic_cast<nodes::Expression*>(node);
+        auto* e = dynamic_cast<nodes::Script*>(node);
         if (!e || e->macro().empty()) break;
         QMenu menu(this);
-        QAction* convert = menu.addAction("Convert to Expression");
+        QAction* convert = menu.addAction("Convert to Script");
         convert->setToolTip("Make this macro node a plain script whose code shows");
         if (menu.exec(event->globalPos()) == convert) Q_EMIT convertMacroRequested(node);
         return;

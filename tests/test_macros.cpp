@@ -10,7 +10,7 @@
 #include <string>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/history.h"
 #include "tc/scene/macros.h"
 #include "tc/scene/scene_file.h"
@@ -148,7 +148,7 @@ const char* kSceneScript = "param float gain = 1.0;\nparam float lift = 0.0;\nou
 // A one-node scene: a macro node named "glow" with gain 3 and lift 0.2.
 std::string glowScene() {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     g.rename(e, "glow");
     e.setFormat(tc::core::Box2i{0, 0, 16, 16});
     e.setSource(kSceneScript);
@@ -162,7 +162,7 @@ std::string glowScene() {
 
 TEST_CASE("Macros: a scene saves the name and a copy", "[macro]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setSource("out = 1.0;");
     CHECK(e.macro().empty());
     CHECK(tc::scene::nodeToJson(g, e)["macro"].isNull());
@@ -181,7 +181,7 @@ TEST_CASE("Macros: the file wins", "[macro]") {
     const auto r = tc::scene::load(glowScene(), g);
     REQUIRE(r.ok);
     CHECK(r.warnings.empty());
-    auto* e = dynamic_cast<tc::nodes::Expression*>(g.find("glow"));
+    auto* e = dynamic_cast<tc::nodes::Script*>(g.find("glow"));
     REQUIRE(e);
     CHECK(e->macro() == "Glow");
     CHECK(e->source() == *MacroLibrary::instance().find("Glow"));
@@ -197,7 +197,7 @@ TEST_CASE("Macros: the saved copy when the file is missing", "[macro]") {
     REQUIRE(r.warnings.size() == 1);
     CHECK(r.warnings[0].find("macro 'Glow' wasn't found") != std::string::npos);
     CHECK(r.warnings[0].find(dir.str()) != std::string::npos);
-    auto* e = dynamic_cast<tc::nodes::Expression*>(g.find("glow"));
+    auto* e = dynamic_cast<tc::nodes::Script*>(g.find("glow"));
     REQUIRE(e);
     CHECK(e->macro() == "Glow");
     CHECK(e->source() == kSceneScript);
@@ -210,7 +210,7 @@ TEST_CASE("Macros: a renamed param", "[macro]") {
     tc::graph::Graph g;
     const auto r = tc::scene::load(glowScene(), g);
     REQUIRE(r.ok);
-    auto* e = dynamic_cast<tc::nodes::Expression*>(g.find("glow"));
+    auto* e = dynamic_cast<tc::nodes::Script*>(g.find("glow"));
     REQUIRE(e);
     CHECK(e->knob("gain")->value(1.0, 0) == 3.0);
     CHECK(e->knob("offset")->value(1.0, 0) == 0.5);
@@ -223,13 +223,13 @@ TEST_CASE("Macros: paste and undo keep the macro", "[macro]") {
     TempDir dir;
     UseFolders use({dir.str()});
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setSource("out = 1.0;");
     e.setMacro("Glow");
     const auto pasted = tc::scene::pasteNodes(tc::scene::copyNodes(g, {&e}), g);
     REQUIRE(pasted.ok);
     REQUIRE(pasted.nodes.size() == 1);
-    CHECK(dynamic_cast<tc::nodes::Expression*>(pasted.nodes[0])->macro() == "Glow");
+    CHECK(dynamic_cast<tc::nodes::Script*>(pasted.nodes[0])->macro() == "Glow");
 
     tc::scene::History h(g);
     e.setMacro("");

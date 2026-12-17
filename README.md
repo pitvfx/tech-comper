@@ -1,6 +1,6 @@
 # tech-comper
 
-A node-based VFX compositor for very technical artists. Its core is the **Expression** node:
+A node-based VFX compositor for very technical artists. Its core is the **Script** node:
 a short script in a C-like language, compiled to machine code (LLVM), that reads any input at any
 pixel, frame or filter and writes new pixels. Constant, Multiply and similar operations are
 one-line scripts rather than built-in nodes.
@@ -45,7 +45,7 @@ saved in scenes.
 
 ## Documentation
 
-- [The Expression node](docs/expression-node.md): the scripting language and every built-in.
+- [The Script node](docs/script-node.md): the scripting language and every built-in.
 - [The app](docs/app.md): the desktop application.
 - [Starter macros](docs/macros.md): Merge, Grade, Blur, Transform and other everyday tools,
   shipped as scripts.

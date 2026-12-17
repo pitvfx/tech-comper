@@ -3,7 +3,7 @@
 // - SceneRender: source node, port of bench/gen/generate.py. Static scene (floor, wall, spheres),
 //   view-independent Lambert shading, so a world point has the same RGB in every frame.
 // - reprojectCleanup(): bench/cpp/native.cpp's kernel, reading all frames through TileView.
-//   This is the hand-written baseline the Expression node / DSL will be measured against.
+//   This is the hand-written baseline the Script node / DSL will be measured against.
 //
 // Differences from bench/: y points up (engine convention), so the vertical pixel <-> sensor
 // mapping is flipped; results equal bench/ outputs with the rows flipped.
@@ -301,7 +301,7 @@ void reprojectCleanup(const Inputs& in, int W, int H, int threads, tc::image::Im
 }
 
 // The cleanup as a graph node: a ViewNode reading input 0 at 2 * offset + 1 frames. This is the
-// shape the Expression node will have (the DSL compiles the kernel; the plumbing is the same).
+// shape the Script node will have (the DSL compiles the kernel; the plumbing is the same).
 class ReprojectCleanup final : public tc::graph::ViewNode {
 public:
     ReprojectCleanup(int offset, int centerFrame) : ViewNode(1), offset_(offset), center_(centerFrame) {}

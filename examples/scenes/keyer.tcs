@@ -29,7 +29,7 @@
       "colorspace": "Linear Rec.709 (sRGB)"
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "backdrop",
       "id": "94f967104d9d940d",
       "position": [
@@ -50,7 +50,7 @@
       "clampAlpha": true
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "keyer",
       "id": "9b2da952577ab361",
       "position": [
@@ -131,7 +131,7 @@
       ]
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "edgeblur",
       "id": "a32da7dff2681034",
       "position": [
@@ -188,7 +188,7 @@
       ]
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "over",
       "id": "854cfc4aa0c3b338",
       "position": [

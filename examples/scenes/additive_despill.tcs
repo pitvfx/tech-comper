@@ -29,7 +29,7 @@
       "colorspace": "Linear Rec.709 (sRGB)"
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "backdrop",
       "id": "94f967104d9d940d",
       "position": [
@@ -50,7 +50,7 @@
       "clampAlpha": true
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "despill",
       "id": "7a62ffc56e01074a",
       "position": [

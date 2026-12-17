@@ -24,7 +24,7 @@ public:
     bool find(const Node* node, double frame, core::Hash& out) const { return get(node, frame, kHash, [&](const Entry& e) { out = e.hash; }); }
     void insert(const Node* node, double frame, core::Hash h) { set(node, frame, kHash, [&](Entry& e) { e.hash = h; }); }
 
-    // The same for a node's region of definition, format and channels (2026-12-10): Expression's
+    // The same for a node's region of definition, format and channels (2026-12-10): Script's
     // follow its first input, so without a memo each query walked the chain below (a 64x64 region
     // after an edit, 96 grades rendered node by node: the cost per node grew with the depth).
     bool findRod(const Node* node, double frame, core::Box2i& out) const { return get(node, frame, kRod, [&](const Entry& e) { out = e.rod; }); }

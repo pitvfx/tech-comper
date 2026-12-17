@@ -13,7 +13,7 @@
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/knob.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 namespace fs = std::filesystem;
 
@@ -25,8 +25,8 @@ TEST_CASE("App: modified state, save, open into a new window, bad files", "[app]
     tc::app::MainWindow a;
     CHECK_FALSE(a.isModified());
     CHECK(a.windowTitle() == "untitled - tech-comper");
-    tc::graph::Node* n = a.scene()->createNode("Expression", QPointF(300, 50));
-    auto* e = static_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = a.scene()->createNode("Script", QPointF(300, 50));
+    auto* e = static_cast<tc::nodes::Script*>(n);
     e->setSource("param float gain = 1.0 [0, 2];\nout = vec4(gain * 0.5);");
     e->setParamKey("gain", 1, {0.5});
     e->setParamKey("gain", 20, {2.0});
@@ -48,7 +48,7 @@ TEST_CASE("App: modified state, save, open into a new window, bad files", "[app]
     CHECK_FALSE(b.isModified());
     CHECK(b.currentFile() == path);
     CHECK(b.graph().size() == a.graph().size());
-    auto* e2 = dynamic_cast<tc::nodes::Expression*>(b.graph().find("graded"));
+    auto* e2 = dynamic_cast<tc::nodes::Script*>(b.graph().find("graded"));
     REQUIRE(e2);
     CHECK(e2->knob("gain")->curve(0).keys().size() == 2);
     CHECK(b.graph().position(*e2).x == 300);  // saved before the move
@@ -82,7 +82,7 @@ TEST_CASE("App: modified state, save, open into a new window, bad files", "[app]
 TEST_CASE("App: undo back to the saved state clears the modified mark; timeline settings keep it", "[app][scene]") {
     tc::app::MainWindow a;
     CHECK_FALSE(a.isModified());
-    tc::graph::Node* n = a.scene()->createNode("Expression", QPointF(300, 50));
+    tc::graph::Node* n = a.scene()->createNode("Script", QPointF(300, 50));
     const std::uint64_t id = n->id();
     QCoreApplication::processEvents();
     CHECK(a.isModified());
