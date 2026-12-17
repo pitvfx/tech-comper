@@ -27,7 +27,7 @@ namespace tc::app {
 class KnobsWidget;
 class ScriptEditor;
 
-// The selected node's settings. Expression: its knobs, output clamps, script (Ctrl+Enter or
+// The selected node's settings. Script: its knobs, output clamps, script (Ctrl+Enter or
 // Apply compiles it) and the compiler's messages (click one to jump to its line). Read: the file path and what the file
 // holds. Write: where and how it writes, and a Render button (renderRequested). Any node: its name.
 class PropertiesPanel final : public QWidget {
@@ -55,7 +55,7 @@ public:
     QSpinBox* lastFrameBox() const { return last_; }
     QLineEdit* channelsField() const { return channels_; }
     QCheckBox* halfBox() const { return half_; }
-    // Expression's Disable switch and output clamps.
+    // Script's Disable switch and output clamps.
     QCheckBox* disableBox() const { return disable_; }
     QCheckBox* ownFormatBox() const { return ownFormat_; }
     QCheckBox* clampBlackBox() const { return clampBlack_; }
@@ -66,7 +66,7 @@ public:
     QComboBox* readColorspaceBox() const { return readColorspace_; }
     QComboBox* writeColorspaceBox() const { return writeColorspace_; }
     QPushButton* renderButton() const { return render_; }
-    // Script mode (Expression, the Script button): the knobs and clamps hidden, the editor as tall
+    // Script mode (Script, the Script button): the knobs and clamps hidden, the editor as tall
     // as its text (the bin scrolls), so the whole script shows at once. Not saved.
     void setScriptMode(bool on);
     bool scriptMode() const { return scriptMode_; }
@@ -97,7 +97,7 @@ private:
     void showWriteInfo();
     void browseWrite();
     void fitScript();  // script mode: the editor's height follows its lines
-    // A macro node (Expression::macro): no editor, script row or messages, only its errors.
+    // A macro node (Script::macro): no editor, script row or messages, only its errors.
     void showMacroMode();
     void askSaveAsMacro();  // the Save as macro button
 

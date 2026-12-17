@@ -9,12 +9,12 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -48,8 +48,8 @@ out = vec4(c, 1.0);
 
 struct Diamond {
     tc::graph::Graph g;
-    Expression& plate = g.create<Expression>();
-    Expression& key = g.create<Expression>();
+    Script& plate = g.create<Script>();
+    Script& key = g.create<Script>();
     tc::render::TileCache cache{64ull << 20};
     tc::render::Evaluator ev{cache};
 
@@ -102,7 +102,7 @@ TEST_CASE("Diamond keyer: the key from the diamonds", "[diamond][expr][node]") {
         CHECK(d.at(2) == 1.0f);  // brighter, above it
     }
     SECTION("Garbage and core") {
-        auto& one = d.g.create<Expression>();
+        auto& one = d.g.create<Script>();
         one.setFormat(Box2i{0, 0, 70, 4});
         REQUIRE(diamondErrors(one.setSource("out = vec4(1.0);")).empty());
         d.key.setInput("garbage", &one);
@@ -139,13 +139,13 @@ TEST_CASE("Diamond keyer: outputs", "[diamond][expr][node]") {
 TEST_CASE("Diamond keyer 1080p after a knob edit", "[diamond][!benchmark]") {
     for (const int threads : {0, 1}) {
         tc::graph::Graph g;
-        auto& plate = g.create<Expression>();
+        auto& plate = g.create<Script>();
         plate.setFormat(Box2i{0, 0, 1920, 1080});
         REQUIRE(diamondErrors(plate.setSource("float r = length(vec2(float(x) - 960.0, float(y) - 540.0));\n"
                                               "float m = clamp((400.0 - r) / 40.0, 0.0, 1.0) + 0.05 * random(x, y);\n"
                                               "out.rgb = mix(vec3(0.022, 0.12, 0.011), vec3(0.4, 0.43, 0.4), clamp(m, 0.0, 1.0));"))
                     .empty());
-        auto& key = g.create<Expression>();
+        auto& key = g.create<Script>();
         REQUIRE(diamondErrors(key.setSource(diamondSource())).empty());
         key.setInput("plate", &plate);
         tc::render::TileCache cache{2048ull << 20};

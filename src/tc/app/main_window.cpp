@@ -53,7 +53,7 @@
 #include "tc/app/timeline.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/macros.h"
 #include "tc/scene/scene_file.h"
 #ifdef TC_HAVE_IO
@@ -128,9 +128,9 @@ MainWindow::MainWindow(QWidget* parent)
     // The curve editor lists the nodes with open panels and follows their changes.
     connect(properties_, &PropertiesBin::panelsChanged, this, [this] {
         refreshCurveNodes();
-        std::vector<nodes::Expression*> list;
+        std::vector<nodes::Script*> list;
         for (PropertiesPanel* panel : properties_->panels())
-            if (auto* e = dynamic_cast<nodes::Expression*>(panel->node())) list.push_back(e);
+            if (auto* e = dynamic_cast<nodes::Script*>(panel->node())) list.push_back(e);
         // Paths: the open panels' are drawn in the viewer; editing stops when its panel closes.
         ViewerWidget* v = viewer_->viewer();
         v->setPathOverlays(list);
@@ -142,7 +142,7 @@ MainWindow::MainWindow(QWidget* parent)
     // A path row's Edit: one path at a time, in the viewer.
     connect(properties_, &PropertiesBin::pathEditToggled, this, [this](graph::Node* node, const QString& knob, bool on) {
         ViewerWidget* v = viewer_->viewer();
-        auto* e = dynamic_cast<nodes::Expression*>(node);
+        auto* e = dynamic_cast<nodes::Script*>(node);
         if (on && e) {
             for (PropertiesPanel* panel : properties_->panels())
                 if (panel->node() != node) panel->knobs()->setPathEditing({});
@@ -188,7 +188,7 @@ MainWindow::MainWindow(QWidget* parent)
     });
     connect(scene_, &NodeGraphScene::nodeUpdated, this, [this](graph::Node* n) {
         refreshCurveNodes();  // a node may have gained its first animation
-        if (auto* e = dynamic_cast<nodes::Expression*>(n)) curveEditor_->nodeUpdated(e);
+        if (auto* e = dynamic_cast<nodes::Script*>(n)) curveEditor_->nodeUpdated(e);
     });
     connect(scene_, &NodeGraphScene::graphChanged, this, [this] { refreshCurveNodes(); });
     // The graph lists a node until after its removal notice, so the curve editor drops it here
@@ -199,7 +199,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, this, [this](graph::Node* n) { evaluator_->releaseFeedback(n); });
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, this, [this](graph::Node* n) {
         curveRemoving_ = n;
-        const auto it = std::find(curveNodes_.begin(), curveNodes_.end(), dynamic_cast<nodes::Expression*>(n));
+        const auto it = std::find(curveNodes_.begin(), curveNodes_.end(), dynamic_cast<nodes::Script*>(n));
         if (it != curveNodes_.end()) {
             if (static_cast<std::size_t>(it - curveNodes_.begin()) < curveOpened_) --curveOpened_;
             curveNodes_.erase(it);
@@ -296,7 +296,7 @@ MainWindow::MainWindow(QWidget* parent)
     redoAction_ = edit->addAction("&Redo", this, &MainWindow::redo);
     redoAction_->setShortcuts({QKeySequence::Redo, QKeySequence(Qt::CTRL | Qt::Key_Y)});
     edit->addSeparator();
-    QAction* convertMacros = edit->addAction("Convert to Expression", this, [this] { this->convertMacros(scene_->selectedNodes()); });
+    QAction* convertMacros = edit->addAction("Convert to Script", this, [this] { this->convertMacros(scene_->selectedNodes()); });
     convertMacros->setObjectName("convertMacros");
     convertMacros->setToolTip("Make the selected macro nodes plain scripts whose code shows");
     QAction* reloadMacros = edit->addAction("Reload macros", this, &MainWindow::reloadMacros);
@@ -456,14 +456,14 @@ void MainWindow::stopColorPick() {
 }
 
 void MainWindow::refreshCurveNodes() {
-    std::vector<nodes::Expression*> list;
+    std::vector<nodes::Script*> list;
     for (PropertiesPanel* panel : properties_->panels())
-        if (auto* e = dynamic_cast<nodes::Expression*>(panel->node())) list.push_back(e);
+        if (auto* e = dynamic_cast<nodes::Script*>(panel->node())) list.push_back(e);
     const std::size_t opened = list.size();
-    // Every Expression of the graph: a node with nothing animated yet shows its params as flat
+    // Every Script of the graph: a node with nothing animated yet shows its params as flat
     // lines, and Ctrl+click on a curve animates one.
     for (graph::Node* n : graph_->nodes()) {
-        auto* e = dynamic_cast<nodes::Expression*>(n);
+        auto* e = dynamic_cast<nodes::Script*>(n);
         if (!e || e == curveRemoving_ || std::find(list.begin(), list.end(), e) != list.end()) continue;
         list.push_back(e);
     }
@@ -567,22 +567,22 @@ void MainWindow::setAutosaveIntervalMs(int ms) {
 }
 
 void MainWindow::toggleDisabled(const std::vector<graph::Node*>& nodes) {
-    std::vector<nodes::Expression*> exprs;
+    std::vector<nodes::Script*> exprs;
     for (graph::Node* n : nodes)
-        if (auto* e = dynamic_cast<nodes::Expression*>(n)) exprs.push_back(e);
+        if (auto* e = dynamic_cast<nodes::Script*>(n)) exprs.push_back(e);
     if (exprs.empty()) return;
-    const bool disable = std::any_of(exprs.begin(), exprs.end(), [](const nodes::Expression* e) { return !e->disabled(); });
+    const bool disable = std::any_of(exprs.begin(), exprs.end(), [](const nodes::Script* e) { return !e->disabled(); });
     history_->commit();
     history_->begin(disable ? "Disable" : "Enable");
-    for (nodes::Expression* e : exprs) e->setDisabled(disable);
+    for (nodes::Script* e : exprs) e->setDisabled(disable);
     history_->end();
 }
 
 void MainWindow::convertMacros(const std::vector<graph::Node*>& nodes) {
     history_->commit();
-    history_->begin("Convert to Expression");
+    history_->begin("Convert to Script");
     for (graph::Node* n : nodes)
-        if (auto* e = dynamic_cast<nodes::Expression*>(n); e && !e->macro().empty()) e->setMacro("");
+        if (auto* e = dynamic_cast<nodes::Script*>(n); e && !e->macro().empty()) e->setMacro("");
     history_->end();
 }
 
@@ -592,7 +592,7 @@ QStringList MainWindow::reloadMacros() {
     history_->commit();
     history_->begin("Reload macros");
     for (graph::Node* n : graph_->nodes()) {
-        auto* e = dynamic_cast<nodes::Expression*>(n);
+        auto* e = dynamic_cast<nodes::Script*>(n);
         if (!e || e->macro().empty()) continue;
         const auto text = scene::MacroLibrary::instance().find(e->macro());
         if (!text || *text == e->source()) continue;
@@ -1241,14 +1241,14 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::buildStartGraph() {
-    // Something to look at: a Read feeding an Expression.
+    // Something to look at: a Read feeding a Script.
     graph::Node* read = nullptr;
     if (NodeGraphScene::nodeTypes().contains("Read")) read = scene_->createNode("Read", QPointF(0, 0));
-    graph::Node* expr = scene_->createNode("Expression", QPointF(0, 140));
+    graph::Node* expr = scene_->createNode("Script", QPointF(0, 140));
     if (read && expr) graph_->connect(*expr, 0, read);
     // And a generator, shown in the viewer: no file needed to see pixels.
-    if (graph::Node* ramp = scene_->createNode("Expression", QPointF(220, 0))) {
-        static_cast<nodes::Expression*>(ramp)->setSource(
+    if (graph::Node* ramp = scene_->createNode("Script", QPointF(220, 0))) {
+        static_cast<nodes::Script*>(ramp)->setSource(
             "// A test pattern: a colour ramp with a moving circle.\n"
             "param float speed = 8.0 [0, 40] \"Speed\";\n"
             "param float radius = 200.0 [10, 500] \"Radius\";\n"

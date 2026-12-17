@@ -17,7 +17,7 @@
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "settle.h"
 
@@ -54,7 +54,7 @@ const char* kRamp = "out = vec4(float(x) / 100.0, float(y) / 100.0, 0.25, 1.0);"
 
 TEST_CASE("Eyedropper in the viewer: a click picks a pixel, a drag a box's average, Escape stops", "[app][viewer][eyedropper]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource(kRamp).empty());
     tc::render::TileCache cache(256ull << 20);
@@ -98,13 +98,13 @@ TEST_CASE("Eyedropper in the window: the Pick button, the knob gets the picked c
     tc::app::MainWindow w;
     w.resize(1200, 800);
     w.show();
-    tc::graph::Node* plate = w.scene()->createNode("Expression", QPointF(0, 0));
-    auto* p = dynamic_cast<tc::nodes::Expression*>(plate);
+    tc::graph::Node* plate = w.scene()->createNode("Script", QPointF(0, 0));
+    auto* p = dynamic_cast<tc::nodes::Script*>(plate);
     REQUIRE(p);
     REQUIRE(p->setSource(kRamp).empty());
     p->setFormat(Box2i{0, 0, 300, 200});
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 100));
-    auto* e = dynamic_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(0, 100));
+    auto* e = dynamic_cast<tc::nodes::Script*>(n);
     REQUIRE(e);
     REQUIRE(e->setSource("param vec3 tint = vec3(1.0) color;\nout = vec4(tint, 1.0);").empty());
     e->setFormat(Box2i{0, 0, 300, 200});

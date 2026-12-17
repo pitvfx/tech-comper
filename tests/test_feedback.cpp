@@ -11,15 +11,15 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "fixtures/constant.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
-// Feedback (2026-12-10): an Expression reading its own output at earlier frames,
+// Feedback (2026-12-10): a Script reading its own output at earlier frames,
 // `feedback prev start 1001;`.
 
 namespace {
@@ -66,7 +66,7 @@ bool sameBits(const tc::image::ImageBuffer& a, const tc::image::ImageBuffer& b) 
 
 TEST_CASE("Feedback: a counter reaches frames far from its start without recursing", "[feedback][expr][node]") {
     tc::graph::Graph g;
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setFormat(Box2i{0, 0, 40, 30});
     REQUIRE(errorsOf(e.setSource("feedback prev start 1;\nreturn prev(x, y, frame - 1) + vec4(1.0);")).empty());
     REQUIRE(e.readsItself());
@@ -91,7 +91,7 @@ TEST_CASE("Feedback: a counter reaches frames far from its start without recursi
 TEST_CASE("Feedback: neighbour reads move the state; regions, threads and sampled renders agree", "[feedback][expr][node][threads]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>(Box2i{-10, -5, 300, 280});  // two tiles each way, negative coordinates
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setInput("A", &ramp);
     // At the start, the plate; after it, the previous frame moved right by one pixel (the left
     // edge clamps), plus a little of the plate.
@@ -146,7 +146,7 @@ TEST_CASE("Feedback: neighbour reads move the state; regions, threads and sample
 
 TEST_CASE("Feedback: an edit at a frame re-renders from there; earlier frames stay", "[feedback][expr][node][cache]") {
     tc::graph::Graph g;
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setFormat(Box2i{0, 0, 8, 8});
     REQUIRE(errorsOf(e.setSource("param float add = 1.0;\nparam int s = 5;\nfeedback prev start s;\n"
                                  "return prev(x, y, frame - 1) + vec4(add);"))
@@ -185,7 +185,7 @@ TEST_CASE("Feedback: only earlier frames, a start, and not in scatters", "[feedb
     CHECK(r.program->feedback == 1);
     CHECK(r.program->feedbackStart.constant == -3);
     tc::graph::Graph g;
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     REQUIRE(errorsOf(e.setSource("feedback prev start 1;\ninput A;\nreturn A(x, y) + prev(x, y, frame - 1);")).empty());
     CHECK(e.inputCount() == 1);
     CHECK(e.inputLabel(0) == "A");
@@ -212,10 +212,10 @@ public:
 
 TEST_CASE("Feedback keys are kept across requests until anything changes", "[feedback]") {
     tc::graph::Graph g;
-    auto& gen = g.create<Expression>();
+    auto& gen = g.create<Script>();
     gen.setFormat(Box2i{0, 0, 8, 8});
     REQUIRE(errorsOf(gen.setSource("param float level = 1.0;\nout = vec4(level);")).empty());
-    auto& acc = g.create<Expression>();
+    auto& acc = g.create<Script>();
     REQUIRE(errorsOf(acc.setSource("input src;\nfeedback prev start 1;\nparam float decay = 0.5;\nout = src(x, y) + prev(x, y, frame - 1) * decay;")).empty());
     REQUIRE(g.connect(acc, 0, &gen));
     tc::render::TileCache cache(64ull << 20);
@@ -246,7 +246,7 @@ TEST_CASE("Feedback keys are kept across requests until anything changes", "[fee
     CHECK(b != a);
     CHECK(b == fresh(200.0));
     // A connection.
-    auto& other = g.create<Expression>();
+    auto& other = g.create<Script>();
     other.setFormat(Box2i{0, 0, 8, 8});
     REQUIRE(errorsOf(other.setSource("out = vec4(3.0);")).empty());
     (void)ev.nodeHash(acc, RenderContext{200.0});
@@ -271,11 +271,11 @@ TEST_CASE("Feedback keys are kept across requests until anything changes", "[fee
 TEST_CASE("Feedback 1080p: the next frame of an accumulation, and keys 1000 frames deep", "[!benchmark][feedback]") {
     tc::graph::Graph g;
     auto& ramp = g.create<Ramp>(Box2i{0, 0, 1920, 1080});
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setInput("A", &ramp);
     // A running average of the plate (a temporal smoothing), and the same without the feedback.
     REQUIRE(errorsOf(e.setSource("input A;\nfeedback prev start 1;\nreturn lerp(prev(x, y, frame - 1), A(x, y), 0.1);")).empty());
-    auto& plain = g.create<Expression>();
+    auto& plain = g.create<Script>();
     plain.setInput("A", &ramp);
     REQUIRE(errorsOf(plain.setSource("input A;\nreturn lerp(A(x, y, frame - 1), A(x, y), 0.1);")).empty());
     tc::render::TileCache cache{4ull << 30};
@@ -316,7 +316,7 @@ TEST_CASE("Feedback: the ink splatter example spreads to its area in its duratio
     // it (pixels; 1e9: no check), at frame f.
     auto run = [&](int mode, double f, double near, double far, int& missing, int& beyond, double& total) {
         tc::graph::Graph g;
-        auto& e = g.create<Expression>();
+        auto& e = g.create<Script>();
         e.setFormat(Box2i{0, 0, 128, 128});
         REQUIRE(errorsOf(e.setSource(source)).empty());
         e.setParam("area", {cx, cy, rx, ry, turns});
@@ -367,7 +367,7 @@ TEST_CASE("Feedback: the ink splatter example spreads to its area in its duratio
 
 TEST_CASE("Feedback: over the pin budget the state thins to checkpoints, and frames stay right", "[feedback][expr][node][cache]") {
     tc::graph::Graph g;
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setFormat(Box2i{0, 0, 64, 64});  // one tile, 4 channels: 64 KB per frame
     // Reads two frames back, so checkpoints keep two frames in a row.
     REQUIRE(errorsOf(e.setSource("feedback prev start 1;\nreturn prev(x, y, frame - 1) + prev(x, y, frame - 2) * 0.0 + vec4(1.0);")).empty());
@@ -390,7 +390,7 @@ TEST_CASE("Feedback: the particles example emits along its emitter path and keep
     REQUIRE(file);
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     tc::graph::Graph g;
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setFormat(Box2i{0, 0, 160, 90});
     REQUIRE(errorsOf(e.setSource(source)).empty());
     // The emitter: a square path through the frame (8 numbers a point: x y, handles, width, feather).

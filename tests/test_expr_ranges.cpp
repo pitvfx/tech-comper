@@ -11,7 +11,7 @@
 #include "tc/expr/compile.h"
 #include "tc/expr/kernel_args.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using namespace tc::expr;
@@ -140,14 +140,14 @@ TEST_CASE("Filtered reads with proven footprints: windows, ROIs and bits as the 
     // kind of filter, float and double positions, a missing channel and a NaN or huge knob.
     constexpr tc::core::Box2i box{-20, -10, 300, 270};
     tc::graph::Graph g;
-    auto& plate = g.create<tc::nodes::Expression>();
+    auto& plate = g.create<tc::nodes::Script>();
     plate.setFormat(box);
     plate.setClampAlpha(false);
     REQUIRE(plate.setSource("out = vec4(float(x % 13) / 13.0, float(y % 7) / 7.0, sin(float(x * y) * 0.01), fract(float(x + 2 * y) / 37.0));").empty());
     for (const char* filter : {"impulse", "bilinear", "cubic", "mitchell", "lanczos6"})
         for (const bool dbl : {false, true}) {
             CAPTURE(filter, dbl);
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             const std::string conv = dbl ? "double" : "float";
             const std::string pos = dbl ? "dvec2" : "vec2";
             const std::string src = "input s;\nparam " + pos + " pos = " + pos + "(2.3, -1.6);\n" +
@@ -260,12 +260,12 @@ TEST_CASE("Ranges: loop counters changed in the body (steps through adds and joi
     {
         constexpr tc::core::Box2i box{-20, -10, 300, 270};
         tc::graph::Graph g;
-        auto& plate = g.create<tc::nodes::Expression>();
+        auto& plate = g.create<tc::nodes::Script>();
         plate.setFormat(box);
         REQUIRE(plate.setSource("out = vec4(fract(float(x * 7 + y) / 13.0), fract(float(x + 3 * y) / 11.0), 0.5, 1.0);").empty());
         for (const char* src : {"input s;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 9; ++i) {\n  a += s(x + i, y);\n  if (s(x, y).r > 0.5) i += 2;\n  a += s(x, y + i);\n}\nout = a;",
                                 "input s;\nvec4 a = vec4(0.0);\nint j = 10;\nwhile (j > -3) {\n  a += s(x, y + j);\n  j -= s(x, y).g > 0.5 ? 2 : 4;\n}\nout = a + s(x + j, y);"}) {
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             REQUIRE(e.setSource(src).empty());
             REQUIRE(g.connect(e, 0, &plate));
             std::vector<tc::image::ImageBuffer> out;
@@ -298,17 +298,17 @@ TEST_CASE("Filtered reads at NaN or infinite positions read NaN with every filte
     // pixel at its view's edge (which follows the tile's ROI).
     constexpr tc::core::Box2i box{-20, -10, 300, 270};
     tc::graph::Graph g;
-    auto& plate = g.create<tc::nodes::Expression>();
+    auto& plate = g.create<tc::nodes::Script>();
     plate.setFormat(box);
     REQUIRE(plate.setSource("out = vec4(fract(float(x * 7 + y) / 13.0), 0.25, 0.5, 1.0);").empty());
     const std::string bad = "float n = (x + y) % 5 == 0 ? sqrt(-1.0) : (x + y) % 5 == 1 ? 1.0 / 0.0 : 0.25;\n";
     for (const char* filter : {"impulse", "bilinear", "cubic", "lanczos4"}) {
         INFO(filter);
-        auto& proven = g.create<tc::nodes::Expression>();
+        auto& proven = g.create<tc::nodes::Script>();
         REQUIRE(proven.setSource("input s;\n" + bad + "out = s(float(x) + 0.5 + clamp(n, -1.0, 1.0), float(y) + 0.5, " + filter + ");").empty());
         REQUIRE(g.connect(proven, 0, &plate));
         REQUIRE(proven.program()->function.samples.back().bounded());
-        auto& unproven = g.create<tc::nodes::Expression>();
+        auto& unproven = g.create<tc::nodes::Script>();
         REQUIRE(unproven.setSource("input s;\n" + bad + "out = s(float(x) + 0.5 + n, float(y) + 0.5, " + filter + ");").empty());
         REQUIRE(g.connect(unproven, 0, &plate));
         for (const Backend b : kJitAvailable ? std::vector<Backend>{Backend::Interpreter, Backend::Jit} : std::vector<Backend>{Backend::Interpreter}) {
@@ -372,23 +372,23 @@ TEST_CASE("Read radius: messages", "[expr][ranges]") {
 
 #include "tc/expr/kernel_args.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 TEST_CASE("Frame radius: frames clamped to frame +- r, loaded without a frame window, the same pixels as the clamp by hand", "[expr][ranges]") {
     constexpr tc::core::Box2i box{-20, -10, 300, 140};
     tc::graph::Graph g;
-    auto& plate = g.create<tc::nodes::Expression>();
+    auto& plate = g.create<tc::nodes::Script>();
     plate.setFormat(box);
     REQUIRE(plate.setSource("out = vec4(float(frame) * 0.01 + fract(float(x * 7 + y) / 13.0), float(frame), 0.5, 1.0);").empty());
     auto make = [&](const std::string& src) {
-        auto& e = g.create<tc::nodes::Expression>();
+        auto& e = g.create<tc::nodes::Script>();
         REQUIRE_FALSE(e.setSource(src).hasErrors());  // the hand clamp warns until its window is set
         REQUIRE(g.connect(e, 0, &plate));
         return &e;
     };
     const tc::graph::RenderContext ctx{10.0};
-    auto frames = [&](tc::nodes::Expression* e) {
+    auto frames = [&](tc::nodes::Script* e) {
         const auto f = e->getFramesNeeded(ctx);
         REQUIRE(f);
         return std::vector<double>((*f)[0].begin(), (*f)[0].end());
@@ -432,7 +432,7 @@ TEST_CASE("Kernel calls build windows for bounded neighbourhood reads only", "[e
     tc::graph::Graph g;
     tc::render::TileCache cache(64ull << 20);
     tc::render::Evaluator ev(cache);
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 300, 200});
     REQUIRE(src.setSource("out = vec4(float(x), float(y), 0.0, 1.0);").empty());
     const std::string script = "input s;\nvec4 a = vec4(0.0);\n"
@@ -483,12 +483,12 @@ TEST_CASE("Variable-radius blur: the proven (windowed) path gives the same bits 
     // Capped at 6 with alpha * 6 < 6: the same radii either way; only the proof differs.
     constexpr tc::core::Box2i box{-20, -10, 300, 270};  // across tile seams
     tc::graph::Graph g;
-    auto& plate = g.create<tc::nodes::Expression>();
+    auto& plate = g.create<tc::nodes::Script>();
     plate.setFormat(box);
     plate.setClampAlpha(false);
     REQUIRE(plate.setSource("out = vec4(float(x % 13) / 13.0, float(y % 7) / 7.0, 0.5, fract(float(x + 2 * y) / 37.0));").empty());
     auto blur = [&](const char* radius) {
-        auto& e = g.create<tc::nodes::Expression>();
+        auto& e = g.create<tc::nodes::Script>();
         const std::string src = std::string("input s;\nint r = ") + radius + ";\nvec3 a = vec3(0.0);\n"
                                 "for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) a += s(x + i, y + j).rgb;\n"
                                 "out.rgb = a / float((2 * r + 1) * (2 * r + 1));";
@@ -496,8 +496,8 @@ TEST_CASE("Variable-radius blur: the proven (windowed) path gives the same bits 
         REQUIRE(g.connect(e, 0, &plate));
         return &e;
     };
-    tc::nodes::Expression* capped = blur("min(int(s(x, y).a * 6.0), 6)");
-    tc::nodes::Expression* uncapped = blur("int(s(x, y).a * 6.0)");
+    tc::nodes::Script* capped = blur("min(int(s(x, y).a * 6.0), 6)");
+    tc::nodes::Script* uncapped = blur("int(s(x, y).a * 6.0)");
     REQUIRE(capped->program()->function.samples.size() == 2);
     CHECK(std::any_of(capped->program()->function.samples.begin(), capped->program()->function.samples.end(),
                       [](const ir::SampleRef& r) { return r.bounded() && r.bounds.size() > 2; }));
@@ -520,16 +520,16 @@ TEST_CASE("Variable-radius blur: the proven (windowed) path gives the same bits 
 TEST_CASE("Read radius: the same bits as the clamp written by hand (unproven), NaN and huge positions too", "[expr][ranges]") {
     constexpr tc::core::Box2i box{-20, -10, 300, 270};  // across tile seams
     tc::graph::Graph g;
-    auto& plate = g.create<tc::nodes::Expression>();
+    auto& plate = g.create<tc::nodes::Script>();
     plate.setFormat(box);
     REQUIRE(plate.setSource("float v = fract(float(x * 7 + y * 13) / 29.0) * 2.0 - 1.0;\n"
                             "if ((x + y) % 23 == 0) v = sqrt(-1.0);\n"
                             "if ((x * y) % 31 == 5) v = 1e30;\n"
                             "out = vec4(v, fract(float(x) / 9.0), float(y) * 0.01, 1.0);").empty());
-    auto& radius = g.create<tc::nodes::Expression>();
+    auto& radius = g.create<tc::nodes::Script>();
     REQUIRE(radius.setSource("param int r = 3;\ninput s max r;\nfloat v = s(x, y).r;\nint d = int(v * 10.0);\n"
                              "out = s(x + d, y - d) * 0.5 + s(float(x) + 0.5 + v * 6.0, float(y) + 0.5 - v * 5.0, cubic);").empty());
-    auto& hand = g.create<tc::nodes::Expression>();
+    auto& hand = g.create<tc::nodes::Script>();
     REQUIRE(hand.setSource("param int r = 3;\ninput s;\nfloat v = s(x, y).r;\nint d = int(v * 10.0);\n"
                            "int px = x + d;\nint py = y - d;\n"
                            "px = x - r < px ? px : x - r; px = x + r < px ? x + r : px;\n"
@@ -579,7 +579,7 @@ TEST_CASE("Variable-radius blur 1080p: a radius from the image, capped with min"
     // whole input, the slow path); fixed: a constant radius 4 (proven, for scale).
     constexpr tc::core::Box2i hd{0, 0, 1920, 1080};
     tc::graph::Graph g;
-    auto& plate = g.create<tc::nodes::Expression>();
+    auto& plate = g.create<tc::nodes::Script>();
     plate.setFormat(hd);
     plate.setClampAlpha(false);
     REQUIRE(plate.setSource("out = vec4(float(x % 97) / 97.0, float(y % 89) / 89.0, 0.5, fract(float(x) / 640.0));").empty());
@@ -600,7 +600,7 @@ TEST_CASE("Variable-radius blur 1080p: a radius from the image, capped with min"
         (void)ev.readRegion(&plate, tc::graph::RenderContext{1.0}, hd);  // the plate cached
         double v = 1.0;
         for (const auto& [name, src] : blurs) {
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             REQUIRE(e.setSource(src).empty());
             REQUIRE(g.connect(e, 0, &plate));
             BENCHMARK(std::string(threads == 1 ? "1 thread " : "all threads ") + name) {
@@ -645,7 +645,7 @@ TEST_CASE("Filtered reads 1080p: translate and a filtered blur, 1 and 12 threads
         (void)ev.readRegion(&plate, {1.0}, full);
         int gen = 0;
         for (const Case& c : cases) {
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             REQUIRE(e.setSource(c.src).empty());
             REQUIRE(g.connect(e, 0, &plate));
             BENCHMARK(std::string(c.name) + ", " + std::to_string(threads) + "t") {
@@ -678,7 +678,7 @@ TEST_CASE("Filtered reads 1080p: translate and a filtered blur, 1 and 12 threads
 TEST_CASE("Read radius 1080p: warps by motion vectors, with and without a declared radius", "[!benchmark][expr][ranges]") {
     tc::graph::Graph g;
     const tc::core::Box2i full{0, 0, 1920, 1080};
-    auto& plate = g.create<tc::nodes::Expression>();
+    auto& plate = g.create<tc::nodes::Script>();
     plate.setFormat(full);
     REQUIRE(plate.setSource("param int gen;\nout = vec4(fract(float(x) * 0.01), fract(float(y) * 0.013), 0.5, 1.0);\n"
                             "out.motion.u = noise(vec2(float(x), float(y)) * 0.01) * 12.0;\n"
@@ -701,7 +701,7 @@ TEST_CASE("Read radius 1080p: warps by motion vectors, with and without a declar
         tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
         int gen = 0;
         for (const Case& c : cases) {
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             REQUIRE(e.setSource(c.src).empty());
             REQUIRE(g.connect(e, 0, &plate));
             (void)ev.readRegion(&plate, {1.0}, full);
@@ -729,7 +729,7 @@ TEST_CASE("JIT filtered reads at the view's last tile column stay inside the row
     tc::graph::Graph g;
     tc::render::TileCache cache(64ull << 20);
     tc::render::Evaluator ev(cache);
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(tc::core::Box2i{0, 0, 32, 32});
     REQUIRE(src.setSource("out = vec4(float(x), float(y), 1.0, 1.0);").empty());
     // The position depends on the image, so the site gets no window: reads go through the view.

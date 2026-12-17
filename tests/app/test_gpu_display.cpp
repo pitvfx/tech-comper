@@ -16,7 +16,7 @@
 #include "tc/app/viewer_widget.h"
 #include "tc/color/color.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 namespace {
@@ -98,7 +98,7 @@ TEST_CASE("Viewer's OpenGL canvas: a shown viewer paints through OpenGL, the sam
         return;
     }
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 160, 90});
     REQUIRE(e.setSource("out = vec4(float(x % 7) / 7.0, float(y % 5) / 5.0, float((x + y) % 3) / 3.0, 1.0);").empty());
     tc::render::TileCache cache(64ull << 20);
@@ -139,7 +139,7 @@ TEST_CASE("Viewer's OpenGL canvas: a shown viewer paints through OpenGL, the sam
     }
     // Compare modes: B drawn from its own job's texture, clipped by the wipe; Difference draws
     // the images with Qt (its composition mode).
-    auto& b = g.create<tc::nodes::Expression>();
+    auto& b = g.create<tc::nodes::Script>();
     b.setFormat(tc::core::Box2i{0, 0, 160, 90});
     REQUIRE(b.setSource("out = vec4(0.2, float(x % 4) / 4.0, 0.7, 1.0);").empty());
     v.setView(2.0, QPointF(80, 45));
@@ -175,7 +175,7 @@ TEST_CASE("Viewer's OpenGL canvas: a GPU display shows its texture first, the im
         ~Restore() { tc::color::Config::setCurrent(tc::color::Config::builtinSrgb()); }
     } restore;
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 160, 90});
     // Red and blue differ everywhere (a swap would show).
     REQUIRE(e.setSource("param float gain = 1.0; out = vec4(float(x) / 160.0, 0.3, float(y) / 300.0, 1.0) * gain;").empty());

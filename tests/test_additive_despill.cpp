@@ -10,12 +10,12 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -46,9 +46,9 @@ float luma(float r, float g, float b) { return 0.2722287f * r + 0.6740818f * g +
 
 struct Despill {
     tc::graph::Graph g;
-    Expression& plate = g.create<Expression>();
-    Expression& bg = g.create<Expression>();
-    Expression& d = g.create<Expression>();
+    Script& plate = g.create<Script>();
+    Script& bg = g.create<Script>();
+    Script& d = g.create<Script>();
     tc::render::TileCache cache{64ull << 20};
     tc::render::Evaluator ev{cache};
 
@@ -134,16 +134,16 @@ TEST_CASE("Additive despill: limit methods, luminance, gain, outputs", "[despill
 TEST_CASE("Additive despill 1080p after a knob edit", "[despill][!benchmark]") {
     for (const int threads : {0, 1}) {
         tc::graph::Graph g;
-        auto& plate = g.create<Expression>();
+        auto& plate = g.create<Script>();
         plate.setFormat(Box2i{0, 0, 1920, 1080});
         REQUIRE(addErrors(plate.setSource("float r = length(vec2(float(x) - 960.0, float(y) - 540.0));\n"
                                           "float m = clamp((400.0 - r) / 40.0, 0.0, 1.0) + 0.05 * random(x, y);\n"
                                           "out.rgb = mix(vec3(0.022, 0.12, 0.011), vec3(0.4, 0.43, 0.4), clamp(m, 0.0, 1.0));"))
                     .empty());
-        auto& bg = g.create<Expression>();
+        auto& bg = g.create<Script>();
         bg.setFormat(Box2i{0, 0, 1920, 1080});
         REQUIRE(addErrors(bg.setSource("out = vec4(0.2, 0.1, 0.05, 1.0);")).empty());
-        auto& d = g.create<Expression>();
+        auto& d = g.create<Script>();
         REQUIRE(addErrors(d.setSource(addSource())).empty());
         d.setInput("plate", &plate);
         d.setInput("background", &bg);

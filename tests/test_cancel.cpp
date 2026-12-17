@@ -10,7 +10,7 @@
 #include <thread>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/render/render_thread.h"
 #if defined(TC_HAVE_IO)
@@ -70,10 +70,10 @@ TEST_CASE("A cancelled render throws, caches only finished tiles, and the next r
 
 TEST_CASE("Cancelling stops gathers, sampled renders and scatters before they finish", "[render][cancel]") {
     tc::graph::Graph g;
-    auto& gather = g.create<tc::nodes::Expression>();
+    auto& gather = g.create<tc::nodes::Script>();
     gather.setFormat(Box2i{0, 0, 600, 400});
     REQUIRE(gather.setSource("out = vec4(float(x));").empty());
-    auto& scatter = g.create<tc::nodes::Expression>();
+    auto& scatter = g.create<tc::nodes::Script>();
     REQUIRE(scatter.setSource("input A;\nwrite(x + 1, y, in);").empty());
     REQUIRE(g.connect(scatter, 0, &gather));
     tc::render::TileCache cache(256ull << 20);
@@ -91,10 +91,10 @@ TEST_CASE("Cancelling stops gathers, sampled renders and scatters before they fi
 TEST_CASE("A one-thread scatter stops between bands of rows when cancelled, and gives the same bits after", "[render][cancel]") {
     // The serial path runs the source in bands of kSplatChunkRows rows, checking the flag before each.
     tc::graph::Graph g;
-    auto& src = g.create<tc::nodes::Expression>();
+    auto& src = g.create<tc::nodes::Script>();
     src.setFormat(Box2i{0, 0, 1024, 2048});  // 8 bands
     REQUIRE(src.setSource("out = vec4(float(x % 7), float(y % 5), 0.5, 1.0);").empty());
-    auto& scatter = g.create<tc::nodes::Expression>();
+    auto& scatter = g.create<tc::nodes::Script>();
     REQUIRE(scatter.setSource("input A;\nvec4 a = vec4(0.0);\nfor (int i = 0; i < 200; ++i) a += vec4(sin(float(i + x)) * 1e-4);\n"
                               "write(float(x) + 0.3, float(y) - 0.7, in + a);").empty());
     REQUIRE(g.connect(scatter, 0, &src));
@@ -166,8 +166,8 @@ TEST_CASE("The edit guard runs before every change a render could see", "[graph]
     tc::graph::Graph g;
     int calls = 0;
     g.setEditGuard([&] { ++calls; });
-    auto& a = g.create<tc::nodes::Expression>();
-    auto& b = g.create<tc::nodes::Expression>();
+    auto& a = g.create<tc::nodes::Script>();
+    auto& b = g.create<tc::nodes::Script>();
     CHECK(calls == 0);  // adding a node changes nothing a render reads
     REQUIRE(a.setSource("param float k = 1.0;\nout = vec4(k);").empty());
     CHECK(calls == 1);
@@ -197,7 +197,7 @@ TEST_CASE("The edit guard runs before every change a render could see", "[graph]
 #if defined(TC_HAVE_IO)
 TEST_CASE("A cancelled Write render writes no file", "[io][cancel]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 64, 32});
     REQUIRE(e.setSource("out = vec4(0.5);").empty());
     auto& w = g.create<tc::io::Write>();

@@ -24,7 +24,7 @@
 #include "tc/color/color.h"
 #include "tc/expr/camera.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 using tc::app::KnobsWidget;
 
@@ -41,7 +41,7 @@ TEST_CASE("Knobs: a row per param; edits set constants and notify", "[app][knobs
     tc::graph::Graph g;
     Changes ch;
     g.addListener(&ch);
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param float gain = 1.5 [0, 4] \"Gain\";\nparam vec3 tint = vec3(1.0, 0.5, 0.25);\n"
                         "param int n = 3;\nparam bool flip;\nparam mat3 m;\nparam float t[4];\nout = vec4(gain);")
                 .empty());
@@ -70,7 +70,7 @@ TEST_CASE("Knobs: a row per param; edits set constants and notify", "[app][knobs
 
 TEST_CASE("Knobs: keys, auto-key at the current frame, tints follow the frame", "[app][knobs]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
     KnobsWidget k;
     k.setNode(&e);
@@ -94,7 +94,7 @@ TEST_CASE("Knobs: keys, auto-key at the current frame, tints follow the frame", 
 
 TEST_CASE("Knobs: recompiles rebuild rows safely, and set values stay", "[app][knobs]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     tc::app::PropertiesPanel panel(g);
     REQUIRE(e.setSource("param float a = 1.0;\nparam float b = 2.0;\nout = vec4(a + b);").empty());
     panel.showNode(&e);
@@ -114,8 +114,8 @@ TEST_CASE("Knobs: recompiles rebuild rows safely, and set values stay", "[app][k
 TEST_CASE("Knobs in the window: an edit re-renders the viewer", "[app][knobs][viewer]") {
     tc::app::MainWindow window;
     window.resize(1200, 800);
-    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
-    auto* e = static_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = window.scene()->createNode("Script", QPointF(400, 0));
+    auto* e = static_cast<tc::nodes::Script*>(n);
     e->setSource("param float gain = 0.0 [0, 1];\nout = vec4(gain, 0.0, 0.0, 1.0);");
     window.scene()->clearSelection();
     window.scene()->itemFor(n)->setSelected(true);
@@ -131,18 +131,18 @@ TEST_CASE("Knobs in the window: an edit re-renders the viewer", "[app][knobs][vi
 
 TEST_CASE("Knobs: removing the node shown empties the rows (no dangling knobs)", "[app][knobs]") {
     tc::app::MainWindow window;
-    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
-    static_cast<tc::nodes::Expression*>(n)->setSource("param float gain = 1.0;\nout = vec4(gain);");
+    tc::graph::Node* n = window.scene()->createNode("Script", QPointF(400, 0));
+    static_cast<tc::nodes::Script*>(n)->setSource("param float gain = 1.0;\nout = vec4(gain);");
     REQUIRE(window.properties()->open(n)->knobs()->rowCount() == 1);
     window.graph().remove(*n);
     CHECK(window.properties()->panelFor(n) == nullptr);  // its panel closed with it
     window.properties()->setFrame(7);  // the other panels read their rows: no dangling knobs (ASan)
 }
 
-TEST_CASE("Expression clamp checkboxes follow the node and set it", "[app][knobs]") {
+TEST_CASE("Script clamp checkboxes follow the node and set it", "[app][knobs]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
-    auto& f = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
+    auto& f = g.create<tc::nodes::Script>();
     f.setClampBlack(true);
     f.setClampAlpha(false);
     tc::app::PropertiesPanel panel(g);
@@ -166,7 +166,7 @@ TEST_CASE("Expression clamp checkboxes follow the node and set it", "[app][knobs
 
 TEST_CASE("Knobs: a camera param gets translate, rotate, order, focal and haperture", "[app][knobs][camera]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param camera cam \"Shot camera\";\nout = vec4(float(cam.position.x));").empty());
     KnobsWidget k;
     k.setNode(&e);
@@ -188,7 +188,7 @@ TEST_CASE("Knobs: a camera param gets translate, rotate, order, focal and hapert
 
 TEST_CASE("Knobs: a choice param is a menu of its options; the value is the index", "[app][knobs]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param choice mode {\"Min\", \"Max\", \"Average\"} = \"Average\" \"Radius fit\";\nout = vec4(float(mode));").empty());
     KnobsWidget k;
     k.setNode(&e);
@@ -209,7 +209,7 @@ TEST_CASE("Knobs: a choice param is a menu of its options; the value is the inde
 TEST_CASE("Knobs: a colorspace param is a menu of the config's colorspaces", "[app][knobs][color]") {
     // The app tests run with the built-in sRGB config (main.cpp): colorspaces linear and sRGB.
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 8, 8});
     REQUIRE(e.setSource("param colorspace src = \"sRGB\" \"Source\";\nout.rgb = color_transform(vec3(0.5), src, \"linear\");").empty());
     tc::app::KnobsWidget k;
@@ -229,8 +229,8 @@ TEST_CASE("Knobs: a colorspace param is a menu of the config's colorspaces", "[a
 
 TEST_CASE("Knobs: a colorspace param linked to another shows its value; choosing one replaces the link", "[app][knobs][color]") {
     tc::graph::Graph g;
-    auto& a = g.create<tc::nodes::Expression>();
-    auto& b = g.create<tc::nodes::Expression>();
+    auto& a = g.create<tc::nodes::Script>();
+    auto& b = g.create<tc::nodes::Script>();
     g.rename(b, "other");
     for (auto* e : {&a, &b}) {
         e->setFormat(tc::core::Box2i{0, 0, 8, 8});
@@ -251,7 +251,7 @@ TEST_CASE("Knobs: a colorspace param linked to another shows its value; choosing
 TEST_CASE("Knobs: a display param is a display menu and a view menu", "[app][knobs][color]") {
     // The built-in sRGB config (main.cpp): display sRGB with the view Standard.
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 8, 8});
     REQUIRE(e.setSource("param display dv;\nout.rgb = color_display(vec3(0.5), dv, forward);").empty());
     tc::app::KnobsWidget k;
@@ -273,8 +273,8 @@ TEST_CASE("Knobs: a display param is a display menu and a view menu", "[app][kno
 
 TEST_CASE("Knobs: knob expressions from a field's menu, tinted purple, showing the value", "[app][knobs]") {
     tc::graph::Graph g;
-    auto& a = g.create<tc::nodes::Expression>();
-    auto& b = g.create<tc::nodes::Expression>();
+    auto& a = g.create<tc::nodes::Script>();
+    auto& b = g.create<tc::nodes::Script>();
     g.rename(b, "other");
     for (auto* e : {&a, &b}) {
         e->setFormat(tc::core::Box2i{0, 0, 8, 8});
@@ -297,8 +297,8 @@ TEST_CASE("Knobs: knob expressions from a field's menu, tinted purple, showing t
 
 TEST_CASE("Knobs: the expression dialog completes functions and the graph's params", "[app][knobs]") {
     tc::graph::Graph g;
-    auto& a = g.create<tc::nodes::Expression>();
-    auto& b = g.create<tc::nodes::Expression>();
+    auto& a = g.create<tc::nodes::Script>();
+    auto& b = g.create<tc::nodes::Script>();
     g.rename(b, "other");
     REQUIRE(a.setSource("param float gain = 1.0;\nout = vec4(gain);").empty());
     REQUIRE(b.setSource("param vec2 size = vec2(2.0, 3.0);\nparam vec3 tint = vec3(1.0);\nparam colorspace cs;\nout = vec4(size, 0.0, 1.0);").empty());
@@ -315,7 +315,7 @@ TEST_CASE("Knobs: the expression dialog completes functions and the graph's para
 
 TEST_CASE("Knobs: a path imports an SVG file's shapes, y flipped by the viewBox, through their transforms", "[app][knobs][path]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(tc::core::Box2i{0, 0, 100, 100});
     REQUIRE(e.setSource("param path p;\nout = vec4(fill(p));").empty());
     tc::app::KnobsWidget k;
@@ -384,7 +384,7 @@ TEST_CASE("Knobs: a path imports an SVG file's shapes, y flipped by the viewBox,
 TEST_CASE("Knobs: hidden params, tooltips, and colour swatches with a display-referred picker", "[app][knobs][color]") {
     // The app tests run with the built-in config: display values are the sRGB curve.
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("param vec3 tint = vec3(0.18, 1.0, 0.0) \"Tint\" color tooltip \"Multiplies the plate\";\n"
                         "param vec4 bg = vec4(0.5, 0.5, 0.5, 0.25) color;\nparam int seed = 3 hidden;\nparam float gain = 1.0;\n"
                         "out = vec4(tint * gain, float(seed)) + bg;")
@@ -426,13 +426,13 @@ TEST_CASE("Knobs: hidden params, tooltips, and colour swatches with a display-re
 
 TEST_CASE("Knobs: a channel param's menu lists its input's channels", "[app][knobs][channelparam]") {
     tc::graph::Graph g;
-    auto& plate = g.create<tc::nodes::Expression>();
+    auto& plate = g.create<tc::nodes::Script>();
     plate.setFormat(tc::core::Box2i{0, 0, 8, 8});
     REQUIRE(plate.setSource("out = vec4(1.0); out.depth.Z = 2.0;").empty());
-    auto& mask = g.create<tc::nodes::Expression>();
+    auto& mask = g.create<tc::nodes::Script>();
     mask.setFormat(tc::core::Box2i{0, 0, 8, 8});
     REQUIRE(mask.setSource("out = vec4(0.5); out.matte.m = 1.0;").empty());
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     REQUIRE(e.setSource("input src;\noptional input m;\nparam channel ch from m \"Mask channel\";\nout.r = m(x, y).ch;").empty());
     g.connect(e, 0, &plate);
     g.connect(e, 1, &mask);

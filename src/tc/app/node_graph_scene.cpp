@@ -10,7 +10,7 @@
 
 #include "tc/app/edge_item.h"
 #include "tc/app/node_item.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
 #include "tc/io/write.h"
@@ -54,7 +54,7 @@ void NodeGraphScene::setFrame(double frame) {
 }
 
 QStringList NodeGraphScene::nodeTypes() {
-    QStringList types{"Expression"};
+    QStringList types{"Script"};
 #ifdef TC_HAVE_IO
     types << "Read" << "Write";
 #endif
@@ -63,8 +63,8 @@ QStringList NodeGraphScene::nodeTypes() {
 
 graph::Node* NodeGraphScene::createNode(const QString& type, QPointF pos) {
     graph::Node* node = nullptr;
-    if (type == "Expression") {
-        auto& e = graph_.create<nodes::Expression>();
+    if (type == "Script") {
+        auto& e = graph_.create<nodes::Script>();
         e.setSource("input src;\nout = src(x, y);\n");
         node = &e;
     }
@@ -83,7 +83,7 @@ graph::Node* NodeGraphScene::createMacro(const QString& name, QPointF pos) {
     const std::string macro = name.toStdString();
     const auto text = scene::MacroLibrary::instance().find(macro);
     if (!text) return nullptr;
-    auto& e = graph_.create<nodes::Expression>();
+    auto& e = graph_.create<nodes::Script>();
     e.setSource(*text);
     e.setMacro(macro);
     for (int i = 1;; ++i)

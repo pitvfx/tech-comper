@@ -177,7 +177,7 @@ TEST_CASE("Paths: stroke coverage, write-on, fill with nonzero winding, signed d
 #include "tc/expr/compile.h"
 #include "tc/expr/jit.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 namespace {
@@ -202,7 +202,7 @@ std::string firstMessage(const std::string& src) {
 TEST_CASE("Path params in scripts: every function, both backends bit for bit, sampled = full", "[path][expr]") {
     const Box2i box{150, 100, 400, 340};
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(box);
     e.setClampAlpha(false);
     REQUIRE_FALSE(e.setSource("param path p \"Shape\";\nparam float w = 5.0;\n"
@@ -253,7 +253,7 @@ TEST_CASE("Path params in scripts: every function, both backends bit for bit, sa
 
 TEST_CASE("Path params: animated points change the pixels and the hash per frame", "[path][expr]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 200, 100});
     REQUIRE(e.setSource("param path p;\nout = vec4(draw(p, 4.0));").empty());
     tc::graph::Knob* k = e.knob("p");
@@ -322,7 +322,7 @@ TEST_CASE("Paths 1080p: stroke, fill, write-on and path_at of a 50-point path", 
         tc::render::TileCache cache(1ull << 30);
         tc::render::Evaluator ev(cache, tc::render::EvaluatorOptions{threads});
         for (const Case& c : cases) {
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             e.setFormat(hd);
             REQUIRE(e.setSource(c.src).empty());
             tc::graph::Knob* k = e.knob("p");
@@ -341,7 +341,7 @@ TEST_CASE("Paths 1080p: stroke, fill, write-on and path_at of a 50-point path", 
 
 TEST_CASE("Path params: scenes save and load the points, keys, closed and smooth flags; undo restores edits", "[path][scene]") {
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 400, 400});
     REQUIRE(e.setSource("param path p;\nout = vec4(draw(p, 4.0), fill(p), 0.0, 1.0);").empty());
     tc::graph::Knob* k = e.knob("p");
@@ -355,7 +355,7 @@ TEST_CASE("Path params: scenes save and load the points, keys, closed and smooth
     tc::graph::Graph g2;
     const auto r = tc::scene::load(text, g2);
     CHECK(r.warnings.empty());
-    auto* e2 = dynamic_cast<tc::nodes::Expression*>(g2.find(e.name()));
+    auto* e2 = dynamic_cast<tc::nodes::Script*>(g2.find(e.name()));
     REQUIRE(e2);
     const tc::graph::Knob* k2 = e2->knob("p");
     CHECK(k2->pathPoints() == 4);
@@ -483,7 +483,7 @@ TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes l
     // Both backends, bit for bit.
     const Box2i box{0, 0, 300, 300};
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(box);
     e.setClampAlpha(false);
     REQUIRE(e.setSource("param path p;\nout.r = draw(p, taper(2.0, 12.0), 1.0, butt, miter);\nout.g = draw(p, 6.0, 1.0, 0.1, 0.8, square, bevel);\n"
@@ -510,7 +510,7 @@ TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes l
     CHECK(out[0].at(0, 40, 40) == 1.0f);
     // A scene saved before width and feather (6 numbers per point): width 1, feather 0, keys kept.
     tc::graph::Graph old;
-    auto& o = old.create<tc::nodes::Expression>();
+    auto& o = old.create<tc::nodes::Script>();
     old.rename(o, "o");
     REQUIRE(o.setSource("param path p;\nout = vec4(draw(p, 4.0));").empty());
     std::string error;
@@ -538,7 +538,7 @@ TEST_CASE("Paths in scripts: caps, joins, taper, messages; old 6-number scenes l
     tc::graph::Graph g2;
     const auto r = tc::scene::load(scene.dump(), g2);
     CHECK(r.warnings.empty());
-    auto* o2 = dynamic_cast<tc::nodes::Expression*>(g2.find("o"));
+    auto* o2 = dynamic_cast<tc::nodes::Script*>(g2.find("o"));
     REQUIRE(o2);
     const tc::graph::Knob* k2 = o2->knob("p");
     REQUIRE(k2->pathPoints() == 2);
@@ -660,7 +660,7 @@ TEST_CASE("Paths with several shapes: fill rules and holes, strokes per shape, l
 TEST_CASE("Path params with several shapes in scripts: p.shapes, shape indices, evenodd, both backends; scenes and undo", "[path][expr][scene]") {
     const Box2i box{0, 0, 120, 120};
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(box);
     e.setClampAlpha(false);
     REQUIRE_FALSE(e.setSource("param path p;\n"
@@ -701,7 +701,7 @@ TEST_CASE("Path params with several shapes in scripts: p.shapes, shape indices, 
     tc::graph::Graph g2;
     const auto r = tc::scene::load(text, g2);
     CHECK(r.warnings.empty());
-    auto* e2 = dynamic_cast<tc::nodes::Expression*>(g2.find(e.name()));
+    auto* e2 = dynamic_cast<tc::nodes::Script*>(g2.find(e.name()));
     REQUIRE(e2);
     CHECK(e2->knob("p")->shapes() == shapes);
     CHECK(tc::scene::save(g2) == text);

@@ -6,7 +6,7 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
@@ -50,7 +50,7 @@ struct Run {
 Run render(const std::string& src) {
     tc::graph::Graph g;
     auto& plate = g.create<Plate>();
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setInput("A", &plate);
     const auto& d = e.setSource("input A;\n" + src);
     INFO(src);

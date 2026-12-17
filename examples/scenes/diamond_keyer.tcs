@@ -29,7 +29,7 @@
       "colorspace": "Linear Rec.709 (sRGB)"
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "backdrop",
       "id": "94f967104d9d940d",
       "position": [
@@ -50,7 +50,7 @@
       "clampAlpha": true
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "diamond",
       "id": "f3f52aea6ded51ee",
       "position": [
@@ -130,7 +130,7 @@
       ]
     },
     {
-      "type": "Expression",
+      "type": "Script",
       "name": "over",
       "id": "50ef55741cbdf553",
       "position": [

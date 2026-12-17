@@ -11,7 +11,7 @@
 #include "tc/app/viewer_widget.h"
 #include "tc/expr/circle.h"
 #include "tc/graph/knob.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 namespace tc::app {
 
@@ -28,7 +28,7 @@ bool isCircle(const graph::Knob& k) {
 
 }  // namespace
 
-void CircleEditor::setOverlays(std::vector<nodes::Expression*> nodes) {
+void CircleEditor::setOverlays(std::vector<nodes::Script*> nodes) {
     overlays_ = std::move(nodes);
     if (dragNode_ && std::find(overlays_.begin(), overlays_.end(), dragNode_) == overlays_.end()) {
         drag_ = Part::None;
@@ -38,7 +38,7 @@ void CircleEditor::setOverlays(std::vector<nodes::Expression*> nodes) {
 }
 
 void CircleEditor::forget(const graph::Node* node) {
-    overlays_.erase(std::remove_if(overlays_.begin(), overlays_.end(), [&](nodes::Expression* e) { return e == node; }), overlays_.end());
+    overlays_.erase(std::remove_if(overlays_.begin(), overlays_.end(), [&](nodes::Script* e) { return e == node; }), overlays_.end());
     if (dragNode_ == node) {
         drag_ = Part::None;
         dragNode_ = nullptr;
@@ -46,7 +46,7 @@ void CircleEditor::forget(const graph::Node* node) {
     if (hover_.node == node) hover_ = {};
 }
 
-graph::Knob* CircleEditor::knob(nodes::Expression* node, const std::string& name) const {
+graph::Knob* CircleEditor::knob(nodes::Script* node, const std::string& name) const {
     if (!node || std::find(overlays_.begin(), overlays_.end(), node) == overlays_.end()) return nullptr;
     graph::Knob* k = node->knob(name);
     return k && isCircle(*k) ? k : nullptr;
@@ -54,7 +54,7 @@ graph::Knob* CircleEditor::knob(nodes::Expression* node, const std::string& name
 
 std::vector<CircleEditor::Circle> CircleEditor::circles() const {
     std::vector<Circle> out;
-    for (nodes::Expression* n : overlays_)
+    for (nodes::Script* n : overlays_)
         for (const auto& k : n->knobs()) {
             if (!k || !isCircle(*k)) continue;
             Values v{};
@@ -86,7 +86,7 @@ QPointF CircleEditor::handle(const Values& v, Part part) const {
     }
 }
 
-QPointF CircleEditor::handlePos(nodes::Expression* node, const std::string& knob, Part part) const {
+QPointF CircleEditor::handlePos(nodes::Script* node, const std::string& knob, Part part) const {
     for (const Circle& c : circles())
         if (c.node == node && c.knob == knob) {
             if (part == Part::Outline) return v_.toWidget(at(c.v, kTau / 8.0));

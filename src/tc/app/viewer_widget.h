@@ -31,7 +31,7 @@ class Evaluator;
 }
 
 namespace tc::nodes {
-class Expression;
+class Script;
 }
 
 namespace tc::app {
@@ -50,7 +50,7 @@ class CircleEditor;
 // top row (highest y) is drawn at the top.
 //
 // Coarse first: when the last full render took longer than kCoarseAfterMs and the node renders
-// sampled (Expression gathers), a request renders at 4x the step first (exact samples, 1/16 of the
+// sampled (Script gathers), a request renders at 4x the step first (exact samples, 1/16 of the
 // pixels) and shows it, then the full step. Not while playing.
 //
 // Prefetch: while it has nothing interactive to do, it renders the frames of the prefetch range
@@ -254,11 +254,11 @@ public:
 
     // Path params (path_editor.h): the path edited in the viewer (null: none) and the nodes whose
     // paths are drawn faintly (the open panels'). Escape ends editing (pathEditEnded).
-    void setPathEdit(nodes::Expression* node, const std::string& knob);
-    void setPathOverlays(std::vector<nodes::Expression*> nodes);
+    void setPathEdit(nodes::Script* node, const std::string& knob);
+    void setPathOverlays(std::vector<nodes::Script*> nodes);
     PathEditor* pathEditor() const { return paths_.get(); }
     // Circle params (circle_editor.h) of these nodes (the open panels') are drawn with handles.
-    void setCircleOverlays(std::vector<nodes::Expression*> nodes);
+    void setCircleOverlays(std::vector<nodes::Script*> nodes);
     CircleEditor* circleEditor() const { return circles_.get(); }
     // Overlays (Q, View > Show overlays): the circles' handles and the open panels' paths; hidden,
     // they don't draw or take clicks (a path being edited still shows). Not saved.
@@ -356,7 +356,7 @@ private:
     void schedulePrefetch(int delayMs);
     void startPrefetch();
     void clearShown();
-    QString scriptMessage() const;  // "The script has errors ..." for a broken Expression, else empty
+    QString scriptMessage() const;  // "The script has errors ..." for a broken Script, else empty
     // The GPU path (2026-12-08): row(r, R, G, B) writes image row r's scene-linear rgb (exposure
     // applied), gathered in parallel bands into planes reused per thread, then converted at once
     // on the GPU. False: the caller converts on the CPU.

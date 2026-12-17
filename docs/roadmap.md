@@ -114,7 +114,7 @@ scale, rotate, skewX, skewY), elements under an unreadable one skipped and count
 The sections below hold everything open, in no fixed order.
 
 ## Language
-- Done 2026-11-25: `lerp`/`mix`, `smoothstep`, `step`, `fract`, `sign`, `mod`; Expression output
+- Done 2026-11-25: `lerp`/`mix`, `smoothstep`, `step`, `fract`, `sign`, `mod`; Script output
   clamps (black, white, alpha on by default).
 - Done 2026-11-25: camera helpers (`param camera cam;`, `project`, `unproject`, `rotation` in
   Nuke's rotation orders, `cam@(f)`, .chan keys); `mat4` / `dmat4` and `inverse` done
@@ -170,7 +170,7 @@ The sections below hold everything open, in no fixed order.
   renames followed). Done 2026-12-04: a bare `gain` in a knob expression is the node's own param
   (no node name, so renames leave it alone; a component goes with a node: `size.x`, not the
   node's own `size.x`). Done 2026-12-07: completion in the Set expression dialog (the functions,
-  `pi`, `frame` and every numeric param of the graph's Expressions as `Node.param`, vectors also
+  `pi`, `frame` and every numeric param of the graph's Scripts as `Node.param`, vectors also
   `.x` to `.w`; `KnobsWidget::expressionCompletions`). Done 2026-12-08: links on text knobs (a
   colorspace or display param shows another of its kind: `grade.src`; renames followed, cycles
   refused; right-click > Set link... in the panel, choosing a value replaces the link).
@@ -227,7 +227,7 @@ The sections below hold everything open, in no fixed order.
 - Done 2026-12-09: node hashes memoised per request (each level had hashed its whole upstream:
   ~N^2 / 2 per tile). 96 grades, 1080p, 12 threads: a 64x64 region after an edit 9.6 -> 3.5 ms
   (interleaved), the whole frame 71 -> 32 ms. Done 2026-12-10: the request's memo also keeps
-  each node's RoD, format and channels (Expression's followed the first input down the whole chain
+  each node's RoD, format and channels (Script's followed the first input down the whole chain
   at every query). 96 grades: a cached view 0.25 -> 0.10 ms, the 64x64 region after an edit
   3.7 -> 2.3-2.6 ms interleaved, 14.7 -> 12.8 node by node; whole frames unchanged. Node by node
   the region still costs 0.11 -> 0.13 ms per node from 8 to 96 nodes (one 256x256 tile per node).
@@ -363,7 +363,7 @@ The sections below hold everything open, in no fixed order.
   2026-12-07: `Graph.on_event(fn)` calls fn(event, node) for added, removed, changed, connection
   and moved nodes (a Subscription with cancel(); the graph stays alive while one is active, so
   cancel what you no longer need). Done 2026-12-07: an 'about_to_change' event before each change.
-  Done 2026-12-07: `Expression.on_param(name, fn)` calls fn(node, name) when that param's settings
+  Done 2026-12-07: `Script.on_param(name, fn)` calls fn(node, name) when that param's settings
   change (value, keys or expression, from the UI, a script, undo or a load: compared with a snapshot
   of the param's scene JSON, so no change to the graph's events). Done 2026-12-04: type
   stubs (`tech_comper/*.pyi`, from `nanobind_add_stub` in the build: `tech_comper_stub`; tests check
@@ -421,11 +421,11 @@ The sections below hold everything open, in no fixed order.
   slopes on smooth keys, tied or broken, auto/flat). Done 2026-12-04: nudging keys with the
   arrow keys (a frame; 1% of the value range; Shift x10) and copy/paste of keys (Ctrl+C, Ctrl+V:
   onto the curves they came from, at the playhead). Done 2026-12-07: the curves of nodes without
-  open panels: every Expression of the graph with an animated param is listed after the open
+  open panels: every Script of the graph with an animated param is listed after the open
   panels' nodes (removed nodes drop out, closing a panel keeps an animated node listed). Later
   there: weighted (bezier-length) handles. Done 2026-12-07: every param of a listed node is in the
   tree (a constant one draws as a flat line; Ctrl+click animates it); arrays and paths stay
-  animated-only. Done 2026-12-07: every Expression of the graph is listed, unanimated ones too (their
+  animated-only. Done 2026-12-07: every Script of the graph is listed, unanimated ones too (their
   params are flat lines, so one can be animated from the editor).
 - Done 2026-11-27: viewer tools: A/B compare (key 2 sets B; wipe with a draggable line and W,
   difference, side by side), a region of interest (Ctrl+drag, Alt+R), the zoom readout and

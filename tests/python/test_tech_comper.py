@@ -21,10 +21,10 @@ def rows(array):
 class GraphTest(unittest.TestCase):
     def test_nodes_names_ids_and_removed_handles(self):
         g = tc.Graph()
-        a = g.create("Expression")
-        b = g.create("Expression", name="grade")
-        self.assertIsInstance(a, tc.Expression)
-        self.assertEqual((a.name, b.name), ("Expression1", "grade"))
+        a = g.create("Script")
+        b = g.create("Script", name="grade")
+        self.assertIsInstance(a, tc.Script)
+        self.assertEqual((a.name, b.name), ("Script1", "grade"))
         self.assertEqual(len(g), 2)
         self.assertNotEqual(a.id, b.id)
         self.assertEqual(g.find("grade"), b)
@@ -43,7 +43,7 @@ class GraphTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.name  # the node is gone: an error, not a crash
         self.assertEqual(repr(a), "<removed node>")
-        self.assertEqual(repr(b), "<Expression 'comp'>")
+        self.assertEqual(repr(b), "<Script 'comp'>")
         self.assertIs(b.graph, g)
 
     def test_connections_by_name_and_index_cycles_and_input_arrays(self):
@@ -74,7 +74,7 @@ class GraphTest(unittest.TestCase):
         self.assertEqual(merge.inputs, ["plates[0]", "plates[1]", "plates[2]"])
 
 
-class ExpressionTest(unittest.TestCase):
+class ScriptTest(unittest.TestCase):
     def test_scripts_diagnostics_params_and_keys(self):
         g = tc.Graph()
         e = g.expression("out = gian;")
@@ -543,7 +543,7 @@ class FilesTest(unittest.TestCase):
 
 
 class ParamCallbackTest(unittest.TestCase):
-    """Expression.on_param: a callback when one param's settings change, not the others'."""
+    """Script.on_param: a callback when one param's settings change, not the others'."""
 
     def test_only_the_changed_param_calls_back(self):
         g = tc.Graph()
@@ -586,11 +586,11 @@ class GraphEventsTest(unittest.TestCase):
         self.assertTrue(sub.active)
         e = g.expression("out = vec4(1.0);", name="a")
         # The node is added under its generated name, then renamed (a 'changed' event).
-        self.assertIn(("added", "Expression1"), seen)
+        self.assertIn(("added", "Script1"), seen)
         self.assertIn(("changed", "a"), seen)
         before = len(seen)
         g.expression("out = vec4(0.5);", name="b")
-        self.assertIn(("added", "Expression1"), seen[before:])  # "a" took the name
+        self.assertIn(("added", "Script1"), seen[before:])  # "a" took the name
         g.remove(e)
         self.assertIn(("removed", "a"), seen)
         sub.cancel()  # a graph with an active subscription lives until it is cancelled
@@ -665,7 +665,8 @@ class StubsTest(unittest.TestCase):
     def test_every_public_name_has_a_stub(self):
         top = self.stub_text("__init__.pyi")
         for name in dir(tc):
-            if name.startswith("_") or name in ("app", "color", "path"):
+            # "Expression" is the node's old name, an attribute alias (stubgen emits no stub for those).
+            if name.startswith("_") or name in ("app", "color", "path", "Expression"):
                 continue
             self.assertTrue(f"class {name}" in top or f"def {name}" in top, name)
 

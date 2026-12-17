@@ -18,7 +18,7 @@ class Knob;
 class Node;
 }
 namespace tc::nodes {
-class Expression;
+class Script;
 }
 
 namespace tc::app {
@@ -52,11 +52,11 @@ public:
     explicit PathEditor(ViewerWidget& viewer) : v_(viewer) {}
 
     // The path to edit (null: none) and the nodes whose paths are drawn faintly.
-    void setTarget(nodes::Expression* node, const std::string& knob);
-    nodes::Expression* node() const { return node_; }
+    void setTarget(nodes::Script* node, const std::string& knob);
+    nodes::Script* node() const { return node_; }
     const std::string& knobName() const { return knob_; }
     bool active() const;
-    void setOverlays(std::vector<nodes::Expression*> nodes) { overlays_ = std::move(nodes); }
+    void setOverlays(std::vector<nodes::Script*> nodes) { overlays_ = std::move(nodes); }
     void setShowOverlays(bool on) { showOverlays_ = on; }  // the faint paths (the edited one always shows)
     void forget(const graph::Node* node);  // it is going away
     const std::vector<int>& selection() const { return selected_; }
@@ -101,9 +101,9 @@ private:
     void removeSelected();
 
     ViewerWidget& v_;
-    nodes::Expression* node_ = nullptr;
+    nodes::Script* node_ = nullptr;
     std::string knob_;
-    std::vector<nodes::Expression*> overlays_;
+    std::vector<nodes::Script*> overlays_;
     std::vector<int> selected_;
     Drag drag_ = Drag::None;
     int handlePoint_ = -1;

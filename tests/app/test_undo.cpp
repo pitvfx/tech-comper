@@ -19,7 +19,7 @@
 #include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
 #include "tc/app/script_editor.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 using tc::app::MainWindow;
 
@@ -52,8 +52,8 @@ TEST_CASE("Undo in the window: create, knob edits, script applies, from the Edit
     REQUIRE(redo);
     CHECK_FALSE(undo->isEnabled());
 
-    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
-    auto* e = static_cast<tc::nodes::Expression*>(n);
+    tc::graph::Node* n = window.scene()->createNode("Script", QPointF(400, 0));
+    auto* e = static_cast<tc::nodes::Script*>(n);
     e->setSource("param float gain = 0.5 [0, 1];\nout = vec4(gain);");
     turn();
     REQUIRE(window.history().canUndo());
@@ -86,7 +86,7 @@ TEST_CASE("Undo in the window: create, knob edits, script applies, from the Edit
     while (window.history().canUndo()) undo->trigger();
     CHECK_FALSE(window.graph().findById(id));
     while (window.history().canRedo()) redo->trigger();
-    auto* back = dynamic_cast<tc::nodes::Expression*>(window.graph().findById(id));
+    auto* back = dynamic_cast<tc::nodes::Script*>(window.graph().findById(id));
     REQUIRE(back);
     CHECK(back->name() == name);
     CHECK(back->source() == "param float gain = 0.5 [0, 1];\nout = vec4(gain * 2.0);");
@@ -98,7 +98,7 @@ TEST_CASE("Undo in the window: a press-to-release gesture is one step; opening a
     window.resize(1200, 800);
     window.show();
     turn();
-    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(0, 300));
+    tc::graph::Node* n = window.scene()->createNode("Script", QPointF(0, 300));
     turn();
     const auto steps = window.history().undoCount();
     // A drag: a press, many moves over several event-loop turns, the release.
@@ -135,8 +135,8 @@ TEST_CASE("Window: paste connected feeds the selected node into the first pasted
     w.clearGraph();
     w.history().clear();
     turn();
-    auto* a = static_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", QPointF(0, 0)));
-    auto* b = static_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", QPointF(0, 120)));
+    auto* a = static_cast<tc::nodes::Script*>(w.scene()->createNode("Script", QPointF(0, 0)));
+    auto* b = static_cast<tc::nodes::Script*>(w.scene()->createNode("Script", QPointF(0, 120)));
     REQUIRE(a->setSource("out = vec4(0.5);").empty());
     REQUIRE(b->setSource("input plate;\nout = plate(x, y);").empty());
     turn();
@@ -171,8 +171,8 @@ TEST_CASE("Window: copy, cut, paste and duplicate nodes; the Undo History dock",
     w.clearGraph();
     w.history().clear();
     turn();
-    auto* a = static_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", QPointF(0, 0)));
-    auto* b = static_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", QPointF(0, 120)));
+    auto* a = static_cast<tc::nodes::Script*>(w.scene()->createNode("Script", QPointF(0, 0)));
+    auto* b = static_cast<tc::nodes::Script*>(w.scene()->createNode("Script", QPointF(0, 120)));
     REQUIRE(a->setSource("out = vec4(0.5);").empty());
     REQUIRE(w.graph().connect(*b, 0, a));
     turn();

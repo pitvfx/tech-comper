@@ -1,4 +1,4 @@
-// Particles: a 2D particle system in one script, showing what the Expression node can do.
+// Particles: a 2D particle system in one script, showing what the Script node can do.
 //   tc-render --script particles.tcx --format 960,540 --frames 1-120 --out /tmp/particles.####.exr
 // Connect any number of sprites (square images with alpha, e.g. a soft dot, a star, a ring) to
 // sprites: a new input appears each time one is connected. Leave them out for soft dots. Draw the emitter path in the viewer (Edit on the path row);

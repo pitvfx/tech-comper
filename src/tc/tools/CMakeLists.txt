@@ -68,7 +68,7 @@ if(TC_BUILD_TESTS)
     set_tests_properties(tc-render.keys-camera-readback PROPERTIES FIXTURES_REQUIRED tc_render_cam PASS_REGULAR_EXPRESSION "rgba\\.red +1\\.15\n")
     # A saved scene: its node, knob values and format come from the file.
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_scene.tcs" [=[{"tech-comper": 1, "ui": {"viewed": "gen"}, "nodes": [
-      {"type": "Expression", "name": "gen", "format": [0, 0, 64, 32],
+      {"type": "Script", "name": "gen", "format": [0, 0, 64, 32],
        "script": "param float gain = 1.0;\nout = vec4(0.25) * gain;", "params": {"gain": {"value": [2]}}}]}]=])
     set(_scene_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_scene.####.exr")
     add_test(NAME tc-render.scene COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_scene.tcs" --frames 3 --out ${_scene_out})
@@ -77,7 +77,7 @@ if(TC_BUILD_TESTS)
     set_tests_properties(tc-render.scene-readback PROPERTIES FIXTURES_REQUIRED tc_render_scene PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.5\n")
     # A macro whose file isn't found renders from the copy saved in the scene, with a warning.
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tc_render_macro.tcs" [=[{"tech-comper": 1, "nodes": [
-      {"type": "Expression", "name": "gen", "format": [0, 0, 16, 16], "macro": "Nowhere",
+      {"type": "Script", "name": "gen", "format": [0, 0, 16, 16], "macro": "Nowhere",
        "script": "out = vec4(0.5);"}]}]=])
     add_test(NAME tc-render.macro-missing COMMAND tc-render --scene "${CMAKE_CURRENT_BINARY_DIR}/tc_render_macro.tcs" --node gen
              --frames 1 --out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_macro.####.exr")
@@ -85,7 +85,7 @@ if(TC_BUILD_TESTS)
     # A scene with a Write node: its path and frames come from the scene; frame 2 has gain 2.
     set(_write_out "${CMAKE_CURRENT_BINARY_DIR}/tc_render_write.####.exr")
     string(REPLACE "@OUT@" "${_write_out}" _write_scene [=[{"tech-comper": 1, "nodes": [
-      {"type": "Expression", "name": "gen", "format": [0, 0, 48, 24],
+      {"type": "Script", "name": "gen", "format": [0, 0, 48, 24],
        "script": "param float gain = 1.0;\nout = vec4(0.25) * gain;",
        "params": {"gain": {"value": [1], "keys": [[[1, 1, "linear"], [3, 3, "linear"]]]}}},
       {"type": "Write", "name": "out", "id": "00000000000000aa", "path": "@OUT@", "frames": [1, 3], "inputs": [{"input": "in", "from": "gen"}]}]}]=])

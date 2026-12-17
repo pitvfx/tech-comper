@@ -1,3 +1,3 @@
 tc_add_module(nodes
-  SOURCES expression.cpp
+  SOURCES script.cpp
   DEPS tc::graph tc::expr tc::render)

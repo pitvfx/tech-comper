@@ -18,7 +18,7 @@
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/recovery.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/scene_file.h"
 
 namespace fs = std::filesystem;
@@ -33,10 +33,10 @@ QString tempDir(const char* tag) {
     return QString::fromStdString(dir.string());
 }
 
-// A scene file with one Expression named `name`.
+// A scene file with one Script named `name`.
 QString writeScene(const QString& dir, const QString& file, const char* name) {
     tc::graph::Graph g;
-    auto* e = &g.create<tc::nodes::Expression>();
+    auto* e = &g.create<tc::nodes::Script>();
     g.rename(*e, name);
     e->setSource("out = vec4(0.5);");
     const QString path = QDir(dir).filePath(file);
@@ -113,7 +113,7 @@ TEST_CASE("Autosave: written when the scene changed, removed when saved", "[app]
     w.newScene();
     const QString untitled = w.autosavePath();
     CHECK(QFileInfo(untitled).fileName().startsWith("untitled."));
-    w.scene()->createNode("Expression", QPointF(0, 0));
+    w.scene()->createNode("Script", QPointF(0, 0));
     QCoreApplication::processEvents();
     REQUIRE(w.autosaveNow());
     CHECK(QFileInfo::exists(untitled));
@@ -139,7 +139,7 @@ TEST_CASE("Autosave: opening a scene with a newer autosave offers it", "[app][au
     QThread::msleep(1100);  // file times: the autosave is newer
     {
         tc::graph::Graph g;
-        auto* e = &g.create<tc::nodes::Expression>();
+        auto* e = &g.create<tc::nodes::Script>();
         g.rename(*e, "autosaved_version");
         REQUIRE(tc::scene::saveFile(autosave.toStdString(), g, {}).empty());
     }

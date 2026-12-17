@@ -17,7 +17,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 
 namespace tc::nodes {
-class Expression;
+class Script;
 }
 
 namespace tc::app {
@@ -42,14 +42,14 @@ class CurveEditor final : public QWidget {
 public:
     explicit CurveEditor(QWidget* parent = nullptr);
 
-    // The nodes listed (properties panels' order, top first; only Expressions have knobs). The
+    // The nodes listed (properties panels' order, top first; only Scripts have knobs). The
     // first `opened` are nodes with open panels; the others are nodes of the graph with animated
     // params. The first one's curves are shown when it is new to the list or moved to the top,
     // and only when it has an open panel.
-    void setNodes(const std::vector<nodes::Expression*>& nodes, std::size_t opened);
-    void setNodes(const std::vector<nodes::Expression*>& nodes) { setNodes(nodes, nodes.size()); }
+    void setNodes(const std::vector<nodes::Script*>& nodes, std::size_t opened);
+    void setNodes(const std::vector<nodes::Script*>& nodes) { setNodes(nodes, nodes.size()); }
     // A node changed (keys, a recompile): the tree and the curves follow.
-    void nodeUpdated(const nodes::Expression* node);
+    void nodeUpdated(const nodes::Script* node);
     void setFrame(double frame);
 
     CurveView* view() const { return view_; }
@@ -57,14 +57,14 @@ public:
 
     // One drawn curve: a node's param component.
     struct Shown {
-        nodes::Expression* node = nullptr;
+        nodes::Script* node = nullptr;
         std::string knob;
         int component = 0;
         QColor colour;
     };
     const std::vector<Shown>& shown() const { return shown_; }
     // Shows exactly the curves of (node, param) (all components), for tests and tools.
-    void showOnly(const nodes::Expression* node, const std::string& knob);
+    void showOnly(const nodes::Script* node, const std::string& knob);
 
 Q_SIGNALS:
     void frameRequested(int frame);  // the ruler was clicked or dragged
@@ -75,7 +75,7 @@ private:
 
     QTreeWidget* tree_;
     CurveView* view_;
-    std::vector<nodes::Expression*> nodes_;
+    std::vector<nodes::Script*> nodes_;
     std::vector<Shown> shown_;
     bool filling_ = false;
     // What is checked, by "node address/param/component" (kept across rebuilds).

@@ -5,13 +5,13 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/scene_file.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -27,8 +27,8 @@ const char* kPlate = "out = vec4(0.1, 0.2, 0.3, 0.4) + float(x) * 0.001; out.dep
 
 struct Fixture {
     tc::graph::Graph g;
-    Expression& plate = g.create<Expression>();
-    Expression& pick = g.create<Expression>();
+    Script& plate = g.create<Script>();
+    Script& pick = g.create<Script>();
     tc::render::TileCache cache{256ull << 20};
     tc::render::Evaluator ev{cache};
     Fixture(const std::string& script) {
@@ -89,14 +89,14 @@ TEST_CASE("Channel params: scenes keep the pick", "[expr][channelparam][scene]")
     const std::string text = tc::scene::save(f.g);
     tc::graph::Graph g2;
     REQUIRE(tc::scene::load(text, g2).ok);
-    auto* e = dynamic_cast<Expression*>(g2.find("pick"));
+    auto* e = dynamic_cast<Script*>(g2.find("pick"));
     REQUIRE(e);
     CHECK(e->channelOf("ch") == "depth.Z");
 }
 
 TEST_CASE("Channel params: errors", "[expr][channelparam]") {
     tc::graph::Graph g;
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     auto err = [&](const std::string& src) { return errorsOf(e.setSource(src)); };
     CHECK(err("input src;\nparam channel ch from nothere;\nout.r = src(x, y).ch;").find("isn't an input") != std::string::npos);
     CHECK(err("input src;\nparam channel ch;\nout.r = ch;").find("is a channel, not a value") != std::string::npos);

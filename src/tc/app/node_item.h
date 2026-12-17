@@ -37,7 +37,7 @@ private:
 };
 
 // A node in the graph view: a rounded box with the node's name and a short status line
-// (Read: the file; Expression: gather/scatter, or the first compile error, outlined red).
+// (Read: the file; Script: gather/scatter, or the first compile error, outlined red).
 // Moving it moves the graph node (Graph::setPosition).
 class NodeItem final : public QGraphicsItem {
 public:
@@ -74,7 +74,7 @@ private:
     QStringList inputLabels_;
     QColor color_;
     bool error_ = false;
-    bool disabled_ = false;  // a disabled Expression: greyed, struck through
+    bool disabled_ = false;  // a disabled Script: greyed, struck through
     bool missing_ = false;  // a required input isn't connected
     std::vector<PortItem*> inputs_;
     PortItem* output_ = nullptr;

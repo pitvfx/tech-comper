@@ -14,7 +14,7 @@
 #include "tc/graph/graph.h"
 #include "tc/io/read.h"
 #include "tc/io/write.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/history.h"
 #include "tc/scene/scene_file.h"
@@ -88,7 +88,7 @@ TEST_CASE("Write: EXR as it is, PNG in sRGB; a round trip comes back within an 8
     UseConfig use(Config::builtinSrgb());
     TempDir dir;
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 64, 4});
     e.setClampAlpha(false);
     // Alpha 1: OIIO's PNG writer takes rgb as premultiplied and divides by alpha (not colour).
@@ -172,7 +172,7 @@ TEST_CASE("Premultiplied Read and Write: rgb divided by alpha around the colour 
     UseConfig use(Config::builtinSrgb());
     TempDir dir;
     tc::graph::Graph g;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 64, 2});
     // Premultiplied: rgb = colour * alpha; alpha 0 at x = 0 with rgb kept (an additive glow).
     REQUIRE(e.setSource("float a = float(x) / 63.0;\nout = vec4(vec3(0.25, 0.5, 0.75) * a, a);\nif (x == 0) out.rgb = vec3(0.1);").empty());

@@ -40,7 +40,7 @@
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
 #include "tc/graph/path_shapes.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 namespace tc::app {
 
@@ -181,7 +181,7 @@ void KnobsWidget::setShowHidden(bool on) {
     rebuild();
 }
 
-void KnobsWidget::setNode(nodes::Expression* node) {
+void KnobsWidget::setNode(nodes::Script* node) {
     node_ = node;
     signature_.clear();
     rebuild();
@@ -1070,7 +1070,7 @@ QStringList KnobsWidget::expressionCompletions() const {
         words << f;
     if (node_ && node_->graph()) {
         for (const graph::Node* n : node_->graph()->nodes()) {
-            const auto* e = dynamic_cast<const nodes::Expression*>(n);
+            const auto* e = dynamic_cast<const nodes::Script*>(n);
             if (!e) continue;
             for (const auto& kn : e->knobs()) {
                 if (kn->kind() == graph::KnobKind::Text || kn->kind() == graph::KnobKind::Path) continue;

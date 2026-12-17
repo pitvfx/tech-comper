@@ -1,4 +1,4 @@
-// tc-render: run a script (Expression node) on named input files over a frame range and write
+// tc-render: run a script (Script node) on named input files over a frame range and write
 // the results, through the tiled, cached, threaded evaluator.
 
 #include <algorithm>
@@ -18,7 +18,7 @@
 #include "tc/io/channel_names.h"
 #include "tc/io/read.h"
 #include "tc/io/write.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/scene_file.h"
 #include "tc/render/evaluator.h"
 
@@ -39,7 +39,7 @@ options:
   --scene FILE            A scene saved by the app (.tcs), with its files and knobs. Without
                           --node and --out it renders every Write node in the scene; otherwise
                           --node NAME (default: the node the scene's viewer showed)
-  --node NAME             The Write or Expression to render from --scene (a name, or the
+  --node NAME             The Write or Script to render from --scene (a name, or the
                           node's id as the scene file saves it: 16 hex digits)
   --script FILE           The script, from a file (e.g. myscript.tcx)
   --expr SCRIPT           The script, inline
@@ -258,9 +258,9 @@ int main(int argc, char** argv) {
 
     tc::graph::Graph g;
     std::vector<tc::io::Read*> reads;
-    tc::nodes::Expression* target = nullptr;
+    tc::nodes::Script* target = nullptr;
     if (!scenePath.empty()) {
-        // --- Graph: a saved scene; render its Writes, or one Expression ---
+        // --- Graph: a saved scene; render its Writes, or one Script ---
         const auto loaded = tc::scene::loadFile(scenePath, g);
         if (!loaded.ok) {
             std::fprintf(stderr, "tc-render: %s: %s\n", scenePath.c_str(), loaded.error.c_str());
@@ -294,7 +294,7 @@ int main(int argc, char** argv) {
         }
         if (!writes.empty()) {
             if (!params.empty() || !keyFiles.empty() || haveWindow || format.width() > 0)
-                return fail("--param, --key, --keys-file, --frame-window and --format set an Expression; a Write renders the scene as saved");
+                return fail("--param, --key, --keys-file, --frame-window and --format set a Script; a Write renders the scene as saved");
             for (tc::graph::Node* n : g.nodes())
                 if (auto* r = dynamic_cast<tc::io::Read*>(n)) reads.push_back(r);
             // Overrides from the command line.
@@ -341,13 +341,13 @@ int main(int argc, char** argv) {
         }
         if (outPattern.empty()) return fail("give an output with --out PATTERN");
         const std::string want = nodeName.empty() ? loaded.ui.viewed : nodeName;
-        target = dynamic_cast<tc::nodes::Expression*>(findNode(want));
+        target = dynamic_cast<tc::nodes::Script*>(findNode(want));
         if (!target) {
             std::string names;
             for (const tc::graph::Node* n : g.nodes())
-                if (dynamic_cast<const tc::nodes::Expression*>(n) || dynamic_cast<const tc::io::Write*>(n)) names += (names.empty() ? "" : ", ") + n->name();
-            return fail(want.empty() ? "which node? give --node NAME (Writes and Expressions in the scene: " + names + ")"
-                                     : "the scene has no Write or Expression named '" + want + "' (it has: " + names + ")");
+                if (dynamic_cast<const tc::nodes::Script*>(n) || dynamic_cast<const tc::io::Write*>(n)) names += (names.empty() ? "" : ", ") + n->name();
+            return fail(want.empty() ? "which node? give --node NAME (Writes and Scripts in the scene: " + names + ")"
+                                     : "the scene has no Write or Script named '" + want + "' (it has: " + names + ")");
         }
         for (tc::graph::Node* n : g.nodes())
             if (auto* r = dynamic_cast<tc::io::Read*>(n)) reads.push_back(r);
@@ -358,14 +358,14 @@ int main(int argc, char** argv) {
         if (!target->ok()) return 1;
     } else {
         // --- Graph: one Read per input, the script ---
-        target = &g.create<tc::nodes::Expression>();
+        target = &g.create<tc::nodes::Script>();
         const auto& diags = target->setSource(script);
         for (const auto& d : diags)
             std::fprintf(stderr, "%s:%d:%d: %s: %s\n", scriptName.c_str(), d.line, d.column,
                          d.severity == tc::expr::Diagnostic::Severity::Error ? "error" : "warning", d.message.c_str());
         if (!target->ok()) return 1;
     }
-    tc::nodes::Expression& expr = *target;
+    tc::nodes::Script& expr = *target;
     if (haveWindow) expr.setFrameWindow(windowA, windowB);
     for (const auto& [name, path] : inputs) {
         auto& read = g.create<tc::io::Read>(path);

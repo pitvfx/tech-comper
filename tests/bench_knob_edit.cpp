@@ -1,5 +1,5 @@
 // Re-rendering after a knob edit: the interactive loop (the app's viewer does this per edit).
-//   ./build/release-native/tests/tc_tests "Expression 1080p re-render*"
+//   ./build/release-native/tests/tc_tests "Script 1080p re-render*"
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -8,12 +8,12 @@
 #include <vector>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 
-TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") {
+TEST_CASE("Script 1080p re-render after a knob edit", "[!benchmark][expr]") {
     const Box2i hd{0, 0, 1920, 1080};
     const char* scripts[] = {
         "input s; param float gain = 1.0; out.rgb = s(x, y).rgb * gain;",
@@ -33,7 +33,7 @@ TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") 
         tc::render::Evaluator ev(cache, {threads});
         tc::graph::Graph g;
         // The input: rgba + depth.Z, cached before timing (as a Read's frame would be).
-        auto& src = g.create<tc::nodes::Expression>();
+        auto& src = g.create<tc::nodes::Script>();
         src.setFormat(hd);
         REQUIRE(src.setSource("out = vec4(float(x), float(y), 0.5, 1.0); out.depth.Z = 3.0;").empty());
         (void)ev.view(&src, {1}, hd);
@@ -47,7 +47,7 @@ TEST_CASE("Expression 1080p re-render after a knob edit", "[!benchmark][expr]") 
         cases.push_back({scripts[1], 0});
         cases.push_back({scripts[1], 2});
         for (const auto& [s, clamps] : cases) {
-            auto& e = g.create<tc::nodes::Expression>();
+            auto& e = g.create<tc::nodes::Script>();
             e.setFormat(hd);
             e.setClampAlpha(clamps >= 1);
             e.setClampBlack(clamps == 2);
@@ -92,10 +92,10 @@ TEST_CASE("Knob edit after a prefetch of other frames", "[!benchmark][expr][cach
         tc::render::TileCache cache(std::size_t{300} << 20);
         tc::render::Evaluator ev(cache);
         tc::graph::Graph g;
-        auto& gen = g.create<tc::nodes::Expression>();
+        auto& gen = g.create<tc::nodes::Script>();
         gen.setFormat(hd);
         REQUIRE(gen.setSource("out = vec4(fbm(vec3(float(x), float(y), float(frame) * 7.0) * 0.01, 5) * 0.5 + 0.5);").empty());
-        auto& grade = g.create<tc::nodes::Expression>();
+        auto& grade = g.create<tc::nodes::Script>();
         REQUIRE(grade.setSource("input s; param float k = 1.0; out.rgb = s(x, y).rgb * k;").empty());
         REQUIRE(g.connect(grade, 0, &gen));
         std::vector<double> ts;

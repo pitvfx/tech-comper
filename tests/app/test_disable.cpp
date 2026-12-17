@@ -1,4 +1,4 @@
-// Disabling Expression nodes in the app: D in the node graph, the Edit menu, the panel's checkbox,
+// Disabling Script nodes in the app: D in the node graph, the Edit menu, the panel's checkbox,
 // the node's look and undo.
 #include <catch2/catch_test_macros.hpp>
 
@@ -13,7 +13,7 @@
 #include "tc/app/node_item.h"
 #include "tc/app/properties_bin.h"
 #include "tc/app/properties_panel.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/history.h"
 
 namespace {
@@ -27,8 +27,8 @@ TEST_CASE("Disable: D toggles the selected nodes, one undo step each", "[disable
     tc::app::MainWindow w;
     w.resize(1400, 900);
     w.show();
-    auto* a = dynamic_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", {}));
-    auto* b = dynamic_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", {}));
+    auto* a = dynamic_cast<tc::nodes::Script*>(w.scene()->createNode("Script", {}));
+    auto* b = dynamic_cast<tc::nodes::Script*>(w.scene()->createNode("Script", {}));
     REQUIRE(a);
     REQUIRE(b);
     w.history().commit();
@@ -69,7 +69,7 @@ TEST_CASE("Disable: the panel's checkbox", "[disable]") {
     tc::app::MainWindow w;
     w.resize(1400, 900);
     w.show();
-    auto* e = dynamic_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", {}));
+    auto* e = dynamic_cast<tc::nodes::Script*>(w.scene()->createNode("Script", {}));
     REQUIRE(e);
     auto* panel = w.properties()->open(e);
     REQUIRE(panel);

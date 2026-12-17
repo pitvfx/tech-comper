@@ -1,12 +1,12 @@
-# The Expression node
+# The Script node
 
-The Expression node is the heart of tech-comper. There is no Grade node, no Blur node and no
-Transform node: each of those is a few lines of script in an Expression node. A script reads
+The Script node is the heart of tech-comper. There is no Grade node, no Blur node and no
+Transform node: each of those is a few lines of script in a Script node. A script reads
 any pixel of any input at any frame, does whatever math you write, and outputs a pixel. Scripts
 are compiled to machine code, so they run as fast as built-in C++ nodes.
 
 This page covers the node, the scripting language and every built-in function. It assumes you
-are comfortable with code. If you know GLSL, BlinkScript or Nuke's Expression node, most of it
+are comfortable with code. If you know GLSL, BlinkScript or Nuke's Script node, most of it
 will look familiar.
 
 Contents:
@@ -85,7 +85,7 @@ There are two kinds of script, and the node works out which one you wrote:
 
 ## 2. The node in the app
 
-**Creating one.** Press Tab (or right-click) in the node graph, type "Expression" and press
+**Creating one.** Press Tab (or right-click) in the node graph, type "Script" and press
 Enter. A new node starts as a pass-through of an input named `src`:
 
 ```tcx
@@ -725,7 +725,7 @@ Right-click a field > Set expression... links a knob component to other knobs:
 - Evaluated at each frame, so renders and the cache see the result; an edit of a referenced
   knob re-renders the nodes that use it.
 - Renaming a node rewrites the expressions that name it. A reference to a removed node falls
-  back to the knob's own value. Expressions that would form a cycle are refused when you set
+  back to the knob's own value. Scripts that would form a cycle are refused when you set
   them.
 - A field with an expression is purple, with the expression as its tooltip. Scenes and undo
   keep them.
@@ -992,7 +992,7 @@ rotation order (default ZXY), focal length (default 50 mm) and horizontal apertu
 `tc-render --keys-file cam=shot.chan` (columns: frame, tx ty tz rx ry rz, and focal when there's
 one more).
 
-| Expression | Result |
+| Script | Result |
 |---|---|
 | `cam.rotation` | dmat3, camera to world |
 | `cam.position` | dvec3 |
@@ -1113,7 +1113,7 @@ out.rgb = mix(plate(x, y).rgb, colour, k);
 ```
 
 From Python, `tc.path.rect`, `circle`, `star`, `polygon` and `svg` build shapes for
-`Expression.set`.
+`Script.set`.
 
 ---
 

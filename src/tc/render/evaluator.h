@@ -79,7 +79,7 @@ public:
 
     // `node` at every step-th pixel (the viewer zoomed out): pixel (i, j) of the result is the
     // node's pixel (i * step, j * step), the same value a full render gives it. The result's bounds
-    // are sampleBox(roi ∩ RoD, step). Nodes that can (rendersSampled, e.g. Expression gathers) run
+    // are sampleBox(roi ∩ RoD, step). Nodes that can (rendersSampled, e.g. Script gathers) run
     // only at those pixels, in tiles of 256 x 256 samples cached per step (a new version of the
     // node drops them with its full-resolution tiles), reading their inputs through the cache; the
     // others render roi through the cache at full resolution and are subsampled. step >= 1.

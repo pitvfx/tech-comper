@@ -12,7 +12,7 @@
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "settle.h"
 
@@ -22,8 +22,8 @@ using Compare = ViewerWidget::Compare;
 
 namespace {
 
-tc::nodes::Expression& constant(tc::graph::Graph& g, const char* rgb) {
-    auto& e = g.create<tc::nodes::Expression>();
+tc::nodes::Script& constant(tc::graph::Graph& g, const char* rgb) {
+    auto& e = g.create<tc::nodes::Script>();
     e.setFormat(Box2i{0, 0, 300, 200});
     REQUIRE(e.setSource(std::string("out = vec4(") + rgb + ", 1.0);").empty());
     return e;
@@ -208,8 +208,8 @@ TEST_CASE("Viewer compare in the window: key 2 sets B (wipe), the panel's menu, 
     window.resize(1200, 800);
     ViewerWidget* v = window.viewer()->viewer();
     settle(*v);
-    tc::graph::Node* n = window.scene()->createNode("Expression", QPointF(400, 0));
-    static_cast<tc::nodes::Expression*>(n)->setSource("out = vec4(0.0, 1.0, 0.0, 1.0);");
+    tc::graph::Node* n = window.scene()->createNode("Script", QPointF(400, 0));
+    static_cast<tc::nodes::Script*>(n)->setSource("out = vec4(0.0, 1.0, 0.0, 1.0);");
     window.scene()->clearSelection();
     window.scene()->itemFor(n)->setSelected(true);
     key(window.view(), Qt::Key_2);

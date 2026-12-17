@@ -30,7 +30,7 @@ struct SceneUi {
 //     "ocio": "../config.ocio" (the graph's OCIO config setting, when set),
 //     "ui": {"frame": 1001, "viewed": "comp", "range": [1001, 1100], "fps": 24, "loop": true},
 //     "nodes": [ {"type": "Read", "name": "plate", "position": [0, 0], "path": "/shots/a.####.exr"},
-//                {"type": "Expression", "name": "comp", "position": [0, 140],
+//                {"type": "Script", "name": "comp", "position": [0, 140],
 //                 "script": "input plate;\n...", "format": [0, 0, 1920, 1080],
 //                 "frameWindow": [-10, 10], "mode": "normalized", "depthTolerance": 0.02,
 //                 "params": {"gain": {"value": [2], "keys": [[[1, 1, "linear"], [10, 3, "smooth"]]]}},

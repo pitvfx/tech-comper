@@ -19,7 +19,7 @@
 #include "tc/app/properties_panel.h"
 #include "tc/app/scene_settings.h"
 #include "tc/app/timeline.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/scene/history.h"
 
 using tc::core::Box2i;
@@ -36,7 +36,7 @@ TEST_CASE("Scene settings: S opens them; the format drives generators, one undo 
     w.resize(1400, 900);
     w.show();
     CHECK(w.graph().format() == Box2i{0, 0, 1920, 1080});
-    auto* gen = dynamic_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", {}));
+    auto* gen = dynamic_cast<tc::nodes::Script*>(w.scene()->createNode("Script", {}));
     REQUIRE(gen);
     REQUIRE_FALSE(gen->setSource("out = vec4(1.0);").hasErrors());
     CHECK(gen->format().empty());  // new nodes follow the scene
@@ -108,7 +108,7 @@ TEST_CASE("Scene settings: scene files keep the format; a node's own format over
     std::string name;
     {
         tc::app::MainWindow w;
-        auto* gen = dynamic_cast<tc::nodes::Expression*>(w.scene()->createNode("Expression", {}));
+        auto* gen = dynamic_cast<tc::nodes::Script*>(w.scene()->createNode("Script", {}));
         REQUIRE(gen);
         REQUIRE_FALSE(gen->setSource("out = vec4(1.0);").hasErrors());
         name = gen->name();
@@ -139,7 +139,7 @@ TEST_CASE("Scene settings: scene files keep the format; a node's own format over
     tc::app::MainWindow w2;
     REQUIRE(w2.openFile(path, true));
     CHECK(w2.graph().format() == Box2i{0, 0, 100, 100});
-    auto* gen = dynamic_cast<tc::nodes::Expression*>(w2.graph().find(name));
+    auto* gen = dynamic_cast<tc::nodes::Script*>(w2.graph().find(name));
     REQUIRE(gen);
     CHECK(gen->format() == Box2i{0, 0, 640, 100});
 }

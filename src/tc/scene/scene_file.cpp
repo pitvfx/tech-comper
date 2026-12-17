@@ -10,7 +10,7 @@
 #include <system_error>
 
 #include "tc/graph/knob.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #ifdef TC_HAVE_IO
 #include "tc/io/read.h"
 #include "tc/io/write.h"
@@ -157,13 +157,13 @@ Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sources
     j.set("id", idString(n->id()));
     const auto p = graph.position(*n);
     j.set("position", Json(Json::Array{p.x, p.y}));
-    if (const auto* e = dynamic_cast<const nodes::Expression*>(n)) {
+    if (const auto* e = dynamic_cast<const nodes::Script*>(n)) {
         if (!e->macro().empty()) j.set("macro", e->macro());
         if (e->disabled()) j.set("disabled", true);
         j.set("script", e->source());
         if (!e->format().empty()) j.set("format", box(e->format()));
         if (const auto w = e->frameWindow()) j.set("frameWindow", Json(Json::Array{w->first, w->second}));
-        j.set("mode", e->mode() == nodes::Expression::Mode::Additive ? "additive" : "normalized");
+        j.set("mode", e->mode() == nodes::Script::Mode::Additive ? "additive" : "normalized");
         j.set("depthTolerance", e->depthTolerance());
         j.set("clampBlack", e->clampBlack());
         j.set("clampWhite", e->clampWhite());
@@ -210,7 +210,7 @@ Json nodeToJson(const graph::Graph& graph, const graph::Node& node, bool sources
 
 void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& warnings, const std::string& label) {
     graph::Node* n = &node;
-    if (auto* e = dynamic_cast<nodes::Expression*>(n)) {
+    if (auto* e = dynamic_cast<nodes::Script*>(n)) {
         const Json& f = j["format"];
         const core::Box2i format = f.size() == 4 ? core::Box2i{int(f.asArray()[0].asNumber()), int(f.asArray()[1].asNumber()),
                                                                int(f.asArray()[2].asNumber()), int(f.asArray()[3].asNumber())}
@@ -223,7 +223,7 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
         } else if (e->frameWindow()) {
             e->clearFrameWindow();
         }
-        const auto mode = j["mode"].asString() == "additive" ? nodes::Expression::Mode::Additive : nodes::Expression::Mode::Normalized;
+        const auto mode = j["mode"].asString() == "additive" ? nodes::Script::Mode::Additive : nodes::Script::Mode::Normalized;
         if (mode != e->mode()) e->setMode(mode);
         if (j["depthTolerance"].isNumber() && j["depthTolerance"].asNumber() != e->depthTolerance()) {
             try {
@@ -382,7 +382,7 @@ void applySettings(graph::Node& node, const Json& j, std::vector<std::string>& w
 }
 
 std::vector<std::string> nodeTypes() {
-    std::vector<std::string> t{"Expression"};
+    std::vector<std::string> t{"Script"};
 #ifdef TC_HAVE_IO
     t.push_back("Read");
     t.push_back("Write");
@@ -391,7 +391,7 @@ std::vector<std::string> nodeTypes() {
 }
 
 graph::Node* createNode(graph::Graph& graph, std::string_view type) {
-    if (type == "Expression") return &graph.create<nodes::Expression>();
+    if (type == "Script" || type == "Expression") return &graph.create<nodes::Script>();  // "Expression": scenes saved before the rename
 #ifdef TC_HAVE_IO
     if (type == "Read") return &graph.create<io::Read>("");
     if (type == "Write") return &graph.create<io::Write>();
@@ -512,7 +512,7 @@ LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOption
     if (root["tech-comper"].asNumber() > kVersion)
         r.warnings.push_back("written by a newer version (" + std::to_string(int(root["tech-comper"].asNumber())) + "); some settings may be lost");
     // The scene format (2026-12-15): set when the file has one. Older files have none and leave
-    // the graph's as it is (their Expression nodes saved formats of their own; the app gives a
+    // the graph's as it is (their Script nodes saved formats of their own; the app gives a
     // graph without one 1920x1080). Pasting leaves the graph's alone.
     if (const Json& o = root["ocio"]; !opt.paste && o.isString()) graph.setOcio(o.asString());
     if (const Json& f = root["format"]; !opt.paste && f.size() == 4)
@@ -553,7 +553,7 @@ LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOption
             const std::uint64_t want = parseId(id.asString());
             if (!want || !graph.setId(*n, want)) r.warnings.push_back(label + ": the id '" + id.asString() + "' is invalid or taken, a new one given");
         }
-        if (j["macro"].isString() && !j["macro"].asString().empty() && type == "Expression") {
+        if (j["macro"].isString() && !j["macro"].asString().empty() && (type == "Script" || type == "Expression")) {
             // A macro node: its file's code wins over the copy saved in the scene.
             const std::string name = j["macro"].asString();
             Json withFile = j;

@@ -28,7 +28,7 @@
 #include <exception>
 #include <functional>
 
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 namespace tc::app {
@@ -677,7 +677,7 @@ std::vector<int> ViewerWidget::cachedFrames(int first, int last) const {
 }
 
 QString ViewerWidget::scriptMessage() const {
-    if (auto* e = dynamic_cast<const nodes::Expression*>(node_); e && !e->ok()) return "The script has errors (see Properties): it renders black.";
+    if (auto* e = dynamic_cast<const nodes::Script*>(node_); e && !e->ok()) return "The script has errors (see Properties): it renders black.";
     return {};
 }
 
@@ -1791,9 +1791,9 @@ void ViewerWidget::contextMenuEvent(QContextMenuEvent* event) {
     QWidget::contextMenuEvent(event);
 }
 
-void ViewerWidget::setPathEdit(nodes::Expression* node, const std::string& knob) { paths_->setTarget(node, knob); }
+void ViewerWidget::setPathEdit(nodes::Script* node, const std::string& knob) { paths_->setTarget(node, knob); }
 
-void ViewerWidget::setPathOverlays(std::vector<nodes::Expression*> nodes) {
+void ViewerWidget::setPathOverlays(std::vector<nodes::Script*> nodes) {
     paths_->setOverlays(std::move(nodes));
     redraw();
 }
@@ -1811,7 +1811,7 @@ void ViewerWidget::setOverlaysShown(bool on) {
     Q_EMIT overlaysToggled(on);
 }
 
-void ViewerWidget::setCircleOverlays(std::vector<nodes::Expression*> nodes) {
+void ViewerWidget::setCircleOverlays(std::vector<nodes::Script*> nodes) {
     circles_->setOverlays(std::move(nodes));
     redraw();
 }

@@ -1,4 +1,4 @@
-// Reprojection cleanup (bench/README.md) as an Expression node kernel.
+// Reprojection cleanup (bench/README.md) as a Script node kernel.
 // Averages the colour of this pixel's world point as seen in the 2 * offset neighbouring frames,
 // skipping frames where it is occluded. Alpha = fraction of frames that saw it.
 //

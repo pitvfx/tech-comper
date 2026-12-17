@@ -10,12 +10,12 @@
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -35,7 +35,7 @@ std::string loopSource() {
 
 TEST_CASE("Noise loop: loops, moves, stays in range", "[noiseloop][expr][node]") {
     tc::graph::Graph g;
-    auto& n = g.create<Expression>();
+    auto& n = g.create<Script>();
     n.setFormat(Box2i{0, 0, 64, 48});
     REQUIRE(loopErrors(n.setSource(loopSource())).empty());
     n.setParam("size", {12.0});
@@ -85,7 +85,7 @@ TEST_CASE("Noise loop: loops, moves, stays in range", "[noiseloop][expr][node]")
 TEST_CASE("Noise loop 1080p", "[noiseloop][!benchmark]") {
     for (const int threads : {0, 1}) {
         tc::graph::Graph g;
-        auto& n = g.create<Expression>();
+        auto& n = g.create<Script>();
         n.setFormat(Box2i{0, 0, 1920, 1080});
         REQUIRE(loopErrors(n.setSource(loopSource())).empty());
         tc::render::TileCache cache{2048ull << 20};

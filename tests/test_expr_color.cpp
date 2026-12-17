@@ -15,7 +15,7 @@
 #include "tc/expr/compile.h"
 #include "tc/expr/jit.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/history.h"
 #include "tc/scene/scene_file.h"
@@ -24,7 +24,7 @@ using namespace tc::expr;
 using tc::color::Config;
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 
 namespace {
 
@@ -48,7 +48,7 @@ std::string firstError(const std::string& src) {
 // The script on both backends over `box`; the interpreter's pixels (REQUIREs the JIT's are the same bits).
 tc::image::ImageBuffer render(const std::string& src, Box2i box) {
     tc::graph::Graph g;
-    auto& e = g.create<Expression>();
+    auto& e = g.create<Script>();
     e.setFormat(box);
     e.setClampAlpha(false);
     const auto& d = e.setSource(src);
@@ -190,7 +190,7 @@ TEST_CASE("color_transform and color_display: OCIO's processors, colorspace para
 
     // A colorspace param: the knob, its default, edits (re-render), scenes and undo.
     tc::graph::Graph gr;
-    auto& e = gr.create<Expression>();
+    auto& e = gr.create<Script>();
     e.setFormat(Box2i{0, 0, 4, 4});
     REQUIRE(e.setSource("param colorspace src = \"sRGB Encoded Rec.709 (sRGB)\" \"Source\";\nout.rgb = color_transform(vec3(0.5), src, \"Linear Rec.709 (sRGB)\");").empty());
     tc::graph::Knob* k = e.knob("src");
@@ -213,7 +213,7 @@ TEST_CASE("color_transform and color_display: OCIO's processors, colorspace para
     CHECK(text.find("\"text\": \"Linear Rec.709 (sRGB)\"") != std::string::npos);
     tc::graph::Graph g2;
     REQUIRE(tc::scene::load(text, g2).ok);
-    CHECK(static_cast<Expression*>(g2.nodes()[0])->knob("src")->text() == "Linear Rec.709 (sRGB)");
+    CHECK(static_cast<Script*>(g2.nodes()[0])->knob("src")->text() == "Linear Rec.709 (sRGB)");
     REQUIRE(h.undo());
     CHECK(e.knob("src")->text() == "sRGB Encoded Rec.709 (sRGB)");
     CHECK_THROWS(e.setParamText("nope", "x"));
@@ -256,7 +256,7 @@ TEST_CASE("Display params and color_look: knobs with a display and view, OCIO lo
     {
         UseConfig use(cg);
         tc::graph::Graph gr;
-        auto& e = gr.create<Expression>();
+        auto& e = gr.create<Script>();
         e.setFormat(Box2i{0, 0, 4, 4});
         REQUIRE(e.setSource("param display dv \"Show\";\nout.rgb = color_display(vec3(0.18, 0.4, 0.9), dv, forward);").empty());
         tc::graph::Knob* k = e.knob("dv");
@@ -279,7 +279,7 @@ TEST_CASE("Display params and color_look: knobs with a display and view, OCIO lo
         // Saved as text; a bad view is a render error naming the line.
         tc::graph::Graph g2;
         REQUIRE(tc::scene::load(tc::scene::save(gr), g2).ok);
-        CHECK(static_cast<Expression*>(g2.nodes()[0])->knob("dv")->text() == "sRGB - Display\nUn-tone-mapped");
+        CHECK(static_cast<Script*>(g2.nodes()[0])->knob("dv")->text() == "sRGB - Display\nUn-tone-mapped");
         e.setParamText("dv", "sRGB - Display\nNope");
         CHECK_THROWS_WITH(ev.sample(e, ctx, 1, 1, "rgba.red"), Catch::Matchers::ContainsSubstring("line 2"));
         CHECK_THAT(firstError("param display dv;\nout.rgb = vec3(dv);"), Catch::Matchers::StartsWith("'dv' is a display and view, not a value"));
@@ -397,7 +397,7 @@ TEST_CASE("Colour calls batched per chunk of a row (JIT) give the interpreter's 
     if (kJitAvailable) for (const std::size_t which : {std::size_t{1}, std::size_t{5}}) {
         INFO(cases[which].src);
         tc::graph::Graph g;
-        auto& e = g.create<Expression>();
+        auto& e = g.create<Script>();
         const Box2i box{-37, -3, 400, 20};
         e.setFormat(box);
         REQUIRE(e.setSource(cases[which].src).empty());
@@ -440,7 +440,7 @@ TEST_CASE("Colour functions cost at 1080p", "[!benchmark][expr][color]") {
     };
     double v = 1.0;
     for (const auto& [name, src] : scripts) {
-        auto& e = g.create<Expression>();
+        auto& e = g.create<Script>();
         e.setFormat(hd);
         REQUIRE(e.setSource(src).empty());
         BENCHMARK(name) {

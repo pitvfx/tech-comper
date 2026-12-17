@@ -14,8 +14,8 @@
 #include "reproject_scene.h"
 #include "tc/expr/diagnostic.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
+#include "tc/nodes/script.h"
 
 namespace rp = tc_test::reproject;
 using tc::core::Box2i;
@@ -35,7 +35,7 @@ Stats compare(const tc::image::ImageBuffer& out, const tc::render::TileView& src
     long valid = 0;
     double err = 0;
     const Box2i& b = out.bounds();
-    const int alpha = out.channels().indexOf("rgba.alpha");  // an Expression also passes depth.Z through
+    const int alpha = out.channels().indexOf("rgba.alpha");  // a Script also passes depth.Z through
     for (int y = b.y1; y < b.y2; ++y)
         for (int x = b.x1; x < b.x2; ++x) {
             if (out.at(alpha, x, y) <= 0) continue;
@@ -47,13 +47,13 @@ Stats compare(const tc::image::ImageBuffer& out, const tc::render::TileView& src
     return s;
 }
 
-// The cleanup as an artist would build it: an Expression node running tests/data/reproject.tcx,
+// The cleanup as an artist would build it: a Script node running tests/data/reproject.tcx,
 // with the cameras of frames frame - offset .. frame + offset passed as uniform arrays.
-tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset,
+tc::nodes::Script& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset,
                                       const char* kernel = "reproject.tcx") {
     using tc::expr::Scalar;
     using tc::expr::Type;
-    auto& e = g.create<tc::nodes::Expression>();
+    auto& e = g.create<tc::nodes::Script>();
     e.setInput("A", &scene);
     const int n = 2 * offset + 1;
     e.declareUniform("offset", Type::intType());
@@ -89,11 +89,11 @@ tc::nodes::Expression& makeDslCleanup(tc::graph::Graph& g, const rp::SceneRender
 }
 
 // Forward warp of frame kFrame into kFrame + 1 (tests/data/forward_warp.tcx) as a Splat node.
-tc::nodes::Expression& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& scene,
+tc::nodes::Script& makeForwardWarp(tc::graph::Graph& g, const rp::SceneRender& scene,
                                   const char* kernel = "forward_warp.tcx", int step = 1) {
     using tc::expr::Scalar;
     using tc::expr::Type;
-    auto& s = g.create<tc::nodes::Expression>();
+    auto& s = g.create<tc::nodes::Script>();
     s.setInput("A", &scene);
     s.declareUniform("camFocal", Type::doubleType(), 2);
     s.declareUniform("camSensorW", Type::doubleType(), 2);
@@ -197,7 +197,7 @@ TEST_CASE("Forward warp 1280x720 (scatter script)", "[!benchmark][render][reproj
     (void)ev1.readRegion(&scene, ctx, Box2i{0, 0, W, H});  // the scene stays cached
     int generation = 0;
     auto& depth = makeForwardWarp(g, scene, "forward_warp_depth.tcx");
-    auto run = [&](tc::render::Evaluator& ev, tc::nodes::Expression& node) {
+    auto run = [&](tc::render::Evaluator& ev, tc::nodes::Script& node) {
         node.setUniform("generation", {double(++generation)});
         return ev.readRegion(&node, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
     };
@@ -366,8 +366,8 @@ TEST_CASE("Reprojection cleanup written with in/out is bit-identical to the retu
 
 // The cleanup with the cameras as knobs keyed per frame and read with param@(f)
 // (tests/data/reproject_params.tcx), as tc-render --keys-file would set them up.
-tc::nodes::Expression& makeParamCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset) {
-    auto& e = g.create<tc::nodes::Expression>();
+tc::nodes::Script& makeParamCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset) {
+    auto& e = g.create<tc::nodes::Script>();
     std::ifstream f(std::string(TC_TEST_DATA_DIR) + "/reproject_params.tcx");
     std::stringstream src;
     src << f.rdbuf();
@@ -389,8 +389,8 @@ tc::nodes::Expression& makeParamCleanup(tc::graph::Graph& g, const rp::SceneRend
 }
 
 // The cleanup with a camera knob keyed per frame and project/unproject (reproject_camera.tcx).
-tc::nodes::Expression& makeCameraCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset) {
-    auto& cam = g.create<tc::nodes::Expression>();
+tc::nodes::Script& makeCameraCleanup(tc::graph::Graph& g, const rp::SceneRender& scene, int offset) {
+    auto& cam = g.create<tc::nodes::Script>();
     std::ifstream f(std::string(TC_TEST_DATA_DIR) + "/reproject_camera.tcx");
     std::stringstream src;
     src << f.rdbuf();
@@ -486,19 +486,19 @@ TEST_CASE("Reprojection cleanup in the DSL, interpreted, 320x180", "[!benchmark]
     tc::image::ImageBuffer out(Box2i{0, 0, W, H}, tc::image::rgbaChannels());
     int generation = 0;
     dsl.setBackend(tc::expr::Backend::Interpreter);
-    BENCHMARK("Expression node (interpreter) via Evaluator::readRegion, 1 thread") {
+    BENCHMARK("Script node (interpreter) via Evaluator::readRegion, 1 thread") {
         dsl.setUniform("generation", {double(++generation)});
         return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 160, 90);
     };
     if (tc::expr::kJitAvailable) {
         dsl.setBackend(tc::expr::Backend::Jit);
-        BENCHMARK("Expression node (JIT) via Evaluator::readRegion, 1 thread") {
+        BENCHMARK("Script node (JIT) via Evaluator::readRegion, 1 thread") {
             dsl.setUniform("generation", {double(++generation)});
             return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 160, 90);
         };
         auto& builtin = makeDslCleanup(g, scene, kOffset, "reproject_sample.tcx");
         builtin.setBackend(tc::expr::Backend::Jit);
-        BENCHMARK("Expression node (JIT), built-in bilinear read, 1 thread") {
+        BENCHMARK("Script node (JIT), built-in bilinear read, 1 thread") {
             builtin.setUniform("generation", {double(++generation)});
             return ev.readRegion(&builtin, ctx, Box2i{0, 0, W, H}).at(0, 160, 90);
         };
@@ -538,12 +538,12 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
         auto& dsl = makeDslCleanup(g, scene, kOffset);
         dsl.setBackend(tc::expr::Backend::Jit);
         int generation = 0;
-        BENCHMARK("Expression node (JIT, tests/data/reproject.tcx) via Evaluator::readRegion, 1 thread") {
+        BENCHMARK("Script node (JIT, tests/data/reproject.tcx) via Evaluator::readRegion, 1 thread") {
             dsl.setUniform("generation", {double(++generation)});
             return ev.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
         };
         auto& builtin = makeDslCleanup(g, scene, kOffset, "reproject_sample.tcx");
-        BENCHMARK("Expression node (JIT, built-in bilinear read: reproject_sample.tcx), 1 thread") {
+        BENCHMARK("Script node (JIT, built-in bilinear read: reproject_sample.tcx), 1 thread") {
             builtin.setUniform("generation", {double(++generation)});
             return ev.readRegion(&builtin, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
         };
@@ -585,11 +585,11 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
             dsl.setBackend(tc::expr::Backend::Jit);
             builtin.setBackend(tc::expr::Backend::Jit);
             int generation = 1000 * n;
-            BENCHMARK("Expression node (JIT, reproject.tcx), " + label) {
+            BENCHMARK("Script node (JIT, reproject.tcx), " + label) {
                 dsl.setUniform("generation", {double(++generation)});
                 return evN.readRegion(&dsl, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
             };
-            BENCHMARK("Expression node (JIT, built-in bilinear read), " + label) {
+            BENCHMARK("Script node (JIT, built-in bilinear read), " + label) {
                 builtin.setUniform("generation", {double(++generation)});
                 return evN.readRegion(&builtin, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
             };
@@ -597,7 +597,7 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
             auto& knobs = makeParamCleanup(g, scene, kOffset);
             knobs.setBackend(tc::expr::Backend::Jit);
             knobs.declareUniform("generation", tc::expr::Type::intType());  // re-render without changing the result
-            BENCHMARK("Expression node (JIT, cameras as knobs: param@(f)), " + label) {
+            BENCHMARK("Script node (JIT, cameras as knobs: param@(f)), " + label) {
                 knobs.setUniform("generation", {double(++generation)});
                 return evN.readRegion(&knobs, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
             };
@@ -605,7 +605,7 @@ TEST_CASE("Reprojection cleanup 1280x720, 20 samples/pixel", "[!benchmark][rende
             auto& camera = makeCameraCleanup(g, scene, kOffset);
             camera.setBackend(tc::expr::Backend::Jit);
             camera.declareUniform("generation", tc::expr::Type::intType());
-            BENCHMARK("Expression node (JIT, camera knob: project/unproject), " + label) {
+            BENCHMARK("Script node (JIT, camera knob: project/unproject), " + label) {
                 camera.setUniform("generation", {double(++generation)});
                 return evN.readRegion(&camera, ctx, Box2i{0, 0, W, H}).at(0, 640, 360);
             };

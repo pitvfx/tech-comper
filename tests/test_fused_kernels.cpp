@@ -1,4 +1,4 @@
-// One kernel for a fused chain (Expression::renderFused, expr::fuse): fused Expressions merged
+// One kernel for a fused chain (Script::renderFused, expr::fuse): fused Scripts merged
 // into their reader's kernel must give exactly the pixels of node-by-node renders.
 #include <catch2/catch_test_macros.hpp>
 
@@ -8,12 +8,12 @@
 #include <vector>
 
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 using tc::render::Evaluator;
 using tc::render::TileCache;
 
@@ -32,22 +32,22 @@ void requireSame(const tc::image::ImageBuffer& a, const tc::image::ImageBuffer& 
             }
 }
 
-Expression& script(tc::graph::Graph& g, const char* source) {
-    auto& e = g.create<Expression>();
+Script& script(tc::graph::Graph& g, const char* source) {
+    auto& e = g.create<Script>();
     REQUIRE(e.setSource(source).empty());
     return e;
 }
 
 struct FusedMode {
-    explicit FusedMode(Expression::FusedKernels m) : old(Expression::fusedKernels()) { Expression::setFusedKernels(m); }
-    ~FusedMode() { Expression::setFusedKernels(old); }
-    Expression::FusedKernels old;
+    explicit FusedMode(Script::FusedKernels m) : old(Script::fusedKernels()) { Script::setFusedKernels(m); }
+    ~FusedMode() { Script::setFusedKernels(old); }
+    Script::FusedKernels old;
 };
 
 }  // namespace
 
 TEST_CASE("Fused kernels: a chain merged into one kernel gives the node-by-node pixels", "[render][interleave][fusion]") {
-    const FusedMode mode(Expression::FusedKernels::Now);
+    const FusedMode mode(Script::FusedKernels::Now);
     tc::graph::Graph g;
     // A plate that isn't cheap (a loop), with layers, on a format that isn't a multiple of the tile.
     auto& plate = script(g, "param float k = 1.0; vec4 c = vec4(0.0);\n"
@@ -77,14 +77,14 @@ TEST_CASE("Fused kernels: a chain merged into one kernel gives the node-by-node 
     const RenderContext ctx{5};
     const Box2i rod{0, 0, 700, 530};
     for (tc::expr::Backend backend : {tc::expr::Backend::Auto, tc::expr::Backend::Interpreter}) {
-        for (Expression* e : {&plate, &g1, &g2, &g3, &g4, &gen, &over, &tint, &prev}) e->setBackend(backend);
+        for (Script* e : {&plate, &g1, &g2, &g3, &g4, &gen, &over, &tint, &prev}) e->setBackend(backend);
         for (int threads : {0, 1}) {
             if (backend == tc::expr::Backend::Interpreter && threads == 1) continue;  // slow under sanitizers; the bits don't depend on threads
             TileCache cacheA(std::size_t{1} << 30), cacheB(std::size_t{1} << 30);
             Evaluator plain(cacheA, {threads, false}), fused(cacheB, {threads, true});
             (void)fused.view(&plate, ctx, rod);  // cached, as a Read's frame would be: the chain above fuses
             (void)fused.view(&plate, {4}, rod);
-            const int before = Expression::fusedKernelCompiles();
+            const int before = Script::fusedKernelCompiles();
             for (int i = 0; i < (backend == tc::expr::Backend::Auto ? 2 : 1); ++i) {
                 g1.setParam("k", {1.2 + 0.1 * i});
                 tint.setParam("t", {1.0, 0.8 + 0.1 * i, 1.1});
@@ -94,13 +94,13 @@ TEST_CASE("Fused kernels: a chain merged into one kernel gives the node-by-node 
                     for (int step : {2, 4}) requireSame(plain.sampled(n, ctx, rod, step), fused.sampled(n, ctx, rod, step), "sampled");
                 }
             }
-            if (backend == tc::expr::Backend::Auto && threads == 0) CHECK(Expression::fusedKernelCompiles() > before);
+            if (backend == tc::expr::Backend::Auto && threads == 0) CHECK(Script::fusedKernelCompiles() > before);
         }
     }
 }
 
 TEST_CASE("Fused kernels: compiled in the background, renders go node by node meanwhile", "[render][interleave][fusion]") {
-    const FusedMode mode(Expression::FusedKernels::Background);
+    const FusedMode mode(Script::FusedKernels::Background);
     tc::graph::Graph g;
     auto& plate = script(g, "vec4 c = vec4(0.0); for (int i = 0; i < 2; ++i) c += vec4(float(x) * 0.01, float(y) * 0.01, 0.5, 0.5);\nout = c;");
     plate.setFormat({0, 0, 300, 200});
@@ -113,18 +113,18 @@ TEST_CASE("Fused kernels: compiled in the background, renders go node by node me
     const RenderContext ctx{1};
     const Box2i rod{0, 0, 300, 200};
     (void)fused.view(&plate, ctx, rod);
-    const int before = Expression::fusedKernelCompiles();
+    const int before = Script::fusedKernelCompiles();
     requireSame(plain.readRegion(&b, ctx, rod), fused.readRegion(&b, ctx, rod), "while compiling");
-    Expression::waitForFusedKernels();
-    CHECK(Expression::fusedKernelCompiles() == before + 1);
+    Script::waitForFusedKernels();
+    CHECK(Script::fusedKernelCompiles() == before + 1);
     a.setParam("k", {1.5});  // knobs are uniforms: the same merged kernel
     requireSame(plain.readRegion(&b, ctx, rod), fused.readRegion(&b, ctx, rod), "merged");
-    Expression::waitForFusedKernels();
-    CHECK(Expression::fusedKernelCompiles() == before + 1);
+    Script::waitForFusedKernels();
+    CHECK(Script::fusedKernelCompiles() == before + 1);
 }
 
 TEST_CASE("Fused kernels: fused inputs of an interleaved node merge into its kernel", "[render][interleave][fusion]") {
-    const FusedMode mode(Expression::FusedKernels::Now);
+    const FusedMode mode(Script::FusedKernels::Now);
     tc::graph::Graph g;
     auto& plate = script(g, "param float k = 1.0; vec4 c = vec4(0.0);\n"
                             "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 400.0 - 0.2, float(y) / 300.0, 0.25, 0.5) * k;\n"
@@ -148,13 +148,13 @@ TEST_CASE("Fused kernels: fused inputs of an interleaved node merge into its ker
     const RenderContext ctx{3};
     const Box2i rod{0, 0, 410, 290};
     for (tc::expr::Backend backend : {tc::expr::Backend::Auto, tc::expr::Backend::Interpreter}) {
-        for (Expression* e : {&plate, &g1, &g2, &heavy, &g3, &heavy2, &g4}) e->setBackend(backend);
+        for (Script* e : {&plate, &g1, &g2, &heavy, &g3, &heavy2, &g4}) e->setBackend(backend);
         for (int threads : {0, 1}) {
             if (backend == tc::expr::Backend::Interpreter && threads == 1) continue;
             TileCache cacheA(std::size_t{1} << 30), cacheB(std::size_t{1} << 30);
             Evaluator plain(cacheA, {threads, false}), fused(cacheB, {threads, true});
             (void)fused.view(&plate, ctx, rod);
-            const int before = Expression::fusedKernelCompiles();
+            const int before = Script::fusedKernelCompiles();
             for (int i = 0; i < 2; ++i) {
                 g1.setParam("k", {1.2 + 0.1 * i});
                 requireSame(plain.readRegion(&g4, ctx, rod), fused.readRegion(&g4, ctx, rod), "full");
@@ -165,13 +165,13 @@ TEST_CASE("Fused kernels: fused inputs of an interleaved node merge into its ker
                 requireSame(plain.readRegion(&heavy2, ctx, rod), fused.readRegion(&heavy2, ctx, rod), "heavy2 cached");
             }
             // Two merged kernels (g4 has no fused input: heavy2 is interleaved): heavy2 + g3, heavy + g2 + g1.
-            if (backend == tc::expr::Backend::Auto && threads == 0) CHECK(Expression::fusedKernelCompiles() >= before + 2);
+            if (backend == tc::expr::Backend::Auto && threads == 0) CHECK(Script::fusedKernelCompiles() >= before + 2);
         }
     }
 }
 
 TEST_CASE("Fused kernels: a reader of several frames merges a copy of its input per frame", "[render][interleave][fusion]") {
-    const FusedMode mode(Expression::FusedKernels::Now);
+    const FusedMode mode(Script::FusedKernels::Now);
     tc::graph::Graph g;
     auto& plate = script(g, "vec4 c = vec4(0.0);\n"
                             "for (int i = 0; i < 2; ++i) c += vec4(float(x) / 300.0 - 0.1, float(y) / 200.0, float(frame) * 0.1, 0.5);\n"
@@ -205,13 +205,13 @@ TEST_CASE("Fused kernels: a reader of several frames merges a copy of its input 
 
     const Box2i rod{0, 0, 310, 190};
     for (tc::expr::Backend backend : {tc::expr::Backend::Auto, tc::expr::Backend::Interpreter}) {
-        for (Expression* e : {&plate, &g1, &g2, &gen, &tint, &reader, &late}) e->setBackend(backend);
+        for (Script* e : {&plate, &g1, &g2, &gen, &tint, &reader, &late}) e->setBackend(backend);
         for (int threads : {0, 1}) {
             if (backend == tc::expr::Backend::Interpreter && threads == 1) continue;
             TileCache cacheA(std::size_t{1} << 30), cacheB(std::size_t{1} << 30);
             Evaluator plain(cacheA, {threads, false}), fused(cacheB, {threads, true});
             for (int f = 0; f <= 9; ++f) (void)fused.view(&plate, {double(f)}, rod);
-            const int before = Expression::fusedKernelCompiles();
+            const int before = Script::fusedKernelCompiles();
             for (int f : {3, 5}) {
                 const RenderContext ctx{double(f)};
                 for (const tc::graph::Node* n : {static_cast<const tc::graph::Node*>(&reader), static_cast<const tc::graph::Node*>(&late)}) {
@@ -220,7 +220,7 @@ TEST_CASE("Fused kernels: a reader of several frames merges a copy of its input 
                     for (int step : {2, 4}) requireSame(plain.sampled(n, ctx, rod, step), fused.sampled(n, ctx, rod, step), "sampled");
                 }
             }
-            if (backend == tc::expr::Backend::Auto && threads == 0) CHECK(Expression::fusedKernelCompiles() >= before + 2);
+            if (backend == tc::expr::Backend::Auto && threads == 0) CHECK(Script::fusedKernelCompiles() >= before + 2);
         }
     }
 }

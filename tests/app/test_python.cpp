@@ -20,7 +20,7 @@
 #include "tc/app/timeline.h"
 #include "tc/app/viewer_panel.h"
 #include "tc/app/viewer_widget.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 
 using tc::app::MainWindow;
 using tc::app::PythonRuntime;
@@ -41,7 +41,7 @@ TEST_CASE("Python in the app: scripts edit the open graph as one undo step; outp
                         "a.position = (500.0, 40.0)\n"
                         "print('made', a.name, len(g))\n"));
     CHECK(w.graph().size() == before + 1);
-    auto* made = dynamic_cast<tc::nodes::Expression*>(w.graph().find("fromPython"));
+    auto* made = dynamic_cast<tc::nodes::Script*>(w.graph().find("fromPython"));
     REQUIRE(made);
     CHECK(w.scene()->itemFor(made));  // the node graph shows it
     CHECK(output(w).contains("made fromPython " + QString::number(before + 1)));
@@ -67,7 +67,7 @@ TEST_CASE("Python in the app: scripts edit the open graph as one undo step; outp
 TEST_CASE("Python in the app: tc.app's selection, frame, viewer and panels", "[app][python]") {
     if (!PythonRuntime::available()) return;
     MainWindow w;
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 300));
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(0, 300));
     w.scene()->clearSelection();
     w.scene()->itemFor(n)->setSelected(true);
     REQUIRE(w.runScript("import tech_comper as tc\n"
@@ -131,7 +131,7 @@ TEST_CASE("Python in the app: long scripts keep the app responsive, input waits,
     if (!PythonRuntime::available()) return;
     MainWindow w;
     w.show();
-    tc::graph::Node* n = w.scene()->createNode("Expression", QPointF(0, 0));
+    tc::graph::Node* n = w.scene()->createNode("Script", QPointF(0, 0));
     w.scene()->selectNodes({n});
     const auto size = w.graph().size();
     // While the script spins: timers fire (the app processes events), the bar shows after 300 ms,

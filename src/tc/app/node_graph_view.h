@@ -36,7 +36,7 @@ Q_SIGNALS:
     void disableRequested();
     // S: open the scene settings (MainWindow does it).
     void sceneSettingsRequested();
-    // Right-click on a macro node > Convert to Expression.
+    // Right-click on a macro node > Convert to Script.
     void convertMacroRequested(tc::graph::Node* node);
 
 protected:

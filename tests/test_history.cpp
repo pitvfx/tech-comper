@@ -5,7 +5,7 @@
 
 #include "fixtures/constant.h"
 #include "tc/graph/graph.h"
-#include "tc/nodes/expression.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #include "tc/scene/history.h"
 #include "tc/scene/scene_file.h"
@@ -16,13 +16,13 @@
 
 using tc::core::Box2i;
 using tc::graph::RenderContext;
-using tc::nodes::Expression;
+using tc::nodes::Script;
 using tc::scene::History;
 
 namespace {
 
-Expression& script(tc::graph::Graph& g, const std::string& src) {
-    auto& e = g.create<Expression>();
+Script& script(tc::graph::Graph& g, const std::string& src) {
+    auto& e = g.create<Script>();
     e.setFormat(Box2i{0, 0, 64, 32});
     REQUIRE(e.setSource(src).empty());
     return e;
@@ -36,13 +36,13 @@ TEST_CASE("Node ids: random, unique, kept through renames and scene files", "[gr
     tc::graph::Graph g;
     std::set<std::uint64_t> ids;
     for (int i = 0; i < 50; ++i) {
-        auto& e = g.create<Expression>();
+        auto& e = g.create<Script>();
         CHECK(e.id() != 0);
         ids.insert(e.id());
         CHECK(g.findById(e.id()) == &e);
     }
     CHECK(ids.size() == 50);
-    auto& a = *static_cast<Expression*>(g.nodes()[0]);
+    auto& a = *static_cast<Script*>(g.nodes()[0]);
     const auto id = a.id();
     REQUIRE(g.rename(a, "grade"));
     CHECK(a.id() == id);
@@ -62,7 +62,7 @@ TEST_CASE("Node ids: random, unique, kept through renames and scene files", "[gr
     CHECK(saved(h) == text);
     // A file without ids (older scenes) loads with new ones.
     tc::graph::Graph old;
-    const auto r = tc::scene::load(R"({"tech-comper": 1, "nodes": [{"type": "Expression", "name": "e", "script": "out = vec4(1.0);"}]})", old);
+    const auto r = tc::scene::load(R"({"tech-comper": 1, "nodes": [{"type": "Script", "name": "e", "script": "out = vec4(1.0);"}]})", old);
     REQUIRE(r.ok);
     CHECK(r.warnings.empty());
     CHECK(old.find("e")->id() != 0);
@@ -119,7 +119,7 @@ TEST_CASE("Undo and redo knobs, scripts, settings, names and moves; a knob undo 
     REQUIRE(h.undo());
     CHECK(g.position(e).x == 0.0);
     REQUIRE(h.undo());
-    CHECK(e.name() == "Expression1");
+    CHECK(e.name() == "Script1");
     // A new edit clears the redo steps.
     CHECK(h.canRedo());
     e.setParam("gain", {3.0});
@@ -144,12 +144,12 @@ TEST_CASE("Undo a delete: the node comes back with its id, settings and connecti
     History h(g);
     g.remove(grade);
     h.commit();
-    CHECK(h.undoLabel() == "Delete Expression2");
+    CHECK(h.undoLabel() == "Delete Script2");
     CHECK(over.input(0) == nullptr);
     REQUIRE(h.undo());
-    auto* back = dynamic_cast<Expression*>(g.findById(id));
+    auto* back = dynamic_cast<Script*>(g.findById(id));
     REQUIRE(back);
-    CHECK(back->name() == "Expression2");
+    CHECK(back->name() == "Script2");
     CHECK(back->input(0) == &src);
     CHECK(over.input(0) == back);
     CHECK(back->knob("gain")->value(1.0) == 3.0);
@@ -215,7 +215,7 @@ TEST_CASE("Undo creating and connecting; input arrays; steps around gestures", "
     CHECK(g.size() == 0);
     while (h.canRedo()) REQUIRE(h.redo());
     CHECK(g.size() == 3);
-    auto* m2 = dynamic_cast<Expression*>(g.find(mName));
+    auto* m2 = dynamic_cast<Script*>(g.find(mName));
     REQUIRE(m2);
     REQUIRE(m2->input(1));
     CHECK(m2->input(1)->name() == bName);
@@ -245,7 +245,7 @@ TEST_CASE("History: implicit steps, depth, disabled while loading, nothing recor
     CHECK(h.undoCount() == 5);
     // Off while loading.
     h.setEnabled(false);
-    REQUIRE(tc::scene::load(R"({"tech-comper": 1, "nodes": [{"type": "Expression", "name": "x", "script": "out = vec4(1.0);"}]})", g).ok);
+    REQUIRE(tc::scene::load(R"({"tech-comper": 1, "nodes": [{"type": "Script", "name": "x", "script": "out = vec4(1.0);"}]})", g).ok);
     h.setEnabled(true);
     h.commit();
     CHECK(h.undoCount() == 5);
@@ -305,8 +305,8 @@ TEST_CASE("Copy and paste of nodes: connections inside the copy, new ids and nam
     CHECK(r.warnings.empty());
     REQUIRE(r.nodes.size() == 2);
     CHECK(g.size() == 5);
-    auto* g2 = static_cast<Expression*>(r.nodes[0]);  // the graph's order: grade first
-    auto* b2 = static_cast<Expression*>(r.nodes[1]);
+    auto* g2 = static_cast<Script*>(r.nodes[0]);  // the graph's order: grade first
+    auto* b2 = static_cast<Script*>(r.nodes[1]);
     CHECK(g2->name() == "grade1");
     CHECK(b2->name() == "blur3");
     CHECK(g2->id() != grade.id());
@@ -346,7 +346,7 @@ TEST_CASE("Undo the scene format: one step, labelled, restoring both ways", "[sc
     tc::graph::Graph g;
     g.setFormat(tc::core::Box2i{0, 0, 1920, 1080});
     tc::scene::History h(g);
-    auto& gen = g.create<tc::nodes::Expression>();
+    auto& gen = g.create<tc::nodes::Script>();
     REQUIRE_FALSE(gen.setSource("out = vec4(1.0);").hasErrors());
     h.commit();
     const std::size_t before = h.undoCount();
