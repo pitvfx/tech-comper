@@ -1,19 +1,26 @@
-# tech-comper 0.2.0 beta 1
+# tech-comper 0.2.0 beta 2
 
-The first public beta of tech-comper, a node-based compositor for technical artists built around
+The second public beta of tech-comper, a node-based compositor for technical artists built around
 one node: the Expression node, whose scripts are compiled to native code as you type. Merge,
 Grade, Blur and the rest are short scripts you can read and change.
 
 **This is a beta.** Scene files may change before 1.0, and there will be bugs: the app autosaves
 every minute and writes a crash report if it crashes; attaching that report to an issue helps.
 
+## Changes since beta 1
+
+- **Windows:** the download now includes Microsoft's C++ runtime (`msvcp140.dll`,
+  `vcruntime140.dll`, `vcruntime140_1.dll`). Beta 1's zip refused to start on machines without the
+  Visual C++ Redistributable ("MSVCP140.dll was not found").
+- Linux and macOS: no changes to the apps.
+
 ## Downloads
 
 | System | File | Notes |
 |---|---|---|
-| Linux x86_64 | `tech-comper-v0.2.0-beta.1-x86_64.AppImage` | Ubuntu 22.04 or newer (glibc 2.35). `chmod +x`, then run it. `--appimage-extract` gives `tc-render` and `tc-sample` too |
-| Windows x86_64 | `tech-comper-v0.2.0-beta.1-windows-x86_64.zip` | Unzip and run `bin/tech-comper.exe`. Not signed: Windows may ask before running it |
-| macOS arm64 (Apple silicon), macOS 14+ | `tech-comper-v0.2.0-beta.1-macos-arm64.zip` | Not notarised: right-click `tech-comper.app` > Open the first time |
+| Linux x86_64 | `tech-comper-v0.2.0-beta.2-x86_64.AppImage` | Ubuntu 22.04 or newer (glibc 2.35). `chmod +x`, then run it. `--appimage-extract` gives `tc-render` and `tc-sample` too |
+| Windows x86_64 | `tech-comper-v0.2.0-beta.2-windows-x86_64.zip` | Unzip and run `bin/tech-comper.exe`. Not signed: Windows may ask before running it |
+| macOS arm64 (Apple silicon), macOS 14+ | `tech-comper-v0.2.0-beta.2-macos-arm64.zip` | Not notarised: right-click `tech-comper.app` > Open the first time |
 
 The Python module (`tech_comper`) is built from source for now (see the README).
 

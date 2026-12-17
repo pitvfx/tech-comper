@@ -54,7 +54,7 @@ saved in scenes.
 
 ## Status
 
-Version 0.2.0 beta 1, not yet on PyPI. The API may change before 1.0.
+Version 0.2.0 beta 2, not yet on PyPI. The API may change before 1.0.
 
 ## License
 
