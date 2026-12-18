@@ -37,7 +37,7 @@ endif()
 
 project(tech-comper VERSION 0.2.0 LANGUAGES CXX)
 # The release's name (crash reports, About): the version plus a pre-release label.
-set(TC_VERSION_LABEL "0.2.0-beta.2")
+set(TC_VERSION_LABEL "0.2.0-beta.3")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
