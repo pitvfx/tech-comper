@@ -44,4 +44,9 @@ void forgetGraph(graph::Graph* graph);
 
 struct _object;
 // The module's init function (NB_MODULE), for PyImport_AppendInittab("tech_comper", ...).
+// Same linkage as NB_MODULE's definition (PyMODINIT_FUNC): dllexport on Windows, or MSVC refuses it.
+#ifdef _WIN32
+extern "C" __declspec(dllexport) _object* PyInit_tech_comper();
+#else
 extern "C" _object* PyInit_tech_comper();
+#endif
