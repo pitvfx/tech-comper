@@ -173,8 +173,11 @@ jobs:
         shell: bash
         run: |
           curl -fsSLo pbs.tar.gz "https://github.com/astral-sh/python-build-standalone/releases/download/$PBS_TAG/cpython-$PBS_PYTHON+$PBS_TAG-${{ matrix.pbs }}-install_only.tar.gz"
-          echo "${{ matrix.pbs_sha256 }}  pbs.tar.gz" | { if command -v sha256sum >/dev/null; then sha256sum -c; else shasum -a 256 -c; fi; }
-          mkdir -p "$RUNNER_TEMP/pbs" && tar -xzf pbs.tar.gz -C "$RUNNER_TEMP/pbs" && rm pbs.tar.gz
+          echo "${{ matrix.pbs_sha256 }}  pbs.tar.gz" | { if command -v shasum >/dev/null; then shasum -a 256 -c; else sha256sum -c; fi; }
+          # Unix paths for Git Bash's tools on Windows (its GNU tar reads "D:" as a remote host).
+          pbs=$RUNNER_TEMP/pbs
+          [ "$RUNNER_OS" = Windows ] && pbs=$(cygpath -u "$pbs")
+          mkdir -p "$pbs" && tar -xzf pbs.tar.gz -C "$pbs" && rm pbs.tar.gz
           if [ "$RUNNER_OS" = macOS ]; then
             # Its library is found through the app's rpath (@executable_path/../lib in the bundle, after ../Frameworks for Qt);
             # changing the install name breaks its signature, so it is signed again (ad hoc).
@@ -183,8 +186,11 @@ jobs:
             codesign --force --sign - "$lib"
             echo "PBS_EXE=$RUNNER_TEMP/pbs/python/bin/python3" >> "$GITHUB_ENV"
           else
-            echo "PBS_EXE=$RUNNER_TEMP/pbs/python/python.exe" >> "$GITHUB_ENV"
+            echo "PBS_EXE=$(cygpath -m "$pbs/python/python.exe")" >> "$GITHUB_ENV"
           fi
+          # CMake's FindPython follows Python_ROOT_DIR (setup-python points it at the runner's Python).
+          echo "Python_ROOT_DIR=$( [ "$RUNNER_OS" = Windows ] && cygpath -m "$pbs/python" || echo "$pbs/python")" >> "$GITHUB_ENV"
+          ls "$pbs/python"
       - name: Configure (builds the vcpkg dependencies on a cache miss)
         shell: bash
         run: |
