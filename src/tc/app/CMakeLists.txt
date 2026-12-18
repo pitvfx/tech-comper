@@ -61,13 +61,24 @@ if(TC_APP_PYTHON)
   target_compile_definitions(tc_app_ui PUBLIC TC_HAVE_PYTHON=1)
 endif()
 
-add_executable(tech-comper main.cpp)
+# The icons: the exe's (a resource, Windows), the bundle's (Resources, macOS). Built by
+# packaging/icons.py from packaging/linux/icon.tcx.
+set(TC_APP_ICON_SOURCES "")
+if(WIN32)
+  list(APPEND TC_APP_ICON_SOURCES ${PROJECT_SOURCE_DIR}/packaging/windows/tech-comper.rc)
+endif()
+if(APPLE)
+  list(APPEND TC_APP_ICON_SOURCES ${PROJECT_SOURCE_DIR}/packaging/macos/tech-comper.icns)
+  set_source_files_properties(${PROJECT_SOURCE_DIR}/packaging/macos/tech-comper.icns PROPERTIES
+                              MACOSX_PACKAGE_LOCATION Resources)
+endif()
+add_executable(tech-comper main.cpp ${TC_APP_ICON_SOURCES})
 target_link_libraries(tech-comper PRIVATE tc::app_ui)
 set_target_properties(tech-comper PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 if(APPLE)
   set_target_properties(tech-comper PROPERTIES MACOSX_BUNDLE ON MACOSX_BUNDLE_BUNDLE_NAME tech-comper
                         MACOSX_BUNDLE_GUI_IDENTIFIER org.tech-comper.app MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
-                        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
+                        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION} MACOSX_BUNDLE_ICON_FILE tech-comper.icns)
 endif()
 if(WIN32)
   set_target_properties(tech-comper PROPERTIES WIN32_EXECUTABLE ON)  # no console window

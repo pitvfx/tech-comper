@@ -97,6 +97,15 @@ python -m build --wheel --outdir dist .     # the venv needs scikit-build-core a
 The wheel is `dist/tech_comper-*-cp312-abi3-linux_x86_64.whl`. Install it into a venv and run
 `python -m unittest discover -s tests/python -p "test_*.py"` from the repository.
 
+## Icons (2026-12-18)
+
+The app icon is drawn by `packaging/linux/icon.tcx` (a tech-comper script) at any size. `packaging/icons.py`
+renders it at 16 to 1024 pixels and writes `packaging/windows/tech-comper.ico` (the exe's icon, through
+`packaging/windows/tech-comper.rc`), `packaging/macos/tech-comper.icns` (the bundle's, `MACOSX_BUNDLE_ICON_FILE`)
+and `packaging/linux/tech-comper.png` (256 pixels). On Linux the desktop entry and the 256-pixel PNG are
+installed to `share/applications` and `share/icons/hicolor/256x256/apps`. Rerun the script after changing
+the icon script and commit the results.
+
 ## CI
 
 `.github/workflows/wheels.yml` builds the five wheels with cibuildwheel (v4.3.5) on a manual run

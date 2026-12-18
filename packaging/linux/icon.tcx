@@ -1,5 +1,8 @@
-// The app icon (packaging/linux/tech-comper.png): a script node, the orange centre dot, with wires
-// above and below it and a "< / >" mark on it, on a dark rounded square. Rendered with tc-render, 256 x 256 (packaging/README.md).
+// The app icon: a script node (the orange dot) with wires above and below it, small blue dots
+// at their ends, and a "< / >" mark on it, on a dark rounded square. The drawing is in 256-unit
+// coordinates whatever the size: render it at any size with the same look, e.g.
+//   tc-render --script packaging/linux/icon.tcx --format 1024,1024 --out icon.####.exr
+// Colours and geometry as packaging/linux/tech-comper.png (256 x 256).
 float sdRound(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + vec2(r);
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
@@ -10,35 +13,44 @@ float seg(vec2 p, vec2 a, vec2 b) {
     float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
     return length(pa - ba * h);
 }
-vec2 p = vec2(float(x), float(y)) + 0.5 - vec2(128.0);
+float s = 256.0 / float(width);        // output pixels per 256-unit
+float ppu = float(width) / 256.0;      // 256-units to output pixels
+vec2 p = (vec2(float(x), float(y)) + 0.5) * s - vec2(128.0);
 float box = sdRound(p, vec2(118.0), 44.0);
-float inside = clamp(0.5 - box, 0.0, 1.0);
+float inside = clamp(0.5 - box * ppu, 0.0, 1.0);
 vec3 bg = mix(vec3(0.21, 0.235, 0.27), vec3(0.33, 0.36, 0.40), (p.y + 128.0) / 256.0);
-vec2 c = vec2(0.0, 0.0);
-vec2 a = vec2(-29.3, 41.8);
-vec2 b = vec2(29.3, 41.8);
-vec2 d = vec2(0.0, -51.0);
+
 // The inside content (dot, wires, mark) is drawn at k times its size, in content units: pc is the
-// pixel position in content units, and distances are turned back into pixels with k.
+// position in content units, and distances are turned back into 256-units with k.
 float k = 1.42;
 vec2 pc = p / k;
-float wire = min(min(seg(pc, a, c), seg(pc, b, c)), seg(pc, c, d)) * k;
+vec2 a = vec2(-29.3, 41.8);
+vec2 b = vec2(29.3, 41.8);
+vec2 c = vec2(0.0, 0.0);
+vec2 d = vec2(0.0, -51.0);
+
 vec3 col = bg;
-col = mix(col, vec3(0.77, 0.81, 0.85), clamp(5.0 - wire, 0.0, 1.0));
+float wire = min(min(seg(pc, a, c), seg(pc, b, c)), seg(pc, c, d)) * k;
+col = mix(col, vec3(0.77, 0.81, 0.85), clamp(0.5 - (wire * ppu - 4.5), 0.0, 1.0));
+
 // Small blue dots at the far ends of the three wires.
 float na = (length(pc - a) - 7.0) * k;
 float nb = (length(pc - b) - 7.0) * k;
 float nd = (length(pc - d) - 7.0) * k;
-col = mix(col, vec3(0.38, 0.79, 1.0), clamp(0.5 - min(min(na, nb), nd), 0.0, 1.0));
+col = mix(col, vec3(0.38, 0.79, 1.0), clamp(0.5 - min(min(na, nb), nd) * ppu, 0.0, 1.0));
+
 float nc = (length(pc - c) - 34.0) * k;
-col = mix(col, vec3(1.0, 0.73, 0.23), clamp(0.5 - nc, 0.0, 1.0));
+col = mix(col, vec3(1.0, 0.73, 0.23), clamp(0.5 - nc * ppu, 0.0, 1.0));
+
 // A "< / >" script mark on the centre node: the node is a script, not only a point in a graph.
 vec2 q = pc - c;
 float chevL = min(seg(q, vec2(-8.0, 10.0), vec2(-16.0, 0.0)), seg(q, vec2(-16.0, 0.0), vec2(-8.0, -10.0)));
 float chevR = min(seg(q, vec2(8.0, 10.0), vec2(16.0, 0.0)), seg(q, vec2(16.0, 0.0), vec2(8.0, -10.0)));
 float slash = seg(q, vec2(4.0, 11.0), vec2(-4.0, -11.0));
-float glyph = clamp(0.5 - (min(min(chevL, chevR), slash) * k - 2.0), 0.0, 1.0);
-col = mix(col, vec3(0.18, 0.1, 0.02), glyph * clamp(0.5 - nc, 0.0, 1.0));
-float glow = exp(-max(nc, 0.0) / 14.0) * 0.35 * clamp(nc, 0.0, 1.0);
+float glyph = clamp(0.5 - (min(min(chevL, chevR), slash) * k * ppu - 2.0), 0.0, 1.0);
+col = mix(col, vec3(0.18, 0.1, 0.02), glyph * clamp(0.5 - nc * ppu, 0.0, 1.0));
+
+float ncp = nc * ppu;
+float glow = exp(-max(ncp, 0.0) / 14.0) * 0.35 * clamp(ncp, 0.0, 1.0);
 col = col + vec3(1.0, 0.5, 0.1) * glow;
 out = vec4(col * inside, inside);

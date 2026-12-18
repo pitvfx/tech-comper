@@ -201,6 +201,12 @@ if(NOT SKBUILD)
   endif()
   install(DIRECTORY ${PROJECT_SOURCE_DIR}/macros/ DESTINATION share/tech-comper/macros FILES_MATCHING PATTERN "*.tcx")
   install(FILES LICENSE NOTICE DESTINATION share/doc/tech-comper)
+  # Launchers on Linux: the desktop entry and its icon (the AppImage job installs the same files).
+  if(NOT APPLE AND NOT WIN32)
+    install(FILES ${PROJECT_SOURCE_DIR}/packaging/linux/tech-comper.desktop DESTINATION share/applications)
+    install(FILES ${PROJECT_SOURCE_DIR}/packaging/linux/tech-comper.png
+            DESTINATION share/icons/hicolor/256x256/apps RENAME tech-comper.png)
+  endif()
   # The embedded Python (TC_BUNDLE_PYTHON): the Python found at configure (in CI a
   # python-build-standalone build) installed as a prefix of its own, its library beside the
   # app's binaries, its standard library where that Python looks for it from the home the app
