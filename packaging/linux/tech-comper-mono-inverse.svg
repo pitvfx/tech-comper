@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- tech-comper icon, inverse of tech-comper-mono.svg: the wires, the three dots and the orange
+     node in one colour, the "< / >" mark cut out of the node, and the rounded square left out.
+     Same geometry as packaging/linux/icon.tcx (256 x 256). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <mask id="mark" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect width="256" height="256" fill="#000"/>
+      <g fill="#fff" stroke="#fff" stroke-linecap="round">
+        <path d="M86.4 68.6 L128 128 M169.6 68.6 L128 128 M128 128 L128 200.4" fill="none" stroke-width="8"/>
+        <circle cx="86.4" cy="68.6" r="10"/>
+        <circle cx="169.6" cy="68.6" r="10"/>
+        <circle cx="128" cy="200.4" r="10"/>
+        <circle cx="128" cy="128" r="48.3"/>
+      </g>
+      <g fill="none" stroke="#000" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M116.6 113.8 L105.3 128 L116.6 142.2"/>
+        <path d="M139.4 113.8 L150.7 128 L139.4 142.2"/>
+        <path d="M133.7 112.4 L122.3 143.6"/>
+      </g>
+    </mask>
+  </defs>
+  <rect width="256" height="256" fill="#2B313B" mask="url(#mark)"/>
+</svg>
