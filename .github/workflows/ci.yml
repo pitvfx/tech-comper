@@ -113,7 +113,8 @@ jobs:
           # The bundled Python: its own standard library, compiled modules and tech_comper.
           QT_QPA_PLATFORM=offscreen TC_APP_DIR="$RUNNER_TEMP/tc" TC_STARTUP="$PWD/packaging/python_check.py" \
             TC_PY_CHECK="$RUNNER_TEMP/py-check.txt" timeout 60 "$app" || true
-          cat "$RUNNER_TEMP/py-check.txt" && head -1 "$RUNNER_TEMP/py-check.txt" | grep -qx ok
+          cat "$RUNNER_TEMP/py-check.txt"
+          head -1 "$RUNNER_TEMP/py-check.txt" | grep -qx ok
       - uses: actions/upload-artifact@v4
         with:
           name: tech-comper-linux-x86_64
@@ -172,10 +173,10 @@ jobs:
         shell: bash
         run: |
           curl -fsSLo pbs.tar.gz "https://github.com/astral-sh/python-build-standalone/releases/download/$PBS_TAG/cpython-$PBS_PYTHON+$PBS_TAG-${{ matrix.pbs }}-install_only.tar.gz"
-          echo "${{ matrix.pbs_sha256 }}  pbs.tar.gz" | shasum -a 256 -c
+          echo "${{ matrix.pbs_sha256 }}  pbs.tar.gz" | { if command -v sha256sum >/dev/null; then sha256sum -c; else shasum -a 256 -c; fi; }
           mkdir -p "$RUNNER_TEMP/pbs" && tar -xzf pbs.tar.gz -C "$RUNNER_TEMP/pbs" && rm pbs.tar.gz
           if [ "$RUNNER_OS" = macOS ]; then
-            # Its library is found through the app's rpath (@executable_path/../lib in the bundle);
+            # Its library is found through the app's rpath (@executable_path/../lib in the bundle, after ../Frameworks for Qt);
             # changing the install name breaks its signature, so it is signed again (ad hoc).
             lib=$(ls "$RUNNER_TEMP"/pbs/python/lib/libpython3*.dylib)
             install_name_tool -id "@rpath/$(basename "$lib")" "$lib"
@@ -229,7 +230,8 @@ jobs:
           # The bundled Python: its own standard library, compiled modules and tech_comper.
           TC_APP_DIR="$RUNNER_TEMP/tc" TC_STARTUP="$(cygpath -w "$PWD/packaging/python_check.py")" TC_PY_PACKAGE="$(cygpath -w "$PWD/dist/tech-comper")" \
             TC_PY_CHECK="$RUNNER_TEMP/py-check.txt" timeout 120 dist/tech-comper/bin/tech-comper.exe || true
-          cat "$RUNNER_TEMP/py-check.txt" && head -1 "$RUNNER_TEMP/py-check.txt" | tr -d '\r' | grep -qx ok
+          cat "$RUNNER_TEMP/py-check.txt"
+          head -1 "$RUNNER_TEMP/py-check.txt" | tr -d '\r' | grep -qx ok
           cd dist && 7z a ../tech-comper-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-windows-x86_64.zip tech-comper
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -241,7 +243,8 @@ jobs:
           # The bundled Python: its own standard library, compiled modules and tech_comper.
           TC_APP_DIR="$RUNNER_TEMP/tc" TC_STARTUP="$PWD/packaging/python_check.py" TC_PY_PACKAGE="$PWD/dist/tech-comper" \
             TC_PY_CHECK="$RUNNER_TEMP/py-check.txt" perl -e 'alarm 120; exec @ARGV' dist/tech-comper/tech-comper.app/Contents/MacOS/tech-comper || true
-          cat "$RUNNER_TEMP/py-check.txt" && head -1 "$RUNNER_TEMP/py-check.txt" | grep -qx ok
+          cat "$RUNNER_TEMP/py-check.txt"
+          head -1 "$RUNNER_TEMP/py-check.txt" | grep -qx ok
           cd dist && ditto -c -k --keepParent tech-comper ../tech-comper-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
