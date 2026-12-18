@@ -2,6 +2,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QIcon>
 #include <QTimer>
 
 #include "tc/app/crash_handler.h"
@@ -15,6 +16,8 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setApplicationName("tech-comper");
     QApplication::setOrganizationName("tech-comper");  // QSettings: the Script Editor's text, recent scripts, autosave
+    QApplication::setWindowIcon(QIcon(":/icons/tech-comper.png"));
+    QGuiApplication::setDesktopFileName("tech-comper");  // Wayland: the launcher entry, tech-comper.desktop
     tc::app::useDarkTheme(app);
     namespace recovery = tc::app::recovery;
 

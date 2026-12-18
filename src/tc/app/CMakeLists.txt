@@ -74,6 +74,9 @@ if(APPLE)
 endif()
 add_executable(tech-comper main.cpp ${TC_APP_ICON_SOURCES})
 target_link_libraries(tech-comper PRIVATE tc::app_ui)
+# The window's icon at run time (title bars, taskbars, Alt+Tab; on Linux nothing else gives it).
+qt_add_resources(tech-comper app_icon PREFIX /icons BASE ${PROJECT_SOURCE_DIR}/packaging/linux
+                 FILES ${PROJECT_SOURCE_DIR}/packaging/linux/tech-comper.png)
 set_target_properties(tech-comper PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 if(APPLE)
   set_target_properties(tech-comper PROPERTIES MACOSX_BUNDLE ON MACOSX_BUNDLE_BUNDLE_NAME tech-comper
