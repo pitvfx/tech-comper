@@ -17,5 +17,8 @@ namespace tc::expr {
 // - Evaluation order follows the source exactly (a + b + c is (a + b) + c, and t += v is
 //   t = t + v), which the interpreter and JIT keep: results match C++ written the same way.
 ir::Function lower(const Ast& ast, const HostInterface& host);
+// The `measure` block (ast.measure) as a kernel of its own (host.kind Measure): no outputs, its
+// only effects are Op::Reduce into the outputs' slots.
+ir::Function lowerMeasure(const Ast& ast, const HostInterface& host);
 
 }  // namespace tc::expr

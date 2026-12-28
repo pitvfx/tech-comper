@@ -40,6 +40,8 @@ enum class Op : std::uint8_t {
     Call,                     // imm = BuiltinFn
     Splat,                    // [px, py, weight (double), z (double), one double per Function::outputs channel],
                               // imm = Filter | kSplatDepth (depth-tested): a side effect
+    Reduce,                   // [value (a scalar)]: adds to measure slot imm >> 2 with core::Reduction imm & 3:
+                              // a side effect (measure kernels only)
     Load,                     // [index]: element index (clamped) of local array imm (Function::arrays)
     Store,                    // [index, value]: sets element index (clamped) of local array imm: a side effect
     Phi,                      // one operand per predecessor of the block, in Block::preds order

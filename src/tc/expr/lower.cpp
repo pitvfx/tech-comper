@@ -26,6 +26,12 @@ public:
         entry_ = newBlock();
         seal(entry_);
         cur_ = entry_;
+        if (kind_ == KernelKind::Measure) {
+            stmt(ast_.measure);
+            emit(Op::Ret, Type::voidType(), {}, {});
+            removeUnreachable();
+            return compact();
+        }
         // Output channels start at input A's value at this pixel (0 without an input). Where
         // every path overwrites a channel before reading it, DCE drops the read.
         for (const Ast::OutputChannel& o : ast_.outputs) {
@@ -747,7 +753,7 @@ private:
                 startUnreachable();
                 return;
             }
-            if (kind_ == KernelKind::Splat) {
+            if (kind_ != KernelKind::Gather) {
                 emit(Op::Ret, Type::voidType(), {}, s->loc);
             } else {
                 // `return v;` = `out = v; return;` (sema made v a vec4)
@@ -758,7 +764,25 @@ private:
             }
             startUnreachable();
             return;
-        case StmtKind::Reduce: return;  // only in a measure block
+        case StmtKind::Reduce: {
+            const Expr* name = s->target->kind == ExprKind::Member ? s->target->operands[0] : s->target;
+            int slot = 0;
+            for (const OutputDecl& o : ast_.outputParams) {
+                if (o.name == name->name) break;
+                slot += o.type.components();
+            }
+            const ValueId v = expr(s->value);
+            const auto add = [&](int k, ValueId c) { emit(Op::Reduce, Type::voidType(), {c}, s->loc, (slot + k) << 2 | static_cast<int>(s->reduction)); };
+            if (s->target->kind == ExprKind::Member) {
+                add(s->target->components[0], v);
+            } else if (s->target->type.isScalar()) {
+                add(0, v);
+            } else {
+                for (int k = 0; k < s->target->type.components(); ++k)
+                    add(k, emit(Op::Extract, s->target->type.element(), {v}, s->loc, packSwizzle({k})));
+            }
+            return;
+        }
         case StmtKind::Splat: {
             // [px, py, weight, z], then every output channel's value as double: out as it is, with
             // rgba from the vec4 value when one was given.
@@ -1528,7 +1552,7 @@ private:
         std::vector<ValueId> work;
         for (BlockId b : order)
             for (ValueId v : f_.blocks[b].insts)
-                if (isTerminator(f_[v].op) || f_[v].op == Op::Splat || f_[v].op == Op::Store) {  // effects are roots
+                if (isTerminator(f_[v].op) || f_[v].op == Op::Splat || f_[v].op == Op::Reduce || f_[v].op == Op::Store) {  // effects are roots
                     live[v] = true;
                     work.push_back(v);
                 }
@@ -1606,5 +1630,11 @@ private:
 }  // namespace
 
 Function lower(const Ast& ast, const HostInterface& host) { return Lowering(ast, host).run(); }
+
+Function lowerMeasure(const Ast& ast, const HostInterface& host) {
+    HostInterface h = host;
+    h.kind = KernelKind::Measure;
+    return Lowering(ast, h).run();
+}
 
 }  // namespace tc::expr

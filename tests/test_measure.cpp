@@ -2,14 +2,23 @@
 // every pixel of the image.
 #include <catch2/catch_test_macros.hpp>
 
+#include <bit>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <limits>
 #include <string>
+#include <vector>
 
 #include "tc/expr/compile.h"
+#include "tc/graph/graph.h"
+#include "tc/render/evaluator.h"
 
 using namespace tc::expr;
+using tc::core::Box2i;
+using tc::graph::RenderContext;
 
 namespace {
 
@@ -20,6 +29,86 @@ std::string errorsOf(const std::string& source) {
     for (const auto& i : build(source).diagnostics)
         if (i.severity == Diagnostic::Severity::Error) out += i.message + "\n";
     return out;
+}
+
+// An rgba image given by a function of the pixel.
+class Pixels final : public tc::graph::Node {
+public:
+    using Fn = std::function<void(int x, int y, double frame, float* rgba)>;
+    Pixels(Box2i rod, Fn fn) : Node(0), rod_(rod), fn_(std::move(fn)) {}
+    std::string_view typeName() const override { return "test.Pixels"; }
+    Box2i getRegionOfDefinition(const RenderContext&) const override { return rod_; }
+    tc::image::ChannelSet getChannels(const RenderContext&) const override { return tc::image::rgbaChannels(); }
+    void hashParams(tc::core::Hasher& h, const RenderContext&) const override { h.add(rod_); }
+    void renderTile(const RenderContext& ctx, std::span<const tc::image::ImageBuffer>, tc::image::ImageBuffer& out) const override {
+        const Box2i& b = out.bounds();
+        for (int y = b.y1; y < b.y2; ++y)
+            for (int x = b.x1; x < b.x2; ++x) {
+                float v[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                fn_(x, y, ctx.frame, v);
+                for (int c = 0; c < 4; ++c) out.at(c, x, y) = v[c];
+            }
+    }
+
+private:
+    Box2i rod_;
+    Fn fn_;
+};
+
+constexpr Box2i kBox{-37, 11, 263, 211};
+
+// Measures `source` (one input, `p`) over the image in one call; every output's components.
+std::vector<double> measureBox(const std::string& source, const Pixels::Fn& fn, Box2i box = kBox) {
+    tc::graph::Graph g;
+    Pixels& node = g.create<Pixels>(box, fn);
+    tc::render::TileCache cache{64ull << 20};
+    tc::render::Evaluator ev{cache};
+    const CompileResult r = compile(source, {});
+    INFO(formatDiagnostics(source, r.diagnostics));
+    REQUIRE(r.ok());
+    REQUIRE(r.program->measure);
+    const Program& m = *r.program->measure;
+    const std::vector<tc::image::TileView> views{ev.view(&node, RenderContext{1.0}, box)};
+    const std::vector<int> frames{1};
+    const InputFrames in{views, frames};
+    ExecContext ctx;
+    ctx.frame = 1;
+    ctx.width = box.width();
+    ctx.height = box.height();
+    ctx.inputs = std::span<const InputFrames>(&in, 1);
+    UniformValues uniforms(m.host.uniforms.size());
+    for (std::size_t u = 0; u < uniforms.size(); ++u) uniforms[u].assign(std::size_t(m.host.uniforms[u].type.components()), 0.0);
+    ctx.uniforms = &uniforms;
+    auto run = [&](Backend b) {
+        std::vector<tc::core::MeasureSlot> slots(std::size_t(r.program->measureSlots()));
+        executeMeasure(m, ctx, box, slots, b);
+        std::vector<double> out;
+        for (const OutputInfo& o : r.program->outputParams)
+            for (int c = 0; c < o.type.components(); ++c)
+                out.push_back(tc::core::finish(slots[std::size_t(o.firstSlot + c)], o.type.scalar == Scalar::Int, o.type.scalar == Scalar::Float));
+        return out;
+    };
+    const std::vector<double> ref = run(Backend::Interpreter);
+    if (m.jit) {
+        const std::vector<double> jit = run(Backend::Jit);
+        for (std::size_t i = 0; i < ref.size(); ++i)
+            CHECK((std::bit_cast<std::uint64_t>(ref[i]) == std::bit_cast<std::uint64_t>(jit[i]) || (std::isnan(ref[i]) && std::isnan(jit[i]))));
+    }
+    return ref;
+}
+
+float hashValue(int x, int y, int salt = 0) {
+    std::uint32_t h = std::uint32_t(x) * 73856093u ^ std::uint32_t(y) * 19349663u ^ std::uint32_t(salt) * 83492791u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return float((h ^ (h >> 16)) & 0xffff) / 40000.0f;  // [0, 1.64)
+}
+void hashed(int x, int y, double, float* v) {
+    for (int c = 0; c < 3; ++c) v[c] = hashValue(x, y, c) - 0.3f;
+}
+template <class F>
+void eachPixel(Box2i b, F f) {
+    for (int y = b.y1; y < b.y2; ++y)
+        for (int x = b.x1; x < b.x2; ++x) f(x, y);
 }
 
 }  // namespace
@@ -118,4 +207,108 @@ TEST_CASE("Measure: refused scripts say why", "[measure][expr]") {
         INFO(e);
         CHECK(e.find(c.message) != std::string::npos);
     }
+}
+
+TEST_CASE("Measure: counts and sums equal a plain loop", "[measure][expr]") {
+    int count = 0;
+    double sum = 0.0;
+    double dsum = 0.0;
+    eachPixel(kBox, [&](int x, int y) {
+        float v[4];
+        hashed(x, y, 0, v);
+        if (v[0] >= 1.0f) ++count;
+        sum += double(v[1]);
+        dsum += double(v[2]) * 0.1;
+    });
+    const auto r = measureBox("input p; output int n; output float s; output double d;\n"
+                              "measure { if (in.r >= 1.0) n++; s += in.g; d += double(in.b) * 0.1d; }", hashed);
+    REQUIRE(r.size() == 3);
+    CHECK(count > 100);
+    CHECK(r[0] == count);
+    CHECK(r[1] == double(float(sum)));
+    CHECK(r[2] == dsum);
+}
+
+TEST_CASE("Measure: minimum and maximum, per component", "[measure][expr]") {
+    float lo[3] = {9, 9, 9}, hi[3] = {-9, -9, -9};
+    int iy = 1 << 30;
+    eachPixel(kBox, [&](int x, int y) {
+        float v[4];
+        hashed(x, y, 0, v);
+        for (int c = 0; c < 3; ++c) lo[c] = std::min(lo[c], v[c]), hi[c] = std::max(hi[c], v[c]);
+        iy = std::min(iy, y - x);
+    });
+    const auto q = measureBox("input p; output vec3 lo; output vec3 hi; output vec3 one; output int i;\n"
+                              "measure { lo = min(lo, in.rgb); hi = max(hi, in.rgb); one.y = min(one.y, in.g); i = min(i, y - x); }", hashed);
+    REQUIRE(q.size() == 10);
+    for (int c = 0; c < 3; ++c) {
+        CHECK(q[std::size_t(c)] == double(lo[c]));
+        CHECK(q[std::size_t(3 + c)] == double(hi[c]));
+    }
+    CHECK(q[6] == 0.0);
+    CHECK(q[7] == double(lo[1]));
+    CHECK(q[8] == 0.0);
+    CHECK(q[9] == iy);
+}
+
+TEST_CASE("Measure: NaN, nothing measured, infinities and int limits", "[measure][expr]") {
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    auto oneNan = [&](int x, int y, double, float* v) { v[0] = x == 3 && y == 20 ? nan : float(x); };
+    const std::string all = "input p; output float lo; output float hi; output float s;\n"
+                            "measure { lo = min(lo, in.r); hi = max(hi, in.r); s += in.r; }";
+    auto r = measureBox(all, oneNan);
+    CHECK(r[0] == -37.0);
+    CHECK(r[1] == 262.0);
+    CHECK(std::isnan(r[2]));
+    // Only NaN, or no pixel at all: 0.
+    r = measureBox(all, [&](int, int, double, float* v) { v[0] = nan; });
+    CHECK(r[0] == 0.0);
+    CHECK(r[1] == 0.0);
+    r = measureBox("input p; output int n; output float s; output float lo; output float hi; output int i;\n"
+                   "measure { if (in.r > 1000.0) { n += 1; s += 1.0; lo = min(lo, 5.0); hi = max(hi, -5.0); i = max(i, -5); } }", hashed);
+    for (double v : r) CHECK(v == 0.0);
+    r = measureBox("input p; output float hi; measure { if (x == 0) hi = max(hi, in.r); }", [&](int, int, double, float* v) { v[0] = -inf; });
+    CHECK(r[0] == -std::numeric_limits<double>::infinity());
+    r = measureBox("input p; output int n; output int m; measure { n += 2000000000; m += -2000000000; }", hashed, {0, 0, 2, 2});
+    CHECK(r[0] == 2147483647.0);
+    CHECK(r[1] == -2147483648.0);
+}
+
+TEST_CASE("Measure: control flow, functions, params and neighbours", "[measure][expr]") {
+    int kept = 0;
+    double edges = 0.0;
+    eachPixel(kBox, [&](int x, int y) {
+        kept += x % 3 == 0 ? 0 : 1;
+        float a[4], b[4];
+        hashed(std::min(x + 1, kBox.x2 - 1), y, 0, a);
+        hashed(std::max(x - 1, kBox.x1), y, 0, b);
+        edges += double(a[0] - b[0]);
+    });
+    const auto r = measureBox("input p;\noutput int n; output int loops; output vec2 v; output float e;\n"
+                              "float diff(int i, int j) { return p(i + 1, j).r - p(i - 1, j).r; }\n"
+                              "float unused = 3.0;\n"
+                              "measure {\n  e += diff(x, y);\n  for (int i = 0; i < 4; ++i) loops += i;\n  v += 0.5;\n  if (x % 3 == 0) return;\n  n += 1;\n}\n"
+                              "out = in * unused;", hashed);
+    CHECK(r[0] == kept);
+    CHECK(r[1] == 6 * 300 * 200);
+    CHECK(r[2] == 30000.0);
+    CHECK(r[3] == 30000.0);
+    CHECK(r[4] == double(float(edges)));
+}
+
+TEST_CASE("Measure: slots merge as one run would", "[measure]") {
+    using namespace tc::core;
+    MeasureSlot a, b, none;
+    addReal(a, Reduction::Min, 3.0);
+    addReal(b, Reduction::Min, -2.0);
+    merge(a, none, Reduction::Min, false);
+    CHECK(a.count == 1);
+    merge(a, b, Reduction::Min, false);
+    CHECK(finish(a, false, true) == -2.0);
+    MeasureSlot i, j;
+    addInt(i, Reduction::Max, -7);
+    merge(j, i, Reduction::Max, true);  // into an empty one: no 0 creeps in
+    CHECK(finish(j, true, false) == -7.0);
+    addInt(j, Reduction::Max, -9);
+    CHECK(finish(j, true, false) == -7.0);
 }

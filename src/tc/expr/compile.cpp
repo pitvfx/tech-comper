@@ -365,43 +365,59 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
                                                 : std::string());
         p->functions.emplace_back(std::string(f.name), sig + ")");
     }
-    p->function = lower(ast, full);
-    {  // local arrays are per-pixel stack memory in the JIT: keep them well inside any thread's stack
-        // (Windows gives std::threads 1 MB)
-        std::size_t bytes = 0, largest = 0;
-        std::int32_t which = -1;
-        for (std::size_t i = 0; i < p->function.arrays.size(); ++i) {
-            const ir::LocalArray& a = p->function.arrays[i];
-            const std::size_t n = static_cast<std::size_t>(a.length) * static_cast<std::size_t>(a.type.components()) * (a.type.scalar == Scalar::Double ? 8u : 4u);
-            bytes += n;
-            if (n > largest) largest = n, which = static_cast<std::int32_t>(i);
+    // Analyses of a kernel's IR and its interpreter code; false: reported errors.
+    auto finishKernel = [&](Program& k) {
+        {  // local arrays are per-pixel stack memory in the JIT: keep them well inside any thread's stack
+            // (Windows gives std::threads 1 MB)
+            std::size_t bytes = 0, largest = 0;
+            std::int32_t which = -1;
+            for (std::size_t i = 0; i < k.function.arrays.size(); ++i) {
+                const ir::LocalArray& a = k.function.arrays[i];
+                const std::size_t n = static_cast<std::size_t>(a.length) * static_cast<std::size_t>(a.type.components()) * (a.type.scalar == Scalar::Double ? 8u : 4u);
+                bytes += n;
+                if (n > largest) largest = n, which = static_cast<std::int32_t>(i);
+            }
+            if (bytes > kMaxLocalArrayBytes) {
+                SourceLoc at{1, 1};  // the largest array's declaration
+                for (const ir::Inst& I : k.function.insts)
+                    if (I.op == ir::Op::Store && I.imm == which) {
+                        at = I.loc;
+                        break;
+                    }
+                r.diagnostics.error(at, "local arrays need " + std::to_string((bytes + 1023) / 1024) + " KB per pixel (every call of a function holding one "
+                                        "has its own); at most " + std::to_string(kMaxLocalArrayBytes / 1024) + " KB");
+                return false;
+            }
         }
-        if (bytes > kMaxLocalArrayBytes) {
-            SourceLoc at{1, 1};  // the largest array's declaration
-            for (const ir::Inst& I : p->function.insts)
-                if (I.op == ir::Op::Store && I.imm == which) {
-                    at = I.loc;
-                    break;
-                }
-            r.diagnostics.error(at, "local arrays need " + std::to_string((bytes + 1023) / 1024) + " KB per pixel (every call of a function holding one "
-                                    "has its own); at most " + std::to_string(kMaxLocalArrayBytes / 1024) + " KB");
-            return r;
-        }
+        analyzeUniformity(k.function);
+        analyzeRanges(k.function);
+        analyzeHoisting(k.function);
+        k.access = analyzeAccess(k.function, full.numInputs());
+        // Frames from int uniforms are knobs the node reads per frame: host uniforms aren't.
+        for (InputAccess& a : k.access)
+            for (const InputAccess::FrameRef& r : a.frameRefs)
+                if (!full.uniforms[static_cast<std::size_t>(r.uniform)].param) a.framesBounded = false;
+        k.frameRadius.resize(static_cast<std::size_t>(full.numInputs()));
+        for (std::size_t i = 0; i < ast.inputFrameRadius.size() && i < k.frameRadius.size(); ++i)
+            if (const Expr* fr = ast.inputFrameRadius[i]) {
+                if (fr->kind == ExprKind::IntLit) k.frameRadius[i].constant = static_cast<int>(fr->intValue);
+                else k.frameRadius[i].param = fr->name;
+            }
+        for (const ir::Inst& I : k.function.insts)
+            if (I.op == ir::Op::Builtin && (I.imm == int(BuiltinVar::FormatWidth) || I.imm == int(BuiltinVar::FormatHeight))) k.usesFormat = true;
+        k.interp = prepareInterpreter(k.function, k.host);
+        return true;
+    };
+    if (ast.measure) {
+        auto m = std::make_shared<Program>(*p);
+        m->host.kind = KernelKind::Measure;
+        m->function = lowerMeasure(ast, full);
+        if (!finishKernel(*m)) return r;
+        m->key = kernelKey(source, host) + "|measure";
+        p->measure = std::move(m);
     }
-    analyzeUniformity(p->function);
-    analyzeRanges(p->function);
-    analyzeHoisting(p->function);
-    p->access = analyzeAccess(p->function, full.numInputs());
-    // Frames from int uniforms are knobs the node reads per frame: host uniforms aren't.
-    for (InputAccess& a : p->access)
-        for (const InputAccess::FrameRef& r : a.frameRefs)
-            if (!full.uniforms[static_cast<std::size_t>(r.uniform)].param) a.framesBounded = false;
-    p->frameRadius.resize(static_cast<std::size_t>(full.numInputs()));
-    for (std::size_t i = 0; i < ast.inputFrameRadius.size() && i < p->frameRadius.size(); ++i)
-        if (const Expr* fr = ast.inputFrameRadius[i]) {
-            if (fr->kind == ExprKind::IntLit) p->frameRadius[i].constant = static_cast<int>(fr->intValue);
-            else p->frameRadius[i].param = fr->name;
-        }
+    p->function = lower(ast, full);
+    if (!finishKernel(*p)) return r;
     if (full.feedback >= 0) {
         // Its own output at earlier frames only: frame N reads N - k, N - k reads N - 2k, ... back
         // to the start. Anything else would be a cycle (or a frame it can't tell).
@@ -423,13 +439,9 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         }
         if (r.diagnostics.hasErrors()) return r;
     }
-    p->interp = prepareInterpreter(p->function, full);
     p->key = kernelKey(source, host);
     for (const ir::Inst& I : p->function.insts)
-    {
         if (I.op == ir::Op::Splat && (I.imm & ir::kSplatDepth)) p->splatUsesDepth = true;
-        if (I.op == ir::Op::Builtin && (I.imm == int(BuiltinVar::FormatWidth) || I.imm == int(BuiltinVar::FormatHeight))) p->usesFormat = true;
-    }
     p->splatMovesPixel = ast.splatUsesOut;
 #if defined(TC_HAS_JIT)
     if (options.jit) {
@@ -501,9 +513,18 @@ void execute(const Program& program, const ExecContext& ctx, const core::Box2i& 
     }
 }
 
-namespace {
-
-}  // namespace
+void executeMeasure(const Program& measure, const ExecContext& ctx, const core::Box2i& box, std::span<core::MeasureSlot> slots, Backend backend) {
+    if (box.empty()) return;
+    if (measure.host.kind != KernelKind::Measure) throw std::invalid_argument("executeMeasure: not a measure kernel");
+    if (slots.size() < static_cast<std::size_t>(measure.measureSlots())) throw std::invalid_argument("executeMeasure: too few slots");
+    if (backend == Backend::Jit && !measure.jit) throw std::runtime_error("executeMeasure: this program has no machine code");
+    // Without an output buffer the call never splits: a split would change the order of the sums.
+    const KernelCall call(measure.interp.samples, measure.interp.uniforms, ctx, box, {}, nullptr);
+    KernelArgs a = call.args();
+    a.measure = slots.data();
+    if (backend != Backend::Interpreter && measure.jit) measure.jit->fn(&a);
+    else interpret(measure.interp, a);
+}
 
 void executeSplat(const Program& program, const ExecContext& ctx, const core::Box2i& box, const SplatTarget& target,
                   Backend backend, const ParallelFor& parallel, const std::function<void()>& checkpoint) {

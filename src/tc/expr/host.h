@@ -25,7 +25,8 @@ struct UniformDecl {
 // Gather: the kernel runs per output pixel and sets `out` (or returns its rgba).
 // Splat (scatter): the kernel runs per source pixel (input A's RoD) and writes with write().
 // compile() picks the kind from the code: a script that calls write() is a scatter.
-enum class KernelKind { Gather, Splat };
+// Measure: a script's `measure` block (Program::measure): runs per pixel, writes only outputs.
+enum class KernelKind { Gather, Splat, Measure };
 
 // What the program can see besides its own variables and the built-ins.
 struct HostInterface {

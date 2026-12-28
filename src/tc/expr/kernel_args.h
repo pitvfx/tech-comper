@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "tc/core/measure_slot.h"
 #include "tc/core/box.h"
 #include "tc/expr/host.h"
 #include "tc/expr/ir.h"
@@ -149,6 +150,8 @@ struct KernelArgs {
     // Threaded scatter: where write()s are recorded (the SplatRecorder's sink), for JIT code that
     // stores compact records itself (2026-12-10); null when not recording.
     struct SplatSink* splatSink = nullptr;
+    // Measure kernels: a slot per component of every output, added to (Op::Reduce).
+    core::MeasureSlot* measure = nullptr;
 };
 
 // At most this many channels per write (value and pass channels together).
@@ -361,7 +364,7 @@ static_assert(offsetof(KernelArgs, frame) == 16 && offsetof(KernelArgs, step) ==
               offsetof(KernelArgs, colorApply) == 288 && offsetof(KernelArgs, colorMatrix) == 296 && offsetof(KernelArgs, passX1) == 304 &&
               offsetof(KernelArgs, colorApplyRows) == 312 && offsetof(KernelArgs, paths) == 320 &&
               offsetof(KernelArgs, formatWidth) == 328 && offsetof(KernelArgs, formatHeight) == 332 &&
-              offsetof(KernelArgs, splatSink) == 336 && sizeof(KernelArgs) == 344);
+              offsetof(KernelArgs, splatSink) == 336 && offsetof(KernelArgs, measure) == 344 && sizeof(KernelArgs) == 352);
 static_assert(offsetof(SplatRecord, px) == 0 && offsetof(SplatRecord, py) == 4 && offsetof(SplatRecord, value) == 8 &&
               offsetof(SplatRecord, weight) == 24 && offsetof(SplatRecord, full) == 28 && offsetof(SplatRecord, filter) == 32 &&
               sizeof(SplatRecord) == 36 && sizeof(SplatBins) == 8);

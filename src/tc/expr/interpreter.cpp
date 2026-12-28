@@ -682,6 +682,14 @@ private:
             else std::memcpy(e, reg(op(in, 1)), a.comps * sizeof(Slot));
             return;
         }
+        case Op::Reduce: {
+            const auto& v = op(in, 0);
+            core::MeasureSlot& s = a_.measure[in.imm >> 2];
+            const auto r = static_cast<core::Reduction>(in.imm & 3);
+            if (v.kind == Scalar::Int) core::addInt(s, r, reg(v)->i);
+            else core::addReal(s, r, v.kind == Scalar::Double ? reg(v)->d : static_cast<double>(reg(v)->f));
+            return;
+        }
         case Op::Splat: {
             const auto& p = op(in, 0);
             double value[kMaxSplatChannels];

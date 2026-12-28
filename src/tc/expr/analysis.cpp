@@ -122,6 +122,7 @@ void analyzeUniformity(Function& f) {
                 case Op::Sample:
                 case Op::Load:   // local arrays are per pixel
                 case Op::Store:
+                case Op::Reduce:
                 case Op::Splat: vary = true; break;  // a side effect: never hoisted into the prologue
                 case Op::Phi:
                     for (std::size_t i = 0; i < I.operands.size() && !vary; ++i)
@@ -837,7 +838,7 @@ void analyzeHoisting(Function& f) {
     std::function<bool(ValueId)> inPrologue = [&](ValueId v) -> bool {
         if (computable[v] >= 0) return computable[v] != 0;
         const Inst& I = f[v];
-        bool ok = I.uniform && I.op != Op::Phi && !isTerminator(I.op) && I.op != Op::Sample && I.op != Op::Splat;
+        bool ok = I.uniform && I.op != Op::Phi && !isTerminator(I.op) && I.op != Op::Sample && I.op != Op::Splat && I.op != Op::Reduce;
         if (ok && I.block != 0)
             for (ValueId o : I.operands) ok = ok && inPrologue(o);
         computable[v] = ok ? 1 : 0;
@@ -901,7 +902,7 @@ void analyzeHoisting(Function& f) {
                 if (!L.body[b] || b == h || !dominates(stay, b)) continue;
                 for (ValueId v : f.blocks[b].insts) {
                     const Inst& I = f[v];
-                    if (!I.uniform || v == back || I.op == Op::Phi || I.op == Op::Sample || I.op == Op::Splat || isTerminator(I.op)) continue;
+                    if (!I.uniform || v == back || I.op == Op::Phi || I.op == Op::Sample || I.op == Op::Splat || I.op == Op::Reduce || isTerminator(I.op)) continue;
                     if (I.op == Op::Const || I.op == Op::Builtin) continue;
                     bool ok = true;
                     for (ValueId o : I.operands) ok = ok && (o == p || hoist[o] || inPrologue(o));

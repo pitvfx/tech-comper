@@ -3,6 +3,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -157,6 +158,11 @@ struct Program {
     // The kernel reads format_width / format_height (directly, or through project / unproject):
     // the host hashes its format, which otherwise doesn't change pixels.
     bool usesFormat = false;
+    // The script's measure block as a kernel of its own (host.kind Measure, the same uniforms,
+    // inputs and sites): null without outputs. Run by executeMeasure.
+    std::shared_ptr<const Program> measure;
+    // Components of all its outputs together (MeasureSlots of a call).
+    int measureSlots() const { return outputParams.empty() ? 0 : outputParams.back().firstSlot + outputParams.back().type.components(); }
     InterpCode interp;
     // The program's source and host interface as one string (equal keys mean equal IR): what the
     // JIT caches it by, and what fused kernels (fuse.h) are named by.
@@ -202,6 +208,11 @@ enum class Backend {
 // (x / step, y / step), so `out` must cover that box. Each pixel gets the value a step-1 run gives it.
 void execute(const Program& program, const ExecContext& ctx, const core::Box2i& box, image::ImageBuffer& out,
              Backend backend = Backend::Auto, int step = 1);
+
+// Runs a measure kernel (Program::measure) over every pixel of `box`, rows bottom to top, adding to
+// `slots` (measureSlots() of them). core::merge puts together what several boxes gave.
+void executeMeasure(const Program& measure, const ExecContext& ctx, const core::Box2i& box, std::span<core::MeasureSlot> slots,
+                    Backend backend = Backend::Auto);
 
 // Runs `body(i)` for i in [0, n), possibly in parallel (the caller's thread pool).
 using ParallelFor = std::function<void(int n, const std::function<void(int)>& body)>;

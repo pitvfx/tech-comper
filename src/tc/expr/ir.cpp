@@ -39,6 +39,7 @@ const char* opName(Op op) {
     case Op::MatMat: return "matmat";
     case Op::Call: return "call";
     case Op::Splat: return "splat";
+    case Op::Reduce: return "reduce";
     case Op::Load: return "load";
     case Op::Store: return "store";
     case Op::Phi: return "phi";
@@ -92,7 +93,7 @@ std::string print(const Function& f) {
         for (ValueId v : B.insts) {
             const Inst& I = f[v];
             std::string line = "  ";
-            if (!isTerminator(I.op) && I.op != Op::Splat && I.op != Op::Store) line += val(v) + ":" + typeName(I.type) + " = ";
+            if (!isTerminator(I.op) && I.op != Op::Splat && I.op != Op::Reduce && I.op != Op::Store) line += val(v) + ":" + typeName(I.type) + " = ";
             line += opName(I.op);
             std::string args;
             auto arg = [&](const std::string& a) { args += (args.empty() ? " " : ", ") + a; };
@@ -127,6 +128,12 @@ std::string print(const Function& f) {
                 arg(std::string(filterName(static_cast<Filter>(I.imm))));
                 for (ValueId o : I.operands) arg(val(o));
                 break;
+            case Op::Reduce: {
+                static constexpr const char* names[] = {"sum", "min", "max"};
+                arg(std::string(names[I.imm & 3]) + " s" + std::to_string(I.imm >> 2));
+                arg(val(I.operands[0]));
+                break;
+            }
             case Op::Load: arg("a" + std::to_string(I.imm) + "[" + val(I.operands[0]) + "]"); break;
             case Op::Store: arg("a" + std::to_string(I.imm) + "[" + val(I.operands[0]) + "]"); arg(val(I.operands[1])); break;
             case Op::Call:
@@ -148,7 +155,7 @@ std::string print(const Function& f) {
                 break;
             }
             line += args;
-            if (!isTerminator(I.op) && I.op != Op::Const && I.op != Op::Splat && I.op != Op::Store && !I.uniform) line += "   ; varying";
+            if (!isTerminator(I.op) && I.op != Op::Const && I.op != Op::Splat && I.op != Op::Reduce && I.op != Op::Store && !I.uniform) line += "   ; varying";
             out += line + "\n";
         }
     }
