@@ -1,7 +1,9 @@
 // Output params (2026-12-28): `output` declares a value, a `measure { ... }` block computes it from
 // every pixel of the image.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <filesystem>
@@ -9,12 +11,21 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
+#include "tc/graph/measure.h"
+#include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
+#if defined(TC_HAVE_IO)
+#include "tc/io/read.h"
+#include "tc/io/write.h"
+#endif
 
 using namespace tc::expr;
 using tc::core::Box2i;
@@ -312,3 +323,170 @@ TEST_CASE("Measure: slots merge as one run would", "[measure]") {
     addInt(j, Reduction::Max, -9);
     CHECK(finish(j, true, false) == -7.0);
 }
+
+// ---- measuring in the evaluator (Evaluator::measure) -----------------------------------------
+
+namespace {
+
+using tc::nodes::Script;
+
+Script& script(tc::graph::Graph& g, const std::string& source, tc::graph::Node* input = nullptr) {
+    Script& s = g.create<Script>();
+    s.setSource(source);
+    INFO(formatDiagnostics(source, s.diagnostics()));
+    REQUIRE(s.ok());
+    if (input) g.connect(s, 0, input);
+    return s;
+}
+
+struct Eval {
+    tc::render::TileCache cache{512ull << 20};
+    tc::render::Evaluator ev;
+    explicit Eval(int threads = 0) : ev(cache, {.threads = threads}) {}
+    std::vector<double> operator()(const tc::graph::Node& n, double frame = 1.0) { return *ev.measure(n, RenderContext{frame}); }
+};
+
+const char* const kStats = "input p;\noutput int n; output float s; output float lo; output vec3 hi;\n"
+                           "measure { if (in.r >= 0.5) n += 1; s += in.g; lo = min(lo, in.b); hi = max(hi, in.rgb); }";
+
+}  // namespace
+
+TEST_CASE("Measure: the same bits for any thread count", "[measure][threads]") {
+    tc::graph::Graph g;
+    const Box2i rod{-70, -130, 530, 370};
+    Pixels& px = g.create<Pixels>(rod, hashed);
+    Script& noise = script(g, "input p; out.rgb = in.rgb + vec3(noise(vec2(float(x) * 0.03, float(y) * 0.05)));", &px);
+    Script& m = script(g, kStats, &noise);
+    Eval one(1), many(12);
+    const auto a = one(m), b = many(m);
+    REQUIRE(a.size() == 6);
+    for (std::size_t i = 0; i < a.size(); ++i) CHECK(std::bit_cast<std::uint64_t>(a[i]) == std::bit_cast<std::uint64_t>(b[i]));
+    int n = 0;
+    const auto img = one.ev.readRegion(&noise, RenderContext{1.0}, rod);
+    float hi = -9;
+    eachPixel(rod, [&](int x, int y) {
+        n += img.at(0, x, y) >= 0.5f;
+        hi = std::max(hi, img.at(2, x, y));
+    });
+    CHECK(a[0] == n);
+    CHECK(a[5] == double(hi));
+}
+
+TEST_CASE("Measure: values are kept by a key of what the block reads", "[measure][cache]") {
+    tc::graph::Graph g;
+    Pixels& px = g.create<Pixels>(Box2i{0, 0, 300, 280}, [](int x, int, double f, float* v) { v[0] = float(x) + float(f) * 1000.0f; });
+    Script& up = script(g, "input p; param float gain = 1.0; out.r = in.r * gain;", &px);
+    Script& m = script(g, "input p; param float t = 10.0; param float look = 1.0; output int n; output float before;\n"
+                          "measure { if (in.r < t) n++; before = max(before, p(x, y, frame - 1).r); }\nout.r = in.r * look;", &up);
+    Eval e;
+    CHECK(e(m, 0.0) == std::vector<double>{10.0 * 280, 299.0 - 1000.0});
+    CHECK(e.ev.measuresRun() == 1);
+    e(m, 0.0);
+    CHECK(e.ev.measuresRun() == 1);
+    {
+        Eval other;
+        other(m, 0.0);
+        CHECK(other.ev.measuresRun() == 1);
+    }
+    const RenderContext c0{0.0};
+    const auto key = e.ev.measureKey(m, c0);
+    m.setParam("look", {2.0});  // only the pixels use it
+    CHECK(e.ev.measureKey(m, c0) == key);
+    m.setParam("t", {20.0});
+    CHECK(e.ev.measureKey(m, c0) != key);
+    CHECK(e(m, 0.0)[0] == 20.0 * 280);
+    m.setParam("t", {10.0});
+    CHECK(e.ev.measureKey(m, c0) == key);
+    up.setParam("gain", {2.0});
+    CHECK(e.ev.measureKey(m, c0) != key);
+    CHECK(e(m, 0.0)[0] == 5.0 * 280);
+    // Keyed at frame -1 only: the previous frame's pixels are part of frame 0's key.
+    up.setParamKey("gain", -1.0, {1.0}, tc::graph::Interp::Constant);
+    up.setParamKey("gain", 0.0, {2.0}, tc::graph::Interp::Constant);
+    const auto k2 = e.ev.measureKey(m, c0);
+    up.setParamKey("gain", -1.0, {3.0}, tc::graph::Interp::Constant);
+    CHECK(e.ev.measureKey(m, c0) != k2);
+    // Keys never measure.
+    const auto runs = e.ev.measuresRun();
+    for (int f = 0; f < 1000; ++f) e.ev.measureKey(m, RenderContext{double(f)});
+    CHECK(e.ev.measuresRun() == runs);
+}
+
+TEST_CASE("Measure: nothing to measure gives 0 without running", "[measure]") {
+    tc::graph::Graph g;
+    const std::string src = "input p; output float s; output int n; measure { s += 1.0; n++; }";
+    Script& alone = script(g, src);  // a required input missing
+    Pixels& empty = g.create<Pixels>(Box2i{}, hashed);
+    Script& none = script(g, src, &empty);
+    Pixels& px = g.create<Pixels>(Box2i{0, 0, 10, 10}, hashed);
+    Script& off = script(g, src, &px);
+    Eval e;
+    CHECK(e(off) == std::vector<double>{100.0, 100.0});
+    off.setDisabled(true);
+    const std::vector<double> zeros{0.0, 0.0};
+    CHECK(e(alone) == zeros);
+    CHECK(e(none) == zeros);
+    CHECK(e(off) == zeros);
+    CHECK(e.ev.measuresRun() == 1);
+    CHECK(e.ev.measure(px, RenderContext{1.0}) == nullptr);  // no outputs
+}
+
+TEST_CASE("Measure: many threads asking at once measure once", "[measure][threads]") {
+    tc::graph::Graph g;
+    Pixels& px = g.create<Pixels>(Box2i{0, 0, 900, 700}, hashed);
+    Script& m = script(g, kStats, &px);
+    Eval e;
+    std::vector<std::shared_ptr<const tc::graph::MeasureValues>> got(8);
+    std::vector<std::thread> threads;
+    for (auto& r : got) threads.emplace_back([&] { r = e.ev.measure(m, RenderContext{1.0}); });
+    for (auto& t : threads) t.join();
+    CHECK(e.ev.measuresRun() == 1);
+    for (const auto& r : got) CHECK(*r == *got[0]);
+}
+
+TEST_CASE("Measure: a cancelled measurement leaves nothing behind", "[measure][cancel]") {
+    tc::graph::Graph g;
+    std::atomic<bool> cancel{false}, armed{true};
+    std::atomic<int> tiles{0};
+    Pixels& px = g.create<Pixels>(Box2i{0, 0, 1024, 768}, [&](int x, int y, double, float* v) {
+        v[0] = 1.0f;
+        if (x % 256 == 0 && y % 256 == 0 && armed && ++tiles == 5) cancel = true;
+    });
+    Script& m = script(g, "input p; output int n; measure { if (in.r > 0.0) n++; }", &px);
+    Eval e;
+    RenderContext ctx{1.0};
+    ctx.cancel = &cancel;
+    CHECK_THROWS_AS(e.ev.measure(m, ctx), tc::graph::RenderCancelled);
+    armed = false;
+    CHECK(e(m)[0] == 1024.0 * 768.0);
+}
+
+TEST_CASE("Measure: a failing input fails the measurement with its message", "[measure]") {
+    tc::graph::Graph g;
+    auto& bad = g.create<Pixels>(Box2i{0, 0, 300, 300}, [](int, int, double, float*) { throw std::runtime_error("no such file"); });
+    Script& m = script(g, kStats, &bad);
+    Eval e;
+    CHECK_THROWS_WITH(e(m), "no such file");
+    CHECK_THROWS_WITH(e(m), "no such file");
+}
+
+#if defined(TC_HAVE_IO)
+TEST_CASE("Measure: a rewritten file measures again", "[measure][io]") {
+    const auto path = (std::filesystem::temp_directory_path() / "tc_measure_reread.exr").string();
+    auto write = [&](float v) {
+        tc::image::ImageBuffer img(Box2i{0, 0, 20, 10}, tc::image::rgbaChannels());
+        eachPixel(img.bounds(), [&](int x, int y) { img.at(0, x, y) = v; });
+        REQUIRE(tc::io::writeImage(path, img, {.format = Box2i{0, 0, 20, 10}}) == "");
+    };
+    write(0.25f);
+    tc::graph::Graph g;
+    auto& read = g.create<tc::io::Read>(path);
+    Script& m = script(g, "input p; output float s; measure { s += in.r; }", &read);
+    Eval e;
+    CHECK(e(m)[0] == 50.0);
+    write(0.5f);
+    read.reload();
+    CHECK(e(m)[0] == 100.0);
+    std::filesystem::remove(path);
+}
+#endif

@@ -22,6 +22,8 @@
 namespace tc::graph {
 
 class HashMemo;
+class Measurable;
+class MeasureSource;
 
 // Thrown by a render that was cancelled (RenderContext::cancel set). Nothing it rendered is cached.
 class RenderCancelled : public std::runtime_error {
@@ -41,6 +43,9 @@ struct RenderContext {
     // Background work (the viewer's prefetch): the tiles it renders go into the cache's background
     // class (TileCache: their own budget, evicted first, never evicting interactive tiles). Not hashed.
     bool background = false;
+    // Where measured values come from (graph/measure.h), set by the evaluator's public calls and
+    // passed down with the context. Not hashed: readers hash the values' measure keys.
+    const MeasureSource* measures = nullptr;
 
     bool cancelled() const { return cancel && cancel->load(std::memory_order_relaxed); }
     void throwIfCancelled() const {
@@ -152,6 +157,9 @@ public:
     // (Read: the file on disk). The evaluator keeps feedback nodes' frame keys across requests
     // (core::editEpoch) only when nothing upstream says so.
     virtual bool hashFollowsFiles() const { return false; }
+
+    // The values this node measures over its image (a Script's `output` params), or null.
+    virtual const Measurable* measurable() const { return nullptr; }
 
     // True for nodes whose tiles can't be rendered independently, e.g. scatter (Splat): any output
     // pixel may depend on any input pixel. The evaluator then renders the whole RoD in one call

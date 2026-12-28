@@ -10,6 +10,7 @@
 
 #include "tc/core/box.h"
 #include "tc/core/hash.h"
+#include "tc/graph/measure.h"
 #include "tc/graph/node.h"
 #include "tc/image/tile.h"
 #include "tc/image/tile_view.h"
@@ -102,6 +103,17 @@ public:
     // Cache key root: node type + params + frame + upstream hashes.
     core::Hash nodeHash(const graph::Node& node, const graph::RenderContext& ctx) const;
 
+    // The values `node` measures over its whole image at ctx.frame (graph/measure.h; null for a
+    // node that measures nothing), always at full resolution. Measured once per measure key, in
+    // parallel, then kept in a table of its own. Throws what rendering its inputs throws.
+    std::shared_ptr<const graph::MeasureValues> measure(const graph::Node& node, const graph::RenderContext& ctx);
+    // What those values depend on, as a hash. Never renders or measures.
+    core::Hash measureKey(const graph::Node& node, const graph::RenderContext& ctx) const;
+    // For RenderContext::measures: only values already measured, so reading them never waits (a UI).
+    const graph::MeasureSource& knownMeasures() const;
+    // Measurements run so far (tests).
+    std::size_t measuresRun() const;
+
     // Every tile of `want` of `node` over roi is in the cache.
     bool cached(const graph::Node* node, const graph::RenderContext& ctx, const core::Box2i& roi, const image::ChannelSet& want);
 
@@ -112,6 +124,16 @@ public:
 
 private:
     struct InFlight;
+    struct Measuring;
+    struct DeleteMeasuring {
+        void operator()(Measuring* m) const;
+    };
+    static std::unique_ptr<Measuring, DeleteMeasuring> makeMeasuring(Evaluator& ev);
+    const graph::MeasureSource& renderingMeasures() const;
+    // All 0 when there is nothing to measure (disabled, a missing input, an empty image), else null.
+    std::shared_ptr<const graph::MeasureValues> zeroMeasure(const graph::Measurable& m, const graph::Node& node,
+                                                            const graph::RenderContext& ctx) const;
+    graph::MeasureValues runMeasure(const graph::Measurable& m, const graph::Node& node, const graph::RenderContext& ctx);
 
     core::Hash hashOne(const graph::Node& node, const graph::RenderContext& ctx) const;
     // A feedback node's earlier frames this render reads, rendered forward from the newest cached.
@@ -232,6 +254,7 @@ private:
     // Renders in progress, by render unit (a tile, a row of tiles or the whole image) and channels.
     std::mutex inFlightMutex_;
     std::unordered_map<core::Hash, std::shared_ptr<InFlight>> inFlight_;
+    std::unique_ptr<Measuring, DeleteMeasuring> measuring_;
 };
 
 }  // namespace tc::render

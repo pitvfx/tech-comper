@@ -1,5 +1,5 @@
 tc_add_module(render
-  SOURCES tile_cache.cpp parallel.cpp evaluator.cpp render_thread.cpp
+  SOURCES tile_cache.cpp parallel.cpp evaluator.cpp evaluator_measure.cpp measure_table.cpp render_thread.cpp
   DEPS tc::graph)
 
 find_package(Threads REQUIRED)

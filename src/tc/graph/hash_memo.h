@@ -24,6 +24,12 @@ public:
     bool find(const Node* node, double frame, core::Hash& out) const { return get(node, frame, kHash, [&](const Entry& e) { out = e.hash; }); }
     void insert(const Node* node, double frame, core::Hash h) { set(node, frame, kHash, [&](Entry& e) { e.hash = h; }); }
 
+    // Measure keys (Evaluator::measureKey).
+    bool findMeasure(const Node* node, double frame, core::Hash& out) const {
+        return get(node, frame, kMeasure, [&](const Entry& e) { out = e.measure; });
+    }
+    void insertMeasure(const Node* node, double frame, core::Hash h) { set(node, frame, kMeasure, [&](Entry& e) { e.measure = h; }); }
+
     // The same for a node's region of definition, format and channels (2026-12-10): Script's
     // follow its first input, so without a memo each query walked the chain below (a 64x64 region
     // after an edit, 96 grades rendered node by node: the cost per node grew with the depth).
@@ -41,10 +47,10 @@ public:
     }
 
 private:
-    enum : unsigned { kHash = 1, kRod = 2, kFormat = 4, kChannels = 8 };
+    enum : unsigned { kHash = 1, kRod = 2, kFormat = 4, kChannels = 8, kMeasure = 16 };
     struct Entry {
         unsigned have = 0;
-        core::Hash hash{};
+        core::Hash hash{}, measure{};
         core::Box2i rod, format;
         image::ChannelSet channels;
     };

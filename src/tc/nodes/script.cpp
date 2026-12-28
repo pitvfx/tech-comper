@@ -617,6 +617,7 @@ void Script::recompileImpl() {
             for (const std::string& ch : s.channels)
                 if (ch.rfind(expr::kChannelParamPrefix, 0) == 0) channelReads_ = true;
     diags_ = std::move(r.diagnostics);
+    rebuildOutputs();
     if (program_) {
         rebuildKnobs();
         rebuildInputs();
@@ -629,6 +630,14 @@ void Script::recompileImpl() {
     for (int i = 0; i < program_->host.numInputs(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
         const expr::Program::FrameRadius& fr = program_->frameRadius[static_cast<std::size_t>(i)];
+        if (program_->measure && program_->access[static_cast<std::size_t>(i)].framesBounded) {
+            // The measure block's own reads.
+            const expr::InputAccess& b = program_->measure->access[static_cast<std::size_t>(i)];
+            if (b.read && !b.framesBounded && fr.constant < 0 && fr.param.empty())
+                diags_.warning(b.unboundedFrameAt, "the frame of this " + program_->host.inputs[static_cast<std::size_t>(i)] +
+                                                       "(...) read is computed, so the node can't tell which frames to load; "
+                                                       "set a frame window, or frames other than the current one read 0");
+        }
         if (a.read && !a.framesBounded && fr.constant < 0 && fr.param.empty())
             diags_.warning(a.unboundedFrameAt, "the frame of this " + program_->host.inputs[static_cast<std::size_t>(i)] +
                                                    "(...) read is computed, so the node can't tell which frames to load; "
@@ -687,26 +696,7 @@ std::vector<core::Box2i> Script::getRegionsOfInterest(const graph::RenderContext
     }
     // Pass-through channels are copied from A at each output pixel.
     const bool passThrough = !passThroughChannels(ctx).empty();
-    // Kernel input i, reading an image with RoD `rod`.
-    auto roiOf = [&](int i, const core::Box2i& rod, bool copy) -> core::Box2i {
-        const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
-        if (!a.read) return outRoi.intersect(rod);
-        // The offsets of every read: constants, or ranges proven for loops (evaluated with the knobs).
-        std::optional<core::Box2i> off;
-        if (a.roiBounded) off = core::Box2i{a.dxMin, a.dyMin, a.dxMax + 1, a.dyMax + 1};
-        else if (a.sitesBounded && !rod.empty()) {
-            const core::Box2i me = getRegionOfDefinition(ctx);
-            off = expr::readOffsets(*program_, i, uniformsAt(ctx), kernelFrame(ctx), me.width(), me.height());
-        }
-        if (!off || rod.empty()) return rod;
-        // Reads at x + dx, y + dy, each clamped into the RoD (the edge rule). Clamping is
-        // monotonic, so clamping the box's corners bounds every clamped read.
-        const core::Box2i r{outRoi.x1 + off->x1, outRoi.y1 + off->y1, outRoi.x2 + off->x2 - 1, outRoi.y2 + off->y2 - 1};
-        core::Box2i roi{std::clamp(r.x1, rod.x1, rod.x2 - 1), std::clamp(r.y1, rod.y1, rod.y2 - 1),
-                        std::clamp(r.x2 - 1, rod.x1, rod.x2 - 1) + 1, std::clamp(r.y2 - 1, rod.y1, rod.y2 - 1) + 1};
-        if (copy) roi = roi.unite(outRoi.intersect(rod));
-        return roi;
-    };
+    auto roiOf = [&](int i, const core::Box2i& rod, bool copy) { return readRegionOf(ctx, *program_, i, outRoi, rod, copy); };
     for (int i = 0; i < graphInputs() && i < inputCount(); ++i) {
         const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
         const bool copy = i == 0 && passThrough;
@@ -716,6 +706,27 @@ std::vector<core::Box2i> Script::getRegionsOfInterest(const graph::RenderContext
     if (readsItself() && program_->access[static_cast<std::size_t>(program_->feedback)].read)
         rois.back() = roiOf(program_->feedback, getRegionOfDefinition(ctx), false);
     return rois;
+}
+
+core::Box2i Script::readRegionOf(const graph::RenderContext& ctx, const expr::Program& program, int i, const core::Box2i& outRoi,
+                                 const core::Box2i& rod, bool copy) const {
+    const expr::InputAccess& a = program.access[static_cast<std::size_t>(i)];
+    if (!a.read) return outRoi.intersect(rod);
+    // The offsets of every read: constants, or ranges proven for loops (evaluated with the knobs).
+    std::optional<core::Box2i> off;
+    if (a.roiBounded) off = core::Box2i{a.dxMin, a.dyMin, a.dxMax + 1, a.dyMax + 1};
+    else if (a.sitesBounded && !rod.empty()) {
+        const core::Box2i me = getRegionOfDefinition(ctx);
+        off = expr::readOffsets(program, i, uniformsAt(ctx), kernelFrame(ctx), me.width(), me.height());
+    }
+    if (!off || rod.empty()) return rod;
+    // Reads at x + dx, y + dy, each clamped into the RoD (the edge rule). Clamping is
+    // monotonic, so clamping the box's corners bounds every clamped read.
+    const core::Box2i r{outRoi.x1 + off->x1, outRoi.y1 + off->y1, outRoi.x2 + off->x2 - 1, outRoi.y2 + off->y2 - 1};
+    core::Box2i roi{std::clamp(r.x1, rod.x1, rod.x2 - 1), std::clamp(r.y1, rod.y1, rod.y2 - 1),
+                    std::clamp(r.x2 - 1, rod.x1, rod.x2 - 1) + 1, std::clamp(r.y2 - 1, rod.y1, rod.y2 - 1) + 1};
+    if (copy) roi = roi.unite(outRoi.intersect(rod));
+    return roi;
 }
 
 int Script::readsItselfDepth() const {
@@ -733,6 +744,35 @@ int Script::feedbackStart(const graph::RenderContext& ctx) const {
     return v != v ? 0 : static_cast<int>(std::clamp(std::round(v), double(INT32_MIN / 2), double(INT32_MAX / 2)));  // as an int knob reads
 }
 
+std::vector<int> Script::inputFramesFor(const graph::RenderContext& ctx, const expr::Program& program, int i, bool copy) const {
+    const int f0 = kernelFrame(ctx);
+    const expr::InputAccess& a = program.access[static_cast<std::size_t>(i)];
+    if (!a.read && !copy) return {};
+    std::vector<int> offsets = a.read ? a.frameOffsets : std::vector<int>{};
+    if (copy) offsets.push_back(0);
+    // Frames given by int params, at their values at this frame (as the kernel reads them).
+    for (const expr::InputAccess::FrameRef& r : a.read ? a.frameRefs : std::vector<expr::InputAccess::FrameRef>{}) {
+        const std::string& name = program.host.uniforms[static_cast<std::size_t>(r.uniform)].name;
+        const graph::Knob* k = program.host.uniforms[static_cast<std::size_t>(r.uniform)].param ? knob(name) : nullptr;
+        const double v = k ? k->value(ctx.frame, 0) : 0.0;
+        const int value = v != v ? 0 : static_cast<int>(std::clamp(std::round(v), double(INT32_MIN / 4), double(INT32_MAX / 4)));
+        offsets.push_back(r.absolute ? value - f0 : r.sign * value);
+    }
+    if (a.read && !a.framesBounded) {
+        // Computed frames: the declared frame radius (`input plate frames r;`, clamped there),
+        // else the node's frame window.
+        if (const int r = frameRadius(ctx, program, i); r >= 0) {
+            for (int o = -r; o <= r; ++o) offsets.push_back(o);
+        } else if (windowSet_) {
+            for (int o = windowFirst_; o <= windowLast_; ++o) offsets.push_back(o);
+        }
+    }
+    std::sort(offsets.begin(), offsets.end());
+    offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+    for (int& o : offsets) o += f0;
+    return offsets;
+}
+
 std::vector<std::vector<int>> Script::framesFor(const graph::RenderContext& ctx) const {
     std::vector<std::vector<int>> frames(static_cast<std::size_t>(readCount()));
     if (!program_) return frames;
@@ -747,39 +787,14 @@ std::vector<std::vector<int>> Script::framesFor(const graph::RenderContext& ctx)
             if (o < 0 && f0 + o >= start) frames.back().push_back(f0 + o);
     }
     const bool passThrough = !passThroughChannels(ctx).empty();
-    for (int i = 0; i < graphInputs() && i < inputCount(); ++i) {
-        const expr::InputAccess& a = program_->access[static_cast<std::size_t>(i)];
-        const bool copy = i == 0 && passThrough;
-        if (!a.read && !copy) continue;
-        std::vector<int> offsets = a.read ? a.frameOffsets : std::vector<int>{};
-        if (copy) offsets.push_back(0);
-        // Frames given by int params, at their values at this frame (as the kernel reads them).
-        for (const expr::InputAccess::FrameRef& r : a.read ? a.frameRefs : std::vector<expr::InputAccess::FrameRef>{}) {
-            const std::string& name = program_->host.uniforms[static_cast<std::size_t>(r.uniform)].name;
-            const graph::Knob* k = program_->host.uniforms[static_cast<std::size_t>(r.uniform)].param ? knob(name) : nullptr;
-            const double v = k ? k->value(ctx.frame, 0) : 0.0;
-            const int value = v != v ? 0 : static_cast<int>(std::clamp(std::round(v), double(INT32_MIN / 4), double(INT32_MAX / 4)));
-            offsets.push_back(r.absolute ? value - f0 : r.sign * value);
-        }
-        if (a.read && !a.framesBounded) {
-            // Computed frames: the declared frame radius (`input plate frames r;`, clamped there),
-            // else the node's frame window.
-            if (const int r = frameRadius(ctx, i); r >= 0) {
-                for (int o = -r; o <= r; ++o) offsets.push_back(o);
-            } else if (windowSet_) {
-                for (int o = windowFirst_; o <= windowLast_; ++o) offsets.push_back(o);
-            }
-        }
-        std::sort(offsets.begin(), offsets.end());
-        offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
-        for (int o : offsets) frames[static_cast<std::size_t>(i)].push_back(f0 + o);
-    }
+    for (int i = 0; i < graphInputs() && i < inputCount(); ++i)
+        frames[static_cast<std::size_t>(i)] = inputFramesFor(ctx, *program_, i, i == 0 && passThrough);
     return frames;
 }
 
-int Script::frameRadius(const graph::RenderContext& ctx, int input) const {
-    if (!program_ || input < 0 || static_cast<std::size_t>(input) >= program_->frameRadius.size()) return -1;
-    const expr::Program::FrameRadius& r = program_->frameRadius[static_cast<std::size_t>(input)];
+int Script::frameRadius(const graph::RenderContext& ctx, const expr::Program& program, int input) const {
+    if (input < 0 || static_cast<std::size_t>(input) >= program.frameRadius.size()) return -1;
+    const expr::Program::FrameRadius& r = program.frameRadius[static_cast<std::size_t>(input)];
     if (r.constant >= 0) return r.constant;
     if (r.param.empty()) return -1;
     const graph::Knob* k = knob(r.param);
@@ -794,10 +809,7 @@ std::optional<graph::FramesNeeded> Script::getFramesNeeded(const graph::RenderCo
     return out;
 }
 
-void Script::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
-    h.add(disabled_);
-    if (disabled_) return;  // the script and knobs don't matter then
-    h.add(std::string_view(source_));
+void Script::hashHostUniforms(core::Hasher& h) const {
     h.add(host_.uniforms.size());
     for (std::size_t u = 0; u < host_.uniforms.size(); ++u) {
         const expr::UniformDecl& d = host_.uniforms[u];
@@ -805,16 +817,25 @@ void Script::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const 
         h.add(uniforms_[u].size());
         if (!uniforms_[u].empty()) h.add(uniforms_[u].data(), uniforms_[u].size() * sizeof(double));
     }
-    h.add(knobs_.size());
-    for (const auto& k : knobs_) {
-        h.add(std::string_view(k->name())).add(k->components());
-        for (int i = 0; i < k->components(); ++i) h.add(k->value(ctx.frame, i));
-        if (k->kind() == graph::KnobKind::Text) h.add(std::string_view(k->textValue()));  // a link's: the linked param's
-        if (k->kind() == graph::KnobKind::Path) {  // the points are its components, hashed above; then the shapes
-            h.add(static_cast<std::uint64_t>(k->shapes().size()));
-            for (const graph::PathShape& sh : k->shapes()) h.add(sh.points).add(sh.closed);
-        }
+}
+
+void Script::hashKnob(core::Hasher& h, const graph::Knob& k, double frame) {
+    h.add(std::string_view(k.name())).add(k.components());
+    for (int i = 0; i < k.components(); ++i) h.add(k.value(frame, i));
+    if (k.kind() == graph::KnobKind::Text) h.add(std::string_view(k.textValue()));  // a link's: the linked param's
+    if (k.kind() == graph::KnobKind::Path) {  // the points are its components, hashed above; then the shapes
+        h.add(static_cast<std::uint64_t>(k.shapes().size()));
+        for (const graph::PathShape& sh : k.shapes()) h.add(sh.points).add(sh.closed);
     }
+}
+
+void Script::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
+    h.add(disabled_);
+    if (disabled_) return;  // the script and knobs don't matter then
+    h.add(std::string_view(source_));
+    hashHostUniforms(h);
+    h.add(knobs_.size());
+    for (const auto& k : knobs_) hashKnob(h, *k, ctx.frame);
     // Colour functions convert through the config: another config, other pixels.
     if (program_ && program_->usesColor()) h.add(std::string_view(color::Config::current()->id()));
     // format_width / height and cameras: the format is in the pixels.
@@ -890,19 +911,19 @@ expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx) const 
 }
 
 Script::CallSetup::CallSetup(const Script& node, const graph::RenderContext& ctx,
-                                 std::span<const image::TileView> views)
-    : frames(node.framesFor(ctx)), inputs(frames.size()) {
+                                 std::span<const image::TileView> views, std::vector<std::vector<int>> readFrames, bool self)
+    : frames(std::move(readFrames)), inputs(frames.size()) {
     std::size_t next = 0;
     for (std::size_t i = 0; i < frames.size(); ++i) {
         inputs[i].views = views.subspan(next, frames[i].size());
         inputs[i].frames = frames[i];
         next += frames[i].size();
     }
-    if (node.readsItself()) {  // reads: graph inputs, then itself; the kernel's feedback input is its last
+    if (self) {  // reads: graph inputs, then itself; the kernel's feedback input is its last
         const std::size_t fb = static_cast<std::size_t>(node.program_->feedback);
-        expr::InputFrames self = inputs.back();
+        expr::InputFrames own = inputs.back();
         inputs.resize(std::max(inputs.size() - 1, fb + 1));
-        inputs[fb] = self;
+        inputs[fb] = own;
     }
     const core::Box2i rod = node.getRegionOfDefinition(ctx);
     exec.frame = kernelFrame(ctx);
@@ -1111,11 +1132,11 @@ image::ChannelSet Script::channelsToRender(const graph::RenderContext& ctx, cons
     return out;
 }
 
+std::string Script::readChannel(const std::string& c) const {
+    return c.rfind(expr::kChannelParamPrefix, 0) == 0 ? channelOf(std::string_view(c).substr(expr::kChannelParamPrefix.size())) : c;
+}
+
 std::vector<image::ChannelSet> Script::getChannelsNeeded(const graph::RenderContext& ctx, const image::ChannelSet& channels) const {
-    // A read's channel, a `param channel`'s placeholder resolved to the channel picked.
-    auto readChannel = [this](const std::string& c) {
-        return c.rfind(expr::kChannelParamPrefix, 0) == 0 ? channelOf(std::string_view(c).substr(expr::kChannelParamPrefix.size())) : c;
-    };
     if (disabled_) {  // a pass-through of the first input (or black)
         std::vector<image::ChannelSet> out(static_cast<std::size_t>(readCount()));
         if (firstInput()) out[0] = channels;

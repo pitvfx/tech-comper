@@ -14,6 +14,7 @@
 #include "tc/expr/compile.h"
 #include "tc/expr/path.h"
 #include "tc/graph/knob.h"
+#include "tc/graph/measure.h"
 #include "tc/graph/node.h"
 
 namespace tc::nodes {
@@ -55,7 +56,7 @@ namespace tc::nodes {
 // `frame` in the kernel is the rendered frame rounded to an int; `width`/`height` are the RoD's
 // size. Kernels run as machine code when the JIT is built in (TC_ENABLE_JIT), else on the
 // interpreter; both give identical pixels.
-class Script final : public graph::ViewNode {
+class Script final : public graph::ViewNode, public graph::Measurable {
 public:
     enum class Mode { Normalized, Additive };
 
@@ -237,6 +238,19 @@ public:
     void hashParams(core::Hasher& h, const graph::RenderContext&) const override;
     void renderTileViews(const graph::RenderContext& ctx, std::span<const image::TileView> inputs,
                          image::ImageBuffer& out, const core::Box2i& region) const override;
+    // Output params (`output int whites;` and a `measure` block): graph::Measurable, in
+    // script_measure.cpp. Null for a script without any.
+    const graph::Measurable* measurable() const override { return outputs_.empty() ? nullptr : this; }
+    const std::vector<graph::NodeOutput>& outputs() const override { return outputs_; }
+    bool measures(const graph::RenderContext& ctx) const override;
+    void hashMeasure(core::Hasher& h, const graph::RenderContext& ctx) const override;
+    graph::FramesNeeded measureFrames(const graph::RenderContext& ctx) const override;
+    std::vector<core::Box2i> measureRegions(const graph::RenderContext& ctx, const core::Box2i& box) const override;
+    std::vector<image::ChannelSet> measureChannels(const graph::RenderContext& ctx) const override;
+    void measurePiece(const graph::RenderContext& ctx, std::span<const image::TileView> inputs, const core::Box2i& piece,
+                      std::span<core::MeasureSlot> slots) const override;
+    graph::MeasureValues finishMeasure(std::span<const std::vector<core::MeasureSlot>> pieces) const override;
+
     // One kernel for a fused chain (2026-12-09): the fused Scripts this gather reads at its own
     // pixels (and theirs, recursively) merged into its kernel (expr::fuse), compiled once per chain
     // of scripts (knob values are uniforms) and cached for the process. Null while the merged kernel
@@ -269,7 +283,11 @@ private:
                                 const core::Box2i& region, int step);
     // The inputs and context of one kernel call, from the views the evaluator passed.
     struct CallSetup {
-        CallSetup(const Script& node, const graph::RenderContext& ctx, std::span<const image::TileView> views);
+        CallSetup(const Script& node, const graph::RenderContext& ctx, std::span<const image::TileView> views)
+            : CallSetup(node, ctx, views, node.framesFor(ctx), node.readsItself()) {}
+        // readFrames: the frames per read; self: the last one is the node's own (its feedback).
+        CallSetup(const Script& node, const graph::RenderContext& ctx, std::span<const image::TileView> views,
+                  std::vector<std::vector<int>> readFrames, bool self);
         std::vector<std::vector<int>> frames;
         std::vector<expr::InputFrames> inputs;
         expr::UniformValues uniforms;  // the host's values, then the knobs' at the frame (if any)
@@ -332,7 +350,18 @@ private:
     graph::Knob& knobOrThrow(std::string_view name);
     // Frames (absolute) each input is read at, in the order the evaluator passes views.
     // The declared frame radius of input `input` at ctx (`frames r`), or -1.
-    int frameRadius(const graph::RenderContext& ctx, int input) const;
+    int frameRadius(const graph::RenderContext& ctx, const expr::Program& program, int input) const;
+    // The frames kernel `program` (program_, or its measure block) reads input i at; copy: also the
+    // current one, for the passed-through channels.
+    std::vector<int> inputFramesFor(const graph::RenderContext& ctx, const expr::Program& program, int i, bool copy) const;
+    // The region of kernel input i (an image with bounds rod) that `program` reads for outRoi.
+    core::Box2i readRegionOf(const graph::RenderContext& ctx, const expr::Program& program, int i, const core::Box2i& outRoi,
+                             const core::Box2i& rod, bool copy) const;
+    // A read's channel, a `param channel`'s placeholder resolved to the channel picked.
+    std::string readChannel(const std::string& c) const;
+    void hashHostUniforms(core::Hasher& h) const;
+    static void hashKnob(core::Hasher& h, const graph::Knob& k, double frame);
+    void rebuildOutputs();
     std::vector<std::vector<int>> framesFor(const graph::RenderContext& ctx) const;
 
     std::string source_;
@@ -350,6 +379,13 @@ private:
     expr::Diagnostics diags_;
     expr::Backend backend_ = expr::Backend::Auto;
     std::shared_ptr<const expr::Program> program_;
+    std::vector<graph::NodeOutput> outputs_;  // program_'s
+    // The params the measure block's values depend on (hashMeasure): at the frame, over the
+    // param@(f) tables' frames, and whether text, path and colour matter.
+    struct MeasureUse {
+        std::vector<int> params, tables;
+        bool text = false;
+    } measureUse_;
     bool cheap_ = false;  // program_'s kernel is cheap per pixel (fusable)
     core::Box2i format_;
     Mode mode_ = Mode::Normalized;
