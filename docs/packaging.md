@@ -113,10 +113,16 @@ the icon script and commit the results.
 Python tests in each. Linux builds run in the manylinux container with vcpkg cloned to
 `/opt/vcpkg`.
 
-Status (2026-12-06): blocked by GitHub billing while the repository was private; only the Linux
-x86_64 wheel has been built and tested, locally (installed in a clean venv, the Python tests pass).
+Status (2026-12-28): the first CI run (2026-12-17, after the repository went public) built and
+tested the Linux x86_64, Linux arm64 and macOS arm64 wheels; Windows failed to compile (the
+`PyInit_tech_comper` linkage, fixed since) and macOS x86_64 failed the Ctrl+C test's fixed 3 s
+bound (that runner took 26 s to stop: the bound now scales with the time of one tile).
 
 License: Apache-2.0 (`LICENSE` and `NOTICE`, `license` in `pyproject.toml`; MIT from 2026-12-06, Apache-2.0 since 2026-12-15). The wheel's page is
 `README.md`.
 
-Open: the wheels workflow doesn't cache the vcpkg binaries yet (ci.yml does).
+vcpkg's binary packages are cached per triplet (`wheels-vcpkg-<triplet>-<run id>`, the newest
+restored). Linux builds run in the manylinux container, which sees the runner's `vcpkg-cache`
+folder as `/vcpkg-cache` (`CIBW_CONTAINER_ENGINE`). A run saves the cache when it built new
+packages, also when it failed later (each package's archive is written whole), never when
+cancelled.

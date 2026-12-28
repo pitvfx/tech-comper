@@ -1,7 +1,8 @@
 # Python wheels of the tech_comper module: one abi3 wheel per platform (CPython 3.12 and newer).
 # The dependencies come from vcpkg at the commit pinned by vcpkg.json's builtin-baseline, built
-# static and release-only with the triplets in vcpkg-triplets/. Manual runs only: each run builds
-# the dependencies from source, about an hour per platform. See docs/packaging.md.
+# static and release-only with the triplets in vcpkg-triplets/. Manual runs only. vcpkg's binary
+# packages are cached between runs (a run without a cache builds them from source, 1-2 hours per
+# platform). See docs/packaging.md.
 name: wheels
 
 on:
@@ -33,12 +34,29 @@ jobs:
             os: macos-15-intel
             triplet: tc-x64-osx-release
             vcpkg: /Users/runner/tc-vcpkg
+    env:
+      # On Windows and macOS cibuildwheel runs on the runner and passes this on; Linux builds run in
+      # the manylinux container, which sees the same folder as /vcpkg-cache (CIBW_CONTAINER_ENGINE).
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
     steps:
       - uses: actions/checkout@v4
       - name: Read the vcpkg baseline
         id: baseline
         shell: bash
         run: echo "value=$(grep -o '[0-9a-f]\{40\}' vcpkg.json | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Restore the vcpkg binary cache
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          # Saved under a key per run (below), so the newest entry of the triplet is restored.
+          key: wheels-vcpkg-${{ matrix.triplet }}-${{ github.run_id }}
+          restore-keys: wheels-vcpkg-${{ matrix.triplet }}-
+      - name: List the restored packages
+        id: before
+        shell: bash
+        run: |
+          mkdir -p vcpkg-cache  # made here, so the runner owns it (the Linux container runs as root)
+          echo "files=$(find vcpkg-cache -type f | sort | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
       - name: Clone and bootstrap vcpkg (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -63,8 +81,10 @@ jobs:
           CIBW_ARCHS_WINDOWS: AMD64
           CIBW_ARCHS_MACOS: ${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
           CIBW_TEST_COMMAND: "python -m unittest discover -s {project}/tests/python -p \"test_*.py\""
+          CIBW_CONTAINER_ENGINE: "docker; create_args: --volume ${{ github.workspace }}/vcpkg-cache:/vcpkg-cache"
           CIBW_ENVIRONMENT_LINUX: >-
             VCPKG_ROOT=/opt/vcpkg
+            VCPKG_BINARY_SOURCES="clear;files,/vcpkg-cache,readwrite"
             CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}"
           CIBW_ENVIRONMENT_MACOS: >-
             VCPKG_ROOT=${{ matrix.vcpkg }}
@@ -80,8 +100,22 @@ jobs:
             cd /opt/vcpkg && git checkout ${{ steps.baseline.outputs.value }} &&
             cp /project/vcpkg-triplets/*.cmake triplets/ &&
             ./bootstrap-vcpkg.sh -disableMetrics &&
-            (./vcpkg install openssl:${{ matrix.triplet }} || (cat buildtrees/openssl/*-err.log buildtrees/openssl/config-*-err.log 2>/dev/null; exit 1))
+            (VCPKG_BINARY_SOURCES="clear;files,/vcpkg-cache,readwrite" ./vcpkg install openssl:${{ matrix.triplet }} || (cat buildtrees/openssl/*-err.log buildtrees/openssl/config-*-err.log 2>/dev/null; exit 1))
           MACOSX_DEPLOYMENT_TARGET: '14.0'
+      - name: List the packages after the build
+        id: after
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: echo "files=$(find vcpkg-cache -type f | sort | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      # Saved also when the build or the tests failed: vcpkg writes each package's archive whole, so a
+      # partial cache only holds the packages that finished, and the next run builds the rest. Skipped
+      # when nothing new was built, so unchanged runs don't store another copy.
+      - name: Save the vcpkg binary cache
+        if: ${{ !cancelled() && steps.after.outputs.files != steps.before.outputs.files }}
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-cache
+          key: wheels-vcpkg-${{ matrix.triplet }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.triplet }}
