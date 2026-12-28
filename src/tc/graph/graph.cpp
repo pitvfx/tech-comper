@@ -15,6 +15,7 @@ Graph::~Graph() {
 }
 
 void Graph::adopt(std::unique_ptr<Node> node) {
+    guardEdit();  // renders walk the node list (expressions look nodes up by name), and it may move
     Node& ref = *node;
     ref.name_ = uniqueName(ref.typeName());
     ref.graph_ = this;

@@ -90,9 +90,10 @@ public:
     Position position(const Node& node) const;
     void setPosition(Node& node, double x, double y);
 
-    // Called before every change a render could see: connect, remove, and every node's
-    // Node::aboutToChange() (its setters). A UI that renders in the background stops (cancels and
-    // waits for) its render here, so nodes never change while one reads them. Empty: none.
+    // Called before every change a render could see: adding a node, connect, remove, rename,
+    // and every node's Node::aboutToChange() (its setters). A UI that renders in the background
+    // stops (cancels and waits for) its render here, so nodes never change while one reads them.
+    // Empty: none.
     void setEditGuard(std::function<void()> guard) { guard_ = std::move(guard); }
     void guardEdit() const {
         if (guard_) guard_();

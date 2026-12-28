@@ -165,10 +165,18 @@ TEST_CASE("RenderThread: the latest job wins, stop waits, errors don't stop the 
 TEST_CASE("The edit guard runs before every change a render could see", "[graph][cancel]") {
     tc::graph::Graph g;
     int calls = 0;
-    g.setEditGuard([&] { ++calls; });
-    auto& a = g.create<tc::nodes::Script>();
+    std::size_t nodesSeen = 99;
+    g.setEditGuard([&] {
+        ++calls;
+        nodesSeen = g.nodes().size();
+    });
+    auto& a = g.create<tc::nodes::Script>();  // renders walk the node list (knob expressions)
+    CHECK(calls == 1);
+    CHECK(nodesSeen == 0);  // before the list changes
     auto& b = g.create<tc::nodes::Script>();
-    CHECK(calls == 0);  // adding a node changes nothing a render reads
+    CHECK(calls == 2);
+    CHECK(nodesSeen == 1);
+    calls = 0;
     REQUIRE(a.setSource("param float k = 1.0;\nout = vec4(k);").empty());
     CHECK(calls == 1);
     a.setParam("k", {2.0});
@@ -193,6 +201,25 @@ TEST_CASE("The edit guard runs before every change a render could see", "[graph]
     CHECK(calls == connected + 2);
     g.remove(a);
     CHECK(calls > connected + 2);
+}
+
+TEST_CASE("Nodes can be added while a render looks nodes up by name", "[graph][cancel]") {
+    tc::graph::Graph g;
+    tc::render::RenderThread t;
+    g.setEditGuard([&] { t.stop(); });
+    for (int i = 0; i < 300; ++i) {
+        std::atomic<bool> started{false};
+        t.submit([&](const std::atomic<bool>& cancel) {
+            while (!cancel) {
+                (void)g.find("missing");  // what a knob expression does
+                started = true;
+            }
+        });
+        while (!started) std::this_thread::yield();
+        g.create<tc::nodes::Script>();  // without the guard the list moved under the reader
+    }
+    t.stop();
+    CHECK(g.nodes().size() == 300);
 }
 
 #if defined(TC_HAVE_IO)
