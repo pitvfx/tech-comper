@@ -42,12 +42,30 @@ Brightest     3.217
 
 On another node, right-click a knob, Set expression...: `stats.whites / 1000`.
 
+Reading other frames, for example to remove flicker by matching a reference frame, or a rolling
+average over 5 frames:
+
+```
+input plate;
+param int ref = 1001 "Reference frame";
+output float level frames 2;
+
+measure { level += dot(in.rgb, vec3(0.2126, 0.7152, 0.0722)); }
+
+out.rgb = in.rgb * (level@(ref) / max(level, 0.001));
+
+// or the average of 5 frames:
+// float sum = 0.0;
+// for (int i = -2; i <= 2; ++i) sum += level@(frame + i);
+```
+
 ## Goals
 
 - `output` declares the value and a `measure` block computes it. (user: the measure block)
 - The final value can be read by the script's own pixel code and by any other Script node's knobs.
 - Values are per frame and always match the image: an upstream edit, a knob the block reads, or a
   changed file gives a new value with nothing to press.
+- A value can be read at another frame, in the script and in knob expressions. (user)
 - The same value for any thread count, on the JIT and the interpreter, at any zoom or region.
 - Scripts without outputs render as fast as before.
 
@@ -55,7 +73,6 @@ On another node, right-click a knob, Set expression...: `stats.whites / 1000`.
 
 - Overwriting an ordinary param from a script.
 - Medians, percentiles, histograms (array outputs), or a free-form block that runs once.
-- Measured values at other frames (`whites@(frame - 1)`), e.g. for deflicker. Natural next step.
 - Reading another node's value by name inside script code. Readers use a param with an expression.
 
 ## Anti-goals
@@ -75,8 +92,8 @@ On another node, right-click a knob, Set expression...: `stats.whites / 1000`.
 
 ## Language
 
-- `output <type> name ["Label"] [tooltip "text"] [hidden];` at the top, with the params. Types: int,
-  float, double and their vectors. No default, range or array.
+- `output <type> name [frames N] ["Label"] [tooltip "text"] [hidden];` at the top, with the params.
+  Types: int, float, double and their vectors. No default, range or array.
 - `output` and `measure` are recognised only by position (`output` followed by a type and a name;
   `measure {` at the top level), not reserved: `diamond_keyer.tcx` and `additive_despill.tcx` already
   have a param called `output`.
@@ -99,6 +116,29 @@ On another node, right-click a knob, Set expression...: `stats.whites / 1000`.
   - Minimum and maximum skip NaN. A NaN added to a sum gives NaN.
   - If no pixel contributes, the value is 0.
 
+### Other frames
+
+- `level@(f)` reads the output at int frame `f`, the spelling params already use (`gain@(f)`).
+- The frames needed must be known before anything renders. A frame made only from `frame`, int
+  constants and int params with `+ - min max clamp` is worked out exactly: `frame - 1`, `1001`, `ref`,
+  `max(frame - 1, first)`. Only those frames are measured (a reference frame 200 frames away costs one
+  measurement, not 200).
+- Any other frame (a loop counter, a value from a pixel) needs `frames N` in the declaration, a
+  constant 0-256 or an int param, as inputs have. It is limited to N frames either side, and all of
+  those are measured. Without `frames` it is an error that names the fix.
+- In knob expressions: `stats.level@(1001)`, `stats.level@(frame - 1)`. The `@` works on any
+  reference, not only outputs. The frame may be any expression, rounded, that doesn't itself reach an
+  output.
+- Another script can also read its own param at another frame, as today: with `gain` set to
+  `stats.level`, `gain@(frame - 1)` gives the level one frame earlier. A param read at computed
+  frames measures every frame of the node's frame window, so the direct forms are better there.
+- Not inside the `measure` block: a value that depends on its own earlier value would need every frame
+  back to the start.
+- A frame whose image can't be read (before the first file of a sequence) fails the render with that
+  file's message, as reading the input there does. `level@(max(frame - 1, first))` avoids it.
+  `frames N` can't: it measures the whole range, so near the start of a sequence a rolling average
+  has to be written as separate reads (`level@(max(frame - 2, first)) + ...`) instead of a loop.
+
 ## Engine
 
 **Compiling.** The block becomes a second kernel next to the pixel kernel, with its own analysis of
@@ -120,17 +160,24 @@ timeline, so a key must not wait for a render. A knob that reads an output is ha
 measure key instead of its value; the value is fetched only when the reader renders. The cost: an
 upstream edit re-renders readers even if the number comes out the same.
 
+**Other frames.** The key of a node that reads an output at other frames includes the measure key at
+each of those frames, so an edit or a changed file at frame 1001 re-renders every frame that uses it,
+and nothing else. There is no chain from frame to frame, because the block can't read outputs. All the
+frames a render needs are measured before its pixels start, one frame after another, each on all
+cores.
+
 **Reading the value.** `Knob::value` has no access to an evaluator today. Rendering code passes the
 request's context down, which carries a source of measured values. Without one (the UI) a knob gives
 the last value known for the current key, or "unknown"; it never renders.
 
 **Frames can't come from a measurement.** A knob that chooses which frames are read (a frame offset,
-`frames r`, a feedback start) is needed while computing the key. An expression on it that reaches an
-output, directly or through other knobs, is refused with a message. If a script edit creates that
+`frames r`, a feedback start, the `f` in `level@(f)`) is needed while computing the key. An expression
+on it that reaches an output, directly or through other knobs, is refused with a message. If a script edit creates that
 situation later, the knob falls back to its own value and the node shows the error.
 
 **Loops.** A node whose knob reads `stats.whites` now depends on `stats` and everything above it.
-- Setting an expression, and connecting nodes, both refuse a loop through such a reference.
+- Setting an expression, and connecting nodes, both refuse a loop through such a reference, also when
+  it reads another frame.
 - A param can't read an output of its own node; the script reads it directly.
 - Loops that appear another way (a script edit, a loaded scene) are caught when evaluating: the
   reference counts as not resolving and the node shows an error. Never a hang.
@@ -167,6 +214,8 @@ value. A failed measurement (a missing file) fails the reader's render with that
   renders a fraction of the pixels. The first image after an upstream edit will be slower on heavy
   comps. Then it's cached.
 - Each new frame in playback is measured once.
+- `frames N` measures 2N + 1 frames for the first image, rendering the input at each. After that,
+  playing forward adds one new frame at a time, and values stay in the table.
 
 ## Checks
 
@@ -175,6 +224,9 @@ value. A failed measurement (a missing file) fails the reader's render with that
 - An int count equals a plain C++ loop. NaN, empty image, no contribution, int overflow, off-origin
   bounds, images smaller than a tile.
 - A knob used only by `out` doesn't measure again; one used by the block does; so does a changed file.
+- Other frames: each allowed form, against measuring that frame directly; a reference frame measures
+  one frame only; playing forward with `frames 2` measures one new frame per step; an edit at one frame
+  changes the keys of exactly the frames that read it.
 - Every way to make a loop, and a frame-choosing knob, gives the stated error.
 - The three example scripts mentioning `output` still compile.
 - Computing keys for a whole timeline measures nothing.
@@ -187,8 +239,9 @@ value. A failed measurement (a missing file) fails the reader's render with that
 2. Engine: measuring, caching, the script's own `out` reading its outputs.
 3. JIT for the block, benchmarks.
 4. Knob expressions reading outputs: keys, loops, frame-choosing knobs.
-5. App rows and background measuring.
-6. Python, tc-sample, docs, one example script.
+5. Other frames: `level@(f)` in the script, `frames N`, `@` in knob expressions.
+6. App rows and background measuring.
+7. Python, tc-sample, docs, one example script (deflicker).
 
 ## Left to the builder
 
