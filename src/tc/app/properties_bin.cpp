@@ -109,6 +109,15 @@ void PropertiesBin::refreshMeasured() {
     for (Entry& e : entries_) e.panel->refreshMeasured();
 }
 
+void PropertiesBin::setMeasureError(quint64 node, const QString& error) {
+    for (Entry& e : entries_)
+        if (e.panel->node() && e.panel->node()->id() == node) e.panel->knobs()->setMeasureError(error);
+}
+
+void PropertiesBin::clearMeasureErrors() {
+    for (Entry& e : entries_) e.panel->knobs()->setMeasureError({});
+}
+
 void PropertiesBin::close(const graph::Node* node) {
     auto it = find(node);
     if (it == entries_.end()) return;

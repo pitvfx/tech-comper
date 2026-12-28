@@ -75,6 +75,10 @@ public:
     // changes, if the input doesn't exist, `source` isn't in this graph, or the connection would
     // make a cycle (source is downstream of node, or node itself).
     bool connect(Node& node, int input, const Node* source);
+    // As connect, for connections that were there before (loading, undo): refuses only a cycle of
+    // inputs. A loop through a measured value (one a script edit made) keeps its connections; the
+    // knob that would close it reads its own value.
+    bool restoreConnection(Node& node, int input, const Node* source);
     void disconnect(Node& node, int input) { connect(node, input, nullptr); }
     // True if `downstream` reads `upstream`, directly or through other nodes.
     static bool dependsOn(const Node& downstream, const Node& upstream);

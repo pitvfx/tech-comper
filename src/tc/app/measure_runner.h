@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QString>
 
 #include <vector>
 
@@ -28,11 +29,14 @@ public:
     void request(std::vector<const graph::Node*> nodes, double frame);
     // Cancels and waits (a strip at most): afterwards nothing here reads the nodes.
     void stop();
+    // Cancels without waiting (the nodes may still be read for a moment).
+    void cancel();
     bool busy() const { return thread_.busy(); }
 
 Q_SIGNALS:
-    // One of the nodes is done (also when measuring failed: its rows keep their dash).
-    void measured();
+    // The node with this id is done. `error`: why something couldn't be measured (its rows keep
+    // their dash), or empty.
+    void measured(quint64 node, const QString& error);
 
 private:
     render::Evaluator& evaluator_;

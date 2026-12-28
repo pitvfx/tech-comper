@@ -22,11 +22,15 @@ graph::RenderContext atFrame(graph::RenderContext ctx, double frame) {
     return ctx;
 }
 
-// The error of a file behind `node`'s missing image at ctx.frame; empty when it has one, or has
-// none for another reason.
+// The error of a file missing at ctx.frame from what `node`'s image is made of, or empty. Also
+// when the rest of the image is there: a total without that file would look like an answer.
 std::string missingImage(const graph::Node& node, const graph::RenderContext& ctx, std::set<std::pair<const graph::Node*, double>>& seen) {
-    if (!seen.emplace(&node, ctx.frame).second || !node.getRegionOfDefinition(ctx).empty()) return {};
+    if (!seen.emplace(&node, ctx.frame).second) return {};
     if (std::string e = node.readError(ctx); !e.empty()) return e;
+    if (const auto id = node.isIdentity(ctx)) {  // a disabled node: only the input it passes
+        const graph::Node* in = node.input(*id);
+        return in ? missingImage(*in, ctx, seen) : std::string();
+    }
     const auto frames = node.getFramesNeeded(ctx);
     for (int i = 0; i < node.inputCount(); ++i) {
         const graph::Node* in = node.input(i);

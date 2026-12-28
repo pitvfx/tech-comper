@@ -853,6 +853,9 @@ out.rgb = in.rgb * (level@(ref) / max(level, 0.001));
 - Before a sequence's first file there is nothing to measure, and the render fails with "file not
   found". `level@(max(frame - 1, first))` avoids it. `frames N` always measures its whole range, so
   write a rolling average near the start as separate reads.
+- A file that isn't there fails the measurement wherever it is upstream, also when it is merged
+  with images that are there or is an input a script doesn't pick at the moment: a total without
+  it would look like an answer. Disabled nodes don't count.
 - In knob expressions: `stats.level@(1001)`, `stats.level@(frame - 1)`. The `@` works on ordinary
   knobs there too.
 - The block itself can't read outputs.

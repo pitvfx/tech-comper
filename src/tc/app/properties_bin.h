@@ -63,6 +63,9 @@ public:
     // Where the panels' rows look measured values up (KnobsWidget::setMeasures).
     void setMeasures(const render::Evaluator* evaluator) { evaluator_ = evaluator; }
     void refreshMeasured();
+    // Why the node with this id couldn't be measured (its rows' tooltips say it); empty: it could.
+    void setMeasureError(quint64 node, const QString& error);
+    void clearMeasureErrors();
     void setFrame(double frame);
 
 Q_SIGNALS:

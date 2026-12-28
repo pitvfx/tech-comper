@@ -30,6 +30,7 @@
 #include <QElapsedTimer>
 #include <QMenuBar>
 #include <QProgressDialog>
+#include <QScopeGuard>
 #include <QStatusBar>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -136,6 +137,7 @@ MainWindow::MainWindow(QWidget* parent)
     // Measured values: any change can make the rows' values unknown (shown at once), and what the
     // panels then lack is measured in the background, after the viewer's own image.
     connect(scene_, &NodeGraphScene::graphChanged, this, [this] {
+        properties_->clearMeasureErrors();
         properties_->refreshMeasured();
         scheduleMeasuring();
     });
@@ -144,7 +146,8 @@ MainWindow::MainWindow(QWidget* parent)
         properties_->refreshMeasured();  // the render may have measured some itself
         scheduleMeasuring();
     });
-    connect(measures_, &MeasureRunner::measured, this, [this] {
+    connect(measures_, &MeasureRunner::measured, this, [this](quint64 node, const QString& error) {
+        properties_->setMeasureError(node, error);
         properties_->refreshMeasured();
         viewer_->viewer()->redraw();  // overlays that waited for a value
     });
@@ -246,6 +249,7 @@ MainWindow::MainWindow(QWidget* parent)
         properties_->setFrame(f);
         curveEditor_->setFrame(f);
         viewer_->setFrame(f);
+        measures_->cancel();  // the old frame's: the new image comes first
         scheduleMeasuring();
     });
     connect(timeline_, &Timeline::playingChanged, this, [this](bool playing) {
@@ -748,8 +752,9 @@ void MainWindow::scheduleMeasuring() {
     measuringScheduled_ = true;
     QTimer::singleShot(0, this, [this] {
         measuringScheduled_ = false;
+        properties_->refreshMeasured();  // a removed node is gone only now
         // Never during playback; the viewer's image first (its rendered() comes back here).
-        if (timeline_->isPlaying() || viewer_->viewer()->isRendering()) return;
+        if (renderingWrites_ || timeline_->isPlaying() || viewer_->viewer()->isRendering()) return;
         std::vector<const graph::Node*> nodes;
         for (PropertiesPanel* panel : properties_->panels())
             if (panel->node() && panel->knobs()->waitingForMeasures()) nodes.push_back(panel->node());
@@ -954,7 +959,12 @@ bool MainWindow::renderWrites(const std::vector<io::Write*>& writes, bool quiet,
     // frame renders on a worker thread, so the dialog stays live and Cancel stops mid-frame
     // (nothing is written for that frame). The viewer's render stops first: it would compete.
     timeline_->pause();
-    stopMeasuring();
+    measures_->stop();
+    renderingWrites_ = true;
+    const auto measureAfter = qScopeGuard([this] {
+        renderingWrites_ = false;
+        scheduleMeasuring();
+    });
     viewer_->viewer()->stopRendering();
     QProgressDialog progress("Rendering...", "Cancel", 0, total, this);
     progress.setWindowTitle("Render");

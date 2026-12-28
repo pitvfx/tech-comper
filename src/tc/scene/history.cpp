@@ -290,7 +290,7 @@ void History::restore(const Step& step, bool before) {
                 i = std::stoi(label);
             else
                 i = n.inputIndex(label);
-            if (i >= 0 && i < n.inputCount() && n.input(i) != src) graph_.connect(n, i, src);
+            if (i >= 0 && i < n.inputCount() && n.input(i) != src) graph_.restoreConnection(n, i, src);
         }
     }
 }

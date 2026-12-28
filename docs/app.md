@@ -289,7 +289,8 @@ back to linear values for the knob. The fields always show the linear numbers.
 **Measured values.** What a script measures over its image shows under the knobs, greyed; select a
 value to copy it. While the panel is open, the current frame is measured in the background, after
 the viewer's own image. A value that isn't known yet shows a dash (–), never an old number, and so
-does a knob whose expression uses it: it can't be edited or keyed until the value is there. During
+does a knob whose expression uses it: it can't be edited or keyed until the value is there. If it couldn't be measured (a missing file, say),
+the tooltip over the dash says why. During
 playback nothing is measured for the panels. If a knob's expression can't work any more (a loop, say),
 the node gets a red outline and its panel says why.
 

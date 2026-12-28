@@ -325,8 +325,49 @@ TEST_CASE("Measured references: files under the source", "[measure][knobexpr][io
     Script& two = named(g, "two", "input p; input m; output float s; measure { s += in.r * m(x, y).r; }", &bars(g));
     REQUIRE(g.connect(two, 1, &read));
     CHECK_THROWS_WITH(e(two), "file not found: " + path);
+    // Merged with an image that is there, the file is still part of what is measured.
+    Script& over = named(g, "over", "input p; optional input q; out = in + q(x, y);", &bars(g));
+    REQUIRE(g.connect(over, 1, &read));
+    REQUIRE(g.connect(stats, 0, &over));
+    CHECK_THROWS_WITH(e(stats), "file not found: " + path);
+    // Disabled, it passes its first input: the file isn't part of it.
+    over.setDisabled(true);
+    CHECK(e(stats) == std::vector<double>{30 * 80 * 1.0 + 70 * 80 * 0.25});
 }
 #endif
+
+TEST_CASE("Measured references: a removed node is forgotten at once", "[measure][refs]") {
+    // Asks while the node goes, as the app's node items do.
+    struct Asks final : tc::graph::GraphListener {
+        const Script* reader = nullptr;
+        void connectionChanged(tc::graph::Node&, int) override { REQUIRE(tc::graph::reachesOutput(*reader, *reader->knob("gain"), 0)); }
+    } asks;
+    Graph g;
+    Script& stats = named(g, "stats", kCount, &bars(g));
+    Script& other = named(g, "other", kGrade, &stats);
+    Script& grade = named(g, "grade", kGrade);
+    (void)other;
+    REQUIRE(grade.setParamExpression("gain", 0, "stats.whites") == "");
+    asks.reader = &grade;
+    g.addListener(&asks);
+    g.remove(stats);
+    g.removeListener(&asks);
+    CHECK_FALSE(tc::graph::reachesOutput(grade, *grade.knob("gain"), 0));
+}
+
+TEST_CASE("Measured references: a rename that gives a broken reference its node stops renders", "[measure][refs]") {
+    Graph g;
+    Script& grade = named(g, "grade", kGrade, &bars(g));
+    Script& stats = named(g, "stats", kCount, &bars(g));
+    REQUIRE(grade.setParamExpression("gain", 0, "stats.whites") == "");
+    g.remove(stats);
+    Script& next = named(g, "next", kCount, &bars(g));
+    int stops = 0;
+    g.setEditGuard([&] { ++stops; });
+    REQUIRE(g.rename(next, "stats"));  // grade's gain changes
+    CHECK(stops > 0);
+    g.setEditGuard({});
+}
 
 TEST_CASE("Measured references: a single value drives every component of a vector", "[measure][refs]") {
     Graph g;
@@ -344,4 +385,46 @@ TEST_CASE("Measured references: a single value drives every component of a vecto
     CHECK(pair.at(0, 0, 0) == 960.0f);
     CHECK(pair.at(1, 0, 0) == 1920.0f);
     CHECK(pair.at(2, 0, 0) == 7.0f);
+}
+
+TEST_CASE("Measured references: a loop a script edit made keeps its connections through save, load and undo", "[measure][undo]") {
+    Graph g;
+    const auto generator = [&](const char* name, const std::string& source) -> Script& {
+        Script& s = named(g, name, source);
+        s.setFormat({0, 0, 64, 8});
+        s.setClampAlpha(false);
+        return s;
+    };
+    Script& src = generator("src", "out = vec4(1.0);");
+    Script& grade = generator("grade", "input p; param float gain = 3.0; out = in * gain;");
+    Script& stats = generator("stats", "input p; param float k = 2.0; out = in;");
+    REQUIRE(g.connect(grade, 0, &src));
+    REQUIRE(g.connect(stats, 0, &grade));
+    REQUIRE(grade.setParamExpression("gain", 0, "stats.k") == "");
+    stats.setSource("input p; output float k; measure { k = max(k, in.r); } out = in;");
+    REQUIRE(stats.ok());
+    REQUIRE_FALSE(grade.referenceErrors().empty());
+    Eval e;
+    REQUIRE(e(stats) == std::vector<double>{3.0});  // the knob's own value
+
+    Graph h;
+    const std::string text = tc::scene::save(g);
+    const auto loaded = tc::scene::load(text, h);
+    CHECK(loaded.warnings.empty());
+    CHECK(tc::scene::save(h) == text);
+    CHECK(h.find("stats")->input(0) == h.find("grade"));
+    CHECK(e(*h.find("stats")) == std::vector<double>{3.0});
+
+    tc::scene::History history(g);
+    g.disconnect(stats, 0);
+    history.commit();
+    history.undo();
+    CHECK(stats.input(0) == &grade);
+    CHECK(e(stats) == std::vector<double>{3.0});
+    // By hand it is still refused, and so is a cycle of images from a file.
+    g.disconnect(stats, 0);
+    CHECK_FALSE(g.connect(stats, 0, &grade));
+    CHECK_FALSE(g.restoreConnection(src, 0, &grade));
+    REQUIRE(g.restoreConnection(stats, 0, &grade));
+    CHECK_FALSE(g.restoreConnection(grade, 0, &stats));
 }

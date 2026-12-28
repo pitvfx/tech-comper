@@ -57,6 +57,8 @@ public:
     void setMeasures(const render::Evaluator* evaluator);
     // Only the rows that show measured values: something upstream changed, or was measured.
     void refreshMeasured();
+    // Why the values that show a dash couldn't be measured, for their tooltips (empty: no reason yet).
+    void setMeasureError(const QString& error);
     // A row shows a dash: something here is waiting to be measured.
     bool waitingForMeasures() const { return waiting_; }
 
@@ -143,6 +145,7 @@ private:
         QDoubleSpinBox* width = nullptr;    // a path: the width factor of the selected points
         QDoubleSpinBox* feather = nullptr;  // a path: their feather
         double sliderLo = 0.0, sliderHi = 1.0;
+        bool measured = false;      // a component read an output when last shown
         std::vector<bool> unknown;  // per field: it waits for a measured value (shown as a dash)
         bool waits() const { return std::find(unknown.begin(), unknown.end(), true) != unknown.end(); }
     };
@@ -183,6 +186,8 @@ private:
     std::string signature_;
     std::vector<Row> rows_;
     std::vector<OutputRow> outputs_;
+    QString measureError_;
+    QString withError(const QString& tip) const;  // for a value that isn't known
     const render::Evaluator* evaluator_ = nullptr;
     bool waiting_ = false;
     QGridLayout* grid_;

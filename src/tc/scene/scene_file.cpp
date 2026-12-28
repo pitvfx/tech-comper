@@ -634,7 +634,7 @@ LoadResult loadImpl(std::string_view text, graph::Graph& graph, const LoadOption
                 r.warnings.push_back(m.label + ": input " + what + " came from '" + c["from"].asString() + "', which isn't in the scene");
                 continue;
             }
-            if (!graph.connect(*m.node, input, src)) r.warnings.push_back(m.label + ": input " + what + " couldn't be connected (a cycle?)");
+            if (!graph.restoreConnection(*m.node, input, src)) r.warnings.push_back(m.label + ": input " + what + " couldn't be connected (a cycle?)");
         }
     }
     r.ok = true;

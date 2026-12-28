@@ -2,7 +2,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -16,6 +18,7 @@
 #include "tc/app/circle_editor.h"
 #include "tc/app/knobs_widget.h"
 #include "tc/app/main_window.h"
+#include "tc/app/measure_runner.h"
 #include "tc/app/node_graph_scene.h"
 #include "tc/app/node_item.h"
 #include "tc/app/properties_bin.h"
@@ -27,9 +30,12 @@
 #include "tc/app/viewer_widget.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
+#include "tc/graph/measure.h"
 #include "tc/nodes/script.h"
+#include "tc/render/evaluator.h"
 #if defined(TC_HAVE_IO)
 #include "tc/io/read.h"
+#include "tc/io/write.h"
 #endif
 
 using tc::app::KnobsWidget;
@@ -162,6 +168,7 @@ TEST_CASE("Measured rows: a knob driven by an output", "[app][measure]") {
     CHECK(k->shown("n", 0) == 7.0);
     // The measuring node goes: its reader has its own value again.
     REQUIRE(k->shown("gain", 0) == 2.0);
+    t.w.viewer()->showNode(nullptr);  // no render that would refresh the rows
     t.w.graph().remove(*t.stats);
     CHECK(waitFor([&] { return k->shown("gain", 0) == 1.0; }, 2000));
 }
@@ -323,4 +330,74 @@ TEST_CASE("The eyedropper on an image whose measurement fails picks nothing", "[
     CHECK_FALSE(t.w.viewer()->viewer()->pickColor({0, 0, 4, 4}).has_value());
     CHECK(k->shownOutput("l") == kDash);
 }
+
+TEST_CASE("Measured rows: a measurement that fails says why, and other components stay editable", "[app][measure]") {
+    Window t;
+    t.w.viewer()->showNode(nullptr);
+    auto& read = static_cast<tc::io::Read&>(*t.w.scene()->createNode("Read", QPointF(0, 0)));
+    read.setPath("/nowhere/tc_missing.####.exr");
+    Script* s = t.add("level", "input p; optional input q; output float l; measure { l += in.r + q(x, y).r; } out = in;");
+    t.w.graph().connect(*s, 0, t.plate);
+    t.w.graph().connect(*s, 1, &read);
+    Script* grade = t.add("grade", "param vec2 k = vec2(1.0, 2.0); out = vec4(k, 0.0, 1.0);");
+    REQUIRE(grade->setParamExpression("k", 0, "level.l") == "");
+    KnobsWidget* reader = t.open(grade);
+    KnobsWidget* k = t.open(s);
+    auto* field = k->findChild<QLineEdit*>("output");
+    REQUIRE(field);
+    CHECK(waitFor([&] { return field->toolTip().contains("file not found: /nowhere/tc_missing.0001.exr"); }, 3000));
+    auto dashed = [&]() -> QDoubleSpinBox* {
+        for (auto* f : reader->findChildren<QDoubleSpinBox*>())
+            if (f->text() == kDash) return f;
+        return nullptr;
+    }();
+    REQUIRE(dashed);
+    CHECK(waitFor([&] { return dashed->toolTip().contains("file not found"); }, 3000));
+    CHECK_FALSE(reader->edit("k", 0, 5.0));
+    CHECK(reader->edit("k", 1, 5.0));
+    CHECK(reader->shown("k", 1) == 5.0);
+    // Fixed: the value, and no message left.
+    t.w.graph().disconnect(*s, 1);
+    CHECK(waitFor([&] { return k->shownOutput("l") == "5000"; }));
+    CHECK_FALSE(field->toolTip().contains("file not found"));
+}
+
+TEST_CASE("Measured rows: nothing is measured for the panels while Writes render", "[app][measure]") {
+    Window t;
+    t.w.viewer()->showNode(nullptr);
+    auto& write = static_cast<tc::io::Write&>(*t.w.scene()->createNode("Write", QPointF(0, 0)));
+    write.setPath((QDir::tempPath() + "/tc_measure_write.####.exr").toStdString());
+    write.setFrameRange(1, 5);
+    t.w.graph().connect(write, 0, t.plate);
+    t.w.properties()->closeAll();
+    KnobsWidget* k = t.open(t.stats);
+    REQUIRE(k->shownOutput("whites") == kDash);  // asked for in the next event-loop turn
+    const auto before = t.w.evaluator().measuresRun();
+    QString error;
+    REQUIRE(t.w.renderWrites({&write}, true, &error));
+    CHECK(t.w.evaluator().measuresRun() == before);
+    CHECK(k->shownOutput("whites") == kDash);
+    CHECK(waitFor([&] { return k->shownOutput("whites") == "5000"; }));  // after it
+    for (int f = 1; f <= 5; ++f) QFile::remove(QDir::tempPath() + QString("/tc_measure_write.%1.exr").arg(f, 4, 10, QChar('0')));
+}
 #endif
+
+TEST_CASE("Measured rows: a frame change stops the old frame's measurement", "[app][measure]") {
+    Window t;
+    // Costly at every frame but the first.
+    Script* slow = t.add("slow", "float v = 0.0; int n = frame > 1 ? 20000 : 1; for (int i = 0; i < n; ++i) v += sin(float(x + i)); out = vec4(v);");
+    slow->setFormat({0, 0, 1000, 1000});
+    t.w.viewer()->showNode(slow);
+    settle(*t.w.viewer()->viewer());
+    KnobsWidget* k = t.open(t.stats);
+    auto* runner = t.w.findChild<tc::app::MeasureRunner*>();
+    REQUIRE(runner);
+    t.plate->setFormat({0, 0, 4000, 4000});
+    REQUIRE(waitFor([&] { return runner->busy(); }));
+    REQUIRE(k->shownOutput("whites") == kDash);
+    t.w.timeline()->setFrame(2);
+    CHECK(waitFor([&] { return !runner->busy(); }));
+    CHECK(t.w.viewer()->viewer()->isRendering());
+    tc::graph::RenderContext first{1.0};
+    CHECK(t.w.evaluator().knownMeasures().values(*t.stats, first) == nullptr);  // it didn't run to its end
+}

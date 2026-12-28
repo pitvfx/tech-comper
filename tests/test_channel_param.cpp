@@ -105,3 +105,14 @@ TEST_CASE("Channel params: errors", "[expr][channelparam]") {
     CHECK(err("input src;\nparam channel ch = 3.0;\nout.r = 1.0;").find("channel's name in quotes") != std::string::npos);
     CHECK(!err("input src;\nfloat channel = 1.0;\nout.r = channel;").empty());  // a type word
 }
+
+TEST_CASE("Channel params: read only in the measure block", "[expr][channelparam][measure]") {
+    for (const auto backend : {tc::expr::Backend::Interpreter, tc::expr::Backend::Jit}) {
+        Fixture f("input src;\nparam channel ch = \"depth.Z\" from src;\noutput float m;\nmeasure { m = max(m, src(x, y).ch); }\nout = in;");
+        f.pick.setBackend(backend);
+        CHECK(f.ev.measure(f.pick, RenderContext{1.0})->at(0) == 284.0);
+        REQUIRE(f.pick.knob("ch"));
+        f.pick.setParamText("ch", "rgba.red");
+        CHECK(f.ev.measure(f.pick, RenderContext{1.0})->at(0) == double(f.plateAt(299, 0, "rgba.red")));
+    }
+}

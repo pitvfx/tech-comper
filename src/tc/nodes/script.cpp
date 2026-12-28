@@ -1020,11 +1020,11 @@ Script::CallSetup::CallSetup(const Script& node, const graph::RenderContext& ctx
     uniforms = node.callUniforms(ctx, pixels);
     exec.uniforms = &uniforms;
     exec.threads = render::detail::currentConcurrency();
-    if (node.channelReads_) {
+    // For both kernels: the measure block may be the only one that reads a picked channel.
+    if (node.program_)
         for (const expr::ParamInfo& p : node.program_->params)
             if (p.channel) channelParams.emplace_back(std::string(expr::kChannelParamPrefix) + p.name, node.channelOf(p.name));
-        exec.channelParams = channelParams;
-    }
+    exec.channelParams = channelParams;
     // Colour functions: one processor per site, and the working space's XYZ matrices.
     // Paths: each site's points at the frame, flattened and indexed once (expr::pathData caches).
     if (node.program_ && !node.program_->paths.empty()) {

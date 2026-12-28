@@ -202,11 +202,13 @@ void KnobsWidget::setShowHidden(bool on) {
 void KnobsWidget::setNode(nodes::Script* node) {
     node_ = node;
     signature_.clear();
+    measureError_.clear();
     rebuild();
 }
 
 void KnobsWidget::setFrame(double frame) {
     frame_ = frame;
+    measureError_.clear();
     updateValues();
 }
 
@@ -737,6 +739,17 @@ void KnobsWidget::setMeasures(const render::Evaluator* evaluator) {
 
 void KnobsWidget::refreshMeasured() { updateValues(true); }
 
+void KnobsWidget::setMeasureError(const QString& error) {
+    if (error == measureError_) return;
+    measureError_ = error;
+    updateValues(true);
+}
+
+QString KnobsWidget::withError(const QString& tip) const {
+    if (measureError_.isEmpty()) return tip;
+    return "Couldn't be measured: " + measureError_ + (tip.isEmpty() ? "" : "\n" + tip);
+}
+
 void KnobsWidget::rebuildOutputs() {
     while (QLayoutItem* item = outputGrid_->takeAt(0)) {
         delete item->widget();
@@ -791,6 +804,7 @@ void KnobsWidget::updateOutputs() {
             const double v = values ? values->at(std::size_t(row.first) + i) : 0.0;
             const QString text = !values ? dash() : row.integer ? QString::number(v, 'f', 0) : QString::number(v, 'g', 7);
             if (row.fields[i]->text() != text) row.fields[i]->setText(text);  // a selection stays
+            row.fields[i]->setToolTip(values ? row.label->toolTip() : withError(row.label->toolTip()));
         }
 }
 
@@ -799,11 +813,10 @@ void KnobsWidget::updateValues(bool measuredOnly) {
     updateOutputs();
     for (Row& row : rows_) {
         const graph::Knob& k = *row.knob;
-        if (measuredOnly) {
-            bool reaches = false;
-            for (int i = 0; i < k.components() && !reaches; ++i) reaches = k.reachesOutput(i);
-            if (!reaches) continue;
-        }
+        bool reaches = false;
+        for (int c = 0; c < k.components() && !reaches; ++c) reaches = k.reachesOutput(c);
+        const bool did = std::exchange(row.measured, reaches);  // its source may have gone since
+        if (measuredOnly && !reaches && !did) continue;
         updateSwatch(row);
         if (row.summary) {
             const int shapes = int(k.shapes().size());
@@ -908,7 +921,8 @@ void KnobsWidget::updateValues(bool measuredOnly) {
                 o->setCurrentIndex(std::isnan(v) ? 0 : static_cast<int>(std::clamp(std::round(v), 0.0, double(o->count() - 1))));
             const std::string& ex = k.expression(static_cast<int>(i));
             if (!qobject_cast<QCheckBox*>(f)) tint(f, !ex.empty() ? QString("expression") : k.animated(static_cast<int>(i)) ? st : QString("constant"));
-            f->setToolTip(ex.empty() ? QString() : "= " + QString::fromStdString(ex));
+            const QString tip = ex.empty() ? QString() : "= " + QString::fromStdString(ex);
+            f->setToolTip(value ? tip : withError(tip));
         }
         if (!row.fields.empty()) {
             waiting_ |= row.waits();
@@ -929,7 +943,7 @@ void KnobsWidget::updateValues(bool measuredOnly) {
 }
 
 void KnobsWidget::apply(Row& row, int i, double v) {
-    if (row.waits()) return updateValues();  // shows a dash: no value to change yet
+    if (row.unknown[static_cast<std::size_t>(i)]) return updateValues();  // shows a dash: no value to change yet
     graph::Knob& k = *row.knob;
     node_->aboutToChange();  // stops a background render reading the knob
     if (k.animated()) k.setKey(frame_, i, v);  // auto-key, as in Nuke
@@ -1294,7 +1308,7 @@ KnobsWidget::Row* KnobsWidget::rowFor(const QString& name) {
 bool KnobsWidget::edit(const QString& knob, int i, double v) {
     Row* r = rowFor(knob);
     if (!r || i < 0 || i >= static_cast<int>(r->fields.size())) return false;
-    const bool waits = r->waits();
+    const bool waits = r->unknown[static_cast<std::size_t>(i)];
     apply(*r, i, v);
     return !waits;
 }

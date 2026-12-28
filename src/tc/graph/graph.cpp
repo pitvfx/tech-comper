@@ -3,6 +3,8 @@
 #include "tc/graph/dependencies.h"
 
 #include <algorithm>
+#include <unordered_set>
+#include <vector>
 
 namespace tc::graph {
 
@@ -76,13 +78,15 @@ bool Graph::rename(Node& node, std::string name) {
     if (name.empty() || !contains(node)) return false;
     if (Node* other = find(name); other && other != &node) return false;
     if (node.name_ == name) return true;
+    // A render may look nodes up by name, and an expression naming a node that wasn't there may
+    // find this one now.
+    guardEdit();
     aboutToChange(node);
     const std::string old = node.name_;
     // Knob expressions that name it follow (an edit of those nodes: renders stop, undo records it).
     std::vector<Node*> readers;
     for (const auto& n : nodes_)
         if (n.get() != &node && n->referencesNode(old)) readers.push_back(n.get());
-    if (!readers.empty()) guardEdit();
     for (Node* r : readers) aboutToChange(*r);
     node.name_ = std::move(name);
     core::bumpEditEpoch();  // expressions find other nodes by the names now
@@ -111,15 +115,40 @@ void Graph::remove(Node& node) {
     node.onAboutToChange_ = nullptr;
     node.graph_ = nullptr;
     nodes_.erase(std::find_if(nodes_.begin(), nodes_.end(), [&](const auto& n) { return n.get() == &node; }));
+    core::bumpEditEpoch();  // a listener may have asked about it on the way
 }
 
 bool Graph::dependsOn(const Node& downstream, const Node& upstream) {
     return reaches({&downstream}, {&upstream});
 }
 
+namespace {
+
+// `node` is `target` or has it upstream, following inputs only.
+bool inputsReach(const Node& node, const Node& target) {
+    std::vector<const Node*> todo{&node};
+    std::unordered_set<const Node*> seen;
+    while (!todo.empty()) {
+        const Node* n = todo.back();
+        todo.pop_back();
+        if (n == &target) return true;
+        if (!seen.insert(n).second) continue;
+        for (int i = 0; i < n->inputCount(); ++i)
+            if (const Node* in = n->input(i)) todo.push_back(in);
+    }
+    return false;
+}
+
+}  // namespace
+
 bool Graph::connect(Node& node, int input, const Node* source) {
+    if (source && dependsOn(*source, node)) return false;
+    return restoreConnection(node, input, source);
+}
+
+bool Graph::restoreConnection(Node& node, int input, const Node* source) {
     if (input < 0 || input >= node.inputCount() || !contains(node)) return false;
-    if (source && (!contains(*source) || dependsOn(*source, node))) return false;
+    if (source && (!contains(*source) || inputsReach(*source, node))) return false;
     if (node.input(input) == source) return true;
     guardEdit();
     aboutToChange(node);

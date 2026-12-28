@@ -17,6 +17,7 @@ MeasureRunner::MeasureRunner(render::Evaluator& evaluator, QObject* parent) : QO
 MeasureRunner::~MeasureRunner() { stop(); }
 
 void MeasureRunner::stop() { thread_.stop(); }
+void MeasureRunner::cancel() { thread_.cancel(); }
 
 void MeasureRunner::request(std::vector<const graph::Node*> nodes, double frame) {
     if (nodes.empty()) return;
@@ -27,12 +28,14 @@ void MeasureRunner::request(std::vector<const graph::Node*> nodes, double frame)
             ctx.cancel = &cancel;
             ctx.background = true;
             // One that fails (a missing file) leaves the others their turn.
-            auto attempt = [](auto&& run) {
+            QString error;
+            auto attempt = [&error](auto&& run) {
                 try {
                     run();
                 } catch (const graph::RenderCancelled&) {
                     throw;
-                } catch (const std::exception&) {
+                } catch (const std::exception& e) {
+                    if (error.isEmpty()) error = QString::fromUtf8(e.what());
                 }
             };
             attempt([&] {
@@ -46,7 +49,7 @@ void MeasureRunner::request(std::vector<const graph::Node*> nodes, double frame)
                     if (knob->reachesOutput(i)) attempt([&] { (void)knob->value(frame, i, &ctx); });
             }
             ctx.throwIfCancelled();
-            QMetaObject::invokeMethod(this, [this] { Q_EMIT measured(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, [this, id = quint64(node->id()), error] { Q_EMIT measured(id, error); }, Qt::QueuedConnection);
         }
     });
 }

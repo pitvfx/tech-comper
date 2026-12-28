@@ -207,6 +207,7 @@ private:
     HistoryPanel* historyPanel_ = nullptr;
     MeasureRunner* measures_ = nullptr;
     bool measuringScheduled_ = false;
+    bool renderingWrites_ = false;  // the panels' measurements wait: they would compete
     // Measures what open panels show as a dash, once the current event is done.
     void scheduleMeasuring();
     void stopMeasuring();

@@ -183,15 +183,16 @@ TEST_CASE("The edit guard runs before every change a render could see", "[graph]
     const int connected = calls;
     REQUIRE(g.connect(b, 0, &a));  // no change, no guard
     CHECK(calls == connected);
-    g.rename(a, "Grade");          // names aren't rendered
     g.setPosition(a, 1, 2);
     CHECK(calls == connected);
     a.knob("k")->setValue(0, 5.0);  // direct knob edits call aboutToChange themselves
     CHECK(calls == connected);
     a.aboutToChange();
     CHECK(calls == connected + 1);
+    g.rename(a, "Grade");  // renders look nodes up by name (knob expressions)
+    CHECK(calls == connected + 2);
     g.remove(a);
-    CHECK(calls > connected + 1);
+    CHECK(calls > connected + 2);
 }
 
 #if defined(TC_HAVE_IO)
