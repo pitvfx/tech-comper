@@ -58,6 +58,21 @@ struct ParamInfo {
     bool path = false;
 };
 
+// `output float level;`: a value the script's measure block computes per frame from every pixel. To
+// the pixel kernel it is host.uniforms[uniform] (param = false).
+struct OutputInfo {
+    std::string name;
+    Type type;
+    core::Reduction reduction = core::Reduction::Sum;
+    int uniform = -1;
+    int firstSlot = 0;  // its first component among every output's components, in declaration order
+    std::string label, tooltip;
+    bool hidden = false;
+    int framesConstant = -1;  // `frames N` (-1: none), or an int param's name
+    std::string framesParam;
+    SourceLoc loc;
+};
+
 // `param@(f)` reads: the host fills, per call, the first frame of the tables (host uniform
 // frame0Uniform, an int) and one table per param over consecutive frames from it (tableUniforms[k]
 // for params[k], an index into Program::params; a camera has four consecutive tables from there, one
@@ -79,6 +94,7 @@ struct ParamFrames {
 struct Program {
     HostInterface host;             // the host's uniforms, then one per param
     std::vector<ParamInfo> params;  // in declaration order
+    std::vector<OutputInfo> outputParams;
     ParamFrames paramFrames;
     ir::Function function;
     std::vector<InputAccess> access;  // per input

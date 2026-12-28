@@ -113,10 +113,19 @@ public:
         inputs();
         params();
         structs();
+        funcUse_.resize(ast_.functions.size());
+        outputParams();
         block(ast_.root, false);
+        measureBlock();
     }
 
 private:
+    // What a function does, itself or through its calls, that the measure block can't.
+    struct FuncUse {
+        bool writes = false;
+        std::string readsOutput, readsFeedback;  // the name, empty: none
+    };
+
     // ---- helpers -------------------------------------------------------------------------
 
     Type fail(Expr* e, SourceLoc loc, std::string msg) {
@@ -372,6 +381,121 @@ private:
         return terminates(s) || s->kind == StmtKind::Break || s->kind == StmtKind::Continue;
     }
 
+    // ---- output params and the measure block ----------------------------------------------
+
+    // The index in Ast::outputParams of the output n names (-1: none, or a local of that name).
+    int outputParam(std::string_view n) const {
+        for (std::size_t k = 0; k < ast_.outputParams.size(); ++k)
+            if (ast_.outputParams[k].name == n) return static_cast<int>(k);
+        return -1;
+    }
+    // A uniform the host (not the script) provides.
+    bool hostUniform(const UniformDecl& u) const { return !u.param && outputParam(u.name) < 0; }
+    // An output `name` or `name.x` (not a local): its index, else -1.
+    int outputTarget(const Expr* e) const {
+        if (e->kind == ExprKind::Member) e = e->operands[0];
+        return e->kind == ExprKind::Name && findLocal(e->name) < 0 ? outputParam(e->name) : -1;
+    }
+    static std::string measureForms(std::string_view name) {
+        const std::string n(name);
+        return "'" + n + " += x;', '" + n + " = min(" + n + ", x);' or '" + n + " = max(" + n + ", x);'";
+    }
+    FuncUse* currentUse() { return func_ ? &funcUse_[static_cast<std::size_t>(func_ - ast_.functions.data())] : nullptr; }
+
+    void outputParams() {
+        for (std::size_t k = 0; k < ast_.outputParams.size(); ++k) {
+            const OutputDecl& o = ast_.outputParams[k];
+            std::string clash;
+            for (std::size_t j = 0; j < k; ++j)
+                if (ast_.outputParams[j].name == o.name) clash = "already an output (line " + std::to_string(ast_.outputParams[j].nameLoc.line) + ")";
+            if (clash.empty())
+                for (const ParamDecl& p : ast_.params)
+                    if (p.name == o.name) clash = "already a param (line " + std::to_string(p.nameLoc.line) + ")";
+            if (clash.empty() && std::count_if(host_.uniforms.begin(), host_.uniforms.end(), [&](const UniformDecl& u) { return u.name == o.name; }) > 1)
+                clash = "a uniform the node provides; pick another name";
+            if (clash.empty())
+                if (const std::string c = clashOf(o.name); !c.empty() && c != "an output") clash = c + "; pick another name";
+            if (!clash.empty()) d_.error(o.nameLoc, quoted(o.name) + " is " + clash);
+            if (o.frames) radiusOf(o.frames->intValue, o.frames->name, o.frames->loc, true);
+        }
+    }
+
+    // Checked after the script's code, in a scope of its own: every function is visible, the
+    // script's variables aren't.
+    void measureBlock() {
+        const int before = d_.errorCount();
+        if (ast_.measure) {
+            if (ast_.outputParams.empty())
+                d_.error(ast_.measure->loc, "measure has nothing to compute: declare an output at the top, like 'output float level;'");
+            auto saved = std::move(scopes_);
+            scopes_.clear();
+            loops_ = 0;
+            inMeasure_ = true;
+            block(ast_.measure);
+            inMeasure_ = false;
+            scopes_ = std::move(saved);
+        }
+        if (d_.errorCount() != before) return;  // the writes themselves may be what's wrong
+        for (const OutputDecl& o : ast_.outputParams)
+            if (o.measuredAt.line == 0)
+                d_.error(o.nameLoc, "output " + quoted(o.name) + " is never measured: add measure { " + std::string(o.name) + " += ...; }");
+    }
+
+    static bool samePlace(const Expr* a, const Expr* b) {
+        if (a->kind != b->kind || a->name != b->name) return false;
+        return a->kind == ExprKind::Name || (a->kind == ExprKind::Member && samePlace(a->operands[0], b->operands[0]));
+    }
+
+    // A write to output k inside measure: `v += x`, `v++`, `v = min(v, x)`, `v = max(v, x)` (or the
+    // same on one component), rewritten into a Reduce statement.
+    void reduce(Stmt* s, int k) {
+        OutputDecl& o = ast_.outputParams[static_cast<std::size_t>(k)];
+        using core::Reduction;
+        Reduction r = Reduction::Sum;
+        Expr* v = nullptr;
+        if (s->kind == StmtKind::IncDec) {
+            if (s->delta > 0) v = intLit(1, s->loc);
+        } else if (s->assignOp == AssignOp::Add) {
+            v = s->value;
+        } else if (s->assignOp == AssignOp::Set && s->value->kind == ExprKind::Call && (s->value->name == "min" || s->value->name == "max") &&
+                   s->value->operands.size() == 2 && samePlace(s->target, s->value->operands[0])) {
+            r = s->value->name == "min" ? Reduction::Min : Reduction::Max;
+            v = s->value->operands[1];
+        }
+        if (!v) {
+            d_.error(s->loc, "measure combines every pixel in any order, so an output is only written as " + measureForms(o.name));
+            return;
+        }
+        inMeasure_ = false;  // the target itself reads as a uniform
+        expr(s->target);
+        inMeasure_ = true;
+        expr(v);
+        if (isError(s->target->type) || isError(v->type)) return;
+        if (s->target->kind == ExprKind::Member && s->target->components.size() != 1) {
+            d_.error(s->target->loc, "measure one component at a time, e.g. '" + std::string(o.name) + ".x += ...;', or the whole output");
+            return;
+        }
+        const Type t = s->target->type;
+        const std::string what = "measuring " + quoted(o.name);
+        if (t.isVector() && v->type.isScalar() && v->type.isNumeric()) {  // one number for every component
+            if (!assignable(v, t.element(), v->loc, what)) return;
+            coerce(v, t);
+        } else if (!assignable(v, t, v->loc, what)) {
+            return;
+        }
+        if (o.measuredAt.line > 0 && o.reduction != r) {
+            const char* names[] = {"a sum", "a minimum", "a maximum"};
+            d_.error(s->loc, quoted(o.name) + " is already " + names[static_cast<int>(o.reduction)] + " (line " + std::to_string(o.measuredAt.line) +
+                                 "): use one output per kind");
+            return;
+        }
+        if (o.measuredAt.line == 0) o.measuredAt = s->loc;
+        o.reduction = r;
+        s->kind = StmtKind::Reduce;
+        s->reduction = r;
+        s->value = v;
+    }
+
     void block(Stmt* s, bool newScope = true) {
         if (newScope) scopes_.emplace_back();
         else if (scopes_.empty()) scopes_.emplace_back();
@@ -387,10 +511,13 @@ private:
     }
 
     void stmt(Stmt* s) {
+        if (inMeasure_ && (s->kind == StmtKind::Assign || s->kind == StmtKind::IncDec))
+            if (const int k = outputTarget(s->target); k >= 0) return reduce(s, k);
         switch (s->kind) {
         case StmtKind::Block: block(s); return;
         case StmtKind::VarDecl: declare(s); return;
         case StmtKind::Assign: assign(s); return;
+        case StmtKind::Reduce:
         case StmtKind::Splat: return;  // already checked (created by splatStmt)
         case StmtKind::IncDec: {
             // a++ -> a = a + 1
@@ -411,6 +538,11 @@ private:
         case StmtKind::FuncDef: defineFunction(s); return;
         case StmtKind::ExprStmt:
             if (s->value->kind == ExprKind::Call && s->value->name == "write") {
+                if (inMeasure_) {
+                    d_.error(s->loc, "measure can't write pixels: it only computes outputs");
+                    return;
+                }
+                if (FuncUse* use = currentUse()) use->writes = true;
                 splatStmt(s);
                 return;
             }
@@ -471,6 +603,10 @@ private:
                 }
                 expr(s->value);
                 assignable(s->value, rt, s->value->loc, "'return' in " + quoted(func_->name));
+                return;
+            }
+            if (inMeasure_) {
+                if (s->value) d_.error(s->value->loc, "measure returns nothing; use 'return;' to skip the rest for this pixel");
                 return;
             }
             if (host_.kind == KernelKind::Splat) {
@@ -546,7 +682,7 @@ private:
         std::string clash;
         if (builtinVar(s->name) || s->name == "in" || s->name == "out") clash = "a built-in value";
         else if (const int u = findUniform(s->name); u >= 0)
-            clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
+            clash = host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : outputParam(s->name) >= 0 ? "an output" : "a uniform";
         else if (findInput(s->name) >= 0 || isInputArray(s->name)) clash = "an input";
         else if (isCamera(s->name) || isColorspaceParam(s->name) || pathParam(s->name) >= 0) clash = "a param";
         else if (parseTypeName(s->name) || structNamed(s->name) || s->name == "camera" || s->name == "circle" || s->name == "colorspace" || s->name == "channel" || s->name == "path" || s->name == "choice") clash = "a type";
@@ -636,7 +772,7 @@ private:
             else if (parseFilter(d.name)) clash = "a filter";
             else if (d.name == "write") clash = "a function";
             else if (std::any_of(host_.uniforms.begin(), host_.uniforms.end(),
-                                 [&](const UniformDecl& u) { return !u.param && u.name == d.name; }))
+                                 [&](const UniformDecl& u) { return hostUniform(u) && u.name == d.name; }))
                 clash = "a uniform the node provides";  // a param of that name is reported at the param
             if (!clash.empty()) {
                 d_.error(d.loc, quoted(d.name) + " is " + clash + "; pick another name");
@@ -809,7 +945,7 @@ private:
             else if (parseFilter(p.name)) clash = "a filter";
             else if (p.name == "write") clash = "a function";
             else if (std::any_of(host_.uniforms.begin(), host_.uniforms.end(),
-                                 [&](const UniformDecl& u) { return !u.param && u.name == p.name; }))
+                                 [&](const UniformDecl& u) { return hostUniform(u) && u.name == p.name; }))
                 clash = "a uniform the node provides";
             if (!clash.empty()) {
                 d_.error(p.nameLoc, quoted(p.name) + " is " + clash + "; pick another name");
@@ -932,6 +1068,10 @@ private:
             return false;
         }
         if (findLocal(base->name) < 0) {
+            if (outputParam(base->name) >= 0) {
+                d_.error(base->loc, quoted(base->name) + " is an output: only measure writes it");
+                return false;
+            }
             expr(base);  // reports unknown names
             if (isError(base->type)) return false;
             std::string what = base->ref == NameRef::Builtin   ? "it's a built-in value"
@@ -1104,6 +1244,14 @@ private:
             e->ref = NameRef::Uniform;
             e->refIndex = u;
             const UniformDecl& d = host_.uniforms[static_cast<std::size_t>(u)];
+            if (outputParam(e->name) >= 0) {
+                if (inMeasure_) {
+                    fail(e, e->loc, "measure can't read " + quoted(e->name) + " (it's only known once every pixel is measured): write it as " +
+                                        measureForms(e->name));
+                    return;
+                }
+                if (FuncUse* use = currentUse(); use && use->readsOutput.empty()) use->readsOutput = e->name;
+            }
             if (d.arrayLength > 0) {
                 fail(e, e->loc, quoted(e->name) + " is an array; pick an element like " + std::string(e->name) + "[i]");
                 return;
@@ -1502,6 +1650,10 @@ private:
             fail(e, e->loc, "a function can't use 'out': return the value, and set 'out' in the script");
             return;
         }
+        if (inMeasure_) {
+            fail(e, e->loc, "measure can't write out (or read it): it runs before the image is made, and only computes outputs");
+            return;
+        }
         ast_.splatUsesOut = true;
         e->kind = ExprKind::Output;
         e->name = "out";
@@ -1693,6 +1845,19 @@ private:
     //   A(x, y[, frame])                 ints: the exact pixel
     //   A(px, py[, frame][, filter])     reals: a filtered read (default bilinear), computed in double
     //                                    if a position is double, else float
+    // Input `in` is read (or handed to a function that reads it): measure can't read the feedback
+    // input, as every measurement would then need every frame before it. False: reported.
+    bool feedbackUse(Expr* e, int in) {
+        if (host_.feedback < 0 || in != host_.feedback) return true;
+        const std::string& n = host_.inputs[static_cast<std::size_t>(in)];
+        if (inMeasure_) {
+            fail(e, e->loc, "measure can't read " + quoted(n) + ": it's this node's own output");
+            return false;
+        }
+        if (FuncUse* use = currentUse()) use->readsFeedback = n;
+        return true;
+    }
+
     void sample(Expr* e, Expr* c, std::vector<std::string> channels) {
         int in = findInput(c->name);
         Expr* arrayIndex = c->arrayIndex;
@@ -1729,6 +1894,7 @@ private:
                 arrayIndex = nullptr;
             }
         }
+        if (inputParam < 0 && !feedbackUse(e, in)) return;
         std::vector<Expr*> args = c->operands;
         e->kind = ExprKind::Sample;
         e->name = c->name;  // the input's name as written (for messages and dumps)
@@ -2676,6 +2842,7 @@ private:
             a->ref = NameRef::InputParam;
             a->refIndex = k;
         } else if (const int in = k < 0 ? findInput(n) : -1; in >= 0) {
+            if (!feedbackUse(a, in)) return;
             a->ref = NameRef::Input;
             a->refIndex = in;
             a->arrayLength = 0;
@@ -2744,6 +2911,7 @@ private:
     std::string clashOf(std::string_view n) const {
         if (builtinVar(n) || n == "in" || n == "out") return "a built-in value";
         if (findInput(n) >= 0 || isInputArray(n)) return "an input";
+        if (outputParam(n) >= 0 && findInput(n) < 0) return "an output";
         if (const int u = findUniform(n); u >= 0) return host_.uniforms[static_cast<std::size_t>(u)].param ? "a param" : "a uniform";
         if (isCamera(n)) return "a param";
         if (isColorspaceParam(n) || pathParam(n) >= 0) return "a param";
@@ -2804,6 +2972,17 @@ private:
         const FuncDecl& f = ast_.functions[static_cast<std::size_t>(index)];
         e->ref = NameRef::Function;
         e->refIndex = index;
+        const FuncUse& called = funcUse_[static_cast<std::size_t>(index)];
+        if (inMeasure_) {
+            const std::string by = ", and " + quoted(f.name) + " does";
+            if (called.writes) return void(fail(e, e->loc, "measure can't write pixels" + by));
+            if (!called.readsOutput.empty()) return void(fail(e, e->loc, "measure can't read " + quoted(called.readsOutput) + by));
+            if (!called.readsFeedback.empty()) return void(fail(e, e->loc, "measure can't read " + quoted(called.readsFeedback) + " (this node's own output)" + by));
+        } else if (FuncUse* use = currentUse()) {
+            use->writes = use->writes || called.writes;
+            if (use->readsOutput.empty()) use->readsOutput = called.readsOutput;
+            if (use->readsFeedback.empty()) use->readsFeedback = called.readsFeedback;
+        }
         if (e->operands.size() != f.params.size()) {
             fail(e, e->loc, quoted(f.name) + " takes " + std::to_string(f.params.size()) + " argument" + (f.params.size() == 1 ? "" : "s") +
                                 ", got " + std::to_string(e->operands.size()));
@@ -3201,6 +3380,8 @@ private:
     std::unordered_map<std::string_view, int> functions_;
     FuncDecl* func_ = nullptr;
     bool voidCallOk_ = false;
+    std::vector<FuncUse> funcUse_;  // per Ast::functions
+    bool inMeasure_ = false;        // checking the measure block
     std::vector<ArrayInput> arrays_;  // the script's input arrays, in declaration order
 };
 

@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "tc/core/measure_slot.h"
 #include "tc/expr/diagnostic.h"
 #include "tc/expr/types.h"
 
@@ -90,7 +91,8 @@ struct Expr {
 // [px, py, value (dvec4), weight (double)] and builtin = the Filter.
 // FuncDef: a user function's definition, at its place in the top-level code (func = its index in
 // Ast::functions); code after it may call it.
-enum class StmtKind { Block, VarDecl, Assign, IncDec, ExprStmt, If, For, While, Break, Continue, Return, Splat, FuncDef };
+enum class StmtKind { Block, VarDecl, Assign, IncDec, ExprStmt, If, For, While, Break, Continue, Return, Splat, FuncDef,
+                      Reduce };
 enum class AssignOp { Set, Add, Sub, Mul, Div };
 
 std::string_view opSpelling(AssignOp op);
@@ -130,6 +132,10 @@ struct Stmt {
     Stmt* initStmt = nullptr;
     Stmt* stepStmt = nullptr;
     Stmt* loopBody = nullptr;
+
+    // Reduce (made by sema inside `measure`): target is an output (or one component of one), value
+    // what this pixel contributes to it, of the target's type.
+    core::Reduction reduction = core::Reduction::Sum;
 
     // Filled in by sema: VarDecl -> unique variable id.
     int varId = -1;
@@ -241,6 +247,20 @@ struct ParamDecl {
     bool path = false;
 };
 
+// `output float level frames 2 "Level" tooltip "..." hidden;` at the top of a script: a value the
+// script's `measure { ... }` block computes from every pixel. Outside the block it is a uniform.
+struct OutputDecl {
+    SourceLoc loc, nameLoc;
+    Type type;  // int, float, double or a vector of them
+    std::string_view name;
+    std::string label, tooltip;
+    bool hidden = false;
+    Expr* frames = nullptr;  // `frames N` (an IntLit) or `frames r` (a Name: an int param)
+    // Sema: how the block combines it.
+    core::Reduction reduction = core::Reduction::Sum;
+    SourceLoc measuredAt;  // the first write (line 0: never)
+};
+
 // `input plate;` at the top of a script: an image input the node gets a slot for, read as
 // plate(x, y), plate(px, py, frame, cubic).rgb, ...
 struct InputDecl {
@@ -303,6 +323,8 @@ struct Ast {
     // Path sites (sema): per site, the index of its `param path` in `params` (one per path param used).
     std::vector<int> pathSites;
     std::vector<ParamDecl> params;
+    std::vector<OutputDecl> outputParams;  // (`outputs` below are the pixel's channels)
+    Stmt* measure = nullptr;               // the `measure` block, not part of root; null without one
     std::vector<FuncDecl> functions;
     std::vector<StructDecl> structs;  // Type::structType(i) is structs[i]
     std::vector<std::string> structNames() const {

@@ -758,6 +758,7 @@ private:
             }
             startUnreachable();
             return;
+        case StmtKind::Reduce: return;  // only in a measure block
         case StmtKind::Splat: {
             // [px, py, weight, z], then every output channel's value as double: out as it is, with
             // rgba from the vec4 value when one was given.

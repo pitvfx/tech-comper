@@ -130,6 +130,10 @@ std::string dump(const Stmt& s, bool types) {
     case StmtKind::Continue: return "(continue)";
     case StmtKind::Return: return "(return " + ex(s.value) + ")";
     case StmtKind::FuncDef: return "(func " + std::to_string(s.func) + ")";
+    case StmtKind::Reduce: {
+        const char* op = s.reduction == core::Reduction::Sum ? "sum" : s.reduction == core::Reduction::Min ? "min" : "max";
+        return std::string("(reduce ") + op + " " + ex(s.target) + " " + ex(s.value) + ")";
+    }
     case StmtKind::Splat: {
         // builtin: the filter, plus ir::kSplatDepth (1 << 16) for depth-tested writes.
         std::string out = "(splat " + std::string(filterName(static_cast<Filter>(s.value->builtin & 0xffff)));

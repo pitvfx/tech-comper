@@ -246,6 +246,8 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         else if (!d.colorspace && !d.path)  // colorspace params are text, paths points: the node resolves them per call
             full.uniforms.push_back({std::string(d.name), d.type, d.arrayLength, true});
     }
+    const int firstOutput = static_cast<int>(full.uniforms.size());
+    for (const OutputDecl& d : ast.outputParams) full.uniforms.push_back({std::string(d.name), d.type, 0, false});
     // `gain@(f)`: per-frame tables of those params, plus the first frame of the tables. The names
     // can't be written in a script ('@'), so they never clash.
     std::vector<std::string> atParams;
@@ -313,6 +315,23 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     auto p = std::make_shared<Program>();
     p->host = full;
     p->params = std::move(params);
+    for (std::size_t k = 0, slot = 0; k < ast.outputParams.size(); ++k) {
+        const OutputDecl& d = ast.outputParams[k];
+        OutputInfo o;
+        o.name = std::string(d.name);
+        o.type = d.type;
+        o.reduction = d.reduction;
+        o.uniform = firstOutput + static_cast<int>(k);
+        o.firstSlot = static_cast<int>(slot);
+        o.label = d.label;
+        o.tooltip = d.tooltip;
+        o.hidden = d.hidden;
+        if (d.frames && d.frames->kind == ExprKind::IntLit) o.framesConstant = static_cast<int>(d.frames->intValue);
+        else if (d.frames) o.framesParam = std::string(d.frames->name);
+        o.loc = d.nameLoc;
+        slot += static_cast<std::size_t>(d.type.components());
+        p->outputParams.push_back(std::move(o));
+    }
     p->inputOptional = std::move(optional);
     p->inputArrays = std::move(arrays);
     for (const InputDecl& d : ast.inputs)

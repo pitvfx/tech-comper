@@ -31,6 +31,16 @@ public:
                 structOrRecover();
                 continue;
             }
+            if (startsOutput()) {
+                if (std::any_of(root->body.begin(), root->body.end(), [](const Stmt* s) { return s->kind != StmtKind::FuncDef; }))
+                    diags_.error(cur().loc, "outputs go at the top of the script, before the code");
+                outputOrRecover();
+                continue;
+            }
+            if (startsMeasure()) {
+                measureOrRecover();
+                continue;
+            }
             if (startsFunction()) {
                 if (Stmt* f = functionOrRecover()) root->body.push_back(f);
                 continue;
@@ -202,6 +212,91 @@ private:
             while (!at(Tok::End) && !at(Tok::RBrace)) ++pos_;
             accept(Tok::RBrace);
             accept(Tok::Semi);
+        }
+    }
+
+    // `output float level;` / `measure {`: both words stay usable as names elsewhere.
+    bool startsOutput() const {
+        return at(Tok::Ident) && cur().text == "output" && peekTok(1).kind == Tok::Ident && !typeNamed("output");
+    }
+    bool startsMeasure() const { return at(Tok::Ident) && cur().text == "measure" && peekTok(1).kind == Tok::LBrace; }
+
+    std::string quotedText() {
+        std::string out;
+        const std::string_view q = cur().text.substr(1, cur().text.size() - 2);
+        for (std::size_t i = 0; i < q.size(); ++i) out += q[i] == '\\' && i + 1 < q.size() ? q[++i] : q[i];
+        ++pos_;
+        return out;
+    }
+
+    // output <type> name {'frames' (N | param) | "Label" | 'tooltip' "text" | 'hidden'} ';'
+    void outputOrRecover() {
+        const std::size_t start = pos_;
+        try {
+            OutputDecl d;
+            d.loc = cur().loc;
+            ++pos_;
+            const auto t = typeNamed(cur().text);
+            if (!t || t->isStruct() || !t->isNumeric() || !(t->isScalar() || t->isVector()))
+                error(cur().loc, "an output is an int, float, double or their vectors (vec2-4, dvec2-4), found " + found());
+            d.type = *t;
+            ++pos_;
+            d.nameLoc = cur().loc;
+            if (!at(Tok::Ident)) error(cur().loc, "expected the output's name after its type, found " + found());
+            d.name = cur().text;
+            ++pos_;
+            if (at(Tok::LBracket)) error(cur().loc, "an output can't be an array; declare one output per value");
+            if (at(Tok::Assign)) error(cur().loc, "an output has no default: the measure block computes it");
+            bool labelled = false;
+            while (!at(Tok::Semi)) {
+                if (at(Tok::StringLit) && !labelled) {
+                    d.label = quotedText();
+                    labelled = true;
+                } else if (at(Tok::Ident) && cur().text == "tooltip") {
+                    ++pos_;
+                    if (!at(Tok::StringLit)) error(cur().loc, "`tooltip` takes its text in quotes: tooltip \"How bright\", found " + found());
+                    d.tooltip = quotedText();
+                } else if (at(Tok::Ident) && cur().text == "hidden") {
+                    d.hidden = true;
+                    ++pos_;
+                } else if (at(Tok::Ident) && cur().text == "frames" && !d.frames) {
+                    ++pos_;
+                    if (at(Tok::IntLit)) {
+                        d.frames = ast_.newExpr(ExprKind::IntLit, cur().loc);
+                        const auto [ptr, ec] = std::from_chars(cur().text.data(), cur().text.data() + cur().text.size(), d.frames->intValue);
+                        if (ec != std::errc() || ptr != cur().text.data() + cur().text.size()) d.frames->intValue = -1;  // sema reports it
+                    } else if (at(Tok::Ident)) {
+                        d.frames = ast_.newExpr(ExprKind::Name, cur().loc);
+                        d.frames->name = cur().text;
+                    } else {
+                        error(cur().loc, "a frame radius is a whole number of frames or an int param, like 'frames 2', found " + found());
+                    }
+                    ++pos_;
+                } else if (startsStatement() || at(Tok::End) || startsOutput() || startsMeasure()) {
+                    break;  // a missing ';', reported below
+                } else {
+                    error(cur().loc, "expected ';' after the output, or one of its hints: frames N, a \"Label\", tooltip \"text\" or hidden; found " + found());
+                }
+            }
+            ast_.outputParams.push_back(d);
+            expect(Tok::Semi);
+        } catch (const ParseError&) {
+            if (pos_ == start && !at(Tok::End)) ++pos_;
+            synchronize();
+        }
+    }
+
+    // measure '{' ... '}'
+    void measureOrRecover() {
+        const SourceLoc loc = cur().loc;
+        ++pos_;
+        try {
+            DepthGuard guard(*this);
+            Stmt* b = block();
+            if (ast_.measure) diags_.error(loc, "a script has only one measure block (the first is on line " + std::to_string(ast_.measure->loc.line) + "); measure every output in it");
+            else ast_.measure = b;
+        } catch (const ParseError&) {
+            synchronize();
         }
     }
 
@@ -664,6 +759,8 @@ private:
         case Tok::Param: error(loc, "params go at the top of the script, not inside a block");
         case Tok::Input: error(loc, "inputs go at the top of the script, not inside a block");
         case Tok::Ident:
+            if (startsOutput()) error(loc, "outputs go at the top of the script, not inside a block");
+            if (startsMeasure()) error(loc, "the measure block goes at the top level of the script, not inside a block or a function");
             if (startsFunction()) error(loc, "functions are defined at the top level of the script, not inside a block or another function");
             [[fallthrough]];
         default: {
