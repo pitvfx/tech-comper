@@ -380,11 +380,17 @@ class RenderTest(unittest.TestCase):
             self.r.render(slow, 1)
         stopped = time.time() - t0
         timer.join()
+        # Usable afterwards, and a measure of this machine: one 256x256 tile (16 strips run in
+        # parallel), of the frame's 40 tiles.
         slow.set("k", 2.0)
-        self.r.render(slow, 1, region=(0, 0, 64, 64))  # usable afterwards
+        t0 = time.time()
+        self.r.render(slow, 1, region=(0, 0, 256, 256))
+        tile = time.time() - t0
         # A cancel lands between strips (a JIT strip isn't interrupted): about 1.5 s here, against
-        # ~15 s for the whole frame.
-        self.assertLess(stopped, 3.0)
+        # ~15-18 s for the whole frame (~28 tiles' time on 12 threads). Slow runners scale both
+        # (macOS x86_64 CI took 26 s to stop), so the bound is 8 tiles' time, a third of the frame
+        # or less: a render that ran to the end still fails.
+        self.assertLess(stopped, max(3.0, 8.0 * tile), "tile %.2f s" % tile)
 
 
 class SceneAndHistoryTest(unittest.TestCase):
