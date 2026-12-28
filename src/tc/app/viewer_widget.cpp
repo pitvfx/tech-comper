@@ -1,5 +1,7 @@
 #include "tc/app/viewer_widget.h"
 
+#include "tc/graph/knob.h"
+
 #include "tc/app/gpu_display.h"
 
 #include "tc/app/path_editor.h"
@@ -1828,6 +1830,20 @@ void ViewerWidget::setColorPick(bool on) {
     if (on) setCursor(Qt::CrossCursor);
     else unsetCursor();
     redraw();
+}
+
+std::optional<std::vector<double>> ViewerWidget::knownValues(const graph::Knob& knob, double frame) const {
+    graph::RenderContext ctx;
+    ctx.frame = frame;
+    ctx.measures = &evaluator_.knownMeasures();
+    std::vector<double> out;
+    out.reserve(std::size_t(knob.components()));
+    for (int i = 0; i < knob.components(); ++i) {
+        const auto v = knob.knownValue(frame, i, ctx);
+        if (!v) return std::nullopt;
+        out.push_back(*v);
+    }
+    return out;
 }
 
 std::optional<std::array<double, 4>> ViewerWidget::pickColor(const core::Box2i& box) {

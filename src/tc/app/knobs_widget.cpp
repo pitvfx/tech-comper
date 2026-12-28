@@ -39,14 +39,21 @@
 #include "tc/expr/circle.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
+#include "tc/graph/measure.h"
 #include "tc/graph/path_shapes.h"
 #include "tc/nodes/script.h"
+#include "tc/render/evaluator.h"
 
 namespace tc::app {
 
 namespace {
 
 constexpr int kSliderSteps = 1000;
+// A measured value that isn't known yet.
+const QString& dash() {
+    static const QString d = QString::fromUtf8("–");
+    return d;
+}
 
 void tint(QWidget* w, const QString& state) {
     if (state == "expression") w->setStyleSheet("background-color: #5a3d7a;");
@@ -77,6 +84,17 @@ KnobsWidget::KnobsWidget(QWidget* parent) : QWidget(parent) {
     hiddenButton_->hide();
     connect(hiddenButton_, &QToolButton::toggled, this, [this](bool on) { setShowHidden(on); });
     outer->addWidget(hiddenButton_, 0, Qt::AlignLeft);
+    measuredHeading_ = new QLabel("Measured");
+    measuredHeading_->setObjectName("measuredHeading");
+    measuredHeading_->setStyleSheet("color: #a0a0a8; font-weight: bold;");
+    measuredHeading_->setToolTip("What the script's measure block found over the whole image at this frame; read-only");
+    measuredHeading_->hide();
+    outer->addWidget(measuredHeading_);
+    outputGrid_ = new QGridLayout;
+    outputGrid_->setHorizontalSpacing(6);
+    outputGrid_->setVerticalSpacing(4);
+    outputGrid_->setColumnStretch(1, 1);
+    outer->addLayout(outputGrid_);
     outer->addStretch(1);  // rows packed at the top
 }
 
@@ -117,7 +135,7 @@ void KnobsWidget::setColorLook(const QString& display, const QString& view) {
 void KnobsWidget::updateSwatch(Row& row) {
     if (!row.swatch) return;
     float rgb[3];
-    for (int c = 0; c < 3; ++c) rgb[c] = float(row.knob->value(frame_, c));
+    for (int c = 0; c < 3; ++c) rgb[c] = float(known(*row.knob, c).value_or(0.0));
     displayTransform(rgb, false);
     QColor q = QColor::fromRgbF(std::clamp(rgb[0], 0.0f, 1.0f), std::clamp(rgb[1], 0.0f, 1.0f), std::clamp(rgb[2], 0.0f, 1.0f));
     row.swatch->setProperty("swatch", q);
@@ -204,6 +222,9 @@ std::string KnobsWidget::signature() const {
         for (const std::string& o : h.choices) s += "|" + o;
         s += ";";
     }
+    if (const graph::Measurable* m = node_->measurable())
+        for (const graph::NodeOutput& o : m->outputs())
+            s += "out " + o.name + ":" + o.typeName + ":" + o.label + ":" + o.tooltip + ":" + std::to_string(o.hidden) + ";";
     return s;
 }
 
@@ -221,7 +242,8 @@ void KnobsWidget::rebuild() {
     }
     rows_.clear();
     signature_ = signature();
-    empty_->setVisible(!node_ || node_->knobs().empty());
+    rebuildOutputs();
+    empty_->setVisible(!node_ || (node_->knobs().empty() && !node_->measurable()));
     if (!node_) return;
 
     int r = 0;
@@ -681,7 +703,11 @@ void KnobsWidget::setPathPoints(Row& row, int component, double v) {
     if (pts.empty())
         for (int i = 0; i < n; ++i) pts.push_back(i);
     std::vector<double> values(std::size_t(k.components()));
-    k.values(frame_, values);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const auto x = known(k, int(i));
+        if (!x) return updateValues();  // not measured yet: nothing to write back
+        values[i] = *x;
+    }
     bool changed = false;
     for (int i : pts) {
         double& x = values[std::size_t(i) * graph::kPathComponents + std::size_t(component)];
@@ -696,10 +722,89 @@ void KnobsWidget::setPathPoints(Row& row, int component, double v) {
     updateValues();
 }
 
-void KnobsWidget::updateValues() {
+std::optional<double> KnobsWidget::known(const graph::Knob& k, int i) const {
+    if (!evaluator_) return k.value(frame_, i);
+    graph::RenderContext ctx;
+    ctx.frame = frame_;
+    ctx.measures = &evaluator_->knownMeasures();
+    return k.knownValue(frame_, i, ctx);
+}
+
+void KnobsWidget::setMeasures(const render::Evaluator* evaluator) {
+    evaluator_ = evaluator;
+    updateValues();
+}
+
+void KnobsWidget::refreshMeasured() { updateValues(true); }
+
+void KnobsWidget::rebuildOutputs() {
+    while (QLayoutItem* item = outputGrid_->takeAt(0)) {
+        delete item->widget();
+        delete item->layout();
+        delete item;
+    }
+    outputs_.clear();
+    const graph::Measurable* m = node_ ? node_->measurable() : nullptr;
+    int r = 0;
+    for (const graph::NodeOutput& o : m ? m->outputs() : std::vector<graph::NodeOutput>{}) {
+        if (o.hidden) continue;
+        OutputRow row;
+        row.name = QString::fromStdString(o.name);
+        row.first = o.first;
+        row.integer = o.integer;
+        row.label = new QLabel(QString::fromStdString(o.label.empty() ? o.name : o.label));
+        const QString what = QString("%1 %2 (measured)").arg(QString::fromStdString(o.typeName), row.name);
+        row.label->setToolTip(o.tooltip.empty() ? what : QString::fromStdString(o.tooltip) + "\n" + what);
+        outputGrid_->addWidget(row.label, r, 0, Qt::AlignVCenter | Qt::AlignRight);
+        auto* fields = new QWidget;
+        auto* l = new QHBoxLayout(fields);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(4);
+        for (int i = 0; i < o.components; ++i) {
+            auto* f = new QLineEdit;
+            f->setObjectName("output");
+            f->setReadOnly(true);  // selectable, for copying
+            f->setMinimumWidth(70);
+            f->setStyleSheet("QLineEdit { color: #9a9aa2; background: transparent; border: 1px solid #45454b; }");
+            f->setToolTip(row.label->toolTip());
+            l->addWidget(f, 1);
+            row.fields.push_back(f);
+        }
+        outputGrid_->addWidget(fields, r, 1);
+        outputs_.push_back(row);
+        ++r;
+    }
+    measuredHeading_->setVisible(!outputs_.empty());
+}
+
+void KnobsWidget::updateOutputs() {
+    if (outputs_.empty()) return;
+    std::shared_ptr<const graph::MeasureValues> values;
+    if (evaluator_) {
+        graph::RenderContext ctx;
+        ctx.frame = frame_;
+        values = evaluator_->knownMeasures().values(*node_, ctx);
+    }
+    waiting_ |= !values;
+    for (OutputRow& row : outputs_)
+        for (std::size_t i = 0; i < row.fields.size(); ++i) {
+            const double v = values ? values->at(std::size_t(row.first) + i) : 0.0;
+            const QString text = !values ? dash() : row.integer ? QString::number(v, 'f', 0) : QString::number(v, 'g', 7);
+            if (row.fields[i]->text() != text) row.fields[i]->setText(text);  // a selection stays
+        }
+}
+
+void KnobsWidget::updateValues(bool measuredOnly) {
+    waiting_ = false;
+    updateOutputs();
     for (Row& row : rows_) {
-        updateSwatch(row);
         const graph::Knob& k = *row.knob;
+        if (measuredOnly) {
+            bool reaches = false;
+            for (int i = 0; i < k.components() && !reaches; ++i) reaches = k.reachesOutput(i);
+            if (!reaches) continue;
+        }
+        updateSwatch(row);
         if (row.summary) {
             const int shapes = int(k.shapes().size());
             row.summary->setText(QString("%1 point%2").arg(k.pathPoints()).arg(k.pathPoints() == 1 ? "" : "s") +
@@ -726,8 +831,13 @@ void KnobsWidget::updateValues() {
             for (auto [box, comp] : {std::pair{row.width, 6}, std::pair{row.feather, 7}}) {
                 const QSignalBlocker block(box);
                 box->setEnabled(any);
-                if (any && !box->hasFocus()) box->setValue(k.value(frame_, first * graph::kPathComponents + comp));
+                if (any && !box->hasFocus()) {
+                    const auto v = known(k, first * graph::kPathComponents + comp);
+                    if (v) box->setValue(*v);
+                    else box->setEnabled(false);
+                }
             }
+            for (int i = 0; i < k.components(); ++i) waiting_ |= k.reachesOutput(i) && !known(k, i);
             continue;
         }
         if (row.display) {
@@ -778,19 +888,35 @@ void KnobsWidget::updateValues() {
         row.key->setStyleSheet(st == "key" ? "color: #6fd0e0;" : st == "animated" ? "color: #7f9be0;" : QString());
         for (std::size_t i = 0; i < row.fields.size(); ++i) {
             QWidget* f = row.fields[i];
-            const double v = k.value(frame_, static_cast<int>(i));
+            const auto value = known(k, static_cast<int>(i));
+            const double v = value.value_or(0.0);
+            row.unknown.resize(row.fields.size());
+            row.unknown[i] = !value;
             const QSignalBlocker block(f);
-            if (auto* c = qobject_cast<QCheckBox*>(f)) c->setChecked(v != 0.0);
-            else if (auto* s = qobject_cast<QSpinBox*>(f)) s->setValue(static_cast<int>(v));
-            else if (auto* d = qobject_cast<QDoubleSpinBox*>(f)) d->setValue(v);
+            // A dash (a box's special text shows at its minimum) while the value isn't known.
+            auto show = [&](auto* box, auto number) {
+                box->setSpecialValueText(value ? QString() : dash());
+                box->setValue(value ? number : box->minimum());
+            };
+            if (auto* c = qobject_cast<QCheckBox*>(f)) {
+                c->setTristate(!value);
+                c->setCheckState(!value ? Qt::PartiallyChecked : v != 0.0 ? Qt::Checked : Qt::Unchecked);
+            } else if (auto* s = qobject_cast<QSpinBox*>(f)) show(s, static_cast<int>(v));
+            else if (auto* d = qobject_cast<QDoubleSpinBox*>(f)) show(d, v);
+            else if (auto* o = qobject_cast<QComboBox*>(f); o && !value) o->setCurrentIndex(-1);
             else if (auto* o = qobject_cast<QComboBox*>(f))  // a camera's rotation order, a choice
                 o->setCurrentIndex(std::isnan(v) ? 0 : static_cast<int>(std::clamp(std::round(v), 0.0, double(o->count() - 1))));
             const std::string& ex = k.expression(static_cast<int>(i));
             if (!qobject_cast<QCheckBox*>(f)) tint(f, !ex.empty() ? QString("expression") : k.animated(static_cast<int>(i)) ? st : QString("constant"));
             f->setToolTip(ex.empty() ? QString() : "= " + QString::fromStdString(ex));
         }
-        if (row.slider) {
-            const double v = k.value(frame_, 0);
+        if (!row.fields.empty()) {
+            waiting_ |= row.waits();
+            row.key->setEnabled(!row.waits() || onKey(k));  // a dash can't be keyed
+        }
+        if (row.slider) row.slider->setEnabled(!row.waits());
+        if (row.slider && !row.waits()) {
+            const double v = known(k, 0).value_or(0.0);
             // Without a range hint: 0..1, widened to show the value.
             if (!k.hints().hasRange) {
                 row.sliderLo = std::min(0.0, std::floor(v));
@@ -803,6 +929,7 @@ void KnobsWidget::updateValues() {
 }
 
 void KnobsWidget::apply(Row& row, int i, double v) {
+    if (row.waits()) return updateValues();  // shows a dash: no value to change yet
     graph::Knob& k = *row.knob;
     node_->aboutToChange();  // stops a background render reading the knob
     if (k.animated()) k.setKey(frame_, i, v);  // auto-key, as in Nuke
@@ -811,16 +938,29 @@ void KnobsWidget::apply(Row& row, int i, double v) {
     updateValues();
 }
 
-void KnobsWidget::keyPressed(Row& row) {
+std::optional<std::vector<double>> KnobsWidget::knownValues(const graph::Knob& k) const {
+    std::vector<double> out;
+    for (int i = 0; i < k.components(); ++i) {
+        const auto v = known(k, i);
+        if (!v) return std::nullopt;
+        out.push_back(*v);
+    }
+    return out;
+}
+
+bool KnobsWidget::keyPressed(Row& row) {
     graph::Knob& k = *row.knob;
+    const bool remove = onKey(k);
+    const auto now = knownValues(k);
+    if (!remove && !now) return false;  // shows a dash: no value to key yet
     node_->aboutToChange();
-    if (onKey(k)) {
-        for (int i = 0; i < k.components(); ++i) k.removeKey(frame_, i);
-    } else {
-        for (int i = 0; i < k.components(); ++i) k.setKey(frame_, i, k.value(frame_, i));
+    for (int i = 0; i < k.components(); ++i) {
+        if (remove) k.removeKey(frame_, i);
+        else k.setKey(frame_, i, (*now)[std::size_t(i)]);
     }
     node_->notifyChanged();
     updateValues();
+    return true;
 }
 
 void KnobsWidget::menu(Row& row, const QPoint& globalPos, int component) {
@@ -856,6 +996,10 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos, int component) {
     del->setEnabled(onKey(k));
     QAction* clear = m.addAction("Remove animation");
     clear->setEnabled(k.animated());
+    if (!knownValues(k)) {  // shows a dash: no value to key or keep yet
+        set->setEnabled(false);
+        clear->setEnabled(false);
+    }
     QAction* chosen = m.exec(globalPos);
     if (!chosen) return;
     const QString name = QString::fromStdString(k.name());
@@ -879,15 +1023,15 @@ void KnobsWidget::menu(Row& row, const QPoint& globalPos, int component) {
         setExpression(name, component, {});
         return;
     }
+    const auto now = knownValues(k);  // as they are now: the menu was open meanwhile
+    if (chosen != del && !now) return;
     node_->aboutToChange();
     if (chosen == set) {
-        for (int i = 0; i < k.components(); ++i) k.setKey(frame_, i, k.value(frame_, i));
+        for (int i = 0; i < k.components(); ++i) k.setKey(frame_, i, (*now)[std::size_t(i)]);
     } else if (chosen == del) {
         for (int i = 0; i < k.components(); ++i) k.removeKey(frame_, i);
     } else if (chosen == clear) {
-        std::vector<double> now(static_cast<std::size_t>(k.components()));
-        k.values(frame_, now);
-        k.setValues(now);  // constants at this frame's values
+        k.setValues(*now);  // constants at this frame's values
     }
     node_->notifyChanged();
     updateValues();
@@ -1079,6 +1223,12 @@ QStringList KnobsWidget::expressionCompletions() const {
                 if (kn->components() > 1 && kn->components() <= 4)
                     for (int c = 0; c < kn->components(); ++c) words << base + "." + QChar("xyzw"[c]);
             }
+            if (const graph::Measurable* m = n->measurable(); m && n != node_)  // a node can't read its own
+                for (const graph::NodeOutput& o : m->outputs()) {
+                    const QString base = QString::fromStdString(n->name() + "." + o.name);
+                    words << base;
+                    for (int c = 0; o.components > 1 && c < o.components; ++c) words << base + "." + QChar("xyzw"[c]);
+                }
         }
     }
     words.removeDuplicates();
@@ -1101,21 +1251,26 @@ QString KnobsWidget::setExpression(const QString& knob, int i, const QString& te
 }
 
 bool KnobsWidget::focusKnob(const QString& name) {
-    Row* r = rowFor(name);
-    if (!r) return false;
-    QWidget* target = r->label;
-    if (!r->fields.empty()) target = r->fields.front();
-    else if (r->text) target = r->text;
-    else if (r->display) target = r->display;
+    QLabel* rowLabel = nullptr;
+    QWidget* target = nullptr;
+    if (Row* r = rowFor(name)) {
+        target = rowLabel = r->label;
+        if (!r->fields.empty()) target = r->fields.front();
+        else if (r->text) target = r->text;
+        else if (r->display) target = r->display;
+    }
+    for (const OutputRow& r : outputs_)
+        if (r.name == name) rowLabel = r.label, target = r.fields.front();
+    if (!rowLabel) return false;
     for (QWidget* p = parentWidget(); p; p = p->parentWidget())
         if (auto* area = qobject_cast<QScrollArea*>(p)) {
-            area->ensureWidgetVisible(r->label, 20, 60);
+            area->ensureWidgetVisible(rowLabel, 20, 60);
             break;
         }
     target->setFocus(Qt::OtherFocusReason);
     // A short flash of the label.
-    r->label->setStyleSheet("QLabel { background: #7a6420; border-radius: 3px; }");
-    QPointer<QLabel> label = r->label;
+    rowLabel->setStyleSheet("QLabel { background: #7a6420; border-radius: 3px; }");
+    QPointer<QLabel> label = rowLabel;
     QTimer::singleShot(900, label, [label] {
         if (label) label->setStyleSheet(QString());
     });
@@ -1123,6 +1278,8 @@ bool KnobsWidget::focusKnob(const QString& name) {
 }
 
 bool KnobsWidget::flashing(const QString& name) const {
+    for (const OutputRow& r : outputs_)
+        if (r.name == name) return !r.label->styleSheet().isEmpty();
     for (const Row& r : rows_)
         if (QString::fromStdString(r.knob->name()) == name) return !r.label->styleSheet().isEmpty();
     return false;
@@ -1137,20 +1294,20 @@ KnobsWidget::Row* KnobsWidget::rowFor(const QString& name) {
 bool KnobsWidget::edit(const QString& knob, int i, double v) {
     Row* r = rowFor(knob);
     if (!r || i < 0 || i >= static_cast<int>(r->fields.size())) return false;
+    const bool waits = r->waits();
     apply(*r, i, v);
-    return true;
+    return !waits;
 }
 
 bool KnobsWidget::toggleKey(const QString& knob) {
     Row* r = rowFor(knob);
-    if (!r) return false;
-    keyPressed(*r);
-    return true;
+    return r && keyPressed(*r);
 }
 
 double KnobsWidget::shown(const QString& knob, int i) const {
     for (const Row& r : rows_) {
         if (QString::fromStdString(r.knob->name()) != knob || i < 0 || i >= static_cast<int>(r.fields.size())) continue;
+        if (r.unknown[static_cast<std::size_t>(i)]) return std::numeric_limits<double>::quiet_NaN();
         QWidget* f = r.fields[static_cast<std::size_t>(i)];
         if (auto* c = qobject_cast<QCheckBox*>(f)) return c->isChecked() ? 1.0 : 0.0;
         if (auto* s = qobject_cast<QSpinBox*>(f)) return s->value();
@@ -1158,6 +1315,14 @@ double KnobsWidget::shown(const QString& knob, int i) const {
         if (auto* o = qobject_cast<QComboBox*>(f)) return o->currentIndex();
     }
     return std::numeric_limits<double>::quiet_NaN();
+}
+
+QString KnobsWidget::shownOutput(const QString& name) const {
+    QStringList out;
+    for (const OutputRow& r : outputs_)
+        if (r.name == name)
+            for (const QLineEdit* f : r.fields) out << f->text();
+    return out.contains(dash()) ? dash() : out.join(", ");
 }
 
 QString KnobsWidget::state(const QString& knob) const {

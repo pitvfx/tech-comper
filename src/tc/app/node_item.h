@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include <QColor>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsItem>
@@ -58,6 +60,8 @@ public:
     QPointF inputAnchor(int i) const;
     QPointF outputAnchor() const;
     bool hasError() const { return error_; }
+    // The errors of the node's measured references it shows (another node's edit can change them).
+    const std::vector<std::string>& referenceErrors() const { return referenceErrors_; }
     bool isDisabled() const { return disabled_; }
     const QString& status() const { return status_; }
 
@@ -73,6 +77,7 @@ private:
     QString title_, status_;
     QStringList inputLabels_;
     QColor color_;
+    std::vector<std::string> referenceErrors_;
     bool error_ = false;
     bool disabled_ = false;  // a disabled Script: greyed, struck through
     bool missing_ = false;  // a required input isn't connected

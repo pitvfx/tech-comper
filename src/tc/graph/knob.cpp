@@ -223,6 +223,15 @@ double Knob::raw(double frame, int i, const RenderContext* ctx, bool* unknown) c
     return r ? *r : v;  // a reference that doesn't resolve: the knob's own value
 }
 
+namespace {
+// The component of output `o` a reference in component `self`'s expression reads, -1 for none: a
+// single value drives any component.
+int outputComponent(const KnobExpr::Ref& ref, int self, const NodeOutput& o) {
+    const int c = ref.component >= 0 ? ref.component : o.components == 1 ? 0 : self;
+    return c < o.components ? c : -1;
+}
+}  // namespace
+
 // What reference `ref` of component `self`'s expression reads for `component` at frame f.
 std::optional<double> Knob::refValue(const KnobExpr::Ref& ref, int component, int self, double f, const RenderContext* ctx, bool* unknown) const {
     // A frame is chosen before anything renders, so never by a measured value.
@@ -235,7 +244,8 @@ std::optional<double> Knob::refValue(const KnobExpr::Ref& ref, int component, in
         return k->read(k->raw(f, c, ctx, unknown));
     }
     const NodeOutput* o = findOutput(*n, ref.knob);
-    if (!o || c < 0 || c >= o->components || !ctx || !ctx->measures || !outputResolves(*owner_, *this, self, *n)) return std::nullopt;
+    const int oc = o ? outputComponent(ref, self, *o) : -1;
+    if (oc < 0 || !ctx || !ctx->measures || !outputResolves(*owner_, *this, self, *n)) return std::nullopt;
     RenderContext at = *ctx;
     at.frame = f;
     const DepthScope fresh(0);  // measuring renders on this thread too: its knobs count from 0
@@ -244,7 +254,7 @@ std::optional<double> Knob::refValue(const KnobExpr::Ref& ref, int component, in
         if (unknown) *unknown = true;
         return std::nullopt;
     }
-    return values->at(static_cast<std::size_t>(o->first + c));
+    return values->at(static_cast<std::size_t>(o->first + oc));
 }
 
 bool Knob::reachesOutput(int i) const {
@@ -273,11 +283,11 @@ void Knob::hashValue(core::Hasher& h, double frame, int i, const RenderContext& 
         if (k && c >= 0 && c < k->components()) {
             if (ref.choosesFrame) h.add(k->value(*frames[r], c));
             else k->hashValue(h, *frames[r], c, ctx);
-        } else if (o && c >= 0 && c < o->components && ctx.measures && !ref.choosesFrame && outputResolves(*owner_, *this, i, *n)) {
+        } else if (const int oc = o ? outputComponent(ref, i, *o) : -1; oc >= 0 && ctx.measures && !ref.choosesFrame && outputResolves(*owner_, *this, i, *n)) {
             RenderContext at = ctx;
             at.frame = *frames[r];
             const DepthScope fresh(0);
-            h.add("output").add(o->first + c).add(ctx.measures->key(*n, at));
+            h.add("output").add(o->first + oc).add(ctx.measures->key(*n, at));
         } else {
             h.add("none");
         }

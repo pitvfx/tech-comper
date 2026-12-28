@@ -3,6 +3,7 @@
 #include <QWidget>
 
 #include <string>
+#include <vector>
 
 #include "tc/graph/graph.h"
 
@@ -41,6 +42,9 @@ public:
     void showNode(graph::Node* node);
     // The node changed elsewhere (renamed, recompiled): refresh what's shown, keeping edits.
     void nodeUpdated(graph::Node* node);
+    // Something else in the graph changed, or a value was measured: the measured rows, and what is
+    // wrong with the node's measured references.
+    void refreshMeasured();
     void nodeAboutToBeRemoved(graph::Node* node);
     // The frame file information is shown for.
     void setFrame(double frame);
@@ -121,6 +125,7 @@ private:
     QSpinBox* formatWidth_;
     QSpinBox* formatHeight_;
     bool fillingClamps_ = false;  // true while showClamps() sets the boxes
+    std::vector<std::string> shownReferenceErrors_;
     std::string shownSource_;     // the node's script when the editor last took it (undo changes it)
     QListWidget* diags_;
     QWidget* scriptRow_;       // Script button, "Ctrl+Enter applies", Save as macro, Apply

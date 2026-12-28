@@ -9,6 +9,7 @@ add_library(tc_app_ui STATIC
   history_panel.cpp
   knobs_widget.cpp
   main_window.cpp
+  measure_runner.cpp
   node_graph_scene.cpp
   node_graph_view.cpp
   node_item.cpp

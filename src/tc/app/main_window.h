@@ -37,6 +37,8 @@ class Script;
 
 namespace tc::app {
 
+class MeasureRunner;
+
 class SceneSettings;
 
 class CurveEditor;
@@ -57,6 +59,7 @@ public:
     ~MainWindow() override;
 
     graph::Graph& graph() { return *graph_; }
+    render::Evaluator& evaluator() { return *evaluator_; }
     NodeGraphScene* scene() const { return scene_; }
     NodeGraphView* view() const { return view_; }
     PropertiesBin* properties() const { return properties_; }
@@ -202,6 +205,11 @@ private:
     QAction* undoAction_ = nullptr;
     QAction* redoAction_ = nullptr;
     HistoryPanel* historyPanel_ = nullptr;
+    MeasureRunner* measures_ = nullptr;
+    bool measuringScheduled_ = false;
+    // Measures what open panels show as a dash, once the current event is done.
+    void scheduleMeasuring();
+    void stopMeasuring();
     NodeGraphScene* scene_ = nullptr;
     NodeGraphView* view_ = nullptr;
     PropertiesBin* properties_ = nullptr;

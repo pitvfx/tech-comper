@@ -108,8 +108,10 @@ graph::Knob* PathEditor::knob() const {
 
 std::vector<double> PathEditor::shape(double frame) const {
     const graph::Knob* k = knob();
-    std::vector<double> v(k ? std::size_t(k->components()) : 0);
-    if (k) k->values(frame, v);
+    if (!k) return {};
+    if (auto known = v_.knownValues(*k, frame)) return *known;
+    std::vector<double> v(std::size_t(k->components()));  // a measured value isn't known: its own
+    k->values(frame, v);
     return v;
 }
 
@@ -201,14 +203,15 @@ void PathEditor::paint(QPainter& p) const {
     for (nodes::Script* e : showOverlays_ ? overlays_ : std::vector<nodes::Script*>{})
         for (const auto& kp : e->knobs()) {
             if (kp->kind() != graph::KnobKind::Path || (e == node_ && kp->name() == knob_)) continue;
-            std::vector<double> v(std::size_t(kp->components()));
-            kp->values(v_.frame(), v);
+            const auto known = v_.knownValues(*kp, v_.frame());
+            if (!known) continue;  // waits for a measured value: not drawn
+            const std::vector<double>& v = *known;
             p.setPen(QPen(QColor(150, 150, 160, 170), 1.0));
             p.setBrush(Qt::NoBrush);
             p.drawPath(curve(v, kp->shapes()));
         }
     const graph::Knob* k = knob();
-    if (k) {
+    if (k && v_.knownValues(*k, v_.frame())) {
         const std::vector<double> v = shape(v_.frame());
         const int n = k->pathPoints();
         p.setPen(QPen(QColor(240, 150, 60), 1.5));
@@ -462,6 +465,7 @@ void PathEditor::removeSelected() {
 
 bool PathEditor::press(QMouseEvent* e) {
     if (!active() || e->button() != Qt::LeftButton) return false;
+    if (!v_.knownValues(*knob(), v_.frame())) return true;  // not drawn, so nothing to press
     const QPointF w = e->position();
     pressWidget_ = w;
     pressImage_ = v_.toImage(w);

@@ -408,6 +408,15 @@ void PropertiesPanel::nodeUpdated(graph::Node* node) {
     if (stack_->currentIndex() == kWrite) showWrite();
 }
 
+void PropertiesPanel::refreshMeasured() {
+    auto* e = dynamic_cast<nodes::Script*>(node_);
+    if (!e) return;
+    knobs_->refreshMeasured();
+    if (e->referenceErrors() == shownReferenceErrors_) return;
+    showDiagnostics();
+    showMacroMode();
+}
+
 void PropertiesPanel::nodeAboutToBeRemoved(graph::Node* node) {
     if (node == node_) showNode(nullptr);
 }
@@ -591,8 +600,11 @@ void PropertiesPanel::showMacroMode() {
         for (const auto& d : e->diagnostics())
             if (d.severity == expr::Diagnostic::Severity::Error) errors << QString::fromStdString(d.message);
     if (macro && !e->ok() && errors.isEmpty()) errors << "the macro's script doesn't compile";
-    macroErrors_->setText(errors.isEmpty() ? QString() : "Macro '" + QString::fromStdString(e->macro()) + "' has errors (it renders black):\n" + errors.join("\n"));
-    macroErrors_->setVisible(!errors.isEmpty());
+    QString text = errors.isEmpty() ? QString() : "Macro '" + QString::fromStdString(e->macro()) + "' has errors (it renders black):\n" + errors.join("\n");
+    if (macro)
+        for (const std::string& r : e->referenceErrors()) text += (text.isEmpty() ? "" : "\n") + QString::fromStdString(r);
+    macroErrors_->setText(text);
+    macroErrors_->setVisible(!text.isEmpty());
 }
 
 QString PropertiesPanel::saveAsMacro(const QString& name, bool overwrite) {
@@ -658,7 +670,14 @@ void PropertiesPanel::showDiagnostics() {
         item->setForeground(err ? QColor(235, 100, 90) : QColor(230, 190, 90));
         diags_->addItem(item);
     }
-    if (diags.empty() && script_->compiles()) diags_->addItem(script_->isScatter() ? "Compiles: scatter (write)." : "Compiles: gather (out).");
+    // Params whose measured references broke (they have their own values until that is fixed).
+    shownReferenceErrors_ = e->referenceErrors();
+    for (const std::string& r : shownReferenceErrors_) {
+        auto* item = new QListWidgetItem("error: " + QString::fromStdString(r));
+        item->setForeground(QColor(235, 100, 90));
+        diags_->addItem(item);
+    }
+    if (diags.empty() && shownReferenceErrors_.empty() && script_->compiles()) diags_->addItem(script_->isScatter() ? "Compiles: scatter (write)." : "Compiles: gather (out).");
 }
 
 void PropertiesPanel::showReadInfo() {

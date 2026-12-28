@@ -67,6 +67,12 @@ void NodeItem::refresh() {
                 missing_ = true;
             }
         }
+        referenceErrors_ = e->referenceErrors();
+        if (!error_ && !referenceErrors_.empty()) {
+            error_ = true;
+            status_ = QString::fromStdString(referenceErrors_.front());
+            tip = status_;
+        }
         if (e->disabled()) {
             // Disabled: greyed and struck through; it passes its first input (or black).
             disabled_ = true;

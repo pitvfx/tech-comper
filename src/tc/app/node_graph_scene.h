@@ -102,6 +102,8 @@ private:
     PortItem* portAt(QPointF scenePos) const;
     void endDrag();
 
+    // Items whose measured references broke or were mended by another node's change.
+    void refreshReferences();
     graph::Graph& graph_;
     double frame_ = 1.0;
     std::unordered_map<const graph::Node*, NodeItem*> items_;

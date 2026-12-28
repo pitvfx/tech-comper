@@ -111,6 +111,8 @@ public:
     core::Hash measureKey(const graph::Node& node, const graph::RenderContext& ctx) const;
     // For RenderContext::measures: only values already measured, so reading them never waits (a UI).
     const graph::MeasureSource& knownMeasures() const;
+    // For RenderContext::measures: measures what isn't known yet (Knob::value outside a render).
+    const graph::MeasureSource& renderingMeasures() const;
     // Measurements run so far (tests).
     std::size_t measuresRun() const;
 
@@ -129,7 +131,6 @@ private:
         void operator()(Measuring* m) const;
     };
     static std::unique_ptr<Measuring, DeleteMeasuring> makeMeasuring(Evaluator& ev);
-    const graph::MeasureSource& renderingMeasures() const;
     // All 0 when there is nothing to measure (disabled, a missing input, an empty image), else null.
     std::shared_ptr<const graph::MeasureValues> zeroMeasure(const graph::Measurable& m, const graph::Node& node,
                                                             const graph::RenderContext& ctx) const;

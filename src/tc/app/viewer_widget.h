@@ -34,6 +34,10 @@ namespace tc::nodes {
 class Script;
 }
 
+namespace tc::graph {
+class Knob;
+}
+
 namespace tc::app {
 
 class ViewerCanvas;
@@ -275,6 +279,9 @@ public:
     // the frame shown. Nothing without a node or pixels there.
     std::optional<std::array<double, 4>> pickColor(const core::Box2i& box);
     double frame() const { return frame_; }
+    // A knob's values at `frame`, or nothing while one waits for a measured value (overlays: never
+    // measured here).
+    std::optional<std::vector<double>> knownValues(const graph::Knob& knob, double frame) const;
 
     // Image coordinates (continuous, y up) <-> widget coordinates.
     QPointF toWidget(QPointF image) const;

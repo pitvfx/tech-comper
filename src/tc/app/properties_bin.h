@@ -14,6 +14,10 @@ namespace tc::io {
 class Write;
 }
 
+namespace tc::render {
+class Evaluator;
+}
+
 namespace tc::app {
 
 class PropertiesPanel;
@@ -56,6 +60,9 @@ public:
     void nodeAboutToBeRemoved(graph::Node* node);
     // Every open panel shows its node again (the scene format changed: what they follow).
     void refreshAll();
+    // Where the panels' rows look measured values up (KnobsWidget::setMeasures).
+    void setMeasures(const render::Evaluator* evaluator) { evaluator_ = evaluator; }
+    void refreshMeasured();
     void setFrame(double frame);
 
 Q_SIGNALS:
@@ -87,6 +94,7 @@ private:
     QWidget* sceneFrame_ = nullptr;
     SceneSettings* scene_ = nullptr;
     double frame_ = 1.0;
+    const render::Evaluator* evaluator_ = nullptr;
 };
 
 }  // namespace tc::app

@@ -57,8 +57,10 @@ std::vector<CircleEditor::Circle> CircleEditor::circles() const {
     for (nodes::Script* n : overlays_)
         for (const auto& k : n->knobs()) {
             if (!k || !isCircle(*k)) continue;
+            const auto known = v_.knownValues(*k, v_.frame());
+            if (!known) continue;  // waits for a measured value: not drawn
             Values v{};
-            k->values(v_.frame(), v);
+            std::copy(known->begin(), known->end(), v.begin());
             out.push_back({n, k->name(), v});
         }
     return out;
@@ -191,10 +193,12 @@ bool CircleEditor::press(QMouseEvent* e) {
     if (h.part == Part::None) return false;
     graph::Knob* k = knob(h.node, h.knob);
     if (!k) return false;
+    const auto known = v_.knownValues(*k, v_.frame());
+    if (!known) return false;
     drag_ = h.part;
     dragNode_ = h.node;
     dragKnob_ = h.knob;
-    k->values(v_.frame(), original_);
+    std::copy(known->begin(), known->end(), original_.begin());
     pressImage_ = v_.toImage(e->position());
     const QPointF d = pressImage_ - QPointF(original_[expr::kCircleCx], original_[expr::kCircleCy]);
     lastAngle_ = std::atan2(d.y(), d.x());

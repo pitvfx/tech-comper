@@ -35,7 +35,7 @@ namespace tc::app {
 namespace {
 
 const QStringList& keywords() {
-    static const QStringList k = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param", "input", "optional", "inout", "struct"};
+    static const QStringList k = {"if", "else", "for", "while", "break", "continue", "return", "let", "true", "false", "param", "input", "optional", "inout", "struct", "output", "measure"};
     return k;
 }
 const QStringList& typeNames() {
@@ -71,6 +71,11 @@ QStringList variableNames() {
     return v;
 }
 
+// `output int whites` as written (the text needn't compile).
+const QRegularExpression& outputDecl() {
+    static const QRegularExpression r(R"((?:^|[;}])\s*output\s+[A-Za-z_]\w*\s+([A-Za-z_]\w*))", QRegularExpression::MultilineOption);
+    return r;
+}
 bool isIdentStart(QChar c) { return c.isLetter() || c == '_'; }
 bool isIdentChar(QChar c) { return c.isLetterOrNumber() || c == '_'; }
 
@@ -89,6 +94,8 @@ class ScriptHighlighter final : public QSyntaxHighlighter {
 public:
     explicit ScriptHighlighter(QTextDocument* doc) : QSyntaxHighlighter(doc) {
         for (const QString& k : keywords()) kinds_.insert(k, Keyword);
+        kinds_.remove("output");  // keywords only where they start something: declares()
+        kinds_.remove("measure");
         for (const QString& t : typeNames()) kinds_.insert(t, TypeName);
         for (const QString& f : functionNames()) kinds_.insert(f, Function);
         for (const QString& v : variableNames()) kinds_.insert(v, Variable);
@@ -178,7 +185,8 @@ protected:
                 // After a '.', a name is a channel or component (.rgb, .depth.Z): not coloured.
                 const bool member = i > 0 && text[i - 1] == '.';
                 if (!member) {
-                    if (inputs_.contains(word)) setFormat(i, j - i, formatOf(Input));
+                    if (declares(text, i, word)) setFormat(i, j - i, formatOf(Keyword));
+                    else if (inputs_.contains(word)) setFormat(i, j - i, formatOf(Input));
                     else if (params_.contains(word)) setFormat(i, j - i, formatOf(Param));
                     else if (functions_.contains(word)) setFormat(i, j - i, formatOf(Function));
                     else if (structs_.contains(word)) setFormat(i, j - i, formatOf(TypeName));
@@ -192,6 +200,15 @@ protected:
     }
 
 private:
+    // `output int n` and `measure {` start a declaration or block here; elsewhere they are names.
+    static bool declares(const QString& text, int at, const QString& word) {
+        static const QRegularExpression output(R"(\G\s+[A-Za-z_]\w*\s+[A-Za-z_])"), block(R"(\G\s*(\{|$|//|/\*))");
+        if (word != "output" && word != "measure") return false;
+        const QString before = text.left(at).trimmed();
+        if (!before.isEmpty() && !before.endsWith(';') && !before.endsWith('}') && !before.endsWith("*/")) return false;
+        return (word == "output" ? output : block).match(text, at + word.size()).hasMatch();
+    }
+
     QHash<QString, int> kinds_;
     QSet<QString> inputs_, params_, functions_, structs_;
 };
@@ -382,11 +399,13 @@ void ScriptEditor::checkNow() {
     scatter_ = r.ok() && r.program->host.kind == expr::KernelKind::Splat;
     inputs_.clear();
     params_.clear();
+    outputs_.clear();
     if (r.ok()) {
         for (const std::string& in : r.program->function.inputNames)
             if (in.find('[') == std::string::npos) inputs_.insert(QString::fromStdString(in));
         for (const auto& a : r.program->inputArrays) inputs_.insert(QString::fromStdString(a.name));
         for (const expr::ParamInfo& p : r.program->params) params_.insert(QString::fromStdString(p.name));
+        for (const expr::OutputInfo& o : r.program->outputParams) outputs_.insert(QString::fromStdString(o.name));
         functions_.clear();
         for (const auto& [name, sig] : r.program->functions) functions_.insert(QString::fromStdString(name), QString::fromStdString(sig));
     } else {
@@ -398,6 +417,7 @@ void ScriptEditor::checkNow() {
         for (auto it = inputDecl.globalMatch(text); it.hasNext();)
             for (QString n : it.next().captured(1).split(',', Qt::SkipEmptyParts)) inputs_.insert(n.remove('[').remove(']').trimmed());
         for (auto it = paramDecl.globalMatch(text); it.hasNext();) params_.insert(it.next().captured(1));
+        for (auto it = outputDecl().globalMatch(text); it.hasNext();) outputs_.insert(it.next().captured(1));
         // Function definitions as written (signature help, go to), `type name(params) {`.
         static const QRegularExpression fnDecl(
             R"(^[ \t]*((?:void|bool|int|float|double|d?vec[234]|d?mat[34])\s+([A-Za-z_]\w*)\s*\([^)]*\))\s*\{)",
@@ -414,7 +434,7 @@ void ScriptEditor::checkNow() {
     static const QRegularExpression structDecl(R"(\bstruct\s+([A-Za-z_]\w*))");
     QSet<QString> structs;
     for (auto it = structDecl.globalMatch(toPlainText()); it.hasNext();) structs.insert(it.next().captured(1));
-    highlighter_->setNames(inputs_, params_, QSet<QString>(fnNames.begin(), fnNames.end()), structs);
+    highlighter_->setNames(inputs_, params_ + outputs_, QSet<QString>(fnNames.begin(), fnNames.end()), structs);
     // Locals: the other identifiers in the text.
     QSet<QString> seen;
     locals_.clear();
@@ -539,6 +559,9 @@ void ScriptEditor::rebuildModel() {
     ps.sort();
     add(ins, "input");
     add(ps, "param");
+    QStringList os(outputs_.begin(), outputs_.end());
+    os.sort();
+    add(os, "output");
     for (auto it = functions_.begin(); it != functions_.end(); ++it)
         if (!label.contains(it.key())) {
             names << it.key();
@@ -1008,6 +1031,7 @@ int ScriptEditor::definitionOf(int pos) const {
     if (a == b || !isIdentStart(t[a]) || (a > 0 && t[a - 1] == '.')) return -1;  // not a name (or a channel)
     const QString name = t.mid(a, b - a);
     const QString n = QRegularExpression::escape(name);
+    if (outputs_.contains(name)) return -2;  // its Measured row
     if (params_.contains(name) || QRegularExpression(R"(\bparam\s+\w+\s+)" + n + R"(\b)").match(t).hasMatch()) return -2;
     // Functions: `type name(` at a statement start.
     const QString types = declarationTypes().join('|');

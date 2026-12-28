@@ -327,3 +327,21 @@ TEST_CASE("Measured references: files under the source", "[measure][knobexpr][io
     CHECK_THROWS_WITH(e(two), "file not found: " + path);
 }
 #endif
+
+TEST_CASE("Measured references: a single value drives every component of a vector", "[measure][refs]") {
+    Graph g;
+    auto& up = g.create<Pixels>(Box2i{0, 0, 40, 24}, [](int, int, double, float* v) { v[0] = 1.0f; });
+    Script& stats = script(g, "input p; output int whites; output vec2 pair; measure { if (in.r >= 1.0) { whites++; pair += vec2(1.0, 2.0); } } out = in;", &up);
+    REQUIRE(g.rename(stats, "stats"));
+    Script& s = script(g, "input p; param vec3 k = vec3(7.0); out = vec4(k, 1.0);", &up);
+    REQUIRE(s.setParamExpression("k", -1, "stats.whites") == "");
+    Eval e;
+    const auto img = e.ev.readRegion(&s, RenderContext{1.0}, {0, 0, 1, 1});
+    for (int c = 0; c < 3; ++c) CHECK(img.at(c, 0, 0) == 960.0f);
+    // A vector gives its own components, and none for the third.
+    REQUIRE(s.setParamExpression("k", -1, "stats.pair") == "");
+    const auto pair = e.ev.readRegion(&s, RenderContext{1.0}, {0, 0, 1, 1});
+    CHECK(pair.at(0, 0, 0) == 960.0f);
+    CHECK(pair.at(1, 0, 0) == 1920.0f);
+    CHECK(pair.at(2, 0, 0) == 7.0f);
+}

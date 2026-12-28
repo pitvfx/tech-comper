@@ -83,6 +83,7 @@ PropertiesPanel* PropertiesBin::open(graph::Node* node) {
     header->addWidget(closeButton);
     fl->addLayout(header);
     auto* panel = new PropertiesPanel(graph_);
+    panel->knobs()->setMeasures(evaluator_);
     panel->setFrame(frame_);
     panel->showNode(node);
     fl->addWidget(panel);
@@ -102,6 +103,10 @@ PropertiesPanel* PropertiesBin::open(graph::Node* node) {
     updateHint();
     Q_EMIT panelsChanged();
     return panel;
+}
+
+void PropertiesBin::refreshMeasured() {
+    for (Entry& e : entries_) e.panel->refreshMeasured();
 }
 
 void PropertiesBin::close(const graph::Node* node) {

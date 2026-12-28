@@ -1,5 +1,7 @@
 #include "tc/app/main_window.h"
 
+#include "tc/app/measure_runner.h"
+
 #include "tc/app/path_editor.h"
 #include "tc/app/knobs_widget.h"
 
@@ -111,9 +113,15 @@ MainWindow::MainWindow(QWidget* parent)
     connect(scene_, &NodeGraphScene::graphChanged, viewer_, &ViewerPanel::scheduleRefresh);
     // The viewer renders in the background: every edit stops that render first, so a node never
     // changes while it is read (a strip of rows at most to wait for).
-    graph_->setEditGuard([this] { viewer_->viewer()->stopRendering(); });
+    // The panels' measurements likewise.
+    measures_ = new MeasureRunner(*evaluator_, this);
+    graph_->setEditGuard([this] {
+        stopMeasuring();
+        viewer_->viewer()->stopRendering();
+    });
 
     properties_ = new PropertiesBin(*graph_, this);
+    properties_->setMeasures(evaluator_.get());
     auto* dock = new QDockWidget("Properties", this);
     dock->setObjectName("properties");
     dock->setWidget(properties_);
@@ -125,6 +133,21 @@ MainWindow::MainWindow(QWidget* parent)
     connect(view_, &NodeGraphView::nodeCreated, properties_, &PropertiesBin::open);
     connect(scene_, &NodeGraphScene::nodeUpdated, properties_, &PropertiesBin::nodeUpdated);
     connect(scene_, &NodeGraphScene::nodeAboutToBeRemoved, properties_, &PropertiesBin::nodeAboutToBeRemoved);
+    // Measured values: any change can make the rows' values unknown (shown at once), and what the
+    // panels then lack is measured in the background, after the viewer's own image.
+    connect(scene_, &NodeGraphScene::graphChanged, this, [this] {
+        properties_->refreshMeasured();
+        scheduleMeasuring();
+    });
+    connect(properties_, &PropertiesBin::panelsChanged, this, &MainWindow::scheduleMeasuring);
+    connect(viewer_->viewer(), &ViewerWidget::rendered, this, [this] {
+        properties_->refreshMeasured();  // the render may have measured some itself
+        scheduleMeasuring();
+    });
+    connect(measures_, &MeasureRunner::measured, this, [this] {
+        properties_->refreshMeasured();
+        viewer_->viewer()->redraw();  // overlays that waited for a value
+    });
     // The curve editor lists the nodes with open panels and follows their changes.
     connect(properties_, &PropertiesBin::panelsChanged, this, [this] {
         refreshCurveNodes();
@@ -223,10 +246,13 @@ MainWindow::MainWindow(QWidget* parent)
         properties_->setFrame(f);
         curveEditor_->setFrame(f);
         viewer_->setFrame(f);
+        scheduleMeasuring();
     });
     connect(timeline_, &Timeline::playingChanged, this, [this](bool playing) {
         viewer_->viewer()->setPlayDirection(timeline_->direction());
         viewer_->viewer()->setPlaying(playing);
+        if (playing) measures_->stop();
+        else scheduleMeasuring();
     });
     // Prefetch: the viewer fills the timeline's range in the background.
     viewer_->viewer()->setPrefetchRange(timeline_->first(), timeline_->last());
@@ -712,11 +738,31 @@ void MainWindow::clearGraph() {
     graph_->setOcio({});
 }
 
+void MainWindow::stopMeasuring() {
+    measures_->stop();
+    scheduleMeasuring();  // what still shows a dash after this starts again
+}
+
+void MainWindow::scheduleMeasuring() {
+    if (measuringScheduled_) return;
+    measuringScheduled_ = true;
+    QTimer::singleShot(0, this, [this] {
+        measuringScheduled_ = false;
+        // Never during playback; the viewer's image first (its rendered() comes back here).
+        if (timeline_->isPlaying() || viewer_->viewer()->isRendering()) return;
+        std::vector<const graph::Node*> nodes;
+        for (PropertiesPanel* panel : properties_->panels())
+            if (panel->node() && panel->knobs()->waitingForMeasures()) nodes.push_back(panel->node());
+        if (!nodes.empty()) measures_->request(std::move(nodes), timeline_->frame());
+    });
+}
+
 QString MainWindow::applySceneOcio() {
     std::string error;
     std::shared_ptr<const color::Config> config = scene::sceneConfig(*graph_, file_.toStdString(), error);
     if (!config) config = defaultConfig_;
     if (config != color::Config::current()) {
+        stopMeasuring();
         viewer_->viewer()->stopRendering();
         color::Config::setCurrent(config);
         viewer_->configChanged();
@@ -908,6 +954,7 @@ bool MainWindow::renderWrites(const std::vector<io::Write*>& writes, bool quiet,
     // frame renders on a worker thread, so the dialog stays live and Cancel stops mid-frame
     // (nothing is written for that frame). The viewer's render stops first: it would compete.
     timeline_->pause();
+    stopMeasuring();
     viewer_->viewer()->stopRendering();
     QProgressDialog progress("Rendering...", "Cancel", 0, total, this);
     progress.setWindowTitle("Render");
@@ -1232,6 +1279,7 @@ MainWindow::~MainWindow() {
     // Items, panels and the viewer reference graph nodes (the viewer also pins cached tiles):
     // they go before the graph and the cache. The viewer's render stops first.
     qApp->removeEventFilter(this);
+    measures_->stop();
     viewer_->viewer()->stopRendering();
     graph_->setEditGuard({});
     properties_->closeAll();

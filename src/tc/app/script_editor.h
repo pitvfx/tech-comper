@@ -68,6 +68,7 @@ public:
     // The script's inputs and params (see highlighting).
     const QSet<QString>& inputNames() const { return inputs_; }
     const QSet<QString>& paramNames() const { return params_; }
+    const QSet<QString>& outputNames() const { return outputs_; }
     // The script's own functions (name -> signature), from the last check that compiled.
     const QHash<QString, QString>& functionSignatures() const { return functions_; }
 
@@ -160,7 +161,7 @@ private:
     expr::HostInterface host_;
     expr::Diagnostics diags_;
     bool compiles_ = false, scatter_ = false;
-    QSet<QString> inputs_, params_;
+    QSet<QString> inputs_, params_, outputs_;
     QHash<QString, QString> functions_;
     QStringList locals_;  // identifiers in the text that aren't built-ins
     ScriptHighlighter* highlighter_;

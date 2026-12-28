@@ -4,11 +4,14 @@
 #include <QString>
 #include <QWidget>
 
+#include <algorithm>
+#include <optional>
 #include <string>
 #include <vector>
 
 class QGridLayout;
 class QLabel;
+class QLineEdit;
 class QComboBox;
 class QDoubleSpinBox;
 class QColor;
@@ -20,6 +23,9 @@ class Knob;
 }
 namespace tc::nodes {
 class Script;
+}
+namespace tc::render {
+class Evaluator;
 }
 
 namespace tc::app {
@@ -33,6 +39,10 @@ namespace tc::app {
 // sets a key at the current frame. The key button sets (or, on a key frame, deletes) a key on
 // every component; right-click offers set key, delete key and remove animation. Fields are tinted
 // blue when animated, cyan on a key frame. Every edit notifies the node (the viewer re-renders).
+//
+// Below the knobs, "Measured": a read-only row per output param (not the `hidden` ones). Rows only
+// look values up (setMeasures); one not measured yet shows a dash, and so does a knob whose
+// expression reads it, which can't be edited or keyed meanwhile.
 class KnobsWidget final : public QWidget {
     Q_OBJECT
 public:
@@ -43,6 +53,12 @@ public:
     // The node changed elsewhere (recompiled, keyed): rows rebuilt if its params changed, else
     // values and tints refreshed.
     void refresh();
+    // Where measured values are looked up (null: nowhere, knobs show their own values).
+    void setMeasures(const render::Evaluator* evaluator);
+    // Only the rows that show measured values: something upstream changed, or was measured.
+    void refreshMeasured();
+    // A row shows a dash: something here is waiting to be measured.
+    bool waitingForMeasures() const { return waiting_; }
 
     int rowCount() const { return static_cast<int>(rows_.size()); }
     // For tests and tools: as if the user typed `v` into component `i`, or pressed the key button.
@@ -53,10 +69,13 @@ public:
     QString shownText(const QString& knob) const;
     // What component i shows (NaN if there is no such field).
     double shown(const QString& knob, int i) const;
+    // What an output's row shows: "5000", "1, 2.5", or "–" while it isn't known ("" without a row).
+    QString shownOutput(const QString& name) const;
     // A knob expression on component i ("" removes it), as the field's menu does: an error, or "".
     QString setExpression(const QString& knob, int i, const QString& text);  // i = -1 on a text param: its link
     // What the Set expression dialog completes: the knob-expression functions, pi, frame, and
-    // every numeric param of the graph's Script nodes as Node.param (vectors: also .x .y .z .w).
+    // every numeric param and other nodes' outputs of the graph's Script nodes as Node.param
+    // (vectors: also .x .y .z .w).
     QStringList expressionCompletions() const;
     // Replaces path param `knob`'s points with the shapes of an SVG file: <path> (M L H V C S Q T
     // A Z), <rect>, <circle>, <ellipse>, <polygon>, <polyline>, <line>, one shape per subpath, in
@@ -124,6 +143,15 @@ private:
         QDoubleSpinBox* width = nullptr;    // a path: the width factor of the selected points
         QDoubleSpinBox* feather = nullptr;  // a path: their feather
         double sliderLo = 0.0, sliderHi = 1.0;
+        std::vector<bool> unknown;  // per field: it waits for a measured value (shown as a dash)
+        bool waits() const { return std::find(unknown.begin(), unknown.end(), true) != unknown.end(); }
+    };
+    struct OutputRow {
+        QString name;
+        QLabel* label = nullptr;
+        std::vector<QLineEdit*> fields;  // one per component
+        int first = 0;                   // its first component in graph::MeasureValues
+        bool integer = false;
     };
     QString pathEditing_;
     QString colorPicking_;
@@ -135,9 +163,14 @@ private:
     int pathShape(const Row& row) const;  // the shape of the first selected point of the edited path, else -1
 
     void rebuild();
-    void updateValues();
+    void updateValues(bool measuredOnly = false);
+    void rebuildOutputs();
+    void updateOutputs();
+    // Component i's value to show (nullopt: not measured yet).
+    std::optional<double> known(const graph::Knob& k, int i) const;
+    std::optional<std::vector<double>> knownValues(const graph::Knob& k) const;  // nullopt: one isn't
     void apply(Row& row, int i, double v);
-    void keyPressed(Row& row);
+    bool keyPressed(Row& row);
     void menu(Row& row, const QPoint& globalPos, int component = -1);  // component >= 0: a field's menu (expressions too)
     bool onKey(const graph::Knob& k) const;
     Row* rowFor(const QString& name);
@@ -149,7 +182,12 @@ private:
     double frame_ = 1.0;
     std::string signature_;
     std::vector<Row> rows_;
+    std::vector<OutputRow> outputs_;
+    const render::Evaluator* evaluator_ = nullptr;
+    bool waiting_ = false;
     QGridLayout* grid_;
+    QLabel* measuredHeading_;
+    QGridLayout* outputGrid_;
     QLabel* empty_;
 };
 

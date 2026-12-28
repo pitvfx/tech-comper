@@ -176,13 +176,20 @@ void NodeGraphScene::nodeChanged(graph::Node& node) {
     syncEdgesInto(node);
     updateEdgesOf(item);
     Q_EMIT nodeUpdated(&node);
+    refreshReferences();
     Q_EMIT graphChanged();
+}
+
+void NodeGraphScene::refreshReferences() {
+    for (auto& [n, item] : items_)
+        if (auto* e = dynamic_cast<const nodes::Script*>(n); e && e->referenceErrors() != item->referenceErrors()) item->refresh();
 }
 
 void NodeGraphScene::connectionChanged(graph::Node& node, int) {
     if (NodeItem* item = itemFor(&node)) item->refresh();  // "needs ..." follows the connections
     syncEdgesInto(node);
     Q_EMIT nodeUpdated(&node);  // panels: a channel param's menu lists the new input's channels
+    refreshReferences();
     Q_EMIT graphChanged();
 }
 
