@@ -248,6 +248,30 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     }
     const int firstOutput = static_cast<int>(full.uniforms.size());
     for (const OutputDecl& d : ast.outputParams) full.uniforms.push_back({std::string(d.name), d.type, 0, false});
+    // `level@(f)` of an output: a hidden uniform per frame formula, or for computed frames a table
+    // over the output's `frames N` (sema reports a computed frame without one).
+    for (const Expr& e : ast.exprs) {
+        if (e.kind != ExprKind::AtFrame) continue;
+        const auto d = std::find_if(ast.outputParams.begin(), ast.outputParams.end(), [&](const OutputDecl& o) { return o.name == e.name; });
+        if (d == ast.outputParams.end()) continue;
+        OutputRead read;
+        read.output = static_cast<int>(d - ast.outputParams.begin());
+        read.at = FrameFormula::from(*e.operands[0], ast);
+        if (!read.at && !d->frames) continue;
+        if (std::any_of(ast.outputReads.begin(), ast.outputReads.end(),
+                        [&](const OutputRead& r) { return r.output == read.output && r.at == read.at; }))
+            continue;
+        const std::string name(d->name);
+        read.uniform = static_cast<int>(full.uniforms.size());
+        if (read.at) {
+            full.uniforms.push_back({name + "@at" + std::to_string(ast.outputReads.size()), d->type, 0, false});
+        } else {
+            full.uniforms.push_back({name + "@frames", d->type, 2 * kMaxOutputFrames + 1, false});
+            read.firstUniform = static_cast<int>(full.uniforms.size());
+            full.uniforms.push_back({name + "@first", Type::intType(), 0, false});
+        }
+        ast.outputReads.push_back(std::move(read));
+    }
     // `gain@(f)`: per-frame tables of those params, plus the first frame of the tables. The names
     // can't be written in a script ('@'), so they never clash.
     std::vector<std::string> atParams;
@@ -332,6 +356,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         slot += static_cast<std::size_t>(d.type.components());
         p->outputParams.push_back(std::move(o));
     }
+    p->outputReads = ast.outputReads;
     p->inputOptional = std::move(optional);
     p->inputArrays = std::move(arrays);
     for (const InputDecl& d : ast.inputs)

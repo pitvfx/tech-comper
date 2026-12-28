@@ -1562,7 +1562,11 @@ private:
         }
         const int u = findUniform(name);
         Expr*& f = e->operands[0];
+        const int out = outputParam(name);
+        std::optional<FrameFormula> formula;
+        if (out >= 0) formula = FrameFormula::from(*f, ast_);
         expr(f);
+        if (out >= 0) return outputAtFrame(e, out, formula);
         if (u < 0 || !host_.uniforms[static_cast<std::size_t>(u)].param) {
             fail(e, e->loc, quoted(name) + "@(...) reads a param at another frame, but " + quoted(name) + " isn't a param");
             return;
@@ -1601,15 +1605,22 @@ private:
         }
         pf.used = true;
 
-        const int table = findUniform(name + "@frames");
-        Expr* base = ast_.newExpr(ExprKind::Name, e->loc);
-        base->name = host_.uniforms[static_cast<std::size_t>(table)].name;
-        base->ref = NameRef::Uniform;
-        base->refIndex = table;
-        base->type = host_.uniforms[static_cast<std::size_t>(table)].type;
-        Expr* first = ast_.newExpr(ExprKind::Name, e->loc);
-        first->name = "@frame0";
-        expr(first);
+        tableRead(e, findUniform(name + "@frames"), uniformName(findUniform("@frame0"), e->loc));
+    }
+
+    Expr* uniformName(int u, SourceLoc loc) {
+        Expr* n = ast_.newExpr(ExprKind::Name, loc);
+        n->name = host_.uniforms[static_cast<std::size_t>(u)].name;
+        n->ref = NameRef::Uniform;
+        n->refIndex = u;
+        n->type = host_.uniforms[static_cast<std::size_t>(u)].type;
+        return n;
+    }
+
+    // e (its operand the typed frame f) becomes `table[f - first]`.
+    void tableRead(Expr* e, int table, Expr* first) {
+        Expr* f = e->operands[0];
+        Expr* base = uniformName(table, e->loc);
         Expr* idx = ast_.newExpr(ExprKind::Binary, f->loc);
         idx->binaryOp = BinaryOp::Sub;
         idx->operands = {f, first};
@@ -1619,6 +1630,40 @@ private:
         e->ref = NameRef::Uniform;
         e->refIndex = table;
         e->type = base->type;
+    }
+
+    // `level@(f)` of output k: the hidden uniform compile() declared for the formula, or its table.
+    void outputAtFrame(Expr* e, int k, const std::optional<FrameFormula>& formula) {
+        const OutputDecl& o = ast_.outputParams[static_cast<std::size_t>(k)];
+        const std::string name(o.name);
+        Expr* f = e->operands[0];
+        if (inMeasure_) {
+            fail(e, e->loc, "measure can't read " + quoted(name) + ", at any frame: a value that depends on its own earlier ones would need every frame before it");
+            return;
+        }
+        if (FuncUse* use = currentUse(); use && use->readsOutput.empty()) use->readsOutput = name;
+        if (isError(f->type)) {
+            e->type = kError;
+            return;
+        }
+        if (f->type != Type::intType()) {
+            finish(f);
+            fail(e, f->loc, "the frame in " + name + "@(...) must be an int, found " + typeName(f->type) + "; use int(...)");
+            return;
+        }
+        if (!formula && !o.frames) {
+            fail(e, f->loc, "the frames an output is read at must be known before rendering (`frame`, whole numbers and int params with + - min max clamp); "
+                            "for any other frame add 'frames N' to the declaration of " + quoted(name) + " (N frames either side)");
+            return;
+        }
+        for (const OutputRead& r : ast_.outputReads) {
+            if (r.output != k || r.at != formula) continue;
+            if (!formula) return tableRead(e, r.uniform, uniformName(r.firstUniform, e->loc));
+            Expr* v = uniformName(r.uniform, e->loc);
+            *e = *v;
+            return;
+        }
+        fail(e, e->loc, "internal: no uniform for " + name + "@(...)");
     }
 
     // ---- in / out ---------------------------------------------------------------------------

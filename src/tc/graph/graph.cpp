@@ -1,5 +1,7 @@
 #include "tc/graph/graph.h"
 
+#include "tc/graph/dependencies.h"
+
 #include <algorithm>
 
 namespace tc::graph {
@@ -24,6 +26,7 @@ void Graph::adopt(std::unique_ptr<Node> node) {
         aboutToChange(ref);
     };
     nodes_.push_back(std::move(node));
+    core::bumpEditEpoch();  // expressions naming it resolve now
     for (GraphListener* l : listeners_) l->nodeAdded(ref);
 }
 
@@ -82,6 +85,7 @@ bool Graph::rename(Node& node, std::string name) {
     if (!readers.empty()) guardEdit();
     for (Node* r : readers) aboutToChange(*r);
     node.name_ = std::move(name);
+    core::bumpEditEpoch();  // expressions find other nodes by the names now
     for (Node* r : readers) r->renameReferences(old, node.name_);
     if (node.referencesNode(old)) node.renameReferences(old, node.name_);  // its own expressions naming itself
     for (GraphListener* l : listeners_) l->nodeChanged(node);
@@ -110,10 +114,7 @@ void Graph::remove(Node& node) {
 }
 
 bool Graph::dependsOn(const Node& downstream, const Node& upstream) {
-    if (&downstream == &upstream) return true;
-    for (int i = 0; i < downstream.inputCount(); ++i)
-        if (const Node* in = downstream.input(i); in && dependsOn(*in, upstream)) return true;
-    return false;
+    return reaches({&downstream}, {&upstream});
 }
 
 bool Graph::connect(Node& node, int input, const Node* source) {

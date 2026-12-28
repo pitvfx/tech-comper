@@ -14,6 +14,7 @@
 #include "tc/expr/host.h"
 #include "tc/expr/interpreter.h"
 #include "tc/expr/ir.h"
+#include "tc/expr/output_frames.h"
 #include "tc/expr/jit.h"
 #include "tc/expr/kernel_args.h"
 
@@ -96,6 +97,7 @@ struct Program {
     HostInterface host;             // the host's uniforms, then one per param
     std::vector<ParamInfo> params;  // in declaration order
     std::vector<OutputInfo> outputParams;
+    std::vector<OutputRead> outputReads;  // `level@(f)`: values the node measures at other frames
     ParamFrames paramFrames;
     ir::Function function;
     std::vector<InputAccess> access;  // per input

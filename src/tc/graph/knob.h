@@ -1,9 +1,11 @@
 #pragma once
 
 #include "tc/core/edit_epoch.h"
+#include "tc/core/hash.h"
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -14,6 +16,7 @@
 namespace tc::graph {
 
 class Node;
+struct RenderContext;
 
 // How a knob's numbers are read. Values are stored and animated as doubles; Int and Bool knobs
 // round when read (an animated int steps at the halfway point between keys). Text knobs hold one
@@ -137,11 +140,21 @@ public:
     std::vector<double> keyFrames() const;
 
     // Component i at `frame`: rounded for Int knobs (saturating to int32, NaN -> 0), 0 or 1 for Bool.
-    double value(double frame, int i = 0) const;
+    // ctx: where an expression finds measured outputs (`stats.whites`: RenderContext::measures).
+    // Without it, or where an output isn't known, such a reference doesn't resolve and the knob
+    // has its own value. Throws if measuring fails.
+    double value(double frame, int i = 0, const RenderContext* ctx = nullptr) const;
+    // As value, but nullopt when an output it reads isn't known yet (a UI's known-only source).
+    std::optional<double> knownValue(double frame, int i, const RenderContext& ctx) const;
+    // What component i's value depends on: the value itself, or for one that reads outputs their
+    // measure keys (nothing is measured).
+    void hashValue(core::Hasher& h, double frame, int i, const RenderContext& ctx) const;
+    // Component i's expression names an output, directly or through other knobs.
+    bool reachesOutput(int i) const;
     // Component i's own value (its constant or curve), without its expression.
     double baseValue(double frame, int i = 0) const;
     // Every component at `frame` into out (out.size() must be components()).
-    void values(double frame, std::span<double> out) const;
+    void values(double frame, std::span<double> out, const RenderContext* ctx = nullptr) const;
 
 private:
     double read(double v) const;
@@ -159,7 +172,10 @@ private:
     std::vector<std::string> exprText_;               // per component; empty: none
     std::vector<std::shared_ptr<const KnobExpr>> expr_;
     const Node* owner_ = nullptr;
-    double raw(double frame, int i) const;  // the constant or curve, before the expression
+    // The value before rounding: the expression's, else the constant or curve. unknown: set when an
+    // output it reads isn't known (then its own).
+    double raw(double frame, int i, const RenderContext* ctx, bool* unknown) const;
+    std::optional<double> refValue(const KnobExpr::Ref& ref, int component, int self, double frame, const RenderContext* ctx, bool* unknown) const;
 };
 
 }  // namespace tc::graph

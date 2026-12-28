@@ -160,8 +160,16 @@ public:
     // an error message (nothing changes), empty on success. Notifies (undoable).
     std::string setParamExpression(std::string_view name, int component, const std::string& text);
 
+    // What is wrong with the params' measured references now (one message per component, for a
+    // UI): checked when they are set, but a script edit or a scene file can break them. Such a
+    // param has its own value.
+    std::vector<std::string> referenceErrors() const;
+
     // graph::Node: knob lookups and renames for knob expressions.
     const graph::Knob* findKnob(std::string_view name) const override { return knob(name); }
+    int knobCount() const override { return static_cast<int>(knobs_.size()); }
+    const graph::Knob* knobAt(int i) const override { return knobs_.at(static_cast<std::size_t>(i)).get(); }
+    bool knobChoosesFrames(const graph::Knob& k) const override;
     bool referencesNode(std::string_view node) const override;
     void renameReferences(std::string_view from, std::string_view to) override;
 
@@ -226,7 +234,7 @@ public:
     // A compiled gather whose kernel is cheap per pixel (no loops, no noise, colour or path calls,
     // a few dozen operations).
     bool fusable(const graph::RenderContext&) const override {
-        return program_ && !disabled_ && !isScatter() && cheap_ && !channelReads_ && program_->feedback < 0 && !readsOwnOutputs_;
+        return program_ && !disabled_ && !isScatter() && cheap_ && !channelReads_ && program_->feedback < 0 && !readsOwnOutputs() && !hasMeasuredKnob();
     }
     // A `param channel`'s channel: its knob's text (a link's: the linked one's), else its default.
     std::string channelOf(std::string_view param) const;
@@ -242,7 +250,7 @@ public:
     // script_measure.cpp. Null for a script without any.
     const graph::Measurable* measurable() const override { return outputs_.empty() ? nullptr : this; }
     const std::vector<graph::NodeOutput>& outputs() const override { return outputs_; }
-    bool readsOwnOutputs() const override { return readsOwnOutputs_ && !disabled_; }
+    std::vector<double> ownOutputFrames(const graph::RenderContext& ctx) const override;
     bool measures(const graph::RenderContext& ctx) const override;
     void hashMeasure(core::Hasher& h, const graph::RenderContext& ctx) const override;
     graph::FramesNeeded measureFrames(const graph::RenderContext& ctx) const override;
@@ -362,7 +370,13 @@ private:
     // A read's channel, a `param channel`'s placeholder resolved to the channel picked.
     std::string readChannel(const std::string& c) const;
     void hashHostUniforms(core::Hasher& h) const;
-    static void hashKnob(core::Hasher& h, const graph::Knob& k, double frame);
+    void hashKnob(core::Hasher& h, const graph::Knob& k, const graph::RenderContext& ctx) const;
+    void hashKnobValue(core::Hasher& h, const graph::Knob& k, double frame, const graph::RenderContext& ctx) const;
+    // Where knob k's expression finds measured outputs: nowhere for one that chooses frames.
+    const graph::RenderContext* knobContext(const graph::Knob& k, const graph::RenderContext& ctx) const {
+        return knobChoosesFrames(k) ? nullptr : &ctx;
+    }
+    bool hasMeasuredKnob() const;
     void rebuildOutputs();
     std::vector<std::vector<int>> framesFor(const graph::RenderContext& ctx) const;
 
@@ -382,7 +396,14 @@ private:
     expr::Backend backend_ = expr::Backend::Auto;
     std::shared_ptr<const expr::Program> program_;
     std::vector<graph::NodeOutput> outputs_;  // program_'s
-    bool readsOwnOutputs_ = false;  // the pixel kernel reads one of them
+    std::vector<std::string> frameKnobs_;  // the params that choose frames (knobChoosesFrames)
+    // What the pixel kernel reads of them: a value at the current frame, and entries of
+    // Program::outputReads.
+    bool readsCurrentOutputs_ = false;
+    std::vector<int> outputReads_;
+    bool readsOwnOutputs() const { return (readsCurrentOutputs_ || !outputReads_.empty()) && !disabled_; }
+    int outputFramesRadius(const expr::OutputInfo& o, const graph::RenderContext& ctx) const;  // `frames N`
+    int outputReadFrame(const expr::OutputRead& r, const graph::RenderContext& ctx) const;     // a formula's
     // The params the measure block's values depend on (hashMeasure): at the frame, over the
     // param@(f) tables' frames, and whether text, path and colour matter.
     struct MeasureUse {

@@ -32,8 +32,9 @@ class Measurable {
 public:
     virtual ~Measurable() = default;
     virtual const std::vector<NodeOutput>& outputs() const = 0;
-    // The node's own pixels depend on the values: they are measured before it renders.
-    virtual bool readsOwnOutputs() const = 0;
+    // The frames whose values the node's own pixels at ctx.frame depend on (sorted, each once;
+    // usually none or ctx.frame): they are measured before it renders.
+    virtual std::vector<double> ownOutputFrames(const RenderContext& ctx) const = 0;
     // False (disabled, a required input missing): every value is 0 and nothing runs.
     virtual bool measures(const RenderContext& ctx) const = 0;
     // Everything the values depend on but the type, the frame and the inputs' images.

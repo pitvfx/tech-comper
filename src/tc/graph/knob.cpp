@@ -2,6 +2,7 @@
 
 #include "tc/core/edit_epoch.h"
 
+#include "tc/graph/dependencies.h"
 #include "tc/graph/graph.h"
 
 #include <algorithm>
@@ -150,6 +151,11 @@ std::string Knob::setExpression(int i, const std::string& text) {
 
 namespace {
 thread_local int exprDepth = 0;  // references followed (a cycle the checks missed ends here)
+struct DepthScope {  // also when evaluating throws (a failed measurement)
+    int before = exprDepth;
+    explicit DepthScope(int depth) { exprDepth = depth; }
+    ~DepthScope() { exprDepth = before; }
+};
 }
 
 bool Knob::hasExpression() const {
@@ -207,23 +213,75 @@ bool Knob::renameNode(const std::string& from, const std::string& to) {
 }
 
 
-double Knob::raw(double frame, int i) const {
+double Knob::raw(double frame, int i, const RenderContext* ctx, bool* unknown) const {
     const Curve& c = curves_[static_cast<std::size_t>(i)];
     const double v = c.empty() ? constants_[static_cast<std::size_t>(i)] : c.value(frame);
     const KnobExpr* e = expr_[static_cast<std::size_t>(i)].get();
     if (!e || !owner_ || !owner_->graph() || exprDepth > 32) return v;
-    const Graph& g = *owner_->graph();
-    const Node* owner = owner_;
-    ++exprDepth;
-    const auto r = e->evaluate(frame, i, [&g, owner](const KnobExpr::Ref& ref, int component, double f) -> std::optional<double> {
-        const Node* n = ref.node.empty() ? owner : g.find(ref.node);  // a bare param: this node's
-        const Knob* k = n ? n->findKnob(ref.knob) : nullptr;
-        const int c = ref.component >= 0 ? ref.component : component;
-        if (!k || c < 0 || c >= k->components()) return std::nullopt;
-        return k->value(f, c);
-    });
-    --exprDepth;
+    const DepthScope depth(exprDepth + 1);
+    const auto r = e->evaluate(frame, i, [&](const KnobExpr::Ref& ref, int component, double f) { return refValue(ref, component, i, f, ctx, unknown); });
     return r ? *r : v;  // a reference that doesn't resolve: the knob's own value
+}
+
+// What reference `ref` of component `self`'s expression reads for `component` at frame f.
+std::optional<double> Knob::refValue(const KnobExpr::Ref& ref, int component, int self, double f, const RenderContext* ctx, bool* unknown) const {
+    // A frame is chosen before anything renders, so never by a measured value.
+    if (ref.choosesFrame) ctx = nullptr;
+    const Node* n = ref.node.empty() ? owner_ : owner_->graph()->find(ref.node);  // a bare param: this node's
+    if (!n) return std::nullopt;
+    const int c = ref.component >= 0 ? ref.component : component;
+    if (const Knob* k = n->findKnob(ref.knob)) {
+        if (c < 0 || c >= k->components()) return std::nullopt;
+        return k->read(k->raw(f, c, ctx, unknown));
+    }
+    const NodeOutput* o = findOutput(*n, ref.knob);
+    if (!o || c < 0 || c >= o->components || !ctx || !ctx->measures || !outputResolves(*owner_, *this, self, *n)) return std::nullopt;
+    RenderContext at = *ctx;
+    at.frame = f;
+    const DepthScope fresh(0);  // measuring renders on this thread too: its knobs count from 0
+    const auto values = ctx->measures->values(*n, at);
+    if (!values) {
+        if (unknown) *unknown = true;
+        return std::nullopt;
+    }
+    return values->at(static_cast<std::size_t>(o->first + c));
+}
+
+bool Knob::reachesOutput(int i) const {
+    return expr_.at(static_cast<std::size_t>(i)) && owner_ && graph::reachesOutput(*owner_, *this, i);
+}
+
+void Knob::hashValue(core::Hasher& h, double frame, int i, const RenderContext& ctx) const {
+    if (!reachesOutput(i) || exprDepth > 32) {
+        h.add(value(frame, i));
+        return;
+    }
+    const DepthScope depth(exprDepth + 1);
+    h.add("measured").add(baseValue(frame, i)).add(std::string_view(exprText_[static_cast<std::size_t>(i)])).add(frame).add(i);
+    const KnobExpr& e = *expr_[static_cast<std::size_t>(i)];
+    const auto frames = e.refFrames(frame, i, [&](const KnobExpr::Ref& ref, int component, double f) { return refValue(ref, component, i, f, nullptr, nullptr); });
+    for (std::size_t r = 0; r < e.refs().size(); ++r) {
+        const KnobExpr::Ref& ref = e.refs()[r];
+        if (!frames[r]) {  // no such frame: the reference gives nothing
+            h.add("none");
+            continue;
+        }
+        const Node* n = ref.node.empty() ? owner_ : owner_->graph() ? owner_->graph()->find(ref.node) : nullptr;
+        const Knob* k = n ? n->findKnob(ref.knob) : nullptr;
+        const int c = ref.component >= 0 ? ref.component : i;
+        const NodeOutput* o = n && !k ? findOutput(*n, ref.knob) : nullptr;
+        if (k && c >= 0 && c < k->components()) {
+            if (ref.choosesFrame) h.add(k->value(*frames[r], c));
+            else k->hashValue(h, *frames[r], c, ctx);
+        } else if (o && c >= 0 && c < o->components && ctx.measures && !ref.choosesFrame && outputResolves(*owner_, *this, i, *n)) {
+            RenderContext at = ctx;
+            at.frame = *frames[r];
+            const DepthScope fresh(0);
+            h.add("output").add(o->first + c).add(ctx.measures->key(*n, at));
+        } else {
+            h.add("none");
+        }
+    }
 }
 
 void Knob::setValue(int i, double v) {
@@ -307,9 +365,16 @@ double Knob::read(double v) const {
     return kind_ == KnobKind::Bool ? (r != 0.0 ? 1.0 : 0.0) : r;
 }
 
-double Knob::value(double frame, int i) const {
+double Knob::value(double frame, int i, const RenderContext* ctx) const {
     (void)curves_.at(static_cast<std::size_t>(i));  // range check
-    return read(raw(frame, i));
+    return read(raw(frame, i, ctx, nullptr));
+}
+
+std::optional<double> Knob::knownValue(double frame, int i, const RenderContext& ctx) const {
+    (void)curves_.at(static_cast<std::size_t>(i));
+    bool unknown = false;
+    const double v = read(raw(frame, i, &ctx, &unknown));
+    return unknown ? std::nullopt : std::optional<double>(v);
 }
 
 double Knob::baseValue(double frame, int i) const {
@@ -317,9 +382,9 @@ double Knob::baseValue(double frame, int i) const {
     return read(c.empty() ? constants_[static_cast<std::size_t>(i)] : c.value(frame));
 }
 
-void Knob::values(double frame, std::span<double> out) const {
+void Knob::values(double frame, std::span<double> out, const RenderContext* ctx) const {
     if (out.size() != constants_.size()) throw std::invalid_argument("Knob::values: wrong output size");
-    for (std::size_t i = 0; i < out.size(); ++i) out[i] = read(raw(frame, static_cast<int>(i)));
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = read(raw(frame, static_cast<int>(i), ctx, nullptr));
 }
 
 }  // namespace tc::graph

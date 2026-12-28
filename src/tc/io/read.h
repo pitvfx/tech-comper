@@ -105,6 +105,7 @@ public:
     // The file's display window (empty when it can't be read).
     core::Box2i getFormat(const graph::RenderContext& ctx) const override;
     void hashParams(core::Hasher& h, const graph::RenderContext& ctx) const override;
+    std::string readError(const graph::RenderContext& ctx) const override;
     void renderTile(const graph::RenderContext& ctx, std::span<const image::ImageBuffer>,
                     image::ImageBuffer& out) const override;
 

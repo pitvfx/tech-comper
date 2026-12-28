@@ -9,6 +9,7 @@
 
 #include "tc/core/measure_slot.h"
 #include "tc/expr/diagnostic.h"
+#include "tc/expr/output_frames.h"
 #include "tc/expr/types.h"
 
 namespace tc::expr {
@@ -428,6 +429,8 @@ struct Ast {
     // its writes move the whole pixel, every channel of the source. Otherwise every write has a
     // vec4 value and adds rgba only.
     bool splatUsesOut = false;
+    // Filled in by compile(): the other frames outputs are read at, one entry per hidden uniform.
+    std::vector<OutputRead> outputReads;
     // Filled in by sema: the frames `param@(f)` reads use, relative to `frame`. Exact offsets
     // (`@(frame)`, `@(frame - 2)`) widen [minOffset, maxOffset]; anything else is `computed`.
     struct ParamFrames {

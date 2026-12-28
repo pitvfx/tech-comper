@@ -193,6 +193,10 @@ image::ChannelSet Read::getChannels(const graph::RenderContext& ctx) const {
 
 core::Box2i Read::getFormat(const graph::RenderContext& ctx) const { return header(ctx.frame)->format; }
 
+std::string Read::readError(const graph::RenderContext& ctx) const {
+    return path_.empty() ? std::string() : header(ctx.frame)->error;
+}
+
 void Read::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const {
     const auto hdr = header(ctx.frame);
     h.add(std::string_view(hdr->path)).add(hdr->mtime.time_since_epoch().count()).add(hdr->size);

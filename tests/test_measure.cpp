@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "measure_helpers.h"
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/measure.h"
@@ -28,8 +29,7 @@
 #endif
 
 using namespace tc::expr;
-using tc::core::Box2i;
-using tc::graph::RenderContext;
+using namespace tc::measure_tests;
 
 namespace {
 
@@ -41,30 +41,6 @@ std::string errorsOf(const std::string& source) {
         if (i.severity == Diagnostic::Severity::Error) out += i.message + "\n";
     return out;
 }
-
-// An rgba image given by a function of the pixel.
-class Pixels final : public tc::graph::Node {
-public:
-    using Fn = std::function<void(int x, int y, double frame, float* rgba)>;
-    Pixels(Box2i rod, Fn fn) : Node(0), rod_(rod), fn_(std::move(fn)) {}
-    std::string_view typeName() const override { return "test.Pixels"; }
-    Box2i getRegionOfDefinition(const RenderContext&) const override { return rod_; }
-    tc::image::ChannelSet getChannels(const RenderContext&) const override { return tc::image::rgbaChannels(); }
-    void hashParams(tc::core::Hasher& h, const RenderContext&) const override { h.add(rod_); }
-    void renderTile(const RenderContext& ctx, std::span<const tc::image::ImageBuffer>, tc::image::ImageBuffer& out) const override {
-        const Box2i& b = out.bounds();
-        for (int y = b.y1; y < b.y2; ++y)
-            for (int x = b.x1; x < b.x2; ++x) {
-                float v[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-                fn_(x, y, ctx.frame, v);
-                for (int c = 0; c < 4; ++c) out.at(c, x, y) = v[c];
-            }
-    }
-
-private:
-    Box2i rod_;
-    Fn fn_;
-};
 
 constexpr Box2i kBox{-37, 11, 263, 211};
 
@@ -109,20 +85,6 @@ std::vector<double> measureBox(const std::string& source, const Pixels::Fn& fn, 
             CHECK((std::bit_cast<std::uint64_t>(ref[i]) == std::bit_cast<std::uint64_t>(jit[i]) || (std::isnan(ref[i]) && std::isnan(jit[i]))));
     }
     return ref;
-}
-
-float hashValue(int x, int y, int salt = 0) {
-    std::uint32_t h = std::uint32_t(x) * 73856093u ^ std::uint32_t(y) * 19349663u ^ std::uint32_t(salt) * 83492791u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    return float((h ^ (h >> 16)) & 0xffff) / 40000.0f;  // [0, 1.64)
-}
-void hashed(int x, int y, double, float* v) {
-    for (int c = 0; c < 3; ++c) v[c] = hashValue(x, y, c) - 0.3f;
-}
-template <class F>
-void eachPixel(Box2i b, F f) {
-    for (int y = b.y1; y < b.y2; ++y)
-        for (int x = b.x1; x < b.x2; ++x) f(x, y);
 }
 
 }  // namespace
@@ -331,24 +293,6 @@ TEST_CASE("Measure: slots merge as one run would", "[measure]") {
 
 namespace {
 
-using tc::nodes::Script;
-
-Script& script(tc::graph::Graph& g, const std::string& source, tc::graph::Node* input = nullptr) {
-    Script& s = g.create<Script>();
-    s.setSource(source);
-    INFO(formatDiagnostics(source, s.diagnostics()));
-    REQUIRE(s.ok());
-    if (input) g.connect(s, 0, input);
-    return s;
-}
-
-struct Eval {
-    tc::render::TileCache cache{512ull << 20};
-    tc::render::Evaluator ev;
-    explicit Eval(int threads = 0) : ev(cache, {.threads = threads}) {}
-    std::vector<double> operator()(const tc::graph::Node& n, double frame = 1.0) { return *ev.measure(n, RenderContext{frame}); }
-};
-
 const char* const kStats = "input p;\noutput int n; output float s; output float lo; output vec3 hi;\n"
                            "measure { if (in.r >= 0.5) n += 1; s += in.g; lo = min(lo, in.b); hi = max(hi, in.rgb); }";
 
@@ -501,21 +445,6 @@ namespace {
 const char* const kNormalise = "input p; param float amount = 1.0; output float peak;\n"
                                "measure { peak = max(peak, max(in.r, max(in.g, in.b))); }\n"
                                "out.rgb = in.rgb / max(peak, 0.001) * amount;";
-
-void ramp(int x, int y, double, float* v) {
-    v[0] = float(x) * 0.01f;
-    v[1] = float(y) * 0.007f;
-    v[2] = 0.5f;
-}
-
-int differing(const tc::image::ImageBuffer& a, const tc::image::ImageBuffer& b, const Box2i& box, int step = 1) {
-    int n = 0;  // a in sample units
-    for (int c = 0; c < 4; ++c)
-        for (int y = box.y1; y < box.y2; ++y)
-            for (int x = box.x1; x < box.x2; ++x)
-                n += std::bit_cast<std::uint32_t>(a.at(c, x, y)) != std::bit_cast<std::uint32_t>(b.at(c, x * step, y * step));
-    return n;
-}
 
 }  // namespace
 

@@ -1,5 +1,6 @@
 #include "tc/nodes/script.h"
 
+#include "tc/graph/dependencies.h"
 #include "tc/graph/graph.h"
 #include "tc/graph/hash_memo.h"
 
@@ -18,6 +19,7 @@
 #include <limits>
 #include <cctype>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 
 #include "tc/expr/camera.h"
@@ -416,34 +418,61 @@ std::string Script::setParamExpression(std::string_view name, int component, con
             if (!n) return "no node '" + r.node + "'";
             const std::string where = r.node.empty() ? "this node " : "'" + r.node + "' ";
             const graph::Knob* rk = n->findKnob(r.knob);
+            if (const graph::NodeOutput* o = rk ? nullptr : graph::findOutput(*n, r.knob)) {
+                if (n == this) return "a param can't read its own node's output '" + r.knob + "'; read it in the script";
+                if (r.component >= o->components) return "'" + r.node + "." + r.knob + "' has no component " + std::to_string(r.component);
+                continue;
+            }
+            if (!rk && n != this && n->measurable()) return where + "has no param or output '" + r.knob + "'";
             if (!rk || rk->kind() == graph::KnobKind::Text) return where + "has no param '" + r.knob + "' with numbers";
             const std::string what = r.node.empty() ? "this node's '" + r.knob + "'" : "'" + r.node + "." + r.knob + "'";
             if (r.component >= rk->components()) return what + " has no component " + std::to_string(r.component);
         }
-        // No cycle: following references (and theirs) never comes back to this knob's components.
-        struct Item {
-            const graph::Node* node;
-            const graph::Knob* knob;
-            int comp;
-        };
+        // No cycle: nothing it reads needs this knob's components, through knobs or (outputs) images.
+        bool measured = false;
         for (int c = c0; c < c1; ++c) {
-            std::vector<Item> todo;
-            for (const auto& r : e->refs())
-                if (const graph::Node* n = nodeOf(r)) todo.push_back({n, n->findKnob(r.knob), r.component >= 0 ? r.component : c});
-            int guard = 0;
-            while (!todo.empty()) {
-                const Item it = todo.back();
-                todo.pop_back();
-                if (!it.knob || it.comp < 0 || it.comp >= it.knob->components()) continue;
-                if (it.node == this && it.knob == k && it.comp == c)
-                    return "this makes a cycle: '" + std::string(name) + "' would depend on itself";
-                if (++guard > 100000) return "the expressions it reads are too deeply linked";
-                if (const graph::KnobExpr* x = it.knob->parsedExpression(it.comp))
-                    for (const auto& r : x->refs())
-                        if (const graph::Node* n = r.node.empty() ? it.node : g->find(r.node))
-                            todo.push_back({n, n->findKnob(r.knob), r.component >= 0 ? r.component : it.comp});
+            const graph::Dependency self{this, k, c};
+            for (const auto& r : e->refs()) {
+                const graph::Node* n = nodeOf(r);
+                const graph::Knob* rk = n->findKnob(r.knob);
+                const graph::Dependency read = rk ? graph::Dependency{n, rk, r.component >= 0 ? r.component : c} : graph::Dependency{n};
+                measured = measured || !rk || graph::reachesOutput(*n, *rk, read.component);
+                if (!graph::reaches(read, self)) continue;
+                if (graph::reachesByKnobs(read, self)) return "this makes a cycle: '" + std::string(name) + "' would depend on itself";
+                return "this makes a loop: '" + n->name() + "' needs '" + this->name() + "'";
             }
         }
+        // Frames are chosen before anything renders, so by no measured value: this knob, or one
+        // that follows it.
+        const auto refuse = [](const graph::Knob& f) {
+            return "'" + f.name() + "' chooses which frames are read, so it can't read a measured value";
+        };
+        const auto refuseAt = [](const graph::Knob& f) {
+            return "'" + f.name() + "' reads another knob at a measured frame: which frames are read must be known before rendering";
+        };
+        for (const auto& r : e->refs())
+            if (r.choosesFrame)
+                if (const graph::Node* n = nodeOf(r); !n->findKnob(r.knob) || graph::reachesOutput(*n, *n->findKnob(r.knob), r.component)) return refuseAt(*k);
+        if (measured && knobChoosesFrames(*k)) return refuse(*k);
+        if (measured && g)
+            for (const graph::Node* n : g->nodes())
+                for (int i = 0; i < n->knobCount(); ++i) {
+                    const graph::Knob& f = *n->knobAt(i);
+                    if (!f.hasExpression()) continue;
+                    const bool chooses = n->knobChoosesFrames(f);
+                    for (int fc = 0; fc < f.components(); ++fc)
+                        for (int c = c0; c < c1; ++c) {
+                            if (chooses && graph::reachesByKnobs({n, &f, fc}, {this, k, c})) return refuse(f);
+                            const graph::KnobExpr* x = f.parsedExpression(fc);
+                            for (std::size_t r = 0; x && r < x->refs().size(); ++r) {
+                                const auto& ref = x->refs()[r];
+                                if (!ref.choosesFrame) continue;
+                                const graph::Node* rn = ref.node.empty() ? n : g->find(ref.node);
+                                const graph::Knob* rk = rn ? rn->findKnob(ref.knob) : nullptr;
+                                if (rk && graph::reachesByKnobs({rn, rk, ref.component}, {this, k, c})) return refuseAt(f);
+                            }
+                        }
+                }
     }
     aboutToChange();
     for (int c = c0; c < c1; ++c) k->setExpression(c, text);
@@ -622,6 +651,7 @@ void Script::recompileImpl() {
         rebuildKnobs();
         rebuildInputs();
     }
+    core::bumpEditEpoch();  // what its knobs and outputs are is settled only now (graph/dependencies.h)
     if (!program_ || windowSet_) return;
     if (program_->paramFrames.computed)
         diags_.warning(program_->paramFrames.computedAt,
@@ -819,9 +849,17 @@ void Script::hashHostUniforms(core::Hasher& h) const {
     }
 }
 
-void Script::hashKnob(core::Hasher& h, const graph::Knob& k, double frame) {
+void Script::hashKnobValue(core::Hasher& h, const graph::Knob& k, double frame, const graph::RenderContext& ctx) const {
+    const bool own = knobChoosesFrames(k);  // as knobContext
+    for (int i = 0; i < k.components(); ++i) {
+        if (own) h.add(k.value(frame, i));
+        else k.hashValue(h, frame, i, ctx);
+    }
+}
+
+void Script::hashKnob(core::Hasher& h, const graph::Knob& k, const graph::RenderContext& ctx) const {
     h.add(std::string_view(k.name())).add(k.components());
-    for (int i = 0; i < k.components(); ++i) h.add(k.value(frame, i));
+    hashKnobValue(h, k, ctx.frame, ctx);
     if (k.kind() == graph::KnobKind::Text) h.add(std::string_view(k.textValue()));  // a link's: the linked param's
     if (k.kind() == graph::KnobKind::Path) {  // the points are its components, hashed above; then the shapes
         h.add(static_cast<std::uint64_t>(k.shapes().size()));
@@ -835,9 +873,21 @@ void Script::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const 
     h.add(std::string_view(source_));
     hashHostUniforms(h);
     h.add(knobs_.size());
-    for (const auto& k : knobs_) hashKnob(h, *k, ctx.frame);
+    for (const auto& k : knobs_) hashKnob(h, *k, ctx);
     // Its own outputs: by what they are measured from (hashing never measures).
-    if (readsOwnOutputs() && ctx.measures) h.add(ctx.measures->key(*this, ctx));
+    if (readsOwnOutputs() && ctx.measures) {
+        const std::vector<double> frames = ownOutputFrames(ctx);
+        h.add(frames.size());
+        for (double f : frames) {
+            graph::RenderContext at = ctx;
+            at.frame = f;
+            h.add(f).add(ctx.measures->key(*this, at));
+        }
+        for (int i : outputReads_) {  // which of them each read gives
+            const expr::OutputRead& r = program_->outputReads[static_cast<std::size_t>(i)];
+            h.add(r.at ? outputReadFrame(r, ctx) : outputFramesRadius(program_->outputParams[static_cast<std::size_t>(r.output)], ctx));
+        }
+    }
     // Colour functions convert through the config: another config, other pixels.
     if (program_ && program_->usesColor()) h.add(std::string_view(color::Config::current()->id()));
     // format_width / height and cameras: the format is in the pixels.
@@ -851,8 +901,7 @@ void Script::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const 
         h.add(first).add(last);
         for (int p : program_->paramFrames.params) {
             const graph::Knob& k = *knobs_[static_cast<std::size_t>(p)];
-            for (int f = first; f <= last; ++f)
-                for (int i = 0; i < k.components(); ++i) h.add(k.value(f, i));
+            for (int f = first; f <= last; ++f) hashKnobValue(h, k, f, ctx);
         }
     }
     h.add(windowSet_).add(windowFirst_).add(windowLast_);
@@ -864,11 +913,36 @@ expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx, bool p
     if (!program_ || (program_->params.empty() && program_->connected.empty() && outputs_.empty())) return uniforms_;
     expr::UniformValues uniforms = uniformsAt(ctx);
     if (pixels && readsOwnOutputs()) {
-        const auto values = ctx.measures ? ctx.measures->values(*this, ctx) : nullptr;
+        std::map<double, std::shared_ptr<const graph::MeasureValues>> measured;
+        if (ctx.measures)
+            for (double f : ownOutputFrames(ctx)) {
+                graph::RenderContext at = ctx;
+                at.frame = f;
+                measured[f] = ctx.measures->values(*this, at);
+            }
+        // Appends output o at frame f (0 when it isn't measured).
+        const auto append = [&](std::vector<double>& to, const expr::OutputInfo& o, double f) {
+            const auto it = measured.find(f);
+            for (int c = 0; c < o.type.components(); ++c)
+                to.push_back(it != measured.end() && it->second ? (*it->second)[static_cast<std::size_t>(o.firstSlot + c)] : 0.0);
+        };
         for (const expr::OutputInfo& o : program_->outputParams) {
             std::vector<double>& u = uniforms[static_cast<std::size_t>(o.uniform)];
-            u.assign(static_cast<std::size_t>(o.type.components()), 0.0);
-            if (values) std::copy_n(values->begin() + o.firstSlot, u.size(), u.begin());
+            u.clear();
+            append(u, o, ctx.frame);
+        }
+        for (int i : outputReads_) {
+            const expr::OutputRead& r = program_->outputReads[static_cast<std::size_t>(i)];
+            const expr::OutputInfo& o = program_->outputParams[static_cast<std::size_t>(r.output)];
+            std::vector<double>& u = uniforms[static_cast<std::size_t>(r.uniform)];
+            u.clear();
+            if (r.at) {
+                append(u, o, outputReadFrame(r, ctx));
+                continue;
+            }
+            const int n = outputFramesRadius(o, ctx), f0 = kernelFrame(ctx);
+            for (int f = f0 - n; f <= f0 + n; ++f) append(u, o, f);
+            uniforms[static_cast<std::size_t>(r.firstUniform)] = {double(f0 - n)};
         }
     }
     // Per-frame tables for param@(f).
@@ -886,7 +960,7 @@ expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx, bool p
                 double v[expr::kCameraComponents];
                 for (int f = first; f <= last; ++f) {
                     const std::size_t i = static_cast<std::size_t>(f - first);
-                    knob.values(f, v);
+                    knob.values(f, v, knobContext(knob, ctx));
                     const expr::CameraUniforms c = expr::cameraUniforms(v);
                     std::copy(c.rotation.begin(), c.rotation.end(), t[0].begin() + std::ptrdiff_t(9 * i));
                     std::copy(c.position.begin(), c.position.end(), t[1].begin() + std::ptrdiff_t(3 * i));
@@ -903,7 +977,7 @@ expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx, bool p
                 double v[expr::kCircleComponents] = {};
                 for (int f = first; f <= last; ++f) {
                     const std::size_t i = static_cast<std::size_t>(f - first);
-                    if (knob.components() == expr::kCircleComponents) knob.values(f, v);
+                    if (knob.components() == expr::kCircleComponents) knob.values(f, v, knobContext(knob, ctx));
                     for (std::size_t m = 0; m < std::size(expr::kCircleMembers); ++m)
                         for (int c = 0; c < expr::kCircleMemberSize[m]; ++c)
                             t[m][static_cast<std::size_t>(expr::kCircleMemberSize[m]) * i + std::size_t(c)] = v[expr::kCircleMemberFirst[m] + c];
@@ -914,7 +988,7 @@ expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx, bool p
             const std::size_t comps = static_cast<std::size_t>(knob.components());
             table.resize(comps * count);
             for (int f = first; f <= last; ++f)
-                knob.values(f, std::span<double>(table.data() + comps * static_cast<std::size_t>(f - first), comps));
+                knob.values(f, std::span<double>(table.data() + comps * static_cast<std::size_t>(f - first), comps), knobContext(knob, ctx));
         }
     }
     return uniforms;
@@ -962,7 +1036,7 @@ Script::CallSetup::CallSetup(const Script& node, const graph::RenderContext& ctx
                 continue;
             }
             std::vector<double> v(static_cast<std::size_t>(k->components()));
-            k->values(ctx.frame, v);
+            k->values(ctx.frame, v, &ctx);
             std::vector<expr::ShapeSpec> shapes;
             for (const graph::PathShape& sh : k->shapes()) shapes.push_back({sh.points, sh.closed});
             pathData.push_back(expr::pathData(v, shapes));
@@ -1053,7 +1127,7 @@ expr::UniformValues Script::uniformsAt(const graph::RenderContext& ctx) const {
         std::vector<double>* dst = &uniforms[static_cast<std::size_t>(program_->params[k].uniform)];
         if (program_->params[k].camera && knob.components() == expr::kCameraComponents) {
             double v[expr::kCameraComponents];
-            knob.values(ctx.frame, v);
+            knob.values(ctx.frame, v, knobContext(knob, ctx));
             const expr::CameraUniforms c = expr::cameraUniforms(v);
             dst[0].assign(c.rotation.begin(), c.rotation.end());
             dst[1].assign(c.position.begin(), c.position.end());
@@ -1063,13 +1137,13 @@ expr::UniformValues Script::uniformsAt(const graph::RenderContext& ctx) const {
         }
         if (program_->params[k].circle) {
             double v[expr::kCircleComponents] = {};
-            if (knob.components() == expr::kCircleComponents) knob.values(ctx.frame, v);
+            if (knob.components() == expr::kCircleComponents) knob.values(ctx.frame, v, knobContext(knob, ctx));
             for (std::size_t m = 0; m < std::size(expr::kCircleMembers); ++m)
                 dst[m].assign(v + expr::kCircleMemberFirst[m], v + expr::kCircleMemberFirst[m] + expr::kCircleMemberSize[m]);
             continue;
         }
         dst->resize(static_cast<std::size_t>(knob.components()));
-        knob.values(ctx.frame, *dst);
+        knob.values(ctx.frame, *dst, knobContext(knob, ctx));
     }
     return uniforms;
 }

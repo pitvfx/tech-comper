@@ -39,6 +39,8 @@ add_executable(tc_tests
   test_interleave.cpp
   test_fused_kernels.cpp
   test_measure.cpp
+  test_measure_refs.cpp
+  test_measure_frames.cpp
   bench_measure.cpp
   test_expr_filters.cpp
   test_scatter.cpp

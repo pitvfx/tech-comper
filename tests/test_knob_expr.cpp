@@ -223,3 +223,43 @@ TEST_CASE("Knob expressions: colorspace and display params link to another of th
     CHECK(a.setParamExpression("src", -1, "") == "");
     CHECK_FALSE(a.knob("src")->hasExpression());
 }
+
+TEST_CASE("Knob expressions: @(f) reads a param at another frame", "[knob][knobexpr][node]") {
+    std::string error;
+    using tc::graph::KnobExpr;
+    CHECK_FALSE(KnobExpr::parse("a.k@5", error));
+    CHECK(error == "col 5: expected '(' after '@'");
+    CHECK_FALSE(KnobExpr::parse("a.k@(5", error));
+    const auto e = KnobExpr::parse("a.k@(a.j + 1) + b.m", error);
+    REQUIRE(e);
+    REQUIRE(e->refs().size() == 3);
+    for (const auto& r : e->refs()) CHECK(r.choosesFrame == (r.knob == "j"));
+    CHECK(KnobExpr::renameNode("a.k@(a.j) + ab.k", "a", "c") == "c.k@(c.j) + ab.k");
+
+    tc::graph::Graph g;
+    auto& a = g.create<tc::nodes::Script>();
+    auto& b = g.create<tc::nodes::Script>();
+    a.setSource("param vec2 k = vec2(0.0); param int j = 4; out = vec4(k.x);");
+    b.setSource("param float v = 7.0; param vec2 w = vec2(0.0); param float k = 0.0; out = vec4(v);");
+    g.rename(a, "a");
+    g.rename(b, "b");
+    for (int f : {0, 10}) {
+        a.setParamKey("k", f, {double(f), 100.0 + 2.0 * f}, tc::graph::Interp::Linear);
+        b.setParamKey("k", f, {3.0 * f}, tc::graph::Interp::Linear);
+    }
+    auto v = [&](const char* text, double frame) {
+        REQUIRE(b.setParamExpression("v", 0, text) == "");
+        return b.knob("v")->value(frame, 0);
+    };
+    CHECK(v("a.k@(5)", 9.0) == 5.0);
+    CHECK(v("a.k.y@(frame - 1)", 9.0) == 116.0);
+    CHECK(v("k@(frame - 1) + k", 9.0) == 24.0 + 27.0);
+    CHECK(v("a.k@(a.j)", 9.0) == 4.0);
+    CHECK(v("a.k@(2.6)", 9.0) == 3.0);  // whole frames
+    CHECK(v("a.k@(a.k@(8) - 1)", 9.0) == 7.0);
+    CHECK(v("a.k@(1 / 0)", 9.0) == 7.0);  // no such frame: its own value
+    CHECK(v("a.k@(0 / 0)", 9.0) == 7.0);
+    REQUIRE(b.setParamExpression("w", -1, "a.k@(5)") == "");
+    CHECK(b.knob("w")->value(9.0, 1) == 110.0);
+    CHECK(b.setParamExpression("v", 0, "v@(frame - 1)") == "this makes a cycle: 'v' would depend on itself");
+}

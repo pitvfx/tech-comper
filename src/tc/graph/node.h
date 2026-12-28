@@ -197,6 +197,11 @@ public:
     // hashed by the evaluator. Missing a parameter here means stale cached pixels.
     virtual void hashParams(core::Hasher& h, const RenderContext& ctx) const = 0;
 
+    // Why this node has no image at ctx.frame although it should (a Read's missing file), or empty.
+    // Such an input reads as 0 in renders, but fails a measurement (Evaluator::measure): a count
+    // of 0 would look like an answer.
+    virtual std::string readError(const RenderContext&) const { return {}; }
+
     // Fill out (bounds = tile ∩ RoD, channels = channelsToRender(...): look channels up by name). inputs holds one buffer per input
     // and needed frame, flattened in getFramesNeeded() order: input 0's frames, then input 1's, ...
     // With the default (one frame per input), inputs[i] is input i. Each buffer covers exactly
@@ -213,6 +218,11 @@ public:
     const Graph* graph() const { return graph_; }
     // A knob by name (null: none; the default: nodes without knobs).
     virtual const class Knob* findKnob(std::string_view) const { return nullptr; }
+    virtual int knobCount() const { return 0; }
+    virtual const Knob* knobAt(int) const { return nullptr; }
+    // The knob decides which frames are read, so it can't follow a measured value (its frames
+    // would be known only after rendering).
+    virtual bool knobChoosesFrames(const Knob&) const { return false; }
     // Knob expressions naming node `from` now name `to` (Graph::rename calls it on every node
     // after aboutToChange when referencesNode says so).
     virtual bool referencesNode(std::string_view) const { return false; }

@@ -1,6 +1,7 @@
 #include "tc/render/evaluator.h"
 
 #include "tc/core/edit_epoch.h"
+#include "tc/graph/dependencies.h"
 #include "tc/graph/hash_memo.h"
 
 #include <algorithm>
@@ -309,18 +310,10 @@ Evaluator::FeedbackKeys* Evaluator::feedbackKeys(const graph::Node& node) const 
             it = it->second.epoch != epoch && it->first != &node ? feedbackKeys_.erase(it) : std::next(it);
         k.keys.clear();
         k.epoch = epoch;
-        // Kept only when nothing upstream follows files (inputs of inputs, without frames).
+        // Kept only when nothing upstream follows files (inputs, and what its knobs measure).
         k.keep = true;
-        std::vector<const graph::Node*> todo{&node};
-        std::unordered_set<const graph::Node*> seen;
-        while (!todo.empty() && k.keep) {
-            const graph::Node* n = todo.back();
-            todo.pop_back();
-            if (!seen.insert(n).second) continue;
+        for (const graph::Node* n : graph::upstreamOf(node))
             if (n->hashFollowsFiles()) k.keep = false;
-            for (int i = 0; i < n->inputCount(); ++i)
-                if (const graph::Node* in = n->input(i)) todo.push_back(in);
-        }
     }
     return k.keep ? &k : nullptr;
 }

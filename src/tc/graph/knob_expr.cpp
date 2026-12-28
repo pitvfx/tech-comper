@@ -15,7 +15,7 @@ struct KnobExpr::Node {
     double value = 0.0;
     int ref = -1;       // Ref: index into refs_
     std::string fn;     // Call
-    std::vector<std::shared_ptr<const Node>> args;
+    std::vector<std::shared_ptr<const Node>> args;  // Ref: the frame in its @(...), if any
 };
 
 namespace {
@@ -194,10 +194,22 @@ private:
             else if (!comp.empty() && std::isdigit(static_cast<unsigned char>(comp[0]))) r.component = std::stoi(comp);
             else fail("a component is x y z w, r g b a or a number, found '" + comp + "'");
         }
+        if (inFrame_ > 0) {
+            r.choosesFrame = true;
+            if (r.component < 0) r.component = 0;  // a frame is one number
+        }
         auto n = std::make_shared<KnobExpr::Node>();
         n->kind = K::Ref;
         n->ref = static_cast<int>(refs_.size());
         refs_.push_back(std::move(r));
+        if (eat("@")) {
+            if (!eat("(")) fail("expected '(' after '@'");
+            ++inFrame_;
+            NodePtr f = sum();
+            --inFrame_;
+            if (!eat(")")) fail("expected ')' after the frame");
+            n->args.push_back(std::move(f));
+        }
         return n;
     }
     std::string digits() {
@@ -208,8 +220,20 @@ private:
 
     std::string_view s_;
     std::size_t i_ = 0;
+    int inFrame_ = 0;  // @(...) around this point
     std::vector<KnobExpr::Ref>& refs_;
 };
+
+std::optional<double> eval(const KnobExpr::Node& n, double frame, int component, const std::vector<KnobExpr::Ref>& refs,
+                           const KnobExpr::Lookup& lookup);
+
+// The frame reference n is read at.
+std::optional<double> frameOf(const KnobExpr::Node& n, double frame, int component, const std::vector<KnobExpr::Ref>& refs,
+                              const KnobExpr::Lookup& lookup) {
+    if (n.args.empty()) return frame;
+    const auto f = eval(*n.args[0], frame, component, refs, lookup);
+    return f && std::isfinite(*f) ? std::optional<double>(std::round(*f)) : std::nullopt;
+}
 
 std::optional<double> eval(const KnobExpr::Node& n, double frame, int component, const std::vector<KnobExpr::Ref>& refs,
                            const KnobExpr::Lookup& lookup) {
@@ -217,7 +241,10 @@ std::optional<double> eval(const KnobExpr::Node& n, double frame, int component,
     switch (n.kind) {
     case K::Number: return n.value;
     case K::Frame: return frame;
-    case K::Ref: return lookup ? lookup(refs[static_cast<std::size_t>(n.ref)], component, frame) : std::nullopt;
+    case K::Ref: {
+        const auto f = lookup ? frameOf(n, frame, component, refs, lookup) : std::nullopt;
+        return f ? lookup(refs[static_cast<std::size_t>(n.ref)], component, *f) : std::nullopt;
+    }
     default: break;
     }
     std::vector<double> a;
@@ -280,6 +307,16 @@ std::optional<KnobExpr> KnobExpr::parse(std::string_view text, std::string& erro
 std::optional<double> KnobExpr::evaluate(double frame, int component, const Lookup& lookup) const {
     if (!root_) return std::nullopt;
     return eval(*root_, frame, component, refs_, lookup);
+}
+
+std::vector<std::optional<double>> KnobExpr::refFrames(double frame, int component, const Lookup& lookup) const {
+    std::vector<std::optional<double>> out(refs_.size());
+    const std::function<void(const Node&)> visit = [&](const Node& n) {
+        if (n.kind == K::Ref) out[static_cast<std::size_t>(n.ref)] = frameOf(n, frame, component, refs_, lookup);
+        for (const auto& a : n.args) visit(*a);
+    };
+    if (root_) visit(*root_);
+    return out;
 }
 
 std::string KnobExpr::renameNode(std::string_view text, std::string_view from, std::string_view to) {

@@ -2,6 +2,9 @@
 // resolution, in pieces on the evaluator's threads, kept by measure key.
 #include <algorithm>
 #include <atomic>
+#include <set>
+#include <stdexcept>
+#include <string>
 
 #include "tc/graph/hash_memo.h"
 #include "tc/graph/measure.h"
@@ -17,6 +20,36 @@ namespace {
 graph::RenderContext atFrame(graph::RenderContext ctx, double frame) {
     ctx.frame = frame;
     return ctx;
+}
+
+// The error of a file behind `node`'s missing image at ctx.frame; empty when it has one, or has
+// none for another reason.
+std::string missingImage(const graph::Node& node, const graph::RenderContext& ctx, std::set<std::pair<const graph::Node*, double>>& seen) {
+    if (!seen.emplace(&node, ctx.frame).second || !node.getRegionOfDefinition(ctx).empty()) return {};
+    if (std::string e = node.readError(ctx); !e.empty()) return e;
+    const auto frames = node.getFramesNeeded(ctx);
+    for (int i = 0; i < node.inputCount(); ++i) {
+        const graph::Node* in = node.input(i);
+        if (!in) continue;
+        const std::vector<double> at = frames ? (*frames)[static_cast<std::size_t>(i)] : std::vector<double>{ctx.frame};
+        for (double f : at)
+            if (std::string e = missingImage(*in, atFrame(ctx, f), seen); !e.empty()) return e;
+    }
+    return {};
+}
+
+// The same for what a measurement reads, its first input (the bounds) included.
+std::string missingImage(const graph::Measurable& m, const graph::Node& node, const graph::RenderContext& ctx) {
+    if (!m.measures(ctx)) return {};
+    std::set<std::pair<const graph::Node*, double>> seen;
+    if (const graph::Node* first = node.inputCount() > 0 ? node.input(0) : nullptr)
+        if (std::string e = missingImage(*first, ctx, seen); !e.empty()) return e;
+    const graph::FramesNeeded frames = m.measureFrames(ctx);
+    for (std::size_t i = 0; i < frames.size(); ++i)
+        if (const graph::Node* in = node.input(static_cast<int>(i)))
+            for (double f : frames[i])
+                if (std::string e = missingImage(*in, atFrame(ctx, f), seen); !e.empty()) return e;
+    return {};
 }
 
 }  // namespace
@@ -36,7 +69,7 @@ struct Evaluator::Measuring {
             if (render) return ev.measure(node, ctx);
             const graph::Measurable* m = node.measurable();
             if (!m) return nullptr;
-            if (auto zero = ev.zeroMeasure(*m, node, ctx)) return zero;
+            if (auto zero = ev.zeroMeasure(*m, node, ctx)) return missingImage(*m, node, ctx).empty() ? zero : nullptr;
             return ev.measuring_->table.find(ev.measureKey(node, ctx));
         }
     };
@@ -107,7 +140,10 @@ std::shared_ptr<const graph::MeasureValues> Evaluator::measure(const graph::Node
     if (!ctx.hashes) ctx.hashes = &memo;
     // Measuring renders what it reads, also when a known-only source came with the context.
     ctx.measures = &measuring_->rendering;
-    if (auto zero = zeroMeasure(*m, node, ctx)) return zero;
+    if (auto zero = zeroMeasure(*m, node, ctx)) {
+        if (const std::string e = missingImage(*m, node, ctx); !e.empty()) throw std::runtime_error(e);
+        return zero;
+    }
 
     Measuring& s = *measuring_;
     const core::Hash key = measureKey(node, ctx);
@@ -138,6 +174,7 @@ std::shared_ptr<const graph::MeasureValues> Evaluator::measure(const graph::Node
                 }
             } leave{s, key, flight.get()};
             ctx.throwIfCancelled();
+            if (const std::string e = missingImage(*m, node, ctx); !e.empty()) throw std::runtime_error(e);
             ++s.runs;
             flight->values = std::make_shared<const graph::MeasureValues>(runMeasure(*m, node, ctx));
             s.table.insert(key, flight->values);
@@ -147,7 +184,8 @@ std::shared_ptr<const graph::MeasureValues> Evaluator::measure(const graph::Node
 }
 
 void Evaluator::measureOwn(const graph::Node& node, const graph::RenderContext& ctx) {
-    if (const graph::Measurable* m = node.measurable(); m && m->readsOwnOutputs()) (void)measure(node, ctx);
+    if (const graph::Measurable* m = node.measurable(); m)
+        for (double f : m->ownOutputFrames(ctx)) (void)measure(node, atFrame(ctx, f));
 }
 
 graph::MeasureValues Evaluator::runMeasure(const graph::Measurable& m, const graph::Node& node, const graph::RenderContext& ctx) {
