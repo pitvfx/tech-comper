@@ -19,6 +19,10 @@ if(TC_BUILD_TESTS)
   add_test(NAME tc-sample.point COMMAND tc-sample --expr "param float gain = 1.0; out = vec4(0.18, 0.18, 0.18, 1.0) * gain;"
            --param gain=2 400 100 rgba.red)
   set_tests_properties(tc-sample.point PROPERTIES PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.36\n")
+  # What the script measures over its whole image, for one pixel asked for.
+  add_test(NAME tc-sample.measure COMMAND tc-sample --format 64,32
+           --expr "output int whites$<SEMICOLON> output vec2 far$<SEMICOLON> measure { if (x < 4 && y < 3) { whites++$<SEMICOLON> far = max(far, vec2(x, y))$<SEMICOLON> } } out = vec4(whites)$<SEMICOLON>" 9 9 rgba.red)
+  set_tests_properties(tc-sample.measure PROPERTIES PASS_REGULAR_EXPRESSION "output  whites = 12\noutput  far = 3 2\n.*rgba\\.red +12\n")
   # An animated param halfway between linear keys 1 and 3: gain 2.
   add_test(NAME tc-sample.keys COMMAND tc-sample --expr "param float gain = 1.0; out = vec4(0.18) * gain;"
            --key gain@1=1 --key gain@11=3 --interp linear --frame 6 100 100 rgba.red)
@@ -39,6 +43,11 @@ if(TC_BUILD_TESTS)
     # The file feeds a script input: frame 2 has gain 3, so 0.75 everywhere.
     add_test(NAME tc-render.readback COMMAND tc-sample --read ${_out} --frame 2 --expr "input plate; out = plate(x, y);" 100 50 rgba.red)
     set_tests_properties(tc-render.readback PROPERTIES FIXTURES_REQUIRED tc_render_out PASS_REGULAR_EXPRESSION "rgba\\.red +0\\.75\n")
+    # A measurement that needs frame 0's file, which isn't there: the message, not a crash.
+    add_test(NAME tc-sample.measure-missing COMMAND tc-sample --read ${_out} --frame 1
+             --expr "input p$<SEMICOLON> output float l$<SEMICOLON> measure { l += in.r$<SEMICOLON> } out = vec4(l@(frame - 1))$<SEMICOLON>" 1 1)
+    set_tests_properties(tc-sample.measure-missing PROPERTIES FIXTURES_REQUIRED tc_render_out
+                         PASS_REGULAR_EXPRESSION "tc-sample: file not found: .*tc_render_smoke\\.0000\\.exr")
     add_test(NAME tc-render.no-format COMMAND tc-render --expr "out = 1.0;" --out ${_out})
     set_tests_properties(tc-render.no-format PROPERTIES WILL_FAIL TRUE)
     # Keys from a column file: gain 0.5 at frame 1, 0.75 at frame 2.

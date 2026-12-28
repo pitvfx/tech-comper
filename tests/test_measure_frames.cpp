@@ -3,7 +3,10 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 
 #include "measure_helpers.h"
 #include "tc/graph/knob.h"
@@ -187,6 +190,31 @@ TEST_CASE("Output frames: knob expressions read an output at a frame", "[measure
     REQUIRE(s.setParamExpression("k", 0, "a@(j)") == "");
     CHECK(s.setParamExpression("j", 0, "stats.level") == refused);
     CHECK(up.setParamExpression("gain", 0, "stats.level@(1001)") == "this makes a loop: 'stats' needs 'up'");
+}
+
+TEST_CASE("Deflicker example: every frame gets the reference frame's level", "[measure][frames][examples]") {
+    std::ifstream file(std::string(TC_TEST_DATA_DIR) + "/../../examples/scripts/deflicker.tcx");
+    REQUIRE(file);
+    const std::string source{std::istreambuf_iterator<char>(file), {}};
+    Graph g;
+    auto& up = g.create<Pixels>(Box2i{0, 0, 300, 200}, [](int x, int y, double f, float* v) {
+        for (int c = 0; c < 3; ++c) v[c] = (0.2f + hashValue(x, y, c)) * (1.0f + 0.3f * float(std::sin(f * 1.7)));
+    });
+    Script& s = script(g, source, &up);
+    CHECK(s.knob("ref")->hints().label == "Reference frame");
+    Eval e;
+    auto level = [&](const tc::graph::Node& n, double f) {
+        const auto img = e.ev.readRegion(&n, RenderContext{f}, {0, 0, 300, 200});
+        double sum = 0.0;
+        eachPixel({0, 0, 300, 200}, [&](int x, int y) { sum += 0.2126 * img.at(0, x, y) + 0.7152 * img.at(1, x, y) + 0.0722 * img.at(2, x, y); });
+        return sum / 60000.0;
+    };
+    const double want = level(up, 1001);
+    for (int f = 1001; f <= 1005; ++f) {
+        INFO(f);
+        CHECK(std::fabs(level(s, f) / want - 1.0) < 1e-4);
+        if (f > 1001) CHECK(std::fabs(level(up, f) / want - 1.0) > 1e-2);  // it does flicker
+    }
 }
 
 #if defined(TC_HAVE_IO)

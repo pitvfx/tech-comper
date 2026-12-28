@@ -35,6 +35,8 @@
 #include "tc/color/color.h"
 #include "tc/expr/compile.h"
 #include "tc/graph/graph.h"
+#include "tc/graph/measure.h"
+#include "tc/graph/dependencies.h"
 #include "tc/graph/knob.h"
 #include "tc/graph/path_shapes.h"
 #include "tc/nodes/script.h"
@@ -406,6 +408,9 @@ Plane plane(const Image& img, const std::string& name) {
     return Plane(data, {std::size_t(std::max(0, b.height())), std::size_t(std::max(0, b.width()))}, owner);
 }
 
+// Whether `name` is an output param of the script (`output int whites;`).
+bool isOutput(const ScriptRef& r, const std::string& name) { return graph::findOutput(r.as<nodes::Script>(), name) != nullptr; }
+
 struct Renderer {
     std::unique_ptr<render::TileCache> cache;
     std::unique_ptr<render::Evaluator> ev;
@@ -606,6 +611,8 @@ NB_MODULE(tech_comper, m) {
             "get",
             [](const ScriptRef& r, const std::string& name, double frame) {
                 const graph::Knob* k = r.as<nodes::Script>().knob(name);
+                if (!k && isOutput(r, name))
+                    throw nb::value_error(("'" + name + "' is an output: Renderer.measure(node, frame) gives its value").c_str());
                 if (!k) throw nb::key_error(("no param '" + name + "'").c_str());
                 if (k->kind() == graph::KnobKind::Text) return nb::object(nb::str(k->textValue().c_str()));  // a link's: the linked value
                 std::vector<double> v(std::size_t(k->components()));
@@ -633,6 +640,7 @@ NB_MODULE(tech_comper, m) {
             [](ScriptRef& r, const std::string& name, nb::handle value) {
                 nodes::Script& e = r.as<nodes::Script>();
                 const graph::Knob* k = e.knob(name);
+                if (!k && isOutput(r, name)) throw nb::value_error(("'" + name + "' is an output: read-only, the script measures it").c_str());
                 if (k && k->kind() == graph::KnobKind::Path) {
                     const PathValue pv = pathValue(value);
                     try {
@@ -1105,6 +1113,30 @@ NB_MODULE(tech_comper, m) {
             "node"_a, "frame"_a = 1.0, "region"_a = nb::none(), "channels"_a = nb::none(),
             "The node's pixels at a frame (its bounds, or region (x1, y1, x2, y2)); channels: a list of names to render only those "
             "(the ones the node has), else all")
+        .def(
+            "measure",
+            [](Renderer& r, const NodeRef& node, double frame) {
+                graph::Node& n = node.node();
+                nb::dict out;
+                const graph::Measurable* m = n.measurable();
+                if (!m) return out;
+                RenderScope scope(*node.g);
+                const auto values = cancellable([&](const std::atomic<bool>& cancel) { return r.ev->measure(n, graph::RenderContext{frame, &cancel}); });
+                for (const graph::NodeOutput& o : m->outputs()) {
+                    nb::list v;
+                    for (int i = 0; i < o.components; ++i) {
+                        const double x = values->at(std::size_t(o.first + i));
+                        if (o.integer) v.append(static_cast<long long>(x));
+                        else v.append(x);
+                    }
+                    if (o.components == 1) out[o.name.c_str()] = v[0];
+                    else out[o.name.c_str()] = nb::tuple(v);
+                }
+                return out;
+            },
+            "node"_a, "frame"_a = 1.0,
+            "What the node's script measures over its whole image at a frame: {output name: an int, a float or a tuple}; {} for a "
+            "node without outputs")
         .def(
             "sample",
             [](Renderer& r, const NodeRef& node, double frame, int x, int y, const std::string& channel) {

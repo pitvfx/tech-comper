@@ -1857,7 +1857,12 @@ std::optional<std::array<double, 4>> ViewerWidget::pickColor(const core::Box2i& 
     for (const char* c : kRgba)
         if (has.contains(c)) want.insert(c);
     if (want.empty()) return std::nullopt;
-    const image::ImageBuffer img = evaluator_.readRegion(node_, ctx, b, want);
+    image::ImageBuffer img;
+    try {
+        img = evaluator_.readRegion(node_, ctx, b, want);
+    } catch (const std::exception&) {
+        return std::nullopt;  // the viewer shows what is wrong with the image
+    }
     std::array<double, 4> sum{};
     for (int k = 0; k < 4; ++k) {
         const int c = img.channels().indexOf(kRgba[k]);

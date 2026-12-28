@@ -722,6 +722,9 @@ Right-click a field > Set expression... links a knob component to other knobs:
   floor ceil round fract sign min max clamp lerp mix mod`. Evaluated in double precision.
 - **References:** `Node.param` (the same component as the one being computed) or
   `Node.param.x` (a component: `x y z w`, `r g b a`, or a number). Only numeric params.
+  Another node's measured outputs too: `stats.whites` ([8.7](#87-measuring-the-image-output-and-measure)).
+- **Other frames:** `grade.gain@(frame - 1)`, `stats.level@(1001)`: any expression in the
+  parentheses, rounded to a frame.
 - Evaluated at each frame, so renders and the cache see the result; an edit of a referenced
   knob re-renders the nodes that use it.
 - Renaming a node rewrites the expressions that name it. A reference to a removed node falls
@@ -786,6 +789,79 @@ out.a = connected(matte) ? matte(x, y).mask : 1.0;
 `matte(x, y).mask` reads the picked channel as one number (exact or filtered, any frame). The
 menu lists the `from` input's channels (the first input's without `from`); a name the input
 doesn't have reads 0. Only the picked channel is requested upstream.
+
+### 8.7 Measuring the image: `output` and `measure`
+
+A script can measure something about its whole image, use the result, and publish it for other
+nodes' knobs:
+
+```tcx
+input plate;
+output int whites "White pixels";
+output float peak "Brightest";
+
+measure {
+    float v = min(in.r, min(in.g, in.b));
+    if (v >= 1.0) whites += 1;
+    peak = max(peak, v);
+}
+
+out.rgb = in.rgb / max(peak, 0.001);
+```
+
+`output <type> name ["Label"] [tooltip "text"] [hidden];` declares the value, next to the params:
+`int`, `float`, `double` or one of their vectors, without a default. The `measure` block (one per
+script) runs once per pixel of the node's image, before `out`. The panel shows each value,
+read-only, under **Measured** (not the `hidden` ones).
+
+**In the block** you have `in`, inputs, params, built-ins, your own functions and local variables;
+`return;` skips the pixel. An output can only be written, in one of three ways:
+
+| Write | Result |
+|---|---|
+| `n += v;` or `n++;` | the sum |
+| `lo = min(lo, v);` | the smallest |
+| `hi = max(hi, v);` | the largest |
+
+One way per output; a component works too (`far.x = max(far.x, v)`). Pixels run in parallel, which
+is why nothing else is allowed. For an average, divide: `level / float(width * height)`. If no
+pixel contributes, the value is 0. Min and max skip NaN; a NaN in a sum makes the sum NaN. An int
+sum stops at the int range's end.
+
+**Outside the block** an output is a number like a param, the same for every pixel. In another
+node, right-click a knob > Set expression... and write `stats.whites / 1000` (`stats` is the
+measuring node; no pipe is needed). A single value can drive any component of a vector.
+Loops are refused: a node can't use a value that depends on its
+own result. Nor can a measured value choose which frames are read (a frame offset, `frames r`),
+as those must be known before anything renders.
+
+**Other frames.** `level@(f)` is the value at frame `f`. This matches every frame's brightness to
+a reference frame (`examples/scripts/deflicker.tcx`):
+
+```tcx
+input plate;
+param int ref = 1001 "Reference frame";
+output float level;
+measure { level += dot(in.rgb, vec3(0.2126, 0.7152, 0.0722)); }
+out.rgb = in.rgb * (level@(ref) / max(level, 0.001));
+```
+
+- A frame made of `frame`, whole numbers and `int` params with `+ - min max clamp` is worked out
+  exactly, and only those frames are measured.
+- Any other frame, such as one from a loop, needs a range in the declaration:
+  `output float level frames 2;` measures 2 frames either side (0 to 256, or an `int` param).
+- Before a sequence's first file there is nothing to measure, and the render fails with "file not
+  found". `level@(max(frame - 1, first))` avoids it. `frames N` always measures its whole range, so
+  write a rolling average near the start as separate reads.
+- In knob expressions: `stats.level@(1001)`, `stats.level@(frame - 1)`. The `@` works on ordinary
+  knobs there too.
+- The block itself can't read outputs.
+
+**What it costs.** The whole image is measured at full resolution, even when the viewer is zoomed
+out, so the value never depends on the zoom. A count over a cached 1080p plate takes about 1.2 ms
+(12 threads), but everything above it has to render in full once. The value is then kept until
+something it depends on changes. After an upstream edit, nodes that use the value render again even
+if the number stays the same.
 
 ---
 
@@ -1215,6 +1291,7 @@ Every case has a defined result, the same in compiled code and in the reference 
 | `min`, `max` with a NaN | GLSL's order rule ([9.2](#92-maths)) |
 | `clamp` of NaN, output clamps of NaN | NaN |
 | `sign(NaN)` | 0 |
+| An output no pixel contributed to, or of a disabled node | 0 |
 
 ---
 
@@ -1243,6 +1320,10 @@ red = memoryview(img["rgba.red"])  # or numpy.asarray(...), torch.from_dlpack(..
 print(red[540, 960])               # [row, column]; row 0 is the bottom
 ```
 
+Measured outputs ([8.7](#87-measuring-the-image-output-and-measure)) come from a renderer:
+`tc.Renderer().measure(stats, 1001)` returns `{"whites": 5000, "peak": 3.217}`. `get` on a knob
+whose expression reads an output returns the knob's own value, as nothing is measured there.
+
 From the command line, `tc-render` renders a script file over inputs:
 
 ```
@@ -1254,7 +1335,7 @@ It also takes `--key NAME@F=V`, `--keys-file cam=shot.chan`, `--format W,H`,
 `--frame-window A,B` and `--scene shot.tcs` (render a scene's Write nodes, with the scene's
 OCIO config unless `--ocio` gives one). Paths may use environment variables
 (`$TC_FOOTAGE/plate.####.exr`) and `~`. `tc-sample` prints
-pixel values of a script for quick checks. Run either with `--help` for everything.
+pixel values and measured outputs of a script for quick checks. Run either with `--help` for everything.
 
 ---
 

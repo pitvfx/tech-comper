@@ -1,0 +1,13 @@
+// Deflicker: gives every frame the brightness of a reference frame. The script measures the
+// image's summed luminance (`output`, `measure`) and scales each frame by the reference
+// frame's value over its own. It evens out the exposure of the whole image, not flicker that
+// differs across the frame.
+input plate;
+param int ref = 1001 "Reference frame" tooltip "Every frame gets this frame's brightness";
+output float level "Level" tooltip "Summed luminance of the frame";
+
+measure {
+    level += dot(in.rgb, vec3(0.2126, 0.7152, 0.0722));
+}
+
+out.rgb = in.rgb * (level@(ref) / max(level, 0.001));

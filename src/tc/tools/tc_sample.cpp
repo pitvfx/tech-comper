@@ -9,12 +9,14 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <type_traits>
 #include <vector>
 
 #include "tc/graph/graph.h"
+#include "tc/graph/measure.h"
 #include "tc/nodes/script.h"
 #include "tc/render/evaluator.h"
 #ifdef TC_HAVE_IO
@@ -288,14 +290,32 @@ int main(int argc, char** argv) {
     tc::render::Evaluator ev(cache, {o.threads[0]});
     std::printf("threads %d\n", ev.threads());
     tc::image::ImageBuffer result;
-    for (int r = 0; r < o.repeat[0]; ++r) {
-        const auto t0 = std::chrono::steady_clock::now();
-        result = ev.readRegion(&expr, ctx, roi);
-        const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - t0;
-        std::printf("read %d  %9.3f ms   cache: %zu tiles, %.1f MB%s\n", r + 1, ms.count(), cache.size(),
-                    double(cache.bytesUsed()) / (1 << 20), r == 0 ? "  (cold)" : "  (cached)");
+    // A render that can't be done (a measurement without its file, a colorspace param) throws.
+    std::shared_ptr<const tc::graph::MeasureValues> values;
+    try {
+        for (int r = 0; r < o.repeat[0]; ++r) {
+            const auto t0 = std::chrono::steady_clock::now();
+            result = ev.readRegion(&expr, ctx, roi);
+            const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - t0;
+            std::printf("read %d  %9.3f ms   cache: %zu tiles, %.1f MB%s\n", r + 1, ms.count(), cache.size(),
+                        double(cache.bytesUsed()) / (1 << 20), r == 0 ? "  (cold)" : "  (cached)");
+        }
+        values = ev.measure(expr, ctx);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "tc-sample: %s\n", e.what());
+        return 1;
     }
     std::printf("\n");
+
+    // --- What the script measured over its whole image ---
+    if (const tc::graph::Measurable* m = expr.measurable()) {
+        for (const tc::graph::NodeOutput& out : m->outputs()) {
+            std::printf("output  %s =", out.name.c_str());
+            for (int c = 0; c < out.components; ++c) std::printf(out.integer ? " %.0f" : " %g", values->at(std::size_t(out.first + c)));
+            std::printf("\n");
+        }
+        std::printf("\n");
+    }
 
     // --- Output (result channels == `channels`, same order) ---
     if (!o.hasRegion) {

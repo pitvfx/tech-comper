@@ -28,6 +28,9 @@
 #include "tc/graph/graph.h"
 #include "tc/graph/knob.h"
 #include "tc/nodes/script.h"
+#if defined(TC_HAVE_IO)
+#include "tc/io/read.h"
+#endif
 
 using tc::app::KnobsWidget;
 using tc::nodes::Script;
@@ -305,3 +308,19 @@ TEST_CASE("A circle driven by an output shows once its value is known", "[app][m
     CHECK(waitFor([&] { return v->circleEditor()->hitAt(centre).part == Part::Center; }));
     CHECK(v->knownValues(*c, 1.0)->at(2) == 20.0);
 }
+
+#if defined(TC_HAVE_IO)
+TEST_CASE("The eyedropper on an image whose measurement fails picks nothing", "[app][measure][eyedropper]") {
+    Window t;
+    auto& read = static_cast<tc::io::Read&>(*t.w.scene()->createNode("Read", QPointF(0, 0)));
+    read.setPath("/nowhere/tc_missing.####.exr");
+    Script* s = t.add("level", "input p; optional input q; output float l; measure { l += q(x, y).r; } out = in + l;");
+    t.w.graph().connect(*s, 0, t.plate);
+    t.w.graph().connect(*s, 1, &read);
+    KnobsWidget* k = t.open(s);
+    t.w.viewer()->showNode(s);
+    settle(*t.w.viewer()->viewer());
+    CHECK_FALSE(t.w.viewer()->viewer()->pickColor({0, 0, 4, 4}).has_value());
+    CHECK(k->shownOutput("l") == kDash);
+}
+#endif

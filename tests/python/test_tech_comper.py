@@ -221,6 +221,30 @@ class RenderTest(unittest.TestCase):
         self.ramp.format = (0, 0, 300, 260)  # across tiles
         self.r = tc.Renderer()
 
+    def test_measure(self):
+        plate = self.g.expression("param float gain = 2.0; out = vec4(x < 4 && y < 3 ? gain : 0.0);", name="plate")
+        plate.format = (0, 0, 300, 260)
+        stats = self.g.expression(
+            "input p; output int whites; output float peak; output vec2 far;\n"
+            "measure { if (in.r >= 1.0) whites++; peak = max(peak, in.r); if (in.r >= 1.0) far = max(far, vec2(x, y)); }\n"
+            "out = in;", name="stats")
+        stats.check()
+        self.g.connect(stats, "p", plate)
+        values = self.r.measure(stats, 1)
+        self.assertEqual(values, {"whites": 12, "peak": 2.0, "far": (3.0, 2.0)})
+        self.assertIsInstance(values["whites"], int)
+        self.assertEqual(self.r.measure(plate), {})  # no outputs
+        with self.assertRaisesRegex(ValueError, "Renderer.measure"):
+            stats.get("whites")
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            stats.set("whites", 3)
+        # An edit above it: a new value; another node's knob reads it.
+        plate.set("gain", 0.5)
+        self.assertEqual(self.r.measure(stats)["whites"], 0)
+        plate.set("gain", 2.0)
+        self.ramp.set_expression("k", "stats.whites / 4", 0)
+        self.assertEqual(self.r.render(self.ramp, 1).pixel(7, 3)["rgba.red"], 21.0)
+
     def test_pixels_as_arrays_row_zero_at_the_bottom(self):
         img = self.r.render(self.ramp, 1)
         self.assertEqual(img.bounds, (0, 0, 300, 260))

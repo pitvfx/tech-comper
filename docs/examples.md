@@ -165,10 +165,23 @@ through from the plate.
 
 ---
 
+## Deflicker
+
+`deflicker.tcx` - matches every frame's brightness to a **Reference frame**: the script measures
+the image's summed luminance ([outputs](script-node.md#87-measuring-the-image-output-and-measure))
+and scales each frame by the reference's value over its own. A script only, without a scene:
+paste it into a Script node after your plate. The first frame shown measures two frames (its own and
+the reference); each next one measures only itself.
+
+It evens out the whole image's exposure. It can't fix flicker that differs across the frame, and
+something bright entering the shot counts as a change of exposure.
+
+---
+
 ## Writing your own
 
 The [Script guide](script-node.md) covers the language; its
 [section 19](script-node.md#19-examples) has short scripts for single techniques. The
 example scripts are tested: `tc_tests "[keyer]"`, `"[edgeblur]"`, `"[diamond]"`, `"[despill]"`,
-`"[noiseloop]"`, `"[feedback]"` (particles, ink), and `"[examples]"` loads every scene and
+`"[noiseloop]"`, `"[feedback]"` (particles, ink), `"Deflicker*"`, and `"[examples]"` loads every scene and
 renders the ones that don't need footage.

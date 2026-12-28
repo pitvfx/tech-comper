@@ -180,6 +180,8 @@ From top to bottom:
 
 - **Disable** ([3.8](#38-disabling-nodes)).
 - The knobs ([section 5](#5-knobs)).
+- **Measured**: a read-only row per value the script measures
+  ([outputs](script-node.md#87-measuring-the-image-output-and-measure)); see [section 5](#5-knobs).
 - The clamp checkboxes (black, white, alpha), and **Own format** with a width and height: off,
   a node without a first input renders at the scene format ([4.4](#44-scene-settings)); on, at
   its own size.
@@ -192,7 +194,7 @@ From top to bottom:
   again to get the knobs back.
 - **Save as macro...** ([3.7](#37-macros)).
 
-A macro node's panel shows only Disable and the knobs (and compile errors without code).
+A macro node's panel shows only Disable, the knobs and the measured values (and compile errors without code).
 
 The properties dock can be made as wide as you like: the viewer and timeline wrap their
 controls onto more lines.
@@ -284,6 +286,13 @@ back to linear values for the knob. The fields always show the linear numbers.
 **Hidden params.** Params a script marks `hidden` have no row. When a node has some, a
 "Show N hidden" button under the knobs reveals them.
 
+**Measured values.** What a script measures over its image shows under the knobs, greyed; select a
+value to copy it. While the panel is open, the current frame is measured in the background, after
+the viewer's own image. A value that isn't known yet shows a dash (–), never an old number, and so
+does a knob whose expression uses it: it can't be edited or keyed until the value is there. During
+playback nothing is measured for the panels. If a knob's expression can't work any more (a loop, say),
+the node gets a red outline and its panel says why.
+
 **Tooltips.** Hover a label for the param's tooltip, type and name.
 
 ---
@@ -371,7 +380,8 @@ A handle lights up under the cursor. Each drag is one undo step; an animated cir
 at the current frame. Paths of open panels are drawn faintly ([section 10](#10-drawing-paths)).
 
 **Q** in the viewer (or **View > Show overlays**) hides and shows them all; hidden circles take
-no clicks. A path you are editing stays visible.
+no clicks. A path you are editing stays visible. A circle or path driven by a measured value isn't
+drawn until that value is known.
 
 ---
 
@@ -431,7 +441,8 @@ panels are open.
 **The tree** on the left lists those nodes, their animated params and their animated
 components (x, y, z, w; m00 ...; a camera's tx ... order; a path's points, each with x, y,
 handles, width and feather). Checkboxes choose which curves show. The node whose panel you
-raised last has its curves shown and framed.
+raised last has its curves shown and framed. A knob driven by a measured value shows its own curve
+here, not the measured one.
 
 **The view** shows frames across and values up, the curves and their keys, and the current
 frame. Click or drag the ruler at the top to change frame.

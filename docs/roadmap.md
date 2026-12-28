@@ -166,6 +166,11 @@ The sections below hold everything open, in no fixed order.
   (an array per field). Done 2026-12-07: local arrays up to 65536 elements (256 KB per pixel in all; long ones zero-filled by a
   loop, so compile time stays flat). Done 2026-12-07: struct fields that are arrays (`struct Poly { vec2 pts[8]; int n; };`,
   nested `bag.polys[k].pts[i]`, an IR array per field path, long copies as loops; `Poly p;` starts at zeros).
+- Done 2026-12-28: output params (`output int whites;`, a `measure` block of sums, minimums and
+  maximums over the whole image, `stats.whites` in knob expressions, `level@(f)`, read-only Measured
+  rows; example `deflicker.tcx`). Later: medians, percentiles and histograms (array outputs);
+  reading another node's `stats.whites` by name in script code; 8-wide measuring in the JIT; merging
+  nodes with measured knobs into fused kernels.
 - Done 2026-11-27: knob expressions (`other.gain * 2 + frame`, per component, cycles refused,
   renames followed). Done 2026-12-04: a bare `gain` in a knob expression is the node's own param
   (no node name, so renames leave it alone; a component goes with a node: `size.x`, not the
