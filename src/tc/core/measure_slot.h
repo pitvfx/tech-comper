@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 
 namespace tc::core {
 
@@ -49,6 +50,7 @@ inline void merge(MeasureSlot& into, const MeasureSlot& next, Reduction r, bool 
 inline double finish(const MeasureSlot& s, bool isInt, bool isFloat) {
     if (s.count == 0) return 0.0;
     if (isInt) return s.integer < INT32_MIN ? double(INT32_MIN) : s.integer > INT32_MAX ? double(INT32_MAX) : double(s.integer);
+    if (s.real != s.real) return std::numeric_limits<double>::quiet_NaN();  // one NaN, whatever the operands' were
     return isFloat ? static_cast<double>(static_cast<float>(s.real)) : s.real;
 }
 

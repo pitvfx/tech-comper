@@ -87,3 +87,22 @@ waren es 0,94 s / 0,142 s bzw. 1,72 s / 0,281 s.
 cmake --preset release-native && cmake --build --preset release-native -j
 ./build/release-native/tests/tc_tests "Reprojection cleanup 1280*"
 ```
+
+## Messen (`output` / `measure`, 2026-12-28)
+`tests/bench_measure.cpp`: der `measure`-Block über eine gecachte Plate (ein Regler ändert sich, nur
+die Messung läuft neu). Bester von 10 Läufen, `release-native`, Ryzen 5 5500U:
+
+| Messung | 1080p, 12 / 1 Threads | 4K, 12 / 1 Threads |
+|---|---|---|
+| Anzahl (`if (...) n += 1`) | 1,2 / 5,8 ms | 5,4 / 35 ms |
+| Summe eines vec3 | 1,2 / 4,2 ms | 3,6 / 16,5 ms |
+| Minimum und Maximum | 1,4 / 4,8 ms | 4,1 / 19 ms |
+| zum Vergleich: Schleife in Pixel (0, 0) | 5,3 / 5,3 ms | – |
+
+Skripte ohne `output` sind unverändert schnell (A/B abwechselnd gegen einen Build vom 16.12.2026,
+zwei Runden: `"Fusion 1080p sampled*"` und das 1080p-Re-Render mit Schritt 1, 2, 4: innerhalb der
+Streuung).
+
+```
+./build/release-native/tests/tc_tests "[measure][!benchmark]"
+```

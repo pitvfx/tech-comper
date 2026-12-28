@@ -398,7 +398,7 @@ constexpr int64_t sampleFilteredF = 136, sampleFilteredD = 144;
 constexpr int64_t accum = 152, weightAcc = 160, passPlanes = 168, numPass = 180, passStride = 184, passX1 = 304, passY1 = 308;
 constexpr int64_t accStride = 192, accX1 = 200, accY1 = 204, accX2 = 208, accY2 = 212, splatF = 216, splatD = 224;
 constexpr int64_t zNear = 232, depthTolerance = 240, splatPass = 248, windowPlanes = 256, windowStride = 264, windowBox = 272;
-constexpr int64_t colorProcs = 280, colorApply = 288, formatWidth = 328, formatHeight = 332, splatSink = 336;
+constexpr int64_t colorProcs = 280, colorApply = 288, formatWidth = 328, formatHeight = 332, splatSink = 336, measure = 344;
 // SplatSink and SplatRecord (kernel_args.h).
 constexpr int64_t sinkRecords = 0, sinkBins = 8, sinkBinCounts = 16, sinkSize = 24, sinkCapacity = 32, sinkTx1 = 40, sinkTy1 = 44,
                   sinkTx2 = 48, sinkTy2 = 52, sinkGx1 = 56, sinkGy1 = 60, sinkBinsX = 64, sinkBinShift = 68, sinkLayout = 72;
@@ -627,7 +627,7 @@ public:
             const double weight = std::pow(4.0, std::min(depth[bi], 3));
             for (ir::ValueId v : f_.blocks[bi].insts) {
                 const ir::Inst& I = f_[v];
-                if (I.op == Op::Splat) return false;
+                if (I.op == Op::Splat || I.op == Op::Reduce) return false;  // (a sum's order is part of the language)
                 if (I.uniform) continue;
                 const double n = I.type.components();
                 switch (I.op) {
@@ -716,7 +716,7 @@ public:
     bool vectorizable(const ir::Inst& I) const {
         switch (I.op) {
         case Op::Sample: return windowedExact(I) || windowedFiltered(I);  // 8 wide (sampleWindowLanes, sampleFilteredLanes)
-        case Op::Splat: return false;
+        case Op::Splat: case Op::Reduce: return false;
         case Op::Uniform: return I.operands.empty();
         case Op::Call:
             switch (static_cast<BuiltinFn>(I.imm)) {
@@ -1331,6 +1331,7 @@ private:
             passX1_ = field(i32, args_, off::passX1);
             passY1_ = field(i32, args_, off::passY1);
         }
+        measure_ = field(bytePtr, args_, off::measure);
         accStride_ = field(i64, args_, off::accStride);
         accX1_ = field(i32, args_, off::accX1);
         accY1_ = field(i32, args_, off::accY1);
@@ -1441,6 +1442,9 @@ private:
         case Op::Splat:
             splat(I);
             return {};
+        case Op::Reduce:
+            reduce(I);
+            return {};
         case Op::Load:
         case Op::Store: {
             // One stack array per component, in the entry block (SROA keeps constant indices in
@@ -1468,6 +1472,43 @@ private:
         case Op::Ret: break;
         }
         throw std::logic_error("JIT: unexpected instruction");
+    }
+
+    // core::addReal / addInt (measure_slot.h), the same operations in the same order.
+    void reduce(const ir::Inst& I) {
+        const auto how = static_cast<core::Reduction>(I.imm & 3);
+        llvm::Value* slot = at(measure_, std::int64_t(I.imm >> 2) * std::int64_t(sizeof(core::MeasureSlot)));
+        const Scalar k = kindOf(I.operands[0]);
+        llvm::Value* v = operand(I, 0)[0];
+        auto place = [&](std::size_t offset, llvm::Type* t) { return b.CreateBitCast(at(slot, std::int64_t(offset)), ptrTo(t)); };
+        llvm::Value* countAt = place(offsetof(core::MeasureSlot, count), i64);
+        llvm::Value* count = b.CreateLoad(i64, countAt);
+        llvm::Value* first = b.CreateICmpEQ(count, b.getInt64(0));
+        llvm::Value* counts = b.getInt64(1);
+        if (k == Scalar::Int) {
+            v = b.CreateSExt(v, i64);
+            llvm::Value* p = place(offsetof(core::MeasureSlot, integer), i64);
+            llvm::Value* cur = b.CreateLoad(i64, p);
+            if (how == core::Reduction::Sum) {
+                b.CreateStore(b.CreateAdd(cur, v), p);
+            } else {
+                llvm::Value* better = how == core::Reduction::Min ? b.CreateICmpSLT(v, cur) : b.CreateICmpSGT(v, cur);
+                b.CreateStore(b.CreateSelect(b.CreateOr(first, better), v, cur), p);
+            }
+        } else {
+            if (k == Scalar::Float) v = b.CreateFPExt(v, f64);
+            llvm::Value* p = place(offsetof(core::MeasureSlot, real), f64);
+            llvm::Value* cur = b.CreateLoad(f64, p);
+            if (how == core::Reduction::Sum) {
+                b.CreateStore(b.CreateFAdd(cur, v), p);
+            } else {  // NaN doesn't count
+                llvm::Value* number = b.CreateFCmpORD(v, v);
+                llvm::Value* better = how == core::Reduction::Min ? b.CreateFCmpOLT(v, cur) : b.CreateFCmpOGT(v, cur);
+                b.CreateStore(b.CreateSelect(b.CreateAnd(number, b.CreateOr(first, better)), v, cur), p);
+                counts = b.CreateZExt(number, i64);
+            }
+        }
+        b.CreateStore(b.CreateAdd(count, counts), countAt);
     }
 
     llvm::Value* constant(Scalar k, double value) {
@@ -3988,7 +4029,7 @@ private:
     void findSplits(const std::vector<bool>& inPrologue) {
         splits_.clear();
         for (const ir::Inst& I : f_.insts)
-            if (I.op == Op::Splat || I.op == Op::Store) return;  // scatters and local arrays (one per pixel): per pixel
+            if (I.op == Op::Splat || I.op == Op::Reduce || I.op == Op::Store) return;  // scatters, measuring and local arrays (one per pixel): per pixel
         const auto nb = static_cast<ir::BlockId>(f_.blocks.size());
         for (ir::BlockId bi = 0; bi < nb; ++bi) {
             bool checked = false, ok = false;
@@ -4544,6 +4585,7 @@ private:
     llvm::Value *x1_, *y1_, *x2_, *y2_, *frame_, *width_, *height_, *formatWidth_, *formatHeight_, *outStride_, *outX1_, *outY1_, *channels_, *rowTables_;
     std::vector<llvm::Value*> out_;
     std::vector<llvm::Value*> accum_;  // per output channel: its accumulator plane
+    llvm::Value* measure_ = nullptr;  // KernelArgs::measure
     llvm::Value *accArr_ = nullptr, *weightAcc_ = nullptr, *passPlanes_ = nullptr, *numPass_ = nullptr, *passStride_ = nullptr;
     llvm::Value *passX1_ = nullptr, *passY1_ = nullptr, *splatScratch_ = nullptr;
     llvm::Value *accStride_, *accX1_, *accY1_, *accX2_, *accY2_, *splatPass_, *zNear_, *depthTolerance_;

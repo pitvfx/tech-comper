@@ -408,12 +408,26 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
         k.interp = prepareInterpreter(k.function, k.host);
         return true;
     };
+    auto machineCode = [&](Program& k) {
+#if defined(TC_HAS_JIT)
+        if (!options.jit) return;
+        try {
+            k.jit = jitCompile(k.function, k.key);
+        } catch (const std::exception& e) {
+            r.diagnostics.warning({1, 1}, std::string("couldn't compile to machine code, so this runs interpreted (slower): ") + e.what());
+        }
+#else
+        (void)k;
+        (void)options;
+#endif
+    };
     if (ast.measure) {
         auto m = std::make_shared<Program>(*p);
         m->host.kind = KernelKind::Measure;
         m->function = lowerMeasure(ast, full);
         if (!finishKernel(*m)) return r;
         m->key = kernelKey(source, host) + "|measure";
+        if (!r.diagnostics.hasErrors()) machineCode(*m);
         p->measure = std::move(m);
     }
     p->function = lower(ast, full);
@@ -443,17 +457,7 @@ CompileResult compile(std::string_view source, const HostInterface& host, const 
     for (const ir::Inst& I : p->function.insts)
         if (I.op == ir::Op::Splat && (I.imm & ir::kSplatDepth)) p->splatUsesDepth = true;
     p->splatMovesPixel = ast.splatUsesOut;
-#if defined(TC_HAS_JIT)
-    if (options.jit) {
-        try {
-            p->jit = jitCompile(p->function, p->key);
-        } catch (const std::exception& e) {
-            r.diagnostics.warning({1, 1}, std::string("couldn't compile to machine code, so this runs interpreted (slower): ") + e.what());
-        }
-    }
-#else
-    (void)options;
-#endif
+    machineCode(*p);
     r.program = std::move(p);
     return r;
 }

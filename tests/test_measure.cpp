@@ -100,6 +100,9 @@ std::vector<double> measureBox(const std::string& source, const Pixels::Fn& fn, 
         return out;
     };
     const std::vector<double> ref = run(Backend::Interpreter);
+#if defined(TC_HAS_JIT)
+    REQUIRE(m.jit);
+#endif
     if (m.jit) {
         const std::vector<double> jit = run(Backend::Jit);
         for (std::size_t i = 0; i < ref.size(); ++i)
