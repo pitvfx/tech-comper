@@ -490,3 +490,107 @@ TEST_CASE("Measure: a rewritten file measures again", "[measure][io]") {
     std::filesystem::remove(path);
 }
 #endif
+
+// ---- a script reading its own outputs --------------------------------------------------------
+
+namespace {
+
+const char* const kNormalise = "input p; param float amount = 1.0; output float peak;\n"
+                               "measure { peak = max(peak, max(in.r, max(in.g, in.b))); }\n"
+                               "out.rgb = in.rgb / max(peak, 0.001) * amount;";
+
+void ramp(int x, int y, double, float* v) {
+    v[0] = float(x) * 0.01f;
+    v[1] = float(y) * 0.007f;
+    v[2] = 0.5f;
+}
+
+int differing(const tc::image::ImageBuffer& a, const tc::image::ImageBuffer& b, const Box2i& box, int step = 1) {
+    int n = 0;  // a in sample units
+    for (int c = 0; c < 4; ++c)
+        for (int y = box.y1; y < box.y2; ++y)
+            for (int x = box.x1; x < box.x2; ++x)
+                n += std::bit_cast<std::uint32_t>(a.at(c, x, y)) != std::bit_cast<std::uint32_t>(b.at(c, x * step, y * step));
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("Measure: a script normalises by its own output", "[measure]") {
+    for (const Backend backend : {Backend::Interpreter, Backend::Auto}) {
+        tc::graph::Graph g;
+        const Box2i rod{0, 0, 600, 500};
+        Script& m = script(g, kNormalise, &g.create<Pixels>(rod, ramp));
+        m.setBackend(backend);
+        Eval e;
+        const RenderContext ctx{1.0};
+        const auto full = e.ev.readRegion(&m, ctx, rod);
+        float peak = 0;
+        eachPixel(rod, [&](int x, int y) { peak = std::max(peak, full.at(0, x, y)); });
+        CHECK(peak == 1.0f);
+        CHECK(e.ev.measuresRun() == 1);
+        for (int step : {1, 2, 4}) {
+            Eval fresh;
+            const auto s = fresh.ev.sampled(&m, ctx, rod, step);
+            CHECK(differing(s, full, s.bounds(), step) == 0);
+        }
+        Eval fresh;
+        const Box2i part{240, 230, 280, 270};
+        CHECK(differing(fresh.ev.readRegion(&m, ctx, part), full, part) == 0);
+    }
+}
+
+TEST_CASE("Measure: edits and the pixels that read an output", "[measure][cache]") {
+    tc::graph::Graph g;
+    const Box2i rod{0, 0, 300, 200};
+    Script& up = script(g, "input p; param float gain = 1.0; out.rgb = min(in.rgb * gain, 2.0);", &g.create<Pixels>(rod, ramp));
+    Script& m = script(g, kNormalise, &up);
+    Eval e;
+    auto at = [&](int x, int y) { return e.ev.sample(m, RenderContext{1.0}, x, y, "rgba.red"); };
+    CHECK(at(100, 0) == 0.5f);  // the upstream caps the peak at 2
+    m.setParam("amount", {0.5});
+    CHECK(at(100, 0) == 0.25f);
+    CHECK(e.ev.measuresRun() == 1);
+    // Pixel (100, 0) of the input keeps its value (1.0); only the peak changes.
+    up.setParam("gain", {1.0});
+    m.setSource("input p; output float peak; measure { peak = max(peak, in.r); } out.rgb = vec3(peak);");
+    CHECK(at(0, 0) == 2.0f);
+    up.setParam("gain", {0.5});
+    CHECK(at(0, 0) == 2.99f * 0.5f);
+}
+
+TEST_CASE("Measure: outputs the pixels don't read aren't measured by a render", "[measure]") {
+    tc::graph::Graph g;
+    const Box2i rod{0, 0, 300, 200};
+    Script& m = script(g, "input p; output float peak; measure { peak = max(peak, in.r); } out.r = in.r * 2.0;", &g.create<Pixels>(rod, ramp));
+    Eval e;
+    CHECK(e.ev.sample(m, RenderContext{1.0}, 100, 0, "rgba.red") == 2.0f);
+    CHECK(e.ev.measuresRun() == 0);
+}
+
+TEST_CASE("Measure: a scatter reads its output", "[measure][splat]") {
+    tc::graph::Graph g;
+    Script& m = script(g, "input p; output int n; measure { n++; } write(x, y, vec4(float(n)));", &g.create<Pixels>(Box2i{0, 0, 300, 20}, ramp));
+    REQUIRE(m.isScatter());
+    m.setClampAlpha(false);
+    Eval e;
+    CHECK(e.ev.sample(m, RenderContext{1.0}, 290, 7, "rgba.red") == 6000.0f);
+}
+
+TEST_CASE("Measure: a normalise inside a chain of grades", "[measure][interleave]") {
+    tc::graph::Graph g;
+    const Box2i rod{0, 0, 600, 300};
+    Script& a = script(g, "input p; out.rgb = in.rgb * 1.7 + 0.1;", &g.create<Pixels>(rod, ramp));
+    Script& m = script(g, kNormalise, &a);
+    Script& b = script(g, "input p; out.rgb = in.rgb * 0.3 + 0.01;", &m);
+    Script& c = script(g, "input p; out.rgb = in.rgb * in.rgb;", &b);
+    tc::render::TileCache c1{256ull << 20}, c2{256ull << 20};
+    tc::render::Evaluator on(c1, {.interleave = true}), off(c2, {.interleave = false});
+    const RenderContext ctx{1.0};
+    const auto ref = off.readRegion(&c, ctx, rod);
+    CHECK(differing(on.readRegion(&c, ctx, rod), ref, rod) == 0);
+    for (int step : {2, 4}) {
+        const auto s = on.sampled(&c, ctx, rod, step);
+        CHECK(differing(s, ref, s.bounds(), step) == 0);
+    }
+}

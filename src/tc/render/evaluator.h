@@ -133,6 +133,9 @@ private:
     // All 0 when there is nothing to measure (disabled, a missing input, an empty image), else null.
     std::shared_ptr<const graph::MeasureValues> zeroMeasure(const graph::Measurable& m, const graph::Node& node,
                                                             const graph::RenderContext& ctx) const;
+    // Before a node whose pixels read its own outputs renders: they are measured, so the tiles that
+    // read are cached (the node's inputs are then read from there instead of rendered again).
+    void measureOwn(const graph::Node& node, const graph::RenderContext& ctx);
     graph::MeasureValues runMeasure(const graph::Measurable& m, const graph::Node& node, const graph::RenderContext& ctx);
 
     core::Hash hashOne(const graph::Node& node, const graph::RenderContext& ctx) const;

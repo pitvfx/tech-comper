@@ -59,10 +59,11 @@ const graph::MeasureSource& Evaluator::renderingMeasures() const { return measur
 std::size_t Evaluator::measuresRun() const { return measuring_->runs; }
 
 core::Hash Evaluator::measureKey(const graph::Node& node, const graph::RenderContext& ctx) const {
-    if (!ctx.hashes) {
+    if (!ctx.hashes || !ctx.measures) {
         graph::HashMemo memo;
         graph::RenderContext c = ctx;
-        c.hashes = &memo;
+        if (!c.hashes) c.hashes = &memo;
+        if (!c.measures) c.measures = &measuring_->rendering;
         return measureKey(node, c);
     }
     core::Hash key;
@@ -143,6 +144,10 @@ std::shared_ptr<const graph::MeasureValues> Evaluator::measure(const graph::Node
         });
     });
     return flight->values;
+}
+
+void Evaluator::measureOwn(const graph::Node& node, const graph::RenderContext& ctx) {
+    if (const graph::Measurable* m = node.measurable(); m && m->readsOwnOutputs()) (void)measure(node, ctx);
 }
 
 graph::MeasureValues Evaluator::runMeasure(const graph::Measurable& m, const graph::Node& node, const graph::RenderContext& ctx) {

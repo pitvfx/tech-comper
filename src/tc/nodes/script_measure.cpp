@@ -10,6 +10,7 @@ namespace tc::nodes {
 void Script::rebuildOutputs() {
     outputs_.clear();
     measureUse_ = {};
+    readsOwnOutputs_ = false;
     if (!program_ || !program_->measure) return;
     for (const expr::OutputInfo& o : program_->outputParams) {
         graph::NodeOutput n;
@@ -22,6 +23,8 @@ void Script::rebuildOutputs() {
         n.hidden = o.hidden;
         n.first = o.firstSlot;
         outputs_.push_back(std::move(n));
+        for (const expr::ir::Inst& I : program_->function.insts)
+            if (I.op == expr::ir::Op::Uniform && I.imm == o.uniform) readsOwnOutputs_ = true;
     }
     const expr::Program& m = *program_->measure;
     std::vector<bool> used(m.host.uniforms.size(), false);

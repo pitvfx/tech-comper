@@ -836,6 +836,8 @@ void Script::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const 
     hashHostUniforms(h);
     h.add(knobs_.size());
     for (const auto& k : knobs_) hashKnob(h, *k, ctx.frame);
+    // Its own outputs: by what they are measured from (hashing never measures).
+    if (readsOwnOutputs() && ctx.measures) h.add(ctx.measures->key(*this, ctx));
     // Colour functions convert through the config: another config, other pixels.
     if (program_ && program_->usesColor()) h.add(std::string_view(color::Config::current()->id()));
     // format_width / height and cameras: the format is in the pixels.
@@ -858,9 +860,17 @@ void Script::hashParams(core::Hasher& h, const graph::RenderContext& ctx) const 
     h.add(clampBlack_).add(clampWhite_).add(clampAlpha_);
 }
 
-expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx) const {
-    if (!program_ || (program_->params.empty() && program_->connected.empty())) return uniforms_;
+expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx, bool pixels) const {
+    if (!program_ || (program_->params.empty() && program_->connected.empty() && outputs_.empty())) return uniforms_;
     expr::UniformValues uniforms = uniformsAt(ctx);
+    if (pixels && readsOwnOutputs()) {
+        const auto values = ctx.measures ? ctx.measures->values(*this, ctx) : nullptr;
+        for (const expr::OutputInfo& o : program_->outputParams) {
+            std::vector<double>& u = uniforms[static_cast<std::size_t>(o.uniform)];
+            u.assign(static_cast<std::size_t>(o.type.components()), 0.0);
+            if (values) std::copy_n(values->begin() + o.firstSlot, u.size(), u.begin());
+        }
+    }
     // Per-frame tables for param@(f).
     const expr::ParamFrames& pf = program_->paramFrames;
     if (pf.used() && knobs_.size() == program_->params.size()) {
@@ -911,7 +921,7 @@ expr::UniformValues Script::callUniforms(const graph::RenderContext& ctx) const 
 }
 
 Script::CallSetup::CallSetup(const Script& node, const graph::RenderContext& ctx,
-                                 std::span<const image::TileView> views, std::vector<std::vector<int>> readFrames, bool self)
+                                 std::span<const image::TileView> views, std::vector<std::vector<int>> readFrames, bool pixels)
     : frames(std::move(readFrames)), inputs(frames.size()) {
     std::size_t next = 0;
     for (std::size_t i = 0; i < frames.size(); ++i) {
@@ -919,7 +929,7 @@ Script::CallSetup::CallSetup(const Script& node, const graph::RenderContext& ctx
         inputs[i].frames = frames[i];
         next += frames[i].size();
     }
-    if (self) {  // reads: graph inputs, then itself; the kernel's feedback input is its last
+    if (pixels && node.readsItself()) {  // reads: graph inputs, then itself; the kernel's feedback input is its last
         const std::size_t fb = static_cast<std::size_t>(node.program_->feedback);
         expr::InputFrames own = inputs.back();
         inputs.resize(std::max(inputs.size() - 1, fb + 1));
@@ -933,7 +943,7 @@ Script::CallSetup::CallSetup(const Script& node, const graph::RenderContext& ctx
     exec.formatWidth = format.width();
     exec.formatHeight = format.height();
     exec.inputs = std::span<const expr::InputFrames>(inputs).first(std::min(inputs.size(), std::size_t(node.programInputs())));
-    uniforms = node.callUniforms(ctx);
+    uniforms = node.callUniforms(ctx, pixels);
     exec.uniforms = &uniforms;
     exec.threads = render::detail::currentConcurrency();
     if (node.channelReads_) {
@@ -1597,6 +1607,7 @@ struct Script::FusedCall {
 
 std::shared_ptr<const void> Script::prepareFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads,
                                                      const image::ChannelSet& channels, int) const {
+    if (readsOwnOutputs()) return nullptr;  // its values aren't part of a merged kernel
     const FusedKernels mode = fusedMode;
     if (mode == FusedKernels::Off || !program_ || disabled_ || channelReads_ || isScatter() || program_->feedback >= 0 || program_->function.outputs.empty() ||
         !channels.contains(program_->function.outputs.front()))

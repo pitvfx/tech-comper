@@ -226,7 +226,7 @@ public:
     // A compiled gather whose kernel is cheap per pixel (no loops, no noise, colour or path calls,
     // a few dozen operations).
     bool fusable(const graph::RenderContext&) const override {
-        return program_ && !disabled_ && !isScatter() && cheap_ && !channelReads_ && program_->feedback < 0;
+        return program_ && !disabled_ && !isScatter() && cheap_ && !channelReads_ && program_->feedback < 0 && !readsOwnOutputs_;
     }
     // A `param channel`'s channel: its knob's text (a link's: the linked one's), else its default.
     std::string channelOf(std::string_view param) const;
@@ -242,6 +242,7 @@ public:
     // script_measure.cpp. Null for a script without any.
     const graph::Measurable* measurable() const override { return outputs_.empty() ? nullptr : this; }
     const std::vector<graph::NodeOutput>& outputs() const override { return outputs_; }
+    bool readsOwnOutputs() const override { return readsOwnOutputs_ && !disabled_; }
     bool measures(const graph::RenderContext& ctx) const override;
     void hashMeasure(core::Hasher& h, const graph::RenderContext& ctx) const override;
     graph::FramesNeeded measureFrames(const graph::RenderContext& ctx) const override;
@@ -276,18 +277,19 @@ private:
     // Describes this node with the fused reads merged in (renderFused), wanting `needed` from it.
     bool describeFused(const graph::RenderContext& ctx, const graph::ViewNode::FusedReads& reads, const image::ChannelSet& needed,
                        FusePlan& plan) const;
-    // The uniform values of a kernel call at ctx: the host's, the knobs', param@(f) tables.
-    expr::UniformValues callUniforms(const graph::RenderContext& ctx) const;
+    // The uniform values of a kernel call at ctx: the host's, the knobs', param@(f) tables, and for
+    // the pixel kernel (not the measure block's) the node's own outputs, measured if needed.
+    expr::UniformValues callUniforms(const graph::RenderContext& ctx, bool pixels = true) const;
     // Writes the pass-through channels `pass` of `region` from `view` (null: 0), as renderGather does.
     static void copyPassThrough(const image::TileView* view, const std::vector<std::string>& pass, image::ImageBuffer& out,
                                 const core::Box2i& region, int step);
     // The inputs and context of one kernel call, from the views the evaluator passed.
     struct CallSetup {
         CallSetup(const Script& node, const graph::RenderContext& ctx, std::span<const image::TileView> views)
-            : CallSetup(node, ctx, views, node.framesFor(ctx), node.readsItself()) {}
-        // readFrames: the frames per read; self: the last one is the node's own (its feedback).
+            : CallSetup(node, ctx, views, node.framesFor(ctx), true) {}
+        // readFrames: the frames per read; pixels: the pixel kernel (else the measure block's).
         CallSetup(const Script& node, const graph::RenderContext& ctx, std::span<const image::TileView> views,
-                  std::vector<std::vector<int>> readFrames, bool self);
+                  std::vector<std::vector<int>> readFrames, bool pixels);
         std::vector<std::vector<int>> frames;
         std::vector<expr::InputFrames> inputs;
         expr::UniformValues uniforms;  // the host's values, then the knobs' at the frame (if any)
@@ -380,6 +382,7 @@ private:
     expr::Backend backend_ = expr::Backend::Auto;
     std::shared_ptr<const expr::Program> program_;
     std::vector<graph::NodeOutput> outputs_;  // program_'s
+    bool readsOwnOutputs_ = false;  // the pixel kernel reads one of them
     // The params the measure block's values depend on (hashMeasure): at the frame, over the
     // param@(f) tables' frames, and whether text, path and colour matter.
     struct MeasureUse {

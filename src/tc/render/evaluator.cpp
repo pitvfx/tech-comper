@@ -244,7 +244,7 @@ const graph::Node* Evaluator::resolveIdentity(const graph::Node* node, const gra
 core::Hash Evaluator::nodeHash(const graph::Node& node, const graph::RenderContext& ctx) const {
     // Memoised per request (RenderContext::hashes): each upstream node is hashed once per frame
     // however many readers, levels and frames reach it.
-    if (!ctx.hashes) {
+    if (!ctx.hashes || !ctx.measures) {
         const WithMemo m(ctx, renderingMeasures());
         return nodeHash(node, m.ctx);
     }
@@ -500,6 +500,7 @@ std::vector<TileView> Evaluator::inputViews(const graph::Node& node, const graph
 
 std::vector<Evaluator::Source> Evaluator::inputSources(const graph::Node& node, const graph::RenderContext& ctx, const core::Box2i& box,
                                                        const image::ChannelSet& channels, int depth) {
+    measureOwn(node, ctx);
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, box);
     const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
     const InputFrames frames(node, ctx);
@@ -854,6 +855,7 @@ image::ImageBuffer Evaluator::sampledIn(const graph::Node* node, const graph::Re
 
 std::vector<Evaluator::Source> Evaluator::sampledSources(const graph::ViewNode& node, const graph::RenderContext& ctx, const core::Box2i& full,
                                                          int step, const image::ChannelSet& channels, int depth) {
+    measureOwn(node, ctx);
     const std::vector<core::Box2i> rois = node.getRegionsOfInterest(ctx, full);
     const std::vector<image::ChannelSet> needed = node.getChannelsNeeded(ctx, channels);
     const InputFrames frames(node, ctx);
