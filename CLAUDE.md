@@ -262,6 +262,7 @@ Adding a node (rare: most operations are scripts; add a built-in only for what a
 - Convert to and from file formats only in Read/Write (OIIO). Color management goes through OCIO in Read, Write and the viewer (see Colour).
 
 ## Conventions
+- Where Claude works (the user's rule, 2026-12-28): read and write only inside the project folder and Claude's own space under `/tmp/claude*` (its scratchpad, temporary worktrees for clean builds or pushes). Nothing else on the machine: not the home folder (`~/.local`, `~/Downloads`, `~/.cache`...), not system folders, not memory files. Ask first when a task needs anything outside, and say exactly what and where.
 - Performance is a feature. Any change to the hot paths (kernels, evaluator, cache) needs a Catch2 `BENCHMARK` and a before/after Release number in the PR.
 - No heap allocation and no virtual calls inside per-pixel loops. Use per-tile dispatch.
 - Nodes are deterministic and side-effect free given (knobs, inputs, frame). The cache depends on this.
