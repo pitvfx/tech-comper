@@ -1,6 +1,6 @@
 # Output params: values a script measures from an image
 
-Status: waiting for the user's approval. "(user)" marks what the user decided; everything else is a
+Status: approved by the user on 2026-12-28. "(user)" marks what the user decided; everything else is a
 proposal.
 
 ## Why
