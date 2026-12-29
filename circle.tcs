@@ -1,0 +1,41 @@
+{
+  "tech-comper": 1,
+  "ui": {
+    "frame": 1,
+    "viewed": "Expression2",
+    "range": [1, 100],
+    "fps": 24,
+    "loop": true,
+    "display": "sRGB - Display",
+    "view": "ACES 1.0 - SDR Video"
+  },
+  "nodes": [
+    {
+      "type": "Expression",
+      "name": "Expression2",
+      "id": "3ccd3027a9a293be",
+      "position": [220, 0],
+      "script": "// A test pattern: a colour ramp with a moving circle.\nparam float speed = 8.0 [0, 40] \"Speed\";\nparam float radius = 200.0 [10, 500] \"Radius\";\nparam vec3 disc = vec3(0.4, 0.6, 1.0) [0, 1] \"Disc colour\";\nparam circle ci;\nvec2 c = vec2(960.0 + float(frame) * speed, 540.0);\nfloat d = length(vec2(float(x), float(y)) - c);\nout = vec4(float(x) / float(width), float(y) / float(height), 0.25, 1.0);\nif (d < radius) out.rgb = disc;\n",
+      "format": [0, 0, 1920, 1080],
+      "mode": "normalized",
+      "depthTolerance": 0.02,
+      "clampBlack": false,
+      "clampWhite": false,
+      "clampAlpha": true,
+      "params": {
+        "speed": {
+          "value": [8]
+        },
+        "radius": {
+          "value": [200]
+        },
+        "disc": {
+          "value": [0.4000000059604645, 0.6000000238418579, 1]
+        },
+        "ci": {
+          "value": [960, 540, 200, 200, 0]
+        }
+      }
+    }
+  ]
+}
