@@ -6,7 +6,9 @@ target_link_libraries(tech_comper PRIVATE tc::nodes tc::render tc::scene tc::col
 if(TC_ENABLE_IO)
   target_link_libraries(tech_comper PRIVATE tc::io)
 endif()
-set_target_properties(tech_comper PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/python)
+# The generator expression keeps Visual Studio from adding a per-configuration folder (python/Release),
+# where the stub step below and PYTHONPATH wouldn't find the module.
+set_target_properties(tech_comper PROPERTIES LIBRARY_OUTPUT_DIRECTORY $<1:${PROJECT_BINARY_DIR}/python>)
 
 if(TC_BUILD_TESTS)
   add_test(NAME python.tech_comper
