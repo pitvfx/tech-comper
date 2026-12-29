@@ -72,6 +72,14 @@ struct Window {
     KnobsWidget* open(Script* s) { return w.properties()->open(s)->knobs(); }
 };
 
+// Counts every pixel in "whites", `n` sines each: a measurement long enough to be caught running,
+// however fast or slow the machine.
+void countSlowly(Script& s, int n) {
+    REQUIRE(s.setSource("input p;\noutput int whites;\nmeasure { float v = in.r; for (int i = 0; i < " + std::to_string(n) +
+                        "; ++i) v += sin(float(x + i)); if (v > -1e9) whites++; }\nout = in;")
+                .empty());
+}
+
 bool waitFor(const std::function<bool()>& done, int ms = 10000) {
     QElapsedTimer t;
     t.start();
@@ -216,14 +224,17 @@ TEST_CASE("Measured rows: without a viewed node, and on a macro", "[app][measure
 TEST_CASE("Measured rows: a measurement stopped without an edit starts again", "[app][measure]") {
     Window t;
     t.w.viewer()->showNode(nullptr);
+    countSlowly(*t.stats, 400);
+    t.plate->setFormat({0, 0, 1000, 500});
     KnobsWidget* k = t.open(t.stats);
-    t.plate->setFormat({0, 0, 3000, 2000});  // large enough to be stopped halfway
-    const auto before = t.w.evaluator().measuresRun();
-    waitFor([] { return false; }, 60);  // its measurement runs
+    auto* runner = t.w.findChild<tc::app::MeasureRunner*>();
+    REQUIRE(runner);
+    REQUIRE(waitFor([&] { return runner->busy(); }));
     REQUIRE(k->shownOutput("whites") == kDash);
     t.plate->aboutToChange();  // stops it (the edit guard), and then nothing changes
-    REQUIRE(t.w.evaluator().measuresRun() <= before + 1);
-    CHECK(waitFor([&] { return k->shownOutput("whites") == "100000"; }));
+    REQUIRE_FALSE(runner->busy());
+    REQUIRE(k->shownOutput("whites") == kDash);
+    CHECK(waitFor([&] { return k->shownOutput("whites") == "500000"; }));
 }
 
 TEST_CASE("Measured references that broke are shown", "[app][measure]") {
@@ -389,11 +400,14 @@ TEST_CASE("Measured rows: a frame change stops the old frame's measurement", "[a
     slow->setFormat({0, 0, 1000, 1000});
     t.w.viewer()->showNode(slow);
     settle(*t.w.viewer()->viewer());
+    countSlowly(*t.stats, 2000);
+    t.plate->setFormat({0, 0, 1000, 1000});
     KnobsWidget* k = t.open(t.stats);
     auto* runner = t.w.findChild<tc::app::MeasureRunner*>();
     REQUIRE(runner);
-    t.plate->setFormat({0, 0, 4000, 4000});
-    REQUIRE(waitFor([&] { return runner->busy(); }));
+    const bool sawBusy = waitFor([&] { return runner->busy(); });
+    INFO("shown " << k->shownOutput("whites").toStdString() << ", viewer rendering " << t.w.viewer()->viewer()->isRendering());
+    REQUIRE(sawBusy);
     REQUIRE(k->shownOutput("whites") == kDash);
     t.w.timeline()->setFrame(2);
     CHECK(waitFor([&] { return !runner->busy(); }));

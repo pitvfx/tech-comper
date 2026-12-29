@@ -397,7 +397,8 @@ class RenderTest(unittest.TestCase):
         slow.format = (0, 0, 1920, 1080)  # ~15 s on 12 threads: only a mid-frame cancel returns in time
         if not hasattr(signal, "SIGINT") or threading.current_thread() is not threading.main_thread():
             self.skipTest("needs signals on the main thread")
-        timer = threading.Timer(0.1, lambda: os.kill(os.getpid(), signal.SIGINT))
+        # Not os.kill: on Windows that ends the process (exit code 2) instead of raising the signal.
+        timer = threading.Timer(0.1, lambda: signal.raise_signal(signal.SIGINT))
         t0 = time.time()
         timer.start()
         with self.assertRaises(KeyboardInterrupt):
